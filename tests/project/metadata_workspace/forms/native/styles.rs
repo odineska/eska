@@ -160,6 +160,52 @@ fn native_style_composition_matches_static_client_observations_without_writes() 
 }
 
 #[test]
+fn native_style_catalog_uses_selected_application_and_inherits_adopted_types() {
+    for case in style_matrix()["cases"].as_array().unwrap() {
+        let (directory, mut workspace, node) = setup_style(case);
+        let before = bytes(&directory.0);
+        let project = style_project(&mut workspace, case["selectedMember"].as_str().unwrap());
+        let NodeId::Object(form) = node else {
+            panic!("expected a form object")
+        };
+        let items = serde_json::to_value(
+            project
+                .form_style_items(&form, Some("native"), None)
+                .unwrap(),
+        )
+        .unwrap();
+        let first_owns_styles = case["activeExtensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "first")
+            && !case["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["input"] == "variants/FirstInitialConfiguration.xml");
+        let mut expected = Vec::new();
+        if first_owns_styles {
+            expected.extend([
+                serde_json::json!({"name":"F_ProbeColor", "kind":"color"}),
+                serde_json::json!({"name":"F_ProbeFont", "kind":"font"}),
+            ]);
+        }
+        expected.extend([
+            serde_json::json!({"name":"ProbeColor", "kind":"color"}),
+            serde_json::json!({"name":"ProbeFont", "kind":"font"}),
+        ]);
+        assert_eq!(items, Value::Array(expected), "case {}", case["id"]);
+        assert!(
+            project
+                .form_style_items(&form, Some("missing"), None)
+                .is_err()
+        );
+        assert_eq!(bytes(&directory.0), before);
+    }
+}
+
+#[test]
 fn native_style_inherited_default_loads_extension_values_without_redeclaring_default_style() {
     let matrix = style_matrix();
     let case = matrix["cases"]

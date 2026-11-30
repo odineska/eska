@@ -119,7 +119,19 @@ impl Server {
             events,
         );
         result
-            .map(|mut result| {
+            .and_then(|mut result| {
+                if method == "metadata/formEditSchema"
+                    && let Some(items) = style_items(
+                        project,
+                        session
+                            .activity
+                            .as_ref()
+                            .map(|activity| &activity.snapshot.state),
+                        args,
+                    )?
+                {
+                    result["styleItems"] = items;
+                }
                 constrain_schema(
                     &mut result,
                     method,
@@ -130,7 +142,7 @@ impl Server {
                 result["projectId"] = json!(state.id);
                 result["generation"] = json!(project.generation().to_string());
                 result["eventSequence"] = json!(state.event.to_string());
-                result
+                Ok(result)
             })
             .map_err(|mut failure| {
                 if let Some(data) = failure.get_mut("data") {
@@ -141,6 +153,33 @@ impl Server {
                 failure
             })
     }
+}
+
+fn style_items(
+    project: &ProjectSession,
+    activity: Option<&eska_project_core::project::activity::State>,
+    args: &Value,
+) -> Result<Option<Value>, Value> {
+    if !args
+        .get("includeStyleItems")
+        .map(params::decode::<bool>)
+        .transpose()?
+        .unwrap_or_default()
+    {
+        return Ok(None);
+    }
+    let application = args
+        .get("application")
+        .map(params::decode::<String>)
+        .transpose()?;
+    if application.as_ref().is_some_and(String::is_empty) {
+        return Err(error(-32602));
+    }
+    let form = params::decode(&args["form"])?;
+    let items = project
+        .form_style_items(&form, application.as_deref(), activity)
+        .map_err(super::forms::preview_error)?;
+    Ok(Some(json!(items)))
 }
 
 fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {

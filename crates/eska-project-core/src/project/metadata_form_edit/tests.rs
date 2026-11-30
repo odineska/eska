@@ -46,6 +46,72 @@ fn source(body: &str) -> String {
 }
 
 #[test]
+fn selected_style_references_get_the_platform_namespace() {
+    let input = source(
+        "<ChildItems><InputField name='A' id='1'><TextColor>#123456</TextColor></InputField></ChildItems>",
+    )
+    .replace("xmlns:c='urn:custom'", "xmlns:c='urn:custom' xmlns:style='urn:other'");
+    let mut font = property("Font", "");
+    font.qualifiers = [
+        ("ref", "style:ШрифтОтчета"),
+        ("kind", "StyleItem"),
+        ("height", "11"),
+    ]
+    .into_iter()
+    .map(|(name, value)| {
+        (
+            PropertyKey {
+                namespace: None,
+                name: name.into(),
+            },
+            value.into(),
+        )
+    })
+    .collect();
+    let (edit, _) = plan(
+        &input,
+        &request(
+            &input,
+            vec![
+                FormOperation::SetProperty {
+                    target: FormTarget::Element { id: 1 },
+                    property: property("TextColor", "style:ЦветОтчета"),
+                },
+                FormOperation::SetProperty {
+                    target: FormTarget::Element { id: 1 },
+                    property: font,
+                },
+            ],
+        ),
+    )
+    .unwrap();
+    let xml = document::xml(edit.output()).unwrap();
+    assert_eq!(
+        xml.root_element().lookup_namespace_uri(Some("style")),
+        Some("urn:other")
+    );
+    let color = xml
+        .descendants()
+        .find(|node| node.has_tag_name("TextColor"))
+        .unwrap();
+    assert_eq!(color.text(), Some("style:ЦветОтчета"));
+    assert_eq!(
+        color.lookup_namespace_uri(Some("style")),
+        Some(render::STYLE)
+    );
+    let font = xml
+        .descendants()
+        .find(|node| node.has_tag_name("Font"))
+        .unwrap();
+    assert_eq!(font.attribute("ref"), Some("style:ШрифтОтчета"));
+    assert_eq!(font.attribute("height"), Some("11"));
+    assert_eq!(
+        font.lookup_namespace_uri(Some("style")),
+        Some(render::STYLE)
+    );
+}
+
+#[test]
 fn group_ungroup_roundtrip_preserves_selected_fragments_and_neighbors() {
     let input = source(concat!(
         "<ChildItems><InputField name='A' id='1'><DataPath>Object.A</DataPath></InputField>",

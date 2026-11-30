@@ -20,6 +20,7 @@ mod references;
 mod resources;
 mod root_commands;
 mod style_data;
+mod style_items;
 mod table_commands;
 
 pub use appearance::{AppearanceDiagnostic, ResolvedColor, ResolvedFont};
@@ -55,6 +56,8 @@ pub(crate) use references::metadata_type_id;
 pub use references::{FormReference, ReferenceSlot};
 pub use resources::FormResource;
 pub use style_data::{FormStyleData, StyleValue};
+pub(crate) use style_items::style_items;
+pub use style_items::{FormStyleItem, FormStyleItemKind};
 
 use std::ops::Range;
 

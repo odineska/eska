@@ -11,24 +11,41 @@ use crate::project::{
 };
 
 pub(super) const CORE: &str = "http://v8.1c.ru/8.1/data/core";
+pub(super) const STYLE: &str = "http://v8.1c.ru/8.1/data/ui/style";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+pub(super) fn style_reference(value: &str) -> bool {
+    value.trim().strip_prefix("style:").is_some_and(ncname)
+}
 
 pub(super) fn property(
     value: &MetadataProperty,
     scope: Node<'_, '_>,
 ) -> Result<String, FormEditError> {
-    render(value, &Names::scope(scope), 0)
+    property_with_style(value, scope, false)
+}
+
+pub(super) fn property_with_style(
+    value: &MetadataProperty,
+    scope: Node<'_, '_>,
+    style_reference: bool,
+) -> Result<String, FormEditError> {
+    render(value, &Names::scope(scope), 0, style_reference)
 }
 
 fn render(
     property: &MetadataProperty,
     scope: &BTreeMap<String, String>,
     depth: usize,
+    style_reference: bool,
 ) -> Result<String, FormEditError> {
     if depth > 48 {
         return Err(invalid("property", "too_deep"));
     }
     let mut names = Names::new(scope);
+    if style_reference && scope.get("style").is_none_or(|uri| uri != STYLE) {
+        names.declare("style".to_owned(), STYLE.to_owned());
+    }
     let tag = names.name(&property.key, false)?;
     let mut attributes = String::new();
     let mut keys = Vec::new();
@@ -67,7 +84,7 @@ fn render(
         }
         MetadataValue::Record(children) => children
             .iter()
-            .map(|child| render(child, &names.bindings, depth + 1))
+            .map(|child| render(child, &names.bindings, depth + 1, false))
             .collect::<Result<String, _>>()?,
         MetadataValue::Localized(values) => {
             let mut languages = std::collections::HashSet::new();
@@ -92,7 +109,7 @@ fn render(
                         },
                     ]),
                 };
-                content.push_str(&render(&item, &names.bindings, depth + 1)?);
+                content.push_str(&render(&item, &names.bindings, depth + 1, false)?);
             }
             content
         }

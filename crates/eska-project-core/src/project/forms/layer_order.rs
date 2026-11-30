@@ -26,6 +26,15 @@ impl<'a> LayerOrder<'a> {
         context: &'a ContextSnapshot,
         resources: &[FormResource],
     ) -> Result<Self, FormContextError> {
+        Self::resolve_roots(context, |id| {
+            resources.iter().find(|resource| resource.source == id)
+        })
+    }
+
+    pub(super) fn resolve_roots<'resources>(
+        context: &'a ContextSnapshot,
+        resource: impl Fn(&str) -> Option<&'resources FormResource>,
+    ) -> Result<Self, FormContextError> {
         let mut roots = HashMap::new();
         for (position, input) in context.context.sources().iter().enumerate() {
             let priority = match input.role() {
@@ -33,16 +42,18 @@ impl<'a> LayerOrder<'a> {
                 SourceRole::ExternalObject => Priority::ExternalObject,
                 SourceRole::Extension => {
                     let id = source_identity(context, input.project().source(), input.descriptor());
-                    let descriptor = resources
-                        .iter()
-                        .find(|resource| resource.source == id)
-                        .ok_or(FormContextError::InvalidMetadata { source: id })?;
+                    let descriptor =
+                        resource(&id).ok_or(FormContextError::InvalidMetadata { source: id })?;
                     extension_priority(descriptor)?
                 }
             };
             roots.insert(input.project().source(), (priority, position));
         }
         Ok(Self { roots })
+    }
+
+    pub(super) fn sort_roots<T>(&self, inputs: &mut [T], root: impl Fn(&T) -> &Path) {
+        inputs.sort_by_key(|input| self.roots.get(root(input)).copied());
     }
 
     pub(super) fn sort<T>(

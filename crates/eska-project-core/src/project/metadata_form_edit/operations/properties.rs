@@ -2,7 +2,7 @@ use roxmltree::Node;
 
 use super::super::{FormEditError, document, invalid, render, schema};
 use crate::project::{
-    forms::{AuthoringSource, FORM_NAMESPACE},
+    forms::{AuthoringSource, FORM_NAMESPACE, PaletteEditor},
     metadata_edit::{Replacement, escape_attribute, text_plan},
     metadata_model::{MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser,
@@ -21,7 +21,10 @@ pub(super) fn set(
     if schema::defines_data_type(node) {
         validate_type(property, node)?;
     }
-    if definition.is_some_and(|definition| definition.source == AuthoringSource::Qualifier) {
+    if definition
+        .as_ref()
+        .is_some_and(|definition| definition.source == AuthoringSource::Qualifier)
+    {
         let MetadataValue::Text(text) = &property.value else {
             return Err(invalid("property", "invalid_qualifier"));
         };
@@ -30,16 +33,32 @@ pub(super) fn set(
         }
         return qualifier(input, node, &property.key.name, text);
     }
+    let style_reference = match definition.map(|definition| definition.editor) {
+        Some(PaletteEditor::Color) => match &property.value {
+            MetadataValue::Text(text) | MetadataValue::TypedText { text, .. } => {
+                render::style_reference(text)
+            }
+            _ => false,
+        },
+        Some(PaletteEditor::Font) => property.qualifiers.iter().any(|(key, value)| {
+            key.namespace.is_none() && key.name == "ref" && render::style_reference(value)
+        }),
+        _ => false,
+    };
+    let render_property = || render::property_with_style(property, node, style_reference);
     let current = schema::find_property(node, &property.key);
     if let Some(current) = current {
+        let namespace_ready =
+            !style_reference || current.lookup_namespace_uri(Some("style")) == Some(render::STYLE);
         let existing = metadata_parser::values::property(current, &mut Vec::new());
-        if existing == *property {
+        if existing == *property && namespace_ready {
             return Ok(Vec::new());
         }
         if current.has_tag_name((FORM_NAMESPACE, "Type")) && schema::defines_data_type(node) {
             super::super::types::validate(current)?;
         }
-        if existing.qualifiers == property.qualifiers
+        if namespace_ready
+            && existing.qualifiers == property.qualifiers
             && let MetadataValue::Text(text) = &property.value
             && matches!(existing.value, MetadataValue::Text(_))
         {
@@ -55,7 +74,7 @@ pub(super) fn set(
         }
         return Ok(vec![Replacement {
             range: current.range(),
-            text: render::property(property, node)?,
+            text: render_property()?,
         }]);
     }
     let before = node.children().filter(Node::is_element).find(|child| {
@@ -64,7 +83,7 @@ pub(super) fn set(
     Ok(vec![document::insert(
         input,
         node,
-        &render::property(property, node)?,
+        &render_property()?,
         before,
     )?])
 }

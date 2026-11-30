@@ -1,7 +1,7 @@
 //! Structural authoring shares source permissions and mutation acknowledgement rules over RPC.
 
 use super::*;
-use std::fs;
+use std::{fmt::Write, fs};
 
 fn source() -> TestDir {
     let directory = TestDir::new();
@@ -17,6 +17,94 @@ fn source() -> TestDir {
 
 fn initialize(client: &mut Client, minor: u32, writable: bool) -> Value {
     client.ok("initialize",json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"authoring-test","version":"1"},"allowPropertyEdits":writable}))
+}
+
+#[test]
+fn form_style_catalog_is_lazy_typed_and_locale_independent() {
+    for locale in ["ru-RU", "en-US"] {
+        let directory = source();
+        let root = directory.0.join("src/Configuration.xml");
+        let xml = fs::read_to_string(&root).unwrap().replace("</ChildObjects>",
+            "<StyleItem>ProbeColor</StyleItem><StyleItem>ProbeFont</StyleItem><StyleItem>Unknown</StyleItem><StyleItem>MissingType</StyleItem></ChildObjects>");
+        fs::write(&root, xml).unwrap();
+        fs::create_dir(directory.0.join("src/StyleItems")).unwrap();
+        for (name, kind) in [
+            ("ProbeColor", "Color"),
+            ("ProbeFont", "Font"),
+            ("Unknown", "Border"),
+            ("MissingType", ""),
+        ] {
+            let kind = if kind.is_empty() {
+                String::new()
+            } else {
+                format!("<Type>{kind}</Type>")
+            };
+            fs::write(directory.0.join(format!("src/StyleItems/{name}.xml")), format!(
+                "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\"><StyleItem uuid=\"11111111-1111-1111-1111-111111111111\"><Properties><Name>{name}</Name>{kind}</Properties></StyleItem></MetaDataObject>"
+            )).unwrap();
+        }
+        let mut client = Client::new(locale);
+        // The additive selector follows includeTypes and works with the existing minor.
+        initialize(&mut client, 52, true);
+        let mut opened = client.open(&directory.0);
+        let plan = client.ok(
+            "metadata/previewObject",
+            context(
+                &opened,
+                json!({"request":{
+                    "operation":"create","kind":"CommonForm","name":"Styled"
+                }}),
+            ),
+        );
+        let created = client.ok(
+            "metadata/applyObject",
+            context(&opened, json!({"prepared":plan["prepared"]})),
+        );
+        opened["projects"][0]["generation"] = created["generation"].clone();
+        let args = json!({"form":"common-form:Styled","includeStyleItems":true});
+        let schema = client.ok("metadata/formEditSchema", context(&opened, args.clone()));
+        assert_eq!(
+            schema["styleItems"],
+            json!([
+                {"name":"ProbeColor","kind":"color"}, {"name":"ProbeFont","kind":"font"}
+            ])
+        );
+        // A malformed unused style does not affect callers which do not request the catalog.
+        fs::write(directory.0.join("src/StyleItems/ProbeFont.xml"), "<broken").unwrap();
+        let default_schema = client.ok(
+            "metadata/formEditSchema",
+            context(&opened, json!({"form":"common-form:Styled"})),
+        );
+        assert!(default_schema.get("styleItems").is_none());
+        let partial = client.ok("metadata/formEditSchema", context(&opened, args));
+        assert_eq!(
+            partial["styleItems"],
+            json!([{"name":"ProbeColor","kind":"color"}])
+        );
+        if locale == "ru-RU" {
+            let mut declarations = String::new();
+            for index in 0..1025 {
+                let name = format!("Additional{index:04}");
+                write!(declarations, "<StyleItem>{name}</StyleItem>").unwrap();
+                fs::write(directory.0.join(format!("src/StyleItems/{name}.xml")), format!(
+                    "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\"><StyleItem><Properties><Name>{name}</Name><Type>Color</Type></Properties></StyleItem></MetaDataObject>"
+                )).unwrap();
+            }
+            let xml = fs::read_to_string(&root)
+                .unwrap()
+                .replace("</ChildObjects>", &format!("{declarations}</ChildObjects>"));
+            fs::write(&root, xml).unwrap();
+            let large = client.ok(
+                "metadata/formEditSchema",
+                context(
+                    &opened,
+                    json!({"form":"common-form:Styled","includeStyleItems":true}),
+                ),
+            );
+            assert_eq!(large["styleItems"].as_array().unwrap().len(), 1026);
+        }
+        client.finish();
+    }
 }
 
 #[test]
