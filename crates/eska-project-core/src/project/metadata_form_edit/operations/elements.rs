@@ -473,7 +473,11 @@ impl Allocation {
                 })
                 .ok_or(invalid("property", "unknown_property"))?;
             schema::validate_value(definition, &property.value)?;
-            content.push_str(&render::property(property, scope)?);
+            content.push_str(&render::property_with_reference(
+                property,
+                scope,
+                render::reference_namespace(property, definition.editor),
+            )?);
         }
         for spec in &spec.auxiliary {
             content.push_str(&self.render(spec, scope, assigned, depth + 1, true)?);

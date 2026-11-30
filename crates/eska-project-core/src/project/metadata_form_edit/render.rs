@@ -6,45 +6,71 @@ use roxmltree::Node;
 
 use super::{FormEditError, invalid};
 use crate::project::{
+    forms::{PaletteEditor, authored_namespace},
     metadata_edit::{escape_attribute, escape_xml},
     metadata_model::{MetadataProperty, MetadataValue, PropertyKey},
 };
 
 pub(super) const CORE: &str = "http://v8.1c.ru/8.1/data/core";
-pub(super) const STYLE: &str = "http://v8.1c.ru/8.1/data/ui/style";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
-pub(super) fn style_reference(value: &str) -> bool {
-    value.trim().strip_prefix("style:").is_some_and(ncname)
+type ReferenceNamespace = (&'static str, &'static str);
+
+pub(super) fn reference_namespace(
+    property: &MetadataProperty,
+    editor: PaletteEditor,
+) -> Option<ReferenceNamespace> {
+    let (text, font) = match editor {
+        PaletteEditor::Color => match &property.value {
+            MetadataValue::Text(text) | MetadataValue::TypedText { text, .. } => (text, false),
+            _ => return None,
+        },
+        PaletteEditor::Font => (
+            &property
+                .qualifiers
+                .iter()
+                .find(|(key, _)| key.namespace.is_none() && key.name == "ref")?
+                .1,
+            true,
+        ),
+        _ => return None,
+    };
+    let (prefix, name) = text.trim().split_once(':')?;
+    if !ncname(name) {
+        return None;
+    }
+    authored_namespace(prefix, font)
 }
 
 pub(super) fn property(
     value: &MetadataProperty,
     scope: Node<'_, '_>,
 ) -> Result<String, FormEditError> {
-    property_with_style(value, scope, false)
+    property_with_reference(value, scope, None)
 }
 
-pub(super) fn property_with_style(
+pub(super) fn property_with_reference(
     value: &MetadataProperty,
     scope: Node<'_, '_>,
-    style_reference: bool,
+    reference: Option<ReferenceNamespace>,
 ) -> Result<String, FormEditError> {
-    render(value, &Names::scope(scope), 0, style_reference)
+    render(value, &Names::scope(scope), 0, reference)
 }
 
 fn render(
     property: &MetadataProperty,
     scope: &BTreeMap<String, String>,
     depth: usize,
-    style_reference: bool,
+    reference: Option<ReferenceNamespace>,
 ) -> Result<String, FormEditError> {
     if depth > 48 {
         return Err(invalid("property", "too_deep"));
     }
     let mut names = Names::new(scope);
-    if style_reference && scope.get("style").is_none_or(|uri| uri != STYLE) {
-        names.declare("style".to_owned(), STYLE.to_owned());
+    if let Some((prefix, uri)) = reference
+        && scope.get(prefix).is_none_or(|current| current != uri)
+    {
+        names.declare(prefix.to_owned(), uri.to_owned());
     }
     let tag = names.name(&property.key, false)?;
     let mut attributes = String::new();
@@ -84,7 +110,7 @@ fn render(
         }
         MetadataValue::Record(children) => children
             .iter()
-            .map(|child| render(child, &names.bindings, depth + 1, false))
+            .map(|child| render(child, &names.bindings, depth + 1, None))
             .collect::<Result<String, _>>()?,
         MetadataValue::Localized(values) => {
             let mut languages = std::collections::HashSet::new();
@@ -109,7 +135,7 @@ fn render(
                         },
                     ]),
                 };
-                content.push_str(&render(&item, &names.bindings, depth + 1, false)?);
+                content.push_str(&render(&item, &names.bindings, depth + 1, None)?);
             }
             content
         }

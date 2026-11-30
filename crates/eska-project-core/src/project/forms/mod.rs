@@ -53,8 +53,8 @@ pub use presentation::{
     FormPresentation, FormScriptVariant, InspectorDataField, NumberSign, PresentationText,
     TableColumnAppearance, TabularTotalCaption, present,
 };
-pub(crate) use references::metadata_type_id;
 pub use references::{FormReference, ReferenceSlot};
+pub(crate) use references::{authored_namespace, metadata_type_id};
 pub use resources::FormResource;
 pub use style_data::{FormStyleData, StyleValue};
 pub(crate) use style_items::style_items;

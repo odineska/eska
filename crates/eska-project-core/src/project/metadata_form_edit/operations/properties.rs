@@ -2,7 +2,7 @@ use roxmltree::Node;
 
 use super::super::{FormEditError, document, invalid, render, schema};
 use crate::project::{
-    forms::{AuthoringSource, FORM_NAMESPACE, PaletteEditor},
+    forms::{AuthoringSource, FORM_NAMESPACE},
     metadata_edit::{Replacement, escape_attribute, text_plan},
     metadata_model::{MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser,
@@ -33,23 +33,13 @@ pub(super) fn set(
         }
         return qualifier(input, node, &property.key.name, text);
     }
-    let style_reference = match definition.map(|definition| definition.editor) {
-        Some(PaletteEditor::Color) => match &property.value {
-            MetadataValue::Text(text) | MetadataValue::TypedText { text, .. } => {
-                render::style_reference(text)
-            }
-            _ => false,
-        },
-        Some(PaletteEditor::Font) => property.qualifiers.iter().any(|(key, value)| {
-            key.namespace.is_none() && key.name == "ref" && render::style_reference(value)
-        }),
-        _ => false,
-    };
-    let render_property = || render::property_with_style(property, node, style_reference);
+    let reference =
+        definition.and_then(|definition| render::reference_namespace(property, definition.editor));
+    let render_property = || render::property_with_reference(property, node, reference);
     let current = schema::find_property(node, &property.key);
     if let Some(current) = current {
-        let namespace_ready =
-            !style_reference || current.lookup_namespace_uri(Some("style")) == Some(render::STYLE);
+        let namespace_ready = reference
+            .is_none_or(|(prefix, uri)| current.lookup_namespace_uri(Some(prefix)) == Some(uri));
         let existing = metadata_parser::values::property(current, &mut Vec::new());
         if existing == *property && namespace_ready {
             return Ok(Vec::new());

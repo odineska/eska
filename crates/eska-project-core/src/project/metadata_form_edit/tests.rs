@@ -142,6 +142,28 @@ fn table_parts_use_designer_slots_and_bind_to_the_owning_table() {
 }
 
 #[test]
+fn known_color_reference_repairs_missing_namespace_on_unchanged_text() {
+    let input = source(
+        "<ChildItems><LabelDecoration name='Notice' id='1'><TextColor>web:LightSlateGray</TextColor></LabelDecoration></ChildItems>",
+    );
+    let operation = FormOperation::SetProperty {
+        target: FormTarget::Element { id: 1 },
+        property: property("TextColor", "web:LightSlateGray"),
+    };
+    let (edit, _) = plan(&input, &request(&input, vec![operation])).unwrap();
+    let xml = document::xml(edit.output()).unwrap();
+    let color = xml
+        .descendants()
+        .find(|node| node.has_tag_name("TextColor"))
+        .unwrap();
+    assert_eq!(color.text(), Some("web:LightSlateGray"));
+    assert_eq!(
+        color.lookup_namespace_uri(Some("web")),
+        Some("http://v8.1c.ru/8.1/data/ui/colors/web")
+    );
+}
+
+#[test]
 fn selected_style_references_get_the_platform_namespace() {
     let input = source(
         "<ChildItems><InputField name='A' id='1'><TextColor>#123456</TextColor></InputField></ChildItems>",
@@ -193,7 +215,7 @@ fn selected_style_references_get_the_platform_namespace() {
     assert_eq!(color.text(), Some("style:ЦветОтчета"));
     assert_eq!(
         color.lookup_namespace_uri(Some("style")),
-        Some(render::STYLE)
+        Some("http://v8.1c.ru/8.1/data/ui/style")
     );
     let font = xml
         .descendants()
@@ -203,7 +225,7 @@ fn selected_style_references_get_the_platform_namespace() {
     assert_eq!(font.attribute("height"), Some("11"));
     assert_eq!(
         font.lookup_namespace_uri(Some("style")),
-        Some(render::STYLE)
+        Some("http://v8.1c.ru/8.1/data/ui/style")
     );
 }
 
