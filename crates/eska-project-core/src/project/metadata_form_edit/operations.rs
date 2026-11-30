@@ -3,7 +3,11 @@
 mod definitions;
 mod elements;
 mod properties;
+mod rename_attribute;
+
 pub(super) use elements::layout_kind;
+pub use rename_attribute::identifier_parts;
+pub(super) use rename_attribute::{can_rename_attribute, rename_reference_check};
 
 use std::collections::HashSet;
 
@@ -94,6 +98,11 @@ pub(super) fn apply(
             properties,
             &mut assignments,
         ),
+        FormOperation::RenameAttribute { target, name } => {
+            let (changes, reference_check) = rename_attribute::rename(input, xml, target, name)?;
+            removed.extend(reference_check);
+            Ok(changes)
+        }
         FormOperation::Remove { target, force } => {
             if matches!(target, FormTarget::Root {}) {
                 return Err(invalid("target", "cannot_remove_root"));
@@ -117,6 +126,7 @@ pub(super) fn apply(
                     .filter_map(|node| node.attribute("name").map(str::to_lowercase))
                     .collect(),
                 force: *force,
+                scan_qualified_strings: false,
             });
             Ok(vec![Replacement {
                 range: node.range(),

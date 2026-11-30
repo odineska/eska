@@ -178,7 +178,7 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
     {
         return Err(error(-32602));
     }
-    if minor < 52
+    if minor < 57
         && matches!(
             method,
             "metadata/previewFormEdit" | "metadata/applyFormEdit"
@@ -191,14 +191,16 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         };
         if operations.as_array().is_some_and(|items| {
             items.iter().any(|item| match item["kind"].as_str() {
-                Some("setListConditionalAppearance") => true,
+                Some("renameAttribute") => true,
+                Some("setListConditionalAppearance") => minor < 52,
                 Some("setConditionalAppearance") => {
                     minor < 51
-                        || item["rules"].as_array().is_some_and(|rules| {
-                            rules
-                                .iter()
-                                .any(|rule| extended_conditions(&rule["conditions"]))
-                        })
+                        || minor < 52
+                            && item["rules"].as_array().is_some_and(|rules| {
+                                rules
+                                    .iter()
+                                    .any(|rule| extended_conditions(&rule["conditions"]))
+                            })
                 }
                 _ => false,
             })

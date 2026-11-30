@@ -25,6 +25,7 @@ use crate::project::{
 pub use appearance::AppearanceRule;
 pub use document::{empty_form, plan};
 pub(crate) use document::{plan_with_steps, removed_targets};
+pub(crate) use operations::identifier_parts;
 pub use schema::{
     FormDefinitionSchema, FormDraftSchema, FormEditNode, FormEditProperty, FormEditSchema,
     FormElementKindSchema, child_kinds, inspect, inspect_draft,
@@ -149,6 +150,10 @@ pub enum FormOperation {
         #[serde(default)]
         properties: Vec<MetadataProperty>,
     },
+    RenameAttribute {
+        target: FormTarget,
+        name: String,
+    },
     Remove {
         target: FormTarget,
         #[serde(default)]
@@ -195,6 +200,7 @@ pub(crate) struct RemovedFormTarget {
     pub target: FormTarget,
     pub names: Vec<String>,
     pub force: bool,
+    pub scan_qualified_strings: bool,
 }
 
 pub(crate) struct FormChanges {

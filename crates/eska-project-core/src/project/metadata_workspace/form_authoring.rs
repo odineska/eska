@@ -381,6 +381,14 @@ impl ProjectSession {
                     .filter(|token| {
                         let value = module[token.range.clone()].trim_matches('"').to_lowercase();
                         removal.names.contains(&value)
+                            || removal.scan_qualified_strings
+                                && metadata_form_edit::identifier_parts(&value)
+                                    .any(|part| removal.names.iter().any(|name| name == part))
+                    })
+                    .take(if removal.scan_qualified_strings {
+                        32
+                    } else {
+                        usize::MAX
                     })
                     .map(|token| format!("{}:{}", source.path.display(), token.range.start))
                     .collect();

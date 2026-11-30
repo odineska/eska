@@ -246,6 +246,9 @@ impl Server {
             if self.client_minor >= 53 {
                 capabilities["formAuthoring"]["draft"] = json!(self.property_editing);
             }
+            if self.client_minor >= 57 {
+                capabilities["formAuthoring"]["renameAttribute"] = json!(self.property_editing);
+            }
         }
     }
 

@@ -10,7 +10,7 @@ use crate::project::{
     metadata_model::{MetadataProperty, MetadataValue, PropertyKey},
 };
 
-const CORE: &str = "http://v8.1c.ru/8.1/data/core";
+pub(super) const CORE: &str = "http://v8.1c.ru/8.1/data/core";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 pub(super) fn property(

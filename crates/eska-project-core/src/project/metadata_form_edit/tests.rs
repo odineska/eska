@@ -45,6 +45,107 @@ fn source(body: &str) -> String {
 }
 
 #[test]
+fn rename_attribute_keeps_local_id_and_other_xml_bytes() {
+    let input = source(concat!(
+        "<ChildItems><InputField name='Сумма' id='1'><DataPath>  сУмма.Деталь  </DataPath>",
+        "<Title xmlns:v8='http://v8.1c.ru/8.1/data/core'><v8:item><v8:lang>ru</v8:lang>",
+        "<v8:content>Сумма</v8:content></v8:item></Title></InputField>",
+        "<InputField name='Other' id='2'><DataPath>Объект.Сумма</DataPath></InputField></ChildItems>",
+        "<Attributes><Attribute name='Сумма' id='3'><Columns><Column name='Деталь' id='1'/>",
+        "</Columns></Attribute><Attribute name='Объект' id='4'><MainAttribute>true</MainAttribute>",
+        "</Attribute></Attributes>"
+    ));
+    let target = FormTarget::Attribute {
+        name: "Сумма".into(),
+    };
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    assert_eq!(
+        schema
+            .nodes
+            .iter()
+            .filter(|node| node.rename_attribute)
+            .map(|node| &node.target)
+            .collect::<Vec<_>>(),
+        [&target]
+    );
+    let (edit, assigned) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::RenameAttribute {
+                target,
+                name: "Итог".into(),
+            }],
+        ),
+    )
+    .unwrap();
+    assert_eq!(assigned, []);
+    assert_eq!(
+        edit.output(),
+        input
+            .replace("Attribute name='Сумма'", "Attribute name='Итог'")
+            .replace("сУмма.Деталь", "Итог.Деталь")
+    );
+    let checks = document::removed_targets(edit.output(), &input).unwrap();
+    let guard = checks
+        .iter()
+        .find(|check| check.scan_qualified_strings)
+        .unwrap();
+    assert_eq!(guard.names, ["итог", "сумма"]);
+}
+
+#[test]
+fn rename_rejects_opaque_bindings_and_name_collisions() {
+    let preview = |extra: &str| {
+        let input = source(&format!(
+            "<Attributes><Attribute name='Amount' id='1'/></Attributes>{extra}"
+        ));
+        plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::RenameAttribute {
+                    target: FormTarget::Attribute {
+                        name: "Amount".into(),
+                    },
+                    name: "Total".into(),
+                }],
+            ),
+        )
+    };
+    for extra in [
+        "<c:Binding value='Record.Amount'/>",
+        "<c:Binding>Am<!--private-->ount</c:Binding>",
+        "<ChildItems><InputField name='X' id='2'><DataPath><![CDATA[Amount]]></DataPath></InputField></ChildItems>",
+        "<ChildItems><NewWidget name='X' id='2'><ChildItems><InputField name='Y' id='3'><DataPath>Amount</DataPath></InputField></ChildItems></NewWidget></ChildItems>",
+        "<ChildItems><InputField name='X' id='2'><DataPath>Total</DataPath></InputField></ChildItems>",
+    ] {
+        assert!(
+            matches!(preview(extra), Err(FormEditError::References { .. })),
+            "{extra}"
+        );
+    }
+    let input = source(
+        "<Attributes><Attribute name='Amount' id='1'/><Attribute name='ToTAL' id='2'/></Attributes>",
+    );
+    assert!(matches!(
+        plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::RenameAttribute {
+                    target: FormTarget::Attribute {
+                        name: "Amount".into()
+                    },
+                    name: "Total".into(),
+                }]
+            )
+        ),
+        Err(FormEditError::Collision(_))
+    ));
+}
+
+#[test]
 fn blank_form_has_native_autobar_and_independent_definition_identity_spaces() {
     let input = empty_form();
     let operations = vec![
