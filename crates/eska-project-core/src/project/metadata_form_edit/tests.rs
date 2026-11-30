@@ -75,6 +75,60 @@ fn group_ungroup_roundtrip_preserves_selected_fragments_and_neighbors() {
 }
 
 #[test]
+fn ungroup_accepts_the_empty_tooltip_added_by_designer_and_checks_its_references() {
+    let input = source(concat!(
+        "<ChildItems><UsualGroup name='Details' id='1'><Group>Horizontal</Group>",
+        "<ExtendedTooltip name='DetailsExtendedTooltip' id='2'/>",
+        "<ChildItems><InputField name='A' id='3'><DataPath>Object.A</DataPath></InputField>",
+        "<InputField name='B' id='4'/></ChildItems></UsualGroup>",
+        "<InputField name='C' id='5'/></ChildItems>"
+    ));
+    let target = FormTarget::Element { id: 1 };
+    let operation = FormOperation::UngroupElements {
+        targets: vec![target.clone()],
+    };
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    assert!(
+        schema
+            .nodes
+            .iter()
+            .any(|node| node.target == target && node.ungroup)
+    );
+    let changes =
+        document::plan_with_steps(&input, &request(&input, vec![operation.clone()]), &[]).unwrap();
+    assert_eq!(changes.removed.len(), 1);
+    assert_eq!(
+        changes.removed[0].names,
+        ["details", "detailsextendedtooltip"]
+    );
+    assert_eq!(
+        changes.edit.output(),
+        source(concat!(
+            "<ChildItems><InputField name='A' id='3'><DataPath>Object.A</DataPath></InputField>",
+            "<InputField name='B' id='4'/><InputField name='C' id='5'/></ChildItems>"
+        ))
+    );
+    let linked = input.replace(
+        "<InputField name='B' id='4'/>",
+        "<InputField name='B' id='4'><Element>DetailsExtendedTooltip</Element></InputField>",
+    );
+    assert!(matches!(
+        plan(&linked, &request(&linked, vec![operation.clone()])),
+        Err(FormEditError::References { .. })
+    ));
+    let custom = input.replace("<ExtendedTooltip name='DetailsExtendedTooltip' id='2'/>",
+        "<ExtendedTooltip name='DetailsExtendedTooltip' id='2'><Title>Custom</Title></ExtendedTooltip>");
+    let schema = inspect(&form_id(), "Form.xml".into(), &custom, true).unwrap();
+    assert!(
+        !schema
+            .nodes
+            .iter()
+            .any(|node| node.target == target && node.ungroup)
+    );
+    assert!(plan(&custom, &request(&custom, vec![operation])).is_err());
+}
+
+#[test]
 fn relocate_and_copy_keep_document_order_and_remap_links_across_roots() {
     let input = source(concat!(
         "<ChildItems><InputField name='A' id='1'><Element>B</Element></InputField>",

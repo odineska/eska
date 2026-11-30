@@ -165,7 +165,12 @@ pub(super) fn ungroup(
             let scope = group.parent().ok_or(invalid("parent", "not_container"))?;
             let parent = scope.parent().ok_or(invalid("parent", "not_container"))?;
             let children = document::child(group, "ChildItems");
-            let references = references_to(xml, iter::once(group), |node| {
+            let removed_nodes = iter::once(group).chain(
+                group
+                    .children()
+                    .filter(|child| child.has_tag_name((FORM_NAMESPACE, "ExtendedTooltip"))),
+            );
+            let references = references_to(xml, removed_nodes.clone(), |node| {
                 group.range().contains(&node.range().start)
                     && !children
                         .is_some_and(|children| children.range().contains(&node.range().start))
@@ -190,10 +195,8 @@ pub(super) fn ungroup(
             }
             removed.push(RemovedFormTarget {
                 target,
-                names: group
-                    .attribute("name")
-                    .map(str::to_lowercase)
-                    .into_iter()
+                names: removed_nodes
+                    .filter_map(|node| node.attribute("name").map(str::to_lowercase))
                     .collect(),
                 force: false,
                 scan_qualified_strings: false,
@@ -208,9 +211,7 @@ pub(super) fn ungroup(
 
 pub(in super::super) fn can_ungroup(group: Node<'_, '_>) -> bool {
     movable(group).is_ok_and(|kind| kind == ElementKind::UsualGroup)
-        && group.attributes().all(|attribute| {
-            attribute.namespace().is_none() && matches!(attribute.name(), "id" | "name")
-        })
+        && only_identity_attributes(group)
         && group.children().all(|child| {
             child
                 .text()
@@ -224,7 +225,19 @@ pub(in super::super) fn can_ungroup(group: Node<'_, '_>) -> bool {
                         child.text(),
                         Some("Horizontal" | "HorizontalIfPossible" | "Vertical")
                     )
+                // Designer round trips add an empty tooltip to a newly created group.
+                || child.has_tag_name((FORM_NAMESPACE, "ExtendedTooltip"))
+                    && only_identity_attributes(child)
+                    && child.children().all(|part| {
+                        part.is_text() && part.text().is_some_and(|text| text.trim().is_empty())
+                    })
         })
+}
+
+fn only_identity_attributes(node: Node<'_, '_>) -> bool {
+    node.attributes().all(|attribute| {
+        attribute.namespace().is_none() && matches!(attribute.name(), "id" | "name")
+    })
 }
 
 fn next_element<'a, 'input>(node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
