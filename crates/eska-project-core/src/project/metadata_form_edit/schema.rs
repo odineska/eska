@@ -37,6 +37,10 @@ pub struct FormEditNode {
     pub ungroup: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rename_attribute: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub table_parts: Vec<ElementKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_part: Option<ElementKind>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -57,6 +61,7 @@ pub struct FormDefinitionSchema {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormEditSchema {
+    pub additional_columns: bool,
     pub form: ObjectId,
     pub path: PathBuf,
     pub snapshot: String,
@@ -94,6 +99,7 @@ pub fn inspect(
         dynamic_list_appearance,
     } = inspect_draft(input, writable)?;
     Ok(FormEditSchema {
+        additional_columns: true,
         form: form.clone(),
         path,
         snapshot: snapshot(input),
@@ -154,6 +160,12 @@ pub fn inspect_draft(input: &str, writable: bool) -> Result<FormDraftSchema, For
             Some(FormEditNode {
                 rename_attribute: writable && operations::can_rename_attribute(node),
                 ungroup: writable && operations::can_ungroup(node),
+                table_parts: if writable {
+                    operations::missing_table_parts(node)
+                } else {
+                    Vec::new()
+                },
+                table_part: writable.then(|| operations::table_part(node)).flatten(),
                 layout_child: node.parent().is_some_and(|parent| {
                     parent.has_tag_name((FORM_NAMESPACE, "ChildItems"))
                         && document::element(node).is_some()

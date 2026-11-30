@@ -132,6 +132,11 @@ pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
             &["parent", "element"],
         ),
         operation(
+            "addTablePart",
+            json!({"table":target_ref,"part":{"enum":["ContextMenu","AutoCommandBar","SearchStringAddition","ViewStatusAddition","SearchControlAddition"]},"name":string}),
+            &["table", "part", "name"],
+        ),
+        operation(
             "copyElement",
             json!({"target":target_ref,"parent":target_ref,"before":before,"name":string}),
             &["target", "parent", "name"],
@@ -143,7 +148,7 @@ pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
         ),
         operation(
             "addDefinition",
-            json!({"section":{"enum":["attribute","command","parameter"]},"parent":{"anyOf":[target_ref,{"type":"null"}]},"name":string,"properties":record}),
+            json!({"section":{"enum":["attribute","command","parameter"]},"parent":{"anyOf":[target_ref,{"type":"null"}]},"table":{"type":["string","null"]},"name":string,"properties":record}),
             &["section", "name"],
         ),
         operation(

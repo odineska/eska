@@ -16,11 +16,12 @@ pub(super) fn add(
     input: &str,
     xml: &Document<'_>,
     section: FormDefinitionKind,
-    parent: Option<&FormTarget>,
+    placement: (Option<&FormTarget>, Option<&str>),
     name: &str,
     properties: &[MetadataProperty],
     assigned: &mut Assignments<'_>,
 ) -> Result<Vec<Replacement>, FormEditError> {
+    let (parent, table) = placement;
     validate_name(name).map_err(FormEditError::Name)?;
     let owner = parent
         .map(|parent| document::target(xml, parent))
@@ -35,7 +36,12 @@ pub(super) fn add(
     }
     let section_name = if column { "Columns" } else { section.section() };
     let tag_name = if column { "Column" } else { section.tag() };
-    let container = document::child(owner, section_name);
+    let columns = document::child(owner, section_name);
+    let container = if let Some(table) = table {
+        additional_columns(parent, table, columns)?
+    } else {
+        columns
+    };
     if container.is_some_and(|container| {
         container.children().any(|node| {
             node.attribute("name")
@@ -60,7 +66,7 @@ pub(super) fn add(
         Some(previous + 1)
     };
     let qualified_name = if let Some(FormTarget::Attribute { name: owner }) = parent {
-        format!("{owner}.{name}")
+        format!("{}.{name}", table.unwrap_or(owner))
     } else {
         name.to_owned()
     };
@@ -87,6 +93,18 @@ pub(super) fn add(
     if let Some(container) = container {
         return Ok(vec![document::insert(input, container, &fragment, None)?]);
     }
+    let fragment = if let Some(table) = table {
+        let tag = render::tag(owner, "AdditionalColumns");
+        format!(
+            "<{tag} table=\"{}\">{fragment}</{tag}>",
+            escape_attribute(table)?
+        )
+    } else {
+        fragment
+    };
+    if let Some(columns) = columns {
+        return Ok(vec![document::insert(input, columns, &fragment, None)?]);
+    }
     let section_tag = render::tag(owner, section_name);
     Ok(vec![document::insert(
         input,
@@ -94,6 +112,33 @@ pub(super) fn add(
         &format!("<{section_tag}>{fragment}</{section_tag}>"),
         None,
     )?])
+}
+
+fn additional_columns<'a, 'input>(
+    parent: Option<&FormTarget>,
+    table: &str,
+    columns: Option<Node<'a, 'input>>,
+) -> Result<Option<Node<'a, 'input>>, FormEditError> {
+    let Some(FormTarget::Attribute { name: owner }) = parent else {
+        return Err(invalid("table", "incompatible_definition"));
+    };
+    if !table.starts_with(&format!("{owner}."))
+        || table.split('.').any(|part| validate_name(part).is_err())
+    {
+        return Err(invalid("table", "invalid_path"));
+    }
+    let mut candidates = columns
+        .into_iter()
+        .flat_map(|node| node.children())
+        .filter(|node| {
+            node.has_tag_name((FORM_NAMESPACE, "AdditionalColumns"))
+                && node.attribute("table") == Some(table)
+        });
+    let first = candidates.next();
+    if candidates.next().is_some() {
+        return Err(invalid("table", "ambiguous_path"));
+    }
+    Ok(first)
 }
 
 fn definition_properties(

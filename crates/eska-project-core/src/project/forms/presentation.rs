@@ -1626,8 +1626,38 @@ fn column_binding(
         .iter()
         .find(|value| value.property.key.name == "Columns")?;
     let mut value = &columns.property.value;
+    let offset = if let MetadataValue::Record(fields) = value
+        && let Some((column, prefix)) = fields
+            .iter()
+            .filter_map(|field| {
+                if field.key.name != "AdditionalColumns" {
+                    return None;
+                }
+                let table = appearance::qualifier(field, "table")?;
+                let parts: Vec<_> = table.split('.').collect();
+                let root = attribute.name.as_deref()?;
+                let (first, suffix) = parts.split_first()?;
+                let next = remaining.get(suffix.len())?;
+                let MetadataValue::Record(columns) = &field.value else {
+                    return None;
+                };
+                (*first == root
+                    && !suffix.is_empty()
+                    && remaining.starts_with(suffix)
+                    && columns
+                        .iter()
+                        .any(|column| appearance::qualifier(column, "name") == Some(*next)))
+                .then_some((field, suffix.len()))
+            })
+            .max_by_key(|(_, prefix)| *prefix)
+    {
+        value = &column.value;
+        prefix
+    } else {
+        0
+    };
     let mut found = None;
-    for (index, part) in remaining.iter().enumerate() {
+    for (index, part) in remaining.iter().enumerate().skip(offset) {
         let MetadataValue::Record(fields) = value else {
             break;
         };

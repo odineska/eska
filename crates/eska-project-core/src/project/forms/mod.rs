@@ -23,6 +23,7 @@ mod style_data;
 mod style_items;
 mod table_commands;
 
+pub(crate) use additions::source_type as addition_source_type;
 pub use appearance::{AppearanceDiagnostic, ResolvedColor, ResolvedFont};
 pub use catalog::{ElementFamily, ElementKind};
 pub use commands::AutoCommandItem;

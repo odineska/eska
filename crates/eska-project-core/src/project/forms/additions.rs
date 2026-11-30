@@ -11,6 +11,21 @@ pub(super) struct Source<'a> {
     pub(super) kind: ElementKind,
 }
 
+const SOURCES: [(ElementKind, &str); 3] = [
+    (
+        ElementKind::SearchStringAddition,
+        "SearchStringRepresentation",
+    ),
+    (ElementKind::SearchControlAddition, "SearchControl"),
+    (ElementKind::ViewStatusAddition, "ViewStatusRepresentation"),
+];
+
+pub fn source_type(kind: ElementKind) -> Option<&'static str> {
+    SOURCES
+        .iter()
+        .find_map(|(element, name)| (*element == kind).then_some(*name))
+}
+
 pub(super) fn source(value: &MetadataValue) -> Option<Source<'_>> {
     let MetadataValue::Record(fields) = value else {
         return None;
@@ -25,12 +40,10 @@ pub(super) fn source(value: &MetadataValue) -> Option<Source<'_>> {
             .and_then(|field| appearance::text(&field.value))
     };
     let item = get("Item").filter(|item| !item.is_empty())?;
-    let kind = match get("Type")? {
-        "SearchStringRepresentation" => ElementKind::SearchStringAddition,
-        "SearchControl" => ElementKind::SearchControlAddition,
-        "ViewStatusRepresentation" => ElementKind::ViewStatusAddition,
-        _ => return None,
-    };
+    let name = get("Type")?;
+    let kind = SOURCES
+        .iter()
+        .find_map(|(kind, source)| (*source == name).then_some(*kind))?;
     Some(Source { item, kind })
 }
 

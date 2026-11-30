@@ -156,6 +156,11 @@ pub enum FormOperation {
         before: Option<i64>,
         element: FormElementSpec,
     },
+    AddTablePart {
+        table: FormTarget,
+        part: String,
+        name: String,
+    },
     CopyElement {
         target: FormTarget,
         parent: FormTarget,
@@ -198,6 +203,8 @@ pub enum FormOperation {
     },
     AddDefinition {
         section: FormDefinitionKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        table: Option<String>,
         #[serde(default)]
         parent: Option<FormTarget>,
         name: String,

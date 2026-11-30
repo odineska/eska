@@ -219,7 +219,7 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
     {
         return Err(error(-32602));
     }
-    if minor < 58
+    if minor < 59
         && matches!(
             method,
             "metadata/previewFormEdit" | "metadata/applyFormEdit"
@@ -235,7 +235,9 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
                 Some(
                     "groupElements" | "ungroupElements" | "moveElements" | "copyElements"
                     | "pasteElements",
-                ) => true,
+                ) => minor < 58,
+                Some("addTablePart") => true,
+                Some("addDefinition") => item.get("table").is_some(),
                 Some("renameAttribute") => minor < 57,
                 Some("setListConditionalAppearance") => minor < 52,
                 Some("setConditionalAppearance") => {
@@ -280,6 +282,43 @@ fn extended_conditions(conditions: &Value) -> bool {
     })
 }
 
+#[cfg(test)]
+#[test]
+fn table_parts_and_nested_columns_are_negotiated_for_preview_and_apply() {
+    for operation in [
+        json!({"kind":"addTablePart","table":{"kind":"element","id":1},"part":"ContextMenu","name":"RowsMenu"}),
+        json!({"kind":"addDefinition","section":"attribute","parent":{"kind":"attribute","name":"Object"},"table":"Object.Rows","name":"Kind"}),
+    ] {
+        let preview = json!({"request":{"operations":[operation]}});
+        let apply = json!({"prepared":preview});
+        for (method, args) in [
+            ("metadata/previewFormEdit", &preview),
+            ("metadata/applyFormEdit", &apply),
+        ] {
+            assert_eq!(check_client_version(58, method, args), Err(error(-32602)));
+            assert!(check_client_version(59, method, args).is_ok());
+        }
+    }
+    assert!(
+        check_client_version(
+            58,
+            "metadata/previewFormEdit",
+            &json!({"request":{"operations":[{"kind":"addDefinition","section":"attribute","name":"Kind"}]}}),
+        )
+        .is_ok()
+    );
+    let schema = json!({
+        "nodes":[{"tableParts":["ContextMenu"],"ungroup":true},{"tablePart":"AutoCommandBar"}],
+        "additionalColumns":true,
+    });
+    let mut legacy = schema.clone();
+    constrain_schema(&mut legacy, "metadata/formEditSchema", 58, true);
+    assert_eq!(legacy, json!({"nodes":[{"ungroup":true},{}]}));
+    let mut current = schema.clone();
+    constrain_schema(&mut current, "metadata/formEditSchema", 59, true);
+    assert_eq!(current, schema);
+}
+
 fn constrain_form_operations(result: &mut Value, minor: u32) {
     let Some(definitions) = result
         .get_mut("requestSchemas")
@@ -287,8 +326,23 @@ fn constrain_form_operations(result: &mut Value, minor: u32) {
     else {
         return;
     };
-    if let Value::Object(legacy) = super::authoring::form_definitions(false) {
+    if minor < 52
+        && let Value::Object(legacy) = super::authoring::form_definitions(false)
+    {
         *definitions = legacy;
+    }
+    if let Some(items) = definitions
+        .get_mut("formOperation")
+        .and_then(|value| value["oneOf"].as_array_mut())
+    {
+        items.retain(|item| item["properties"]["kind"]["const"] != "addTablePart");
+        if let Some(definition) = items
+            .iter_mut()
+            .find(|item| item["properties"]["kind"]["const"] == "addDefinition")
+            .and_then(|item| item["properties"].as_object_mut())
+        {
+            definition.remove("table");
+        }
     }
     if minor >= 51 {
         return;
@@ -336,7 +390,7 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
 }
 
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
-    if minor < 58 || !writable {
+    if minor < 59 || !writable {
         let nodes = match method {
             "metadata/previewFormEdit" => result
                 .get_mut("draft")
@@ -346,22 +400,30 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
         };
         if let Some(nodes) = nodes.and_then(Value::as_array_mut) {
             for node in nodes.iter_mut().filter_map(Value::as_object_mut) {
-                node.remove("ungroup");
+                node.remove("tableParts");
+                node.remove("tablePart");
+                if minor < 58 || !writable {
+                    node.remove("ungroup");
+                }
             }
         }
+    }
+    if method == "metadata/formEditSchema"
+        && (minor < 59 || !writable)
+        && let Some(fields) = result.as_object_mut()
+    {
+        fields.remove("additionalColumns");
     }
     if minor < 54
         && let Some(nodes) = result.get_mut("nodes").and_then(Value::as_array_mut)
     {
         nodes.retain(|node| !is_standard_node(&node["id"]));
     }
-    if minor < 52 {
-        if method == "metadata/formEditSchema" {
-            constrain_form_appearance(result, minor);
-        }
-        if matches!(method, "metadata/formEditSchema" | "metadata/objectSchema") {
-            constrain_form_operations(result, minor);
-        }
+    if minor < 52 && method == "metadata/formEditSchema" {
+        constrain_form_appearance(result, minor);
+    }
+    if minor < 59 && matches!(method, "metadata/formEditSchema" | "metadata/objectSchema") {
+        constrain_form_operations(result, minor);
     }
     if method == "metadata/objectSchema"
         && (minor < 50 || !writable)

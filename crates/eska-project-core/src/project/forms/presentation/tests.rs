@@ -1473,3 +1473,36 @@ fn native_tab_titles_inherit_pages_appearance_without_changing_page_contents() {
         }
     }
 }
+
+#[test]
+fn metadata_table_additional_columns_resolve_and_appear_in_the_inspector() {
+    let xml = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.20">
+    <ChildItems><InputField name="Amount" id="1"><DataPath>Object.Rows.Extra</DataPath></InputField></ChildItems>
+    <Attributes><Attribute name="Object" id="1"><Type/><Columns>
+      <AdditionalColumns table="Object.Rows"><Column name="Extra" id="1"><Type><v8:Type>xs:boolean</v8:Type></Type></Column></AdditionalColumns>
+    </Columns></Attribute></Attributes></Form>"#;
+    let document = parse("additional-columns", xml.into()).unwrap();
+    let form = compose(&document, &[]);
+    let view = present(&form, std::slice::from_ref(&document), &[]);
+    assert_eq!(view.elements[1].value_type.kind, FieldValueKind::Boolean);
+    let preview = super::super::FormPreview {
+        context_fingerprint: String::new(),
+        application: None,
+        limited_context: false,
+        form_help_available: false,
+        form_owner: None,
+        dependencies: Vec::new(),
+        documents: vec![document],
+        resources: Vec::new(),
+        form,
+        presentation: view,
+        expanded_data: Vec::new(),
+    };
+    assert!(
+        preview
+            .inspector_data()
+            .iter()
+            .any(|field| field.path == ["Object", "Rows", "Extra"]
+                && field.value_type.kind == FieldValueKind::Boolean)
+    );
+}

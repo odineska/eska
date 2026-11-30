@@ -266,6 +266,17 @@ impl<'a> DataFields<'a> {
             return;
         };
         for column in columns {
+            if column.key.name == "AdditionalColumns" {
+                let Some(table) = appearance::qualifier(column, "table") else {
+                    continue;
+                };
+                let parts: Vec<_> = table.split('.').map(str::to_owned).collect();
+                if parts.len() > path.len() && parts.starts_with(path) {
+                    let mut table_path = parts;
+                    self.columns(&column.value, origin, &mut table_path);
+                }
+                continue;
+            }
             let Some(name) = appearance::qualifier(column, "name") else {
                 continue;
             };

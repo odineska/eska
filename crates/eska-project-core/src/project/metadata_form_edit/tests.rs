@@ -46,6 +46,102 @@ fn source(body: &str) -> String {
 }
 
 #[test]
+fn table_parts_use_designer_slots_and_bind_to_the_owning_table() {
+    let input = source(
+        "<ChildItems><Table name='Rows' id='1'><ExtendedTooltip name='Tip' id='2'/>\
+         <ChildItems><InputField name='Value' id='3'/>\
+         <SearchStringAddition name='StandaloneSearch' id='4'/></ChildItems>\
+         </Table></ChildItems>",
+    );
+    let table = FormTarget::Element { id: 1 };
+    let parts = [
+        ("ContextMenu", "RowsMenu"),
+        ("AutoCommandBar", "RowsBar"),
+        ("SearchStringAddition", "RowsSearch"),
+        ("ViewStatusAddition", "RowsStatus"),
+        ("SearchControlAddition", "RowsSearchControl"),
+    ];
+    let add = |target, part: &str, name: &str| FormOperation::AddTablePart {
+        table: target,
+        part: part.to_owned(),
+        name: name.to_owned(),
+    };
+    let operations = parts
+        .iter()
+        .rev()
+        .map(|(part, name)| add(table.clone(), part, name))
+        .collect();
+    let (edit, assigned) = plan(&input, &request(&input, operations)).unwrap();
+    let output = edit.output();
+    let edit_schema = inspect(&form_id(), "Form.xml".into(), output, true).unwrap();
+    let xml = document::xml(output).unwrap();
+    let rows = document::target(&xml, &table).unwrap();
+    assert_eq!(assigned.len(), parts.len());
+    assert_eq!(
+        rows.children()
+            .filter(roxmltree::Node::is_element)
+            .map(|node| node.tag_name().name())
+            .collect::<Vec<_>>(),
+        [
+            "ContextMenu",
+            "AutoCommandBar",
+            "ExtendedTooltip",
+            "SearchStringAddition",
+            "ViewStatusAddition",
+            "SearchControlAddition",
+            "ChildItems",
+        ]
+    );
+    for (part, component_type) in [
+        ("SearchStringAddition", "SearchStringRepresentation"),
+        ("ViewStatusAddition", "ViewStatusRepresentation"),
+        ("SearchControlAddition", "SearchControl"),
+    ] {
+        let node = document::child(rows, part).unwrap();
+        let link = document::child(node, "AdditionSource").unwrap();
+        assert_eq!(document::child(link, "Item").unwrap().text(), Some("Rows"));
+        assert_eq!(
+            document::child(link, "Type").unwrap().text(),
+            Some(component_type)
+        );
+    }
+    assert_eq!(
+        edit_schema
+            .nodes
+            .iter()
+            .filter(|node| node.table_part.is_some())
+            .count(),
+        parts.len()
+    );
+    assert!(edit_schema.nodes.iter().all(
+        |node| node.table_parts.is_empty() && (node.table_part.is_none() || !node.layout_child)
+    ));
+    assert!(output.contains("<SearchStringAddition name='StandaloneSearch' id='4'/>"));
+    let menu = rows.first_element_child().unwrap();
+    let add_button = FormOperation::AddElement {
+        parent: document::target_of(menu).unwrap(),
+        before: None,
+        element: spec("Button", "UseField"),
+    };
+    let (new_edit, _) = plan(output, &request(output, vec![add_button])).unwrap();
+    assert!(
+        new_edit
+            .output()
+            .contains("<ChildItems><Button name=\"UseField\"")
+    );
+    for (target, part, reason) in [
+        (table.clone(), "ContextMenu", "already_present"),
+        (table, "Button", "not_table_part"),
+        (FormTarget::Root {}, "ContextMenu", "not_table"),
+    ] {
+        assert!(matches!(
+            plan(output, &request(output, vec![add(target, part, "Invalid")])),
+            Err(FormEditError::Invalid { reason: actual, .. }) if actual == reason
+        ));
+    }
+}
+
+#[test]
 fn selected_style_references_get_the_platform_namespace() {
     let input = source(
         "<ChildItems><InputField name='A' id='1'><TextColor>#123456</TextColor></InputField></ChildItems>",
@@ -468,12 +564,14 @@ fn blank_form_has_native_autobar_and_independent_definition_identity_spaces() {
             element: spec("InputField", "Value"),
         },
         FormOperation::AddDefinition {
+            table: None,
             section: FormDefinitionKind::Attribute,
             parent: None,
             name: "Rows".into(),
             properties: Vec::new(),
         },
         FormOperation::AddDefinition {
+            table: None,
             section: FormDefinitionKind::Attribute,
             parent: Some(FormTarget::Attribute {
                 name: "Rows".into(),
@@ -482,12 +580,14 @@ fn blank_form_has_native_autobar_and_independent_definition_identity_spaces() {
             properties: Vec::new(),
         },
         FormOperation::AddDefinition {
+            table: None,
             section: FormDefinitionKind::Command,
             parent: None,
             name: "Run".into(),
             properties: Vec::new(),
         },
         FormOperation::AddDefinition {
+            table: None,
             section: FormDefinitionKind::Parameter,
             parent: None,
             name: "Mode".into(),
@@ -1139,6 +1239,7 @@ fn button_type_is_an_enum_and_remains_writable_after_an_edit() {
 fn type_descriptions_share_numeric_validation_and_resolve_namespaces_by_identity() {
     let input = empty_form();
     let operation = |property| FormOperation::AddDefinition {
+        table: None,
         section: FormDefinitionKind::Attribute,
         parent: None,
         name: "Amount".into(),
@@ -1388,6 +1489,7 @@ fn new_definitions_and_events_use_the_destination_container_namespace() {
             &input,
             vec![
                 FormOperation::AddDefinition {
+                    table: None,
                     section: FormDefinitionKind::Attribute,
                     parent: None,
                     name: "Value".into(),
@@ -1715,5 +1817,111 @@ fn copy_scalar_links_preserve_comments_and_reject_ambiguous_content() {
             ),
             Err(FormEditError::Edit(EditError::UnsupportedValue))
         ));
+    }
+}
+
+#[test]
+fn additional_columns_are_addressed_by_table_path_and_keep_other_tables_untouched() {
+    let input = source(
+        "<Attributes><Attribute name='Object' id='1'><Type/><Columns><Column name='Direct' id='1'><Type/></Column><AdditionalColumns table='Object.First'><Column name='Old' id='1'><Type/></Column></AdditionalColumns></Columns></Attribute></Attributes>",
+    );
+    let add = |table: &str, name: &str| FormOperation::AddDefinition {
+        section: FormDefinitionKind::Attribute,
+        table: Some(table.into()),
+        parent: Some(FormTarget::Attribute {
+            name: "Object".into(),
+        }),
+        name: name.into(),
+        properties: Vec::new(),
+    };
+    let (edit, ids) = plan(
+        &input,
+        &request(
+            &input,
+            vec![add("Object.First", "Type"), add("Object.Second", "Type")],
+        ),
+    )
+    .unwrap();
+    assert!(
+        edit.output()
+            .contains("<Column name='Direct' id='1'><Type/></Column>")
+    );
+    assert_eq!(
+        ids[0].target,
+        FormTarget::Attribute {
+            name: "Object.First.Type".into()
+        }
+    );
+    assert_eq!(ids[0].id, Some(2));
+    assert_eq!(ids[1].id, Some(1));
+    let schema = inspect(&form_id(), "Form.xml".into(), edit.output(), true).unwrap();
+    assert!(schema.additional_columns);
+    assert!(schema.nodes.iter().any(|node| node.target == ids[1].target));
+    let output = edit.output();
+    let (changed, _) = plan(
+        output,
+        &request(
+            output,
+            vec![FormOperation::SetProperty {
+                target: ids[1].target.clone(),
+                property: property("Title", "Second"),
+            }],
+        ),
+    )
+    .unwrap();
+    let (removed, _) = plan(
+        changed.output(),
+        &request(
+            changed.output(),
+            vec![FormOperation::Remove {
+                target: ids[0].target.clone(),
+                force: false,
+            }],
+        ),
+    )
+    .unwrap();
+    assert!(!removed.output().contains("name=\"Type\" id=\"2\""));
+    assert!(removed.output().contains("<Title>Second</Title>"));
+    assert!(matches!(
+        plan(output, &request(output, vec![add("Object.First", "Type")])),
+        Err(FormEditError::Collision(_))
+    ));
+    assert!(plan(output, &request(output, vec![add("Other.Table", "Type")])).is_err());
+}
+
+#[test]
+fn additional_column_removal_respects_exact_binding_references() {
+    let input = source(
+        "<ChildItems><InputField name='Field' id='1'><DataPath>Object.Rows.Type</DataPath></InputField></ChildItems><Attributes><Attribute name='Object' id='1'><Type/><Columns><AdditionalColumns table='Object.Rows'><Column name='Type' id='1'><Type/></Column></AdditionalColumns></Columns></Attribute></Attributes>",
+    );
+    let target = FormTarget::Attribute {
+        name: "Object.Rows.Type".into(),
+    };
+    assert!(matches!(
+        plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::Remove {
+                    target,
+                    force: false
+                }]
+            )
+        ),
+        Err(FormEditError::References { .. })
+    ));
+}
+
+#[test]
+fn additional_columns_reject_ambiguous_declaration_paths() {
+    for columns in [
+        "<AdditionalColumns table='Object.Rows'><Column name='Value' id='1'/><Column name='Value' id='2'/></AdditionalColumns>",
+        "<AdditionalColumns table='Object.Rows'/><AdditionalColumns table='Object.Rows'/>",
+        "<Column name='Rows' id='1'><Columns><Column name='Value' id='1'/></Columns></Column><AdditionalColumns table='Object.Rows'><Column name='Value' id='1'/></AdditionalColumns>",
+    ] {
+        let input = source(&format!(
+            "<Attributes><Attribute name='Object' id='1'><Type/><Columns>{columns}</Columns></Attribute></Attributes>"
+        ));
+        assert!(inspect(&form_id(), "Form.xml".into(), &input, true).is_err());
     }
 }

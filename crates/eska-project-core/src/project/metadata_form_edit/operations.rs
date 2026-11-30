@@ -8,6 +8,7 @@ mod rename_attribute;
 mod transfer;
 
 pub(super) use elements::layout_kind;
+pub(super) use elements::{missing_table_parts, table_part};
 pub(super) use layout::can_ungroup;
 pub use rename_attribute::identifier_parts;
 pub(super) use rename_attribute::{can_rename_attribute, rename_reference_check};
@@ -77,6 +78,9 @@ pub(super) fn apply(
             before,
             element,
         } => elements::add(input, xml, parent, *before, element, &mut assignments),
+        FormOperation::AddTablePart { table, part, name } => {
+            elements::add_table_part(input, xml, table, part, name, &mut assignments)
+        }
         FormOperation::CopyElement {
             target,
             parent,
@@ -119,6 +123,7 @@ pub(super) fn apply(
         FormOperation::UngroupElements { targets } => layout::ungroup(input, xml, targets, removed),
         FormOperation::AddDefinition {
             section,
+            table,
             parent,
             name,
             properties,
@@ -126,7 +131,7 @@ pub(super) fn apply(
             input,
             xml,
             *section,
-            parent.as_ref(),
+            (parent.as_ref(), table.as_deref()),
             name,
             properties,
             &mut assignments,
