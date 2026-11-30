@@ -476,7 +476,7 @@ impl Allocation {
             content.push_str(&render::property_with_reference(
                 property,
                 scope,
-                render::reference_namespace(property, definition.editor),
+                render::reference_namespace(property, definition.editor, None),
             )?);
         }
         for spec in &spec.auxiliary {

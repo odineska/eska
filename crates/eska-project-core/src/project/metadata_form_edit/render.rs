@@ -14,12 +14,13 @@ use crate::project::{
 pub(super) const CORE: &str = "http://v8.1c.ru/8.1/data/core";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
-type ReferenceNamespace = (&'static str, &'static str);
+type ReferenceNamespace<'a> = (&'a str, &'a str);
 
-pub(super) fn reference_namespace(
-    property: &MetadataProperty,
+pub(super) fn reference_namespace<'a>(
+    property: &'a MetadataProperty,
     editor: PaletteEditor,
-) -> Option<ReferenceNamespace> {
+    current: Option<Node<'a, '_>>,
+) -> Option<ReferenceNamespace<'a>> {
     let (text, font) = match editor {
         PaletteEditor::Color => match &property.value {
             MetadataValue::Text(text) | MetadataValue::TypedText { text, .. } => (text, false),
@@ -39,7 +40,14 @@ pub(super) fn reference_namespace(
     if !ncname(name) {
         return None;
     }
-    authored_namespace(prefix, font)
+    // Canonical authoring tokens repair missing or rebound declarations, even on unchanged values.
+    if let Some(namespace) = authored_namespace(prefix, font) {
+        return Some(namespace);
+    }
+    // A local alias remains in scope when replacing either the QName or another attribute.
+    current?
+        .lookup_namespace_uri(Some(prefix))
+        .map(|uri| (prefix, uri))
 }
 
 pub(super) fn property(
@@ -52,7 +60,7 @@ pub(super) fn property(
 pub(super) fn property_with_reference(
     value: &MetadataProperty,
     scope: Node<'_, '_>,
-    reference: Option<ReferenceNamespace>,
+    reference: Option<ReferenceNamespace<'_>>,
 ) -> Result<String, FormEditError> {
     render(value, &Names::scope(scope), 0, reference)
 }
@@ -61,7 +69,7 @@ fn render(
     property: &MetadataProperty,
     scope: &BTreeMap<String, String>,
     depth: usize,
-    reference: Option<ReferenceNamespace>,
+    reference: Option<ReferenceNamespace<'_>>,
 ) -> Result<String, FormEditError> {
     if depth > 48 {
         return Err(invalid("property", "too_deep"));

@@ -1947,3 +1947,92 @@ fn additional_columns_reject_ambiguous_declaration_paths() {
         assert!(inspect(&form_id(), "Form.xml".into(), &input, true).is_err());
     }
 }
+
+#[test]
+fn replacing_appearance_properties_preserves_local_reference_namespaces() {
+    for (name, fragment, prefix, namespace) in [
+        (
+            "Font",
+            "<Font xmlns:s='http://v8.1c.ru/8.1/data/ui/fonts/system' ref='s:DefaultGUIFont' height='10'/>",
+            "s",
+            "http://v8.1c.ru/8.1/data/ui/fonts/system",
+        ),
+        (
+            "Font",
+            "<Font xmlns:sys='urn:wrong' ref='sys:DefaultGUIFont' height='10'/>",
+            "sys",
+            "http://v8.1c.ru/8.1/data/ui/fonts/system",
+        ),
+        (
+            "TextColor",
+            "<TextColor xmlns:web='urn:wrong'>web:Red</TextColor>",
+            "web",
+            "http://v8.1c.ru/8.1/data/ui/colors/web",
+        ),
+        (
+            "TextColor",
+            "<TextColor xmlns:c='http://v8.1c.ru/8.1/data/ui/colors/web'>c:Red</TextColor>",
+            "c",
+            "http://v8.1c.ru/8.1/data/ui/colors/web",
+        ),
+    ] {
+        let input = source(&format!(
+            "<ChildItems><LabelDecoration name='Notice' id='1'>{fragment}</LabelDecoration></ChildItems>"
+        ));
+        let xml = document::xml(&input).unwrap();
+        let original = xml
+            .descendants()
+            .find(|node| node.has_tag_name(name))
+            .unwrap();
+        let mut property =
+            crate::project::metadata_parser::values::property(original, &mut Vec::new());
+        // Force a full property replacement while retaining the source reference.
+        if name == "Font" {
+            property
+                .qualifiers
+                .iter_mut()
+                .find(|(key, _)| key.name == "height")
+                .unwrap()
+                .1 = "12".into();
+        } else if prefix == "c" {
+            property.value = MetadataValue::Text("c:Blue".into());
+        } else {
+            property.qualifiers.push((
+                PropertyKey {
+                    namespace: None,
+                    name: "custom".into(),
+                },
+                "value".into(),
+            ));
+        }
+        let (edit, _) = plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::SetProperty {
+                    target: FormTarget::Element { id: 1 },
+                    property,
+                }],
+            ),
+        )
+        .unwrap();
+        let xml = document::xml(edit.output()).unwrap();
+        let edited = xml
+            .descendants()
+            .find(|node| node.has_tag_name(name))
+            .unwrap();
+        assert_eq!(
+            edited.lookup_namespace_uri(Some(prefix)),
+            Some(namespace),
+            "{name}"
+        );
+        if name == "Font" {
+            assert_eq!(edited.attribute("ref"), original.attribute("ref"));
+            assert_eq!(edited.attribute("height"), Some("12"));
+        } else if prefix == "c" {
+            assert_eq!(edited.text(), Some("c:Blue"));
+        } else {
+            assert_eq!(edited.text(), original.text());
+        }
+    }
+}

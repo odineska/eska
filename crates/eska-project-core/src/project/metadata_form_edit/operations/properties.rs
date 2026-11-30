@@ -33,10 +33,10 @@ pub(super) fn set(
         }
         return qualifier(input, node, &property.key.name, text);
     }
-    let reference =
-        definition.and_then(|definition| render::reference_namespace(property, definition.editor));
-    let render_property = || render::property_with_reference(property, node, reference);
     let current = schema::find_property(node, &property.key);
+    let reference = definition
+        .and_then(|definition| render::reference_namespace(property, definition.editor, current));
+    let render_property = || render::property_with_reference(property, node, reference);
     if let Some(current) = current {
         let namespace_ready = reference
             .is_none_or(|(prefix, uri)| current.lookup_namespace_uri(Some(prefix)) == Some(uri));
