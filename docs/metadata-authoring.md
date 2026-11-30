@@ -286,6 +286,13 @@ eska metadata form-edit --plan form-plan.json --no-input --format json
 Для рабочего поля также создайте реквизит формы и задайте `DataPath`.
 Поддержаны `addElement`, `copyElement`, `moveElement`, `remove`, `setProperty`,
 `removeProperty`, `setEvent` и `addDefinition` для реквизитов, команд и параметров.
+Для работы с несколькими элементами доступны `groupElements`, `ungroupElements`,
+`moveElements` и `copyElements`. В `targets` указываются идентификаторы элементов.
+Для группировки выберите смежных соседей, задайте `name` новой группы и
+`group` со значением `Horizontal` или `Vertical`. Для переноса и копирования
+укажите `parent` и при необходимости `before`. Перенос сохраняет порядок
+выделения из исходного дерева. Формат вставки между формами и соответствий
+привязок описан в [протоколе IDE](ide-protocol.md#api-158-составные-операции-над-элементами-формы).
 Колонка табличного реквизита адресуется как `{"kind":"attribute","name":"Rows.Amount"}`.
 `{"kind":"renameAttribute","target":{"kind":"attribute","name":"Rows"},"name":"Entries"}`
 переименовывает собственный реквизит верхнего уровня и обновляет начало явных

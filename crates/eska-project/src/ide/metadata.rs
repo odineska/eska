@@ -53,6 +53,7 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/applyObject"
             | "metadata/formEditSchema"
             | "metadata/formEditHistory"
+            | "metadata/formClipboard"
             | "metadata/previewFormEdit"
             | "metadata/applyFormEdit"
             | "metadata/replayFormEdit"
@@ -154,6 +155,7 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         | "metadata/previewFormEdit"
         | "metadata/applyFormEdit" => 49,
         "metadata/formEditHistory" | "metadata/replayFormEdit" => 52,
+        "metadata/formClipboard" => 58,
         "metadata/creationSchema" | "metadata/previewCreate" | "metadata/create" => 48,
         "metadata/revealSource" => 24,
         "metadata/sourceLabels" => 54,
@@ -178,7 +180,7 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
     {
         return Err(error(-32602));
     }
-    if minor < 57
+    if minor < 58
         && matches!(
             method,
             "metadata/previewFormEdit" | "metadata/applyFormEdit"
@@ -191,7 +193,11 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         };
         if operations.as_array().is_some_and(|items| {
             items.iter().any(|item| match item["kind"].as_str() {
-                Some("renameAttribute") => true,
+                Some(
+                    "groupElements" | "ungroupElements" | "moveElements" | "copyElements"
+                    | "pasteElements",
+                ) => true,
+                Some("renameAttribute") => minor < 57,
                 Some("setListConditionalAppearance") => minor < 52,
                 Some("setConditionalAppearance") => {
                     minor < 51
@@ -291,6 +297,20 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
 }
 
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    if minor < 58 || !writable {
+        let nodes = match method {
+            "metadata/previewFormEdit" => result
+                .get_mut("draft")
+                .and_then(|draft| draft.get_mut("nodes")),
+            "metadata/formEditSchema" => result.get_mut("nodes"),
+            _ => None,
+        };
+        if let Some(nodes) = nodes.and_then(Value::as_array_mut) {
+            for node in nodes.iter_mut().filter_map(Value::as_object_mut) {
+                node.remove("ungroup");
+            }
+        }
+    }
     if minor < 54
         && let Some(nodes) = result.get_mut("nodes").and_then(Value::as_array_mut)
     {
@@ -377,6 +397,7 @@ fn metadata_request(
         | "metadata/previewObject"
         | "metadata/formEditSchema"
         | "metadata/formEditHistory"
+        | "metadata/formClipboard"
         | "metadata/previewFormEdit" => super::authoring::query(labels, project, method, args),
         "metadata/applyObject" | "metadata/applyFormEdit" | "metadata/replayFormEdit" => {
             super::authoring::apply(session, state, project, method, args, events)

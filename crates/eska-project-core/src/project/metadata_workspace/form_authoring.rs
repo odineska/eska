@@ -10,8 +10,9 @@ use crate::project::{
     designer_source::SourceRole,
     metadata_edit::{EditError, EditPlan, SavedEdit, snapshot},
     metadata_form_edit::{
-        self, FormChanges, FormEditError, FormEditHistory, FormEditPlan, FormEditRequest,
-        FormEditResult, FormEditSchema, FormTypeOption, PreparedFormEdit, RemovedFormTarget,
+        self, FormChanges, FormClipboardFragment, FormEditError, FormEditHistory, FormEditPlan,
+        FormEditRequest, FormEditResult, FormEditSchema, FormOperation, FormTarget, FormTypeOption,
+        PreparedFormEdit, RemovedFormTarget,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_rename::{
@@ -32,6 +33,20 @@ impl ProjectSession {
         let (path, input) = current.form_authoring_source(form)?;
         let writable = current.form_authoring_writable(form, &path)?;
         metadata_form_edit::inspect(form, path, &input, writable)
+    }
+
+    /// Export selected elements and the bindings to review before a cross-form paste.
+    /// # Errors
+    /// Rejects stale sources, malformed forms and selections with no safe layout identity.
+    pub fn form_clipboard_fragment(
+        &mut self,
+        form: &ObjectId,
+        expected: &str,
+        targets: &[FormTarget],
+    ) -> Result<FormClipboardFragment, FormEditError> {
+        let mut current = self.form_authoring_current()?;
+        let (_, input) = current.form_authoring_source(form)?;
+        metadata_form_edit::export_elements(&input, expected, targets)
     }
 
     /// Use the current project declarations without opening unrelated source files.
@@ -70,6 +85,7 @@ impl ProjectSession {
         current.form_new_type_references(&input, edit.output())?;
         let mut inputs = BTreeMap::from([(path.clone(), snapshot(&input))]);
         current.form_removed_references(&request.form, &removed, &mut inputs)?;
+        current.form_paste_handlers(request, &mut inputs)?;
         let plan = FormEditPlan {
             path,
             inputs: inputs.keys().cloned().collect(),
@@ -340,6 +356,57 @@ impl ProjectSession {
                 .map_err(EditError::Io)?
                 .permissions()
                 .readonly())
+    }
+
+    fn form_paste_handlers(
+        &self,
+        request: &FormEditRequest,
+        inputs: &mut BTreeMap<PathBuf, String>,
+    ) -> Result<(), FormEditError> {
+        let mut names = request
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                FormOperation::PasteElements { bindings, .. } => Some(bindings.handlers.values()),
+                _ => None,
+            })
+            .flatten()
+            .peekable();
+        if names.peek().is_none() {
+            return Ok(());
+        }
+        let unavailable = FormEditError::Invalid {
+            field: "bindings",
+            reason: "unknown_handler",
+        };
+        let path = self
+            .source
+            .sources(&request.form)
+            .map_err(WorkspaceError::Source)?
+            .into_iter()
+            .find(|source| matches!(source.role, SourceRole::Module(_)))
+            .ok_or(unavailable)?
+            .path;
+        let absolute = self
+            .source
+            .checked_file(&path)
+            .map_err(WorkspaceError::Source)?
+            .ok_or(EditError::Conflict)?;
+        SourceLease::check(self.project().root(), &absolute).map_err(lock_error)?;
+        let module = read_text(&absolute, MAX_TEXT_BYTES).map_err(EditError::Io)?;
+        for name in names {
+            if !matches!(
+                crate::project::forms::handler_range(&module, name),
+                Ok(Some(_))
+            ) {
+                return Err(FormEditError::Invalid {
+                    field: "bindings",
+                    reason: "unknown_handler",
+                });
+            }
+        }
+        inputs.insert(path, snapshot(&module));
+        Ok(())
     }
 
     /// Identifier and string references are review candidates; dynamic BSL cannot be proven unused.

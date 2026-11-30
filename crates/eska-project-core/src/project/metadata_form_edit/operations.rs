@@ -2,12 +2,16 @@
 
 mod definitions;
 mod elements;
+mod layout;
 mod properties;
 mod rename_attribute;
+mod transfer;
 
 pub(super) use elements::layout_kind;
+pub(super) use layout::can_ungroup;
 pub use rename_attribute::identifier_parts;
 pub(super) use rename_attribute::{can_rename_attribute, rename_reference_check};
+pub use transfer::export_elements;
 
 use std::collections::HashSet;
 
@@ -79,11 +83,40 @@ pub(super) fn apply(
             before,
             name,
         } => elements::copy(input, xml, target, parent, *before, name, &mut assignments),
+        FormOperation::CopyElements {
+            targets,
+            parent,
+            before,
+        } => elements::copy_many(input, xml, targets, parent, *before, &mut assignments),
+        FormOperation::PasteElements {
+            fragment,
+            bindings,
+            parent,
+            before,
+        } => transfer::paste(
+            input,
+            xml,
+            fragment,
+            bindings,
+            (parent, *before),
+            &mut assignments,
+        ),
         FormOperation::MoveElement {
             target,
             parent,
             before,
         } => elements::relocate(input, xml, target, parent, *before),
+        FormOperation::MoveElements {
+            targets,
+            parent,
+            before,
+        } => layout::relocate(input, xml, targets, parent, *before),
+        FormOperation::GroupElements {
+            targets,
+            name,
+            group,
+        } => layout::group(input, xml, targets, name, *group, &mut assignments),
+        FormOperation::UngroupElements { targets } => layout::ungroup(input, xml, targets, removed),
         FormOperation::AddDefinition {
             section,
             parent,
@@ -103,47 +136,63 @@ pub(super) fn apply(
             removed.extend(reference_check);
             Ok(changes)
         }
-        FormOperation::Remove { target, force } => {
-            if matches!(target, FormTarget::Root {}) {
-                return Err(invalid("target", "cannot_remove_root"));
-            }
-            let node = document::target(xml, target)?;
-            if !force {
-                let paths = references(xml, node);
-                if !paths.is_empty() {
-                    return Err(FormEditError::References {
-                        target: target.clone(),
-                        paths,
-                    });
-                }
-            }
-            // Resolve descendants at this step: prior moves/additions may change the removed tree.
-            removed.push(RemovedFormTarget {
-                target: target.clone(),
-                names: node
-                    .descendants()
-                    .filter(|node| document::target_of(*node).is_some())
-                    .filter_map(|node| node.attribute("name").map(str::to_lowercase))
-                    .collect(),
-                force: *force,
-                scan_qualified_strings: false,
-            });
-            Ok(vec![Replacement {
-                range: node.range(),
-                text: String::new(),
-            }])
-        }
+        FormOperation::Remove { target, force } => remove(xml, target, *force, removed),
     }
 }
 
+fn remove(
+    xml: &Document<'_>,
+    target: &FormTarget,
+    force: bool,
+    removed: &mut Vec<RemovedFormTarget>,
+) -> Result<Vec<Replacement>, FormEditError> {
+    if matches!(target, FormTarget::Root {}) {
+        return Err(invalid("target", "cannot_remove_root"));
+    }
+    let node = document::target(xml, target)?;
+    if !force {
+        let paths = references(xml, node);
+        if !paths.is_empty() {
+            return Err(FormEditError::References {
+                target: target.clone(),
+                paths,
+            });
+        }
+    }
+    // Resolve descendants at this step: prior moves/additions may change the removed tree.
+    removed.push(RemovedFormTarget {
+        target: target.clone(),
+        names: node
+            .descendants()
+            .filter(|node| document::target_of(*node).is_some())
+            .filter_map(|node| node.attribute("name").map(str::to_lowercase))
+            .collect(),
+        force,
+        scan_qualified_strings: false,
+    });
+    Ok(vec![Replacement {
+        range: node.range(),
+        text: String::new(),
+    }])
+}
+
 fn references(xml: &Document<'_>, removed: roxmltree::Node<'_, '_>) -> Vec<String> {
-    let ids: HashSet<i64> = removed
-        .descendants()
+    references_to(xml, removed.descendants(), |node| {
+        removed.range().contains(&node.range().start)
+    })
+}
+
+fn references_to<'a, 'input: 'a>(
+    xml: &Document<'input>,
+    nodes: impl Iterator<Item = roxmltree::Node<'a, 'input>> + Clone,
+    ignored: impl Fn(roxmltree::Node<'_, '_>) -> bool,
+) -> Vec<String> {
+    let ids: HashSet<i64> = nodes
+        .clone()
         .filter(|node| document::element(*node).is_some())
         .filter_map(|node| node.attribute("id")?.parse().ok())
         .collect();
-    let targets: Vec<_> = removed
-        .descendants()
+    let targets: Vec<_> = nodes
         .filter_map(|node| {
             document::target_of(node)
                 .map(|target| (target, node.attribute("name").unwrap_or_default()))
@@ -151,9 +200,7 @@ fn references(xml: &Document<'_>, removed: roxmltree::Node<'_, '_>) -> Vec<Strin
         .collect();
     let mut paths = Vec::new();
     for node in xml.descendants().filter(roxmltree::Node::is_element) {
-        if removed.range().contains(&node.range().start)
-            || node.children().any(|child| child.is_element())
-        {
+        if ignored(node) || node.children().any(|child| child.is_element()) {
             continue;
         }
         if targets

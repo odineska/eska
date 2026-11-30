@@ -38,76 +38,124 @@ pub(super) fn copy(
     name: &str,
     assigned: &mut Assignments<'_>,
 ) -> Result<Vec<Replacement>, FormEditError> {
-    validate_name(name).map_err(FormEditError::Name)?;
     let node = document::target(xml, selected)?;
     let parent = document::target(xml, parent)?;
-    let node_kind = movable(node)?;
-    layout_parent(parent, node_kind)?;
+    layout_parent(parent, movable(node)?)?;
     let mut allocation = Allocation::new(xml)?;
     allocation.name(name)?;
+    let scope = document::child(parent, "ChildItems").unwrap_or(parent);
+    let fragment = copy_fragments(
+        input,
+        &[(node, Some(name))],
+        scope,
+        &mut allocation,
+        assigned,
+        |_, _| None,
+    )?;
+    Ok(vec![insert_child(input, xml, parent, before, &fragment)?])
+}
+
+pub(super) fn copy_many(
+    input: &str,
+    xml: &Document<'_>,
+    targets: &[FormTarget],
+    parent: &FormTarget,
+    before: Option<i64>,
+    assigned: &mut Assignments<'_>,
+) -> Result<Vec<Replacement>, FormEditError> {
+    let parent = document::target(xml, parent)?;
+    let nodes = super::layout::selection(xml, targets)?;
+    for node in &nodes {
+        layout_parent(parent, movable(*node)?)?;
+    }
+    let nodes = nodes
+        .into_iter()
+        .map(|node| (node, None))
+        .collect::<Vec<_>>();
+    let mut allocation = Allocation::new(xml)?;
+    let scope = document::child(parent, "ChildItems").unwrap_or(parent);
+    let fragment = copy_fragments(input, &nodes, scope, &mut allocation, assigned, |_, _| None)?;
+    Ok(vec![insert_child(input, xml, parent, before, &fragment)?])
+}
+
+pub(super) fn copy_fragments(
+    input: &str,
+    nodes: &[(Node<'_, '_>, Option<&str>)],
+    scope: Node<'_, '_>,
+    allocation: &mut Allocation,
+    assigned: &mut Assignments<'_>,
+    remap: impl Fn(Node<'_, '_>, &str) -> Option<String>,
+) -> Result<String, FormEditError> {
     let mut ids = BTreeMap::new();
     let mut names = BTreeMap::new();
-    let mut changes = Vec::new();
-    for item in node
-        .descendants()
-        .filter(|item| document::is_element(*item))
-    {
-        let id = item
-            .attribute_node("id")
-            .ok_or(invalid("element", "missing_id"))?;
-        let previous = id
-            .value()
-            .parse::<i64>()
-            .map_err(|_| invalid("id", "invalid_integer"))?;
-        let next = allocation.id()?;
-        ids.insert(previous, next);
-        changes.push(Replacement {
-            range: id.range_value(),
-            text: next.to_string(),
-        });
-        assigned.push(FormTarget::Element { id: next }, Some(next));
-        if let Some(attribute) = item.attribute_node("name") {
-            let new_name = if item == node {
-                name.to_owned()
-            } else {
-                allocation.copy_name(attribute.value())?
-            };
-            names.insert(attribute.value().to_owned(), new_name.clone());
-            changes.push(Replacement {
-                range: attribute.range_value(),
-                text: escape_attribute(&new_name)?,
+    let mut changes = Vec::with_capacity(nodes.len());
+    for &(node, root_name) in nodes {
+        let mut replacements = Vec::new();
+        for item in node
+            .descendants()
+            .filter(|item| document::is_element(*item))
+        {
+            let id = item
+                .attribute_node("id")
+                .ok_or(invalid("element", "missing_id"))?;
+            let previous = id
+                .value()
+                .parse::<i64>()
+                .map_err(|_| invalid("id", "invalid_integer"))?;
+            let next = allocation.id()?;
+            ids.insert(previous, next);
+            replacements.push(Replacement {
+                range: id.range_value(),
+                text: next.to_string(),
             });
+            assigned.push(FormTarget::Element { id: next }, Some(next));
+            if let Some(attribute) = item.attribute_node("name") {
+                let new_name = match root_name.filter(|_| item == node) {
+                    Some(name) => name.to_owned(),
+                    None => allocation.copy_name(attribute.value())?,
+                };
+                names.insert(attribute.value().to_owned(), new_name.clone());
+                replacements.push(Replacement {
+                    range: attribute.range_value(),
+                    text: escape_attribute(&new_name)?,
+                });
+            }
         }
+        changes.push(replacements);
     }
-    for item in node
-        .descendants()
-        .filter(Node::is_element)
-        .filter(|item| item.tag_name().namespace() == Some(FORM_NAMESPACE))
-        .filter(|item| !item.children().any(|child| child.is_element()))
-    {
-        let Some(value) = item.text() else {
-            continue;
-        };
-        let property = item.tag_name().name();
-        let replacement = super::referenced_element_id(property, value)
-            .and_then(|id| ids.get(&id))
-            .map(i64::to_string)
-            .or_else(|| remap_name(property, value, &names));
-        if let Some(value) = replacement {
-            changes.extend(
-                text_plan(input, item.range(), &value)?
-                    .replacements()
-                    .iter()
-                    .cloned(),
-            );
+    let mut output = String::new();
+    for (&(node, _), mut replacements) in nodes.iter().zip(changes) {
+        for item in node
+            .descendants()
+            .filter(Node::is_element)
+            .filter(|item| item.tag_name().namespace() == Some(FORM_NAMESPACE))
+            .filter(|item| !item.children().any(|child| child.is_element()))
+        {
+            let Some(value) = item.text() else { continue };
+            let property = item.tag_name().name();
+            let replacement = super::referenced_element_id(property, value)
+                .and_then(|id| ids.get(&id))
+                .map(i64::to_string)
+                .or_else(|| remap_name(property, value, &names))
+                .or_else(|| remap(item, value));
+            if let Some(value) = replacement {
+                replacements.extend(
+                    text_plan(input, item.range(), &value)?
+                        .replacements()
+                        .iter()
+                        .cloned(),
+                );
+            }
         }
+        let range = node.range();
+        for replacement in &mut replacements {
+            replacement.range.start -= range.start;
+            replacement.range.end -= range.start;
+        }
+        let fragment = EditPlan::from_replacements(&input[range], replacements)?;
+        output.push_str(&namespace_fragment(fragment.output(), node, scope)?);
     }
-    let rewritten = EditPlan::from_replacements(input, changes)?;
-    let shifted_end = node.range().end + rewritten.output().len() - input.len();
-    let fragment = &rewritten.output()[node.range().start..shifted_end];
-    let scope = document::child(parent, "ChildItems").unwrap_or(parent);
-    let fragment = namespace_fragment(fragment, node, scope)?;
-    Ok(vec![insert_child(input, xml, parent, before, &fragment)?])
+    Ok(output)
 }
 
 pub(super) fn relocate(
@@ -140,7 +188,7 @@ pub(super) fn relocate(
     ])
 }
 
-fn movable(node: Node<'_, '_>) -> Result<ElementKind, FormEditError> {
+pub(super) fn movable(node: Node<'_, '_>) -> Result<ElementKind, FormEditError> {
     let kind = document::element(node).ok_or(invalid("target", "not_element"))?;
     if kind == ElementKind::Form
         || !node
@@ -158,7 +206,7 @@ fn kind(value: &str) -> Result<ElementKind, FormEditError> {
         .ok_or(invalid("element.kind", "unknown_element"))
 }
 
-fn layout_parent(parent: Node<'_, '_>, child: ElementKind) -> Result<(), FormEditError> {
+pub(super) fn layout_parent(parent: Node<'_, '_>, child: ElementKind) -> Result<(), FormEditError> {
     let parent = document::element(parent).ok_or(invalid("parent", "not_element"))?;
     layout_kind(parent, child)
 }
@@ -197,7 +245,7 @@ pub(in super::super) fn layout_kind(
     Ok(())
 }
 
-fn insert_child(
+pub(super) fn insert_child(
     input: &str,
     xml: &Document<'_>,
     parent: Node<'_, '_>,
@@ -224,13 +272,13 @@ fn insert_child(
     document::insert(input, parent, &format!("<{tag}>{fragment}</{tag}>"), before)
 }
 
-struct Allocation {
+pub(super) struct Allocation {
     next: i64,
     names: HashSet<String>,
 }
 
 impl Allocation {
-    fn new(xml: &Document<'_>) -> Result<Self, FormEditError> {
+    pub(super) fn new(xml: &Document<'_>) -> Result<Self, FormEditError> {
         let elements: Vec<_> = xml
             .descendants()
             .filter(|node| document::is_element(*node))
@@ -250,7 +298,7 @@ impl Allocation {
         })
     }
 
-    fn id(&mut self) -> Result<i64, FormEditError> {
+    pub(super) fn id(&mut self) -> Result<i64, FormEditError> {
         if self.next > i64::from(i32::MAX) {
             return Err(invalid("id", "exhausted"));
         }
@@ -259,7 +307,7 @@ impl Allocation {
         Ok(value)
     }
 
-    fn name(&mut self, name: &str) -> Result<(), FormEditError> {
+    pub(super) fn name(&mut self, name: &str) -> Result<(), FormEditError> {
         validate_name(name).map_err(FormEditError::Name)?;
         if !self.names.insert(name.to_lowercase()) {
             return Err(FormEditError::Collision(name.to_owned()));
@@ -368,7 +416,7 @@ fn remap_name(property: &str, value: &str, names: &BTreeMap<String, String>) -> 
 }
 
 /// Preserve inherited bindings when moving under a different namespace scope.
-fn namespace_fragment(
+pub(super) fn namespace_fragment(
     fragment: &str,
     original: Node<'_, '_>,
     destination: Node<'_, '_>,
