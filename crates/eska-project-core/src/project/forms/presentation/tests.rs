@@ -1506,3 +1506,34 @@ fn metadata_table_additional_columns_resolve_and_appear_in_the_inspector() {
                 && field.value_type.kind == FieldValueKind::Boolean)
     );
 }
+
+#[test]
+fn nested_additional_columns_resolve_their_field_type() {
+    let xml = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.20">
+    <ChildItems><InputField name="Extra" id="1"><DataPath>Object.Rows.Nested.Extra</DataPath></InputField></ChildItems>
+    <Attributes><Attribute name="Object" id="1"><Type/><Columns>
+      <Column name="Rows" id="1"><Type/><Columns>
+        <AdditionalColumns table="Object.Rows.Nested"><Column name="Extra" id="1"><Type><v8:Type>xs:boolean</v8:Type></Type></Column></AdditionalColumns>
+      </Columns></Column>
+    </Columns></Attribute></Attributes></Form>"#;
+    let document = parse("nested-additional-columns", xml.into()).unwrap();
+    let form = compose(&document, &[]);
+    let view = present(&form, std::slice::from_ref(&document), &[]);
+    assert_eq!(view.elements[1].value_type.kind, FieldValueKind::Boolean);
+}
+
+#[test]
+fn column_bindings_ignore_named_nodes_that_are_not_columns() {
+    let xml = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.20">
+    <ChildItems><InputField name="Extra" id="1"><DataPath>Object.Rows.Extra</DataPath></InputField></ChildItems>
+    <Attributes><Attribute name="Object" id="1"><Type/><Columns>
+      <AdditionalColumns table="Object.Rows">
+        <Unknown name="Extra"><Type><v8:Type>xs:string</v8:Type></Type></Unknown>
+        <Column name="Extra" id="1"><Type><v8:Type>xs:boolean</v8:Type></Type></Column>
+      </AdditionalColumns>
+    </Columns></Attribute></Attributes></Form>"#;
+    let document = parse("unknown-column-node", xml.into()).unwrap();
+    let form = compose(&document, &[]);
+    let view = present(&form, std::slice::from_ref(&document), &[]);
+    assert_eq!(view.elements[1].value_type.kind, FieldValueKind::Boolean);
+}
