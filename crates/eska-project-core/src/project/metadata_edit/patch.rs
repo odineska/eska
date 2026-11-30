@@ -13,33 +13,12 @@ pub fn text_plan(input: &str, range: Range<usize>, value: &str) -> Result<EditPl
         .descendants()
         .find(|node| node.is_element() && node.range() == range)
         .ok_or(EditError::UnsupportedValue)?;
-    if node
-        .children()
-        .any(|node| node.is_element() || node.is_pi())
-    {
-        return Err(EditError::UnsupportedValue);
-    }
-    let texts: Vec<_> = node.children().filter(Node::is_text).collect();
-    // A comment splitting a text value has no unique insertion location.
-    if texts.len() > 1 {
-        return Err(EditError::UnsupportedValue);
-    }
-    let current = texts.first().and_then(Node::text).unwrap_or_default();
-    if current == value {
+    let Some(replacement) = text_replacement(input, node, value)? else {
         return Ok(EditPlan {
             original: input.to_owned(),
             updated: input.to_owned(),
             replacements: Vec::new(),
         });
-    }
-    let escaped = escape(value)?;
-    let replacement = if let Some(text) = texts.first() {
-        Replacement {
-            range: text.range(),
-            text: escaped,
-        }
-    } else {
-        empty_content(input, node, escaped)?
     };
     let mut updated = input.to_owned();
     updated.replace_range(replacement.range.clone(), &replacement.text);
@@ -63,6 +42,51 @@ pub fn text_plan(input: &str, range: Range<usize>, value: &str) -> Result<EditPl
         updated,
         replacements: vec![replacement],
     })
+}
+
+/// Compute a scalar edit against an already parsed document.
+/// The caller must validate the complete XML after applying all replacements.
+pub fn text_replacement(
+    input: &str,
+    node: Node<'_, '_>,
+    value: &str,
+) -> Result<Option<Replacement>, EditError> {
+    if node
+        .children()
+        .any(|node| node.is_element() || node.is_pi())
+    {
+        return Err(EditError::UnsupportedValue);
+    }
+    let mut texts = node.children().filter(Node::is_text);
+    let text = texts.next();
+    // A comment splitting a text value has no unique insertion location.
+    if texts.next().is_some() {
+        return Err(EditError::UnsupportedValue);
+    }
+    let current = text.as_ref().and_then(Node::text).unwrap_or_default();
+    if current == value {
+        return Ok(None);
+    }
+    let escaped = escape(value)?;
+    let replacement = if let Some(text) = text {
+        let source = &input[text.range()];
+        if source != current {
+            // Adjacent CDATA can be merged into one node whose source range covers
+            // only its first segment. Replacing that range would leave a suffix.
+            let scalar = format!("<v>{source}</v>");
+            let parsed = Document::parse(&scalar).map_err(|_| EditError::InvalidXml)?;
+            if parsed.root_element().text().unwrap_or_default() != current {
+                return Err(EditError::UnsupportedValue);
+            }
+        }
+        Replacement {
+            range: text.range(),
+            text: escaped,
+        }
+    } else {
+        empty_content(input, node, escaped)?
+    };
+    Ok(Some(replacement))
 }
 
 /// Bound input and nesting using the same envelope limits as metadata reading.

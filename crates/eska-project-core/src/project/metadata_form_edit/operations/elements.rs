@@ -9,7 +9,7 @@ use roxmltree::{Document, Node};
 use super::super::{FormEditError, FormElementSpec, FormTarget, document, invalid, render, schema};
 use crate::project::{
     forms::{ElementFamily, ElementKind, FORM_NAMESPACE, authoring_properties},
-    metadata_edit::{EditPlan, Replacement, escape_attribute, text_plan},
+    metadata_edit::{EditPlan, Replacement, escape_attribute, text_replacement},
     metadata_rename::{same_name, validate_name},
 };
 
@@ -138,13 +138,10 @@ pub(super) fn copy_fragments(
                 .map(i64::to_string)
                 .or_else(|| remap_name(property, value, &names))
                 .or_else(|| remap(item, value));
-            if let Some(value) = replacement {
-                replacements.extend(
-                    text_plan(input, item.range(), &value)?
-                        .replacements()
-                        .iter()
-                        .cloned(),
-                );
+            if let Some(value) = replacement
+                && let Some(replacement) = text_replacement(input, item, &value)?
+            {
+                replacements.push(replacement);
             }
         }
         let range = node.range();
@@ -409,10 +406,15 @@ fn kind_from_spec(spec: &FormElementSpec) -> Result<ElementKind, FormEditError> 
 }
 
 fn remap_name(property: &str, value: &str, names: &BTreeMap<String, String>) -> Option<String> {
-    let (prefix, name, suffix) = super::element_name_reference(property, value)?;
+    let (prefix, name, suffix) = super::element_name_reference(property, value.trim())?;
     names
-        .iter()
-        .find_map(|(old, new)| same_name(old, name).then(|| format!("{prefix}{new}{suffix}")))
+        .get(name)
+        .or_else(|| {
+            names
+                .iter()
+                .find_map(|(old, new)| same_name(old, name).then_some(new))
+        })
+        .map(|new| format!("{prefix}{new}{suffix}"))
 }
 
 /// Preserve inherited bindings when moving under a different namespace scope.

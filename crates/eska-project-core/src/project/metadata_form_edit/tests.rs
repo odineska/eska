@@ -129,6 +129,43 @@ fn ungroup_accepts_the_empty_tooltip_added_by_designer_and_checks_its_references
 }
 
 #[test]
+fn copy_remaps_whitespace_padded_element_links() {
+    let input = source(concat!(
+        "<ChildItems><Button name='A' id='1'>",
+        "<Element> B </Element><Item>\nb\t</Item>",
+        "<CommandSource> Item.B </CommandSource>",
+        "<CommandName> Form.Item.B.Refresh </CommandName></Button>",
+        "<InputField name='B' id='2'/></ChildItems>"
+    ));
+    let (edit, _) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::CopyElements {
+                targets: vec![FormTarget::Element { id: 1 }, FormTarget::Element { id: 2 }],
+                parent: FormTarget::Root {},
+                before: None,
+            }],
+        ),
+    )
+    .unwrap();
+    let xml = document::xml(edit.output()).unwrap();
+    let copied = document::target(&xml, &FormTarget::Element { id: 3 }).unwrap();
+    for (property, expected) in [
+        ("Element", "B_Copy1"),
+        ("Item", "B_Copy1"),
+        ("CommandSource", "Item.B_Copy1"),
+        ("CommandName", "Form.Item.B_Copy1.Refresh"),
+    ] {
+        assert_eq!(
+            document::child(copied, property).unwrap().text(),
+            Some(expected)
+        );
+    }
+    assert!(edit.output().contains("<Element> B </Element>"));
+}
+
+#[test]
 fn relocate_and_copy_keep_document_order_and_remap_links_across_roots() {
     let input = source(concat!(
         "<ChildItems><InputField name='A' id='1'><Element>B</Element></InputField>",
@@ -1560,4 +1597,57 @@ fn dynamic_list_rules_preserve_other_scopes_and_dcs_settings() {
             .len(),
         1
     );
+}
+
+#[test]
+fn copy_scalar_links_preserve_comments_and_reject_ambiguous_content() {
+    for content in ["B<!--after-->", "<![CDATA[B]]>", "B<![CDATA[]]>"] {
+        let input = source(&format!(
+            "<ChildItems><InputField name='A' id='1'><Element>{content}</Element></InputField><InputField name='B' id='2'/></ChildItems>"
+        ));
+        let (edit, _) = plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::CopyElements {
+                    targets: vec![FormTarget::Element { id: 1 }, FormTarget::Element { id: 2 }],
+                    parent: FormTarget::Root {},
+                    before: None,
+                }],
+            ),
+        )
+        .unwrap();
+        let xml = document::xml(edit.output()).unwrap();
+        let copy = document::target(&xml, &FormTarget::Element { id: 3 }).unwrap();
+        let text: String = document::child(copy, "Element")
+            .unwrap()
+            .children()
+            .filter(roxmltree::Node::is_text)
+            .filter_map(|node| node.text())
+            .collect();
+        assert_eq!(text, "B_Copy1", "{content}");
+    }
+    for content in [
+        "B<!--split-->other",
+        "B<?keep instruction?>",
+        "B<![CDATA[.X]]>",
+    ] {
+        let input = source(&format!(
+            "<ChildItems><InputField name='A' id='1'><Element>{content}</Element></InputField><InputField name='B' id='2'/></ChildItems>"
+        ));
+        assert!(matches!(
+            plan(
+                &input,
+                &request(
+                    &input,
+                    vec![FormOperation::CopyElements {
+                        targets: vec![FormTarget::Element { id: 1 }, FormTarget::Element { id: 2 }],
+                        parent: FormTarget::Root {},
+                        before: None,
+                    }]
+                )
+            ),
+            Err(FormEditError::Edit(EditError::UnsupportedValue))
+        ));
+    }
 }
