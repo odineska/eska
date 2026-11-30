@@ -64,7 +64,24 @@ pub fn publish_binary_in(
     updated: &[u8],
     staging: &Path,
 ) -> Result<(), EditError> {
-    publish_bytes(root, relative, original, updated, Some(staging))
+    publish_binary_at(
+        root,
+        relative,
+        original,
+        updated,
+        &staging.join("publish.tmp"),
+    )
+}
+
+/// Use a journal-owned temporary name on the destination filesystem.
+pub fn publish_binary_at(
+    root: &Path,
+    relative: &Path,
+    original: &[u8],
+    updated: &[u8],
+    temporary: &Path,
+) -> Result<(), EditError> {
+    publish_bytes(root, relative, original, updated, Some(temporary))
 }
 
 /// Both scalar and structural writes use the same permission and exact-byte replacement checks.
@@ -85,8 +102,8 @@ fn publish_bytes(
         return Ok(());
     }
     let parent = path.parent().ok_or(EditError::UnsafePath)?;
-    let (temporary, mut file) = if let Some(directory) = staging {
-        let path = directory.join("publish.tmp");
+    let (temporary, mut file) = if let Some(path) = staging {
+        let path = path.to_owned();
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)

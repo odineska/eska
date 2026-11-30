@@ -1,7 +1,7 @@
 //! Property mutations share the checked source resolver, support rules and invalidation boundary.
 
 use crate::project::metadata_edit::EditingProfile;
-use std::{io::ErrorKind, path::PathBuf};
+use std::path::PathBuf;
 
 use super::{
     ProjectSession, PropertyEditPlan, PropertyReplay, RefreshReport, WorkspaceError,
@@ -577,15 +577,7 @@ impl ProjectSession {
             before: Some(plan.original().as_bytes().to_vec()),
             after: Some(plan.output().as_bytes().to_vec()),
         };
-        match guard.publish_files(source, &[change], &[]) {
-            Err(EditError::Io(error)) if error.kind() == ErrorKind::CrossesDevices => {
-                // A mounted source may live on a different filesystem from the journal.
-                // Only a cleared transaction permits retrying beside the source file.
-                guard.check_clear(source)?;
-                plan.publish(source, &location.path)?;
-            }
-            result => result?,
-        }
+        guard.publish_files(source, &[change], &[])?;
         let report = self
             .changed_paths(std::slice::from_ref(&location.path))
             .map_err(|error| PropertyEditError::Committed(Box::new(error)))?;

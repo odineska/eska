@@ -266,3 +266,5 @@ impl EditingProfile {
         }
     }
 }
+
+pub(crate) use write::publish_binary_at;

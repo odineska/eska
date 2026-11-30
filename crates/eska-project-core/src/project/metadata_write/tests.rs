@@ -210,3 +210,130 @@ fn foreign_file_in_a_new_directory_blocks_recovery_before_any_restore() {
         "owned by user"
     );
 }
+
+#[test]
+fn local_candidate_recovery_handles_partial_write_and_published_replacement() {
+    for published in [false, true] {
+        let (root, source, files, _) = fixture();
+        let files = &files[..1];
+        let guard = Guard::acquire(&root.0).unwrap();
+        let (staging, journal) = stage(&guard, &source, files, &[]);
+        let temporary = local::path(&journal, &staging, &journal.files[0]).unwrap();
+        if published {
+            super::super::metadata_edit::publish_binary_at(
+                &source,
+                &files[0].path,
+                files[0].before.as_ref().unwrap(),
+                files[0].after.as_ref().unwrap(),
+                &temporary,
+            )
+            .unwrap();
+        } else {
+            fs::write(&temporary, &files[0].after.as_ref().unwrap()[..5]).unwrap();
+        }
+        drop(guard);
+        let guard = Guard::acquire(&root.0).unwrap();
+        assert!(matches!(
+            guard.check_clear(&source),
+            Err(EditError::RecoveryRequired)
+        ));
+        let status = guard.recovery_status(&source).unwrap();
+        assert!(status.pending && status.conflicts.is_empty());
+        assert_eq!(
+            fs::read(source.join(&files[0].path)).unwrap(),
+            *if published {
+                files[0].after.as_ref().unwrap()
+            } else {
+                files[0].before.as_ref().unwrap()
+            }
+        );
+        guard
+            .recover(&source, status.snapshot.as_deref().unwrap())
+            .unwrap();
+        assert_eq!(
+            fs::read(source.join(&files[0].path)).unwrap(),
+            *files[0].before.as_ref().unwrap()
+        );
+        assert!(!temporary.exists());
+        assert!(!staging.exists());
+        guard.publish_files(&source, files, &[]).unwrap();
+        assert_eq!(
+            fs::read(source.join(&files[0].path)).unwrap(),
+            *files[0].after.as_ref().unwrap()
+        );
+    }
+}
+
+#[test]
+fn occupied_local_candidate_name_is_preserved_before_preparation() {
+    let (root, source, files, _) = fixture();
+    let guard = Guard::acquire(&root.0).unwrap();
+    let staging = guard.journal_root().join(DIRECTORY);
+    let stored = StoredFile {
+        path: files[0].path.clone(),
+        before: Some(digest(files[0].before.as_ref().unwrap())),
+        after: Some(digest(files[0].after.as_ref().unwrap())),
+    };
+    let journal = Journal {
+        schema_version: 1,
+        source: source.clone(),
+        files: vec![stored],
+        directories: vec![],
+    };
+    let temporary = local::path(&journal, &staging, &journal.files[0]).unwrap();
+    fs::write(&temporary, b"user-owned").unwrap();
+    assert!(matches!(
+        guard.publish_files(&source, &files[..1], &[]),
+        Err(EditError::Conflict)
+    ));
+    assert_eq!(fs::read(&temporary).unwrap(), b"user-owned");
+    assert!(!staging.exists());
+}
+
+#[test]
+fn recovery_preserves_external_local_candidate_bytes_before_any_restore() {
+    let (root, source, files, _) = fixture();
+    let guard = Guard::acquire(&root.0).unwrap();
+    let (staging, journal) = stage(&guard, &source, &files[..1], &[]);
+    fs::write(
+        source.join(&files[0].path),
+        files[0].after.as_ref().unwrap(),
+    )
+    .unwrap();
+    let temporary = local::path(&journal, &staging, &journal.files[0]).unwrap();
+    fs::write(&temporary, b"user-owned").unwrap();
+    let status = guard.recovery_status(&source).unwrap();
+    assert_eq!(status.conflicts, [temporary.strip_prefix(&source).unwrap()]);
+    assert!(matches!(
+        guard.recover(&source, status.snapshot.as_deref().unwrap()),
+        Err(EditError::Conflict)
+    ));
+    assert_eq!(fs::read(&temporary).unwrap(), b"user-owned");
+    assert_eq!(
+        fs::read(source.join(&files[0].path)).unwrap(),
+        *files[0].after.as_ref().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn local_candidate_symlink_is_never_followed_or_removed() {
+    let (root, source, files, _) = fixture();
+    let guard = Guard::acquire(&root.0).unwrap();
+    let (staging, journal) = stage(&guard, &source, &files[..1], &[]);
+    let temporary = local::path(&journal, &staging, &journal.files[0]).unwrap();
+    let target = root.0.join("user-file");
+    fs::write(&target, b"user-owned").unwrap();
+    std::os::unix::fs::symlink(&target, &temporary).unwrap();
+    assert!(matches!(
+        guard.recovery_status(&source),
+        Err(EditError::UnsafePath)
+    ));
+    assert_eq!(fs::read(&target).unwrap(), b"user-owned");
+    assert!(
+        fs::symlink_metadata(&temporary)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
