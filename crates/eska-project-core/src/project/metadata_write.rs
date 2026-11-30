@@ -1,5 +1,6 @@
 //! Recoverable binary/text creation, replacement and deletion under the existing metadata lock.
 
+mod local;
 mod recovery;
 #[cfg(test)]
 mod tests;
@@ -182,6 +183,7 @@ fn prepare(
             }
         }
     }
+    local::preflight(&journal, staging)?;
     io::create(&staging.join("ready"), b"1")?;
     Ok(journal)
 }
@@ -252,7 +254,19 @@ fn write_file(
                 before.as_deref(),
             )?;
             let updated = data(staging, index, suffix, after.as_deref())?;
-            publish_binary_in(&journal.source, &file.path, &original, &updated, staging)
+            match publish_binary_in(&journal.source, &file.path, &original, &updated, staging) {
+                Err(EditError::Io(error)) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+                    let temporary = local::path(journal, staging, file)?;
+                    super::metadata_edit::publish_binary_at(
+                        &journal.source,
+                        &file.path,
+                        &original,
+                        &updated,
+                        &temporary,
+                    )
+                }
+                result => result,
+            }
         }
         (None, None) => Err(EditError::InvalidValue),
     }

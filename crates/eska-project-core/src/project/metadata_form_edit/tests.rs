@@ -1,6 +1,7 @@
 use super::{
-    FormDefinitionKind, FormEditError, FormEditRequest, FormElementSpec, FormOperation, FormTarget,
-    document, empty_form, inspect, plan, render,
+    FormDefinitionKind, FormEditError, FormEditRequest, FormElementSpec, FormGroupDirection,
+    FormOperation, FormPasteBindings, FormTarget, document, empty_form, export_elements, inspect,
+    plan, render,
 };
 use crate::project::{
     forms::{ElementKind, FORM_NAMESPACE, parse},
@@ -42,6 +43,353 @@ fn source(body: &str) -> String {
     format!(
         "\u{feff}<?xml version='1.0'?>\r\n<Form xmlns='{FORM_NAMESPACE}' xmlns:c='urn:custom'>\r\n<!--keep exactly-->{body}<c:Extra c:flag='yes'>opaque &amp; data</c:Extra>\r\n</Form>\r\n"
     )
+}
+
+#[test]
+fn group_ungroup_roundtrip_preserves_selected_fragments_and_neighbors() {
+    let input = source(concat!(
+        "<ChildItems><InputField name='A' id='1'><DataPath>Object.A</DataPath></InputField>",
+        "\r\n<!--between--><InputField name='B' id='2'><c:Extra/></InputField>",
+        "<InputField name='C' id='3'/></ChildItems>"
+    ));
+    let group = FormOperation::GroupElements {
+        targets: vec![FormTarget::Element { id: 2 }, FormTarget::Element { id: 1 }],
+        name: "Details".into(),
+        group: FormGroupDirection::Horizontal,
+    };
+    let (edit, assigned) = plan(&input, &request(&input, vec![group])).unwrap();
+    let grouped = edit.output();
+    assert_eq!(assigned[0].target, FormTarget::Element { id: 4 });
+    assert!(grouped.contains("<UsualGroup name=\"Details\" id=\"4\"><Group>Horizontal</Group>"));
+    assert!(grouped.contains("</ChildItems></UsualGroup><InputField name='C'"));
+    let ungroup = FormOperation::UngroupElements {
+        targets: vec![assigned[0].target.clone()],
+    };
+    let (edit, _) = plan(grouped, &request(grouped, vec![ungroup.clone()])).unwrap();
+    assert_eq!(edit.output(), input);
+    let linked = grouped.replace("<c:Extra/>", "<c:Extra/><Element>Details</Element>");
+    assert!(matches!(
+        plan(&linked, &request(&linked, vec![ungroup])),
+        Err(FormEditError::References { .. })
+    ));
+}
+
+#[test]
+fn ungroup_accepts_the_empty_tooltip_added_by_designer_and_checks_its_references() {
+    let input = source(concat!(
+        "<ChildItems><UsualGroup name='Details' id='1'><Group>Horizontal</Group>",
+        "<ExtendedTooltip name='DetailsExtendedTooltip' id='2'/>",
+        "<ChildItems><InputField name='A' id='3'><DataPath>Object.A</DataPath></InputField>",
+        "<InputField name='B' id='4'/></ChildItems></UsualGroup>",
+        "<InputField name='C' id='5'/></ChildItems>"
+    ));
+    let target = FormTarget::Element { id: 1 };
+    let operation = FormOperation::UngroupElements {
+        targets: vec![target.clone()],
+    };
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    assert!(
+        schema
+            .nodes
+            .iter()
+            .any(|node| node.target == target && node.ungroup)
+    );
+    let changes =
+        document::plan_with_steps(&input, &request(&input, vec![operation.clone()]), &[]).unwrap();
+    assert_eq!(changes.removed.len(), 1);
+    assert_eq!(
+        changes.removed[0].names,
+        ["details", "detailsextendedtooltip"]
+    );
+    assert_eq!(
+        changes.edit.output(),
+        source(concat!(
+            "<ChildItems><InputField name='A' id='3'><DataPath>Object.A</DataPath></InputField>",
+            "<InputField name='B' id='4'/><InputField name='C' id='5'/></ChildItems>"
+        ))
+    );
+    let linked = input.replace(
+        "<InputField name='B' id='4'/>",
+        "<InputField name='B' id='4'><Element>DetailsExtendedTooltip</Element></InputField>",
+    );
+    assert!(matches!(
+        plan(&linked, &request(&linked, vec![operation.clone()])),
+        Err(FormEditError::References { .. })
+    ));
+    let custom = input.replace("<ExtendedTooltip name='DetailsExtendedTooltip' id='2'/>",
+        "<ExtendedTooltip name='DetailsExtendedTooltip' id='2'><Title>Custom</Title></ExtendedTooltip>");
+    let schema = inspect(&form_id(), "Form.xml".into(), &custom, true).unwrap();
+    assert!(
+        !schema
+            .nodes
+            .iter()
+            .any(|node| node.target == target && node.ungroup)
+    );
+    assert!(plan(&custom, &request(&custom, vec![operation])).is_err());
+}
+
+#[test]
+fn copy_remaps_whitespace_padded_element_links() {
+    let input = source(concat!(
+        "<ChildItems><Button name='A' id='1'>",
+        "<Element> B </Element><Item>\nb\t</Item>",
+        "<CommandSource> Item.B </CommandSource>",
+        "<CommandName> Form.Item.B.Refresh </CommandName></Button>",
+        "<InputField name='B' id='2'/></ChildItems>"
+    ));
+    let (edit, _) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::CopyElements {
+                targets: vec![FormTarget::Element { id: 1 }, FormTarget::Element { id: 2 }],
+                parent: FormTarget::Root {},
+                before: None,
+            }],
+        ),
+    )
+    .unwrap();
+    let xml = document::xml(edit.output()).unwrap();
+    let copied = document::target(&xml, &FormTarget::Element { id: 3 }).unwrap();
+    for (property, expected) in [
+        ("Element", "B_Copy1"),
+        ("Item", "B_Copy1"),
+        ("CommandSource", "Item.B_Copy1"),
+        ("CommandName", "Form.Item.B_Copy1.Refresh"),
+    ] {
+        assert_eq!(
+            document::child(copied, property).unwrap().text(),
+            Some(expected)
+        );
+    }
+    assert!(edit.output().contains("<Element> B </Element>"));
+}
+
+#[test]
+fn relocate_and_copy_keep_document_order_and_remap_links_across_roots() {
+    let input = source(concat!(
+        "<ChildItems><InputField name='A' id='1'><Element>B</Element></InputField>",
+        "<InputField name='B' id='2'/>",
+        "<UsualGroup name='Destination' id='3'><ChildItems/></UsualGroup></ChildItems>"
+    ));
+    let targets = vec![FormTarget::Element { id: 2 }, FormTarget::Element { id: 1 }];
+    let parent = FormTarget::Element { id: 3 };
+    let (copy, assigned) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::CopyElements {
+                targets: targets.clone(),
+                parent: parent.clone(),
+                before: None,
+            }],
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        assigned.iter().map(|item| item.id).collect::<Vec<_>>(),
+        [Some(4), Some(5)]
+    );
+    assert!(copy.output().contains("<InputField name='A_Copy1' id='4'><Element>B_Copy1</Element></InputField><InputField name='B_Copy1' id='5'/>"));
+    let (relocated, _) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::MoveElements {
+                targets: targets.clone(),
+                parent,
+                before: None,
+            }],
+        ),
+    )
+    .unwrap();
+    assert!(relocated.output().contains("<UsualGroup name='Destination' id='3'><ChildItems><InputField name='A' id='1'><Element>B</Element></InputField><InputField name='B' id='2'/>"));
+    let no_op = FormOperation::MoveElements {
+        targets,
+        parent: FormTarget::Root {},
+        before: Some(3),
+    };
+    assert!(
+        plan(&input, &request(&input, vec![no_op]))
+            .unwrap()
+            .0
+            .is_empty()
+    );
+}
+
+#[test]
+fn bulk_layout_rejects_incompatible_or_overlapping_selection() {
+    let input = source(concat!(
+        "<ChildItems><InputField name='A' id='1'/>",
+        "<UsualGroup name='Parent' id='2'><ChildItems><InputField name='B' id='3'/></ChildItems></UsualGroup>",
+        "<InputField name='C' id='4'/><Pages name='Pages' id='5'/></ChildItems>"
+    ));
+    let element = |id| FormTarget::Element { id };
+    for targets in [vec![element(2), element(3)], vec![element(1), element(4)]] {
+        let group = FormOperation::GroupElements {
+            targets,
+            name: "Bad".into(),
+            group: FormGroupDirection::Vertical,
+        };
+        assert!(plan(&input, &request(&input, vec![group])).is_err());
+    }
+    let invalid_move = FormOperation::MoveElements {
+        targets: vec![element(1), element(2)],
+        parent: element(5),
+        before: None,
+    };
+    assert!(plan(&input, &request(&input, vec![invalid_move])).is_err());
+}
+
+#[test]
+fn cross_form_transfer_requires_mappings_and_preserves_internal_identity_links() {
+    let input = source(concat!(
+        "<ChildItems><InputField name='A' id='1'><DataPath>Source.Value</DataPath>",
+        "<Element>B</Element><Events><Event name='OnChange'>SourceChanged</Event></Events>",
+        "<c:Extra c:flag='yes'/></InputField><Button name='B' id='2'>",
+        "<CommandName>Form.Command.Run</CommandName></Button></ChildItems>"
+    ));
+    let targets = [FormTarget::Element { id: 1 }, FormTarget::Element { id: 2 }];
+    let fragment = export_elements(&input, &snapshot(&input), &targets).unwrap();
+    assert_eq!(fragment.data, ["Source.Value"]);
+    assert_eq!(fragment.commands, ["Run"]);
+    assert_eq!(fragment.handlers, ["SourceChanged"]);
+    assert_eq!(fragment.external_elements, [] as [String; 0]);
+    assert_eq!(
+        export_elements(&input, &snapshot(&input), &targets[..1])
+            .unwrap()
+            .external_elements,
+        ["Element = B"]
+    );
+    let destination = source(concat!(
+        "<Attributes><Attribute name='Target' id='1'/></Attributes>",
+        "<Commands><Command name='RunTarget' id='1'/></Commands>"
+    ));
+    let paste = |bindings| FormOperation::PasteElements {
+        fragment: fragment.xml.clone(),
+        bindings,
+        parent: FormTarget::Root {},
+        before: None,
+    };
+    assert!(
+        plan(
+            &destination,
+            &request(&destination, vec![paste(FormPasteBindings::default())])
+        )
+        .is_err()
+    );
+    let mapped = FormPasteBindings {
+        data: [("Source.Value".into(), "Target.Total".into())].into(),
+        commands: [("Run".into(), "RunTarget".into())].into(),
+        handlers: [("SourceChanged".into(), "TargetChanged".into())].into(),
+    };
+    let (edit, _) = plan(&destination, &request(&destination, vec![paste(mapped)])).unwrap();
+    let result = edit.output();
+    assert!(result.contains("<DataPath>Target.Total</DataPath><Element>B_Copy1</Element>"));
+    assert!(result.contains("<CommandName>Form.Command.RunTarget</CommandName>"));
+    assert!(result.contains("<Event name='OnChange'>TargetChanged</Event>"));
+    assert!(result.contains("<c:Extra c:flag='yes'/>"));
+}
+
+#[test]
+fn rename_attribute_keeps_local_id_and_other_xml_bytes() {
+    let input = source(concat!(
+        "<ChildItems><InputField name='Сумма' id='1'><DataPath>  сУмма.Деталь  </DataPath>",
+        "<Title xmlns:v8='http://v8.1c.ru/8.1/data/core'><v8:item><v8:lang>ru</v8:lang>",
+        "<v8:content>Сумма</v8:content></v8:item></Title></InputField>",
+        "<InputField name='Other' id='2'><DataPath>Объект.Сумма</DataPath></InputField></ChildItems>",
+        "<Attributes><Attribute name='Сумма' id='3'><Columns><Column name='Деталь' id='1'/>",
+        "</Columns></Attribute><Attribute name='Объект' id='4'><MainAttribute>true</MainAttribute>",
+        "</Attribute></Attributes>"
+    ));
+    let target = FormTarget::Attribute {
+        name: "Сумма".into(),
+    };
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    assert_eq!(
+        schema
+            .nodes
+            .iter()
+            .filter(|node| node.rename_attribute)
+            .map(|node| &node.target)
+            .collect::<Vec<_>>(),
+        [&target]
+    );
+    let (edit, assigned) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::RenameAttribute {
+                target,
+                name: "Итог".into(),
+            }],
+        ),
+    )
+    .unwrap();
+    assert_eq!(assigned, []);
+    assert_eq!(
+        edit.output(),
+        input
+            .replace("Attribute name='Сумма'", "Attribute name='Итог'")
+            .replace("сУмма.Деталь", "Итог.Деталь")
+    );
+    let checks = document::removed_targets(edit.output(), &input).unwrap();
+    let guard = checks
+        .iter()
+        .find(|check| check.scan_qualified_strings)
+        .unwrap();
+    assert_eq!(guard.names, ["итог", "сумма"]);
+}
+
+#[test]
+fn rename_rejects_opaque_bindings_and_name_collisions() {
+    let preview = |extra: &str| {
+        let input = source(&format!(
+            "<Attributes><Attribute name='Amount' id='1'/></Attributes>{extra}"
+        ));
+        plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::RenameAttribute {
+                    target: FormTarget::Attribute {
+                        name: "Amount".into(),
+                    },
+                    name: "Total".into(),
+                }],
+            ),
+        )
+    };
+    for extra in [
+        "<c:Binding value='Record.Amount'/>",
+        "<c:Binding>Am<!--private-->ount</c:Binding>",
+        "<ChildItems><InputField name='X' id='2'><DataPath><![CDATA[Amount]]></DataPath></InputField></ChildItems>",
+        "<ChildItems><NewWidget name='X' id='2'><ChildItems><InputField name='Y' id='3'><DataPath>Amount</DataPath></InputField></ChildItems></NewWidget></ChildItems>",
+        "<ChildItems><InputField name='X' id='2'><DataPath>Total</DataPath></InputField></ChildItems>",
+    ] {
+        assert!(
+            matches!(preview(extra), Err(FormEditError::References { .. })),
+            "{extra}"
+        );
+    }
+    let input = source(
+        "<Attributes><Attribute name='Amount' id='1'/><Attribute name='ToTAL' id='2'/></Attributes>",
+    );
+    assert!(matches!(
+        plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::RenameAttribute {
+                    target: FormTarget::Attribute {
+                        name: "Amount".into()
+                    },
+                    name: "Total".into(),
+                }]
+            )
+        ),
+        Err(FormEditError::Collision(_))
+    ));
 }
 
 #[test]
@@ -1249,4 +1597,57 @@ fn dynamic_list_rules_preserve_other_scopes_and_dcs_settings() {
             .len(),
         1
     );
+}
+
+#[test]
+fn copy_scalar_links_preserve_comments_and_reject_ambiguous_content() {
+    for content in ["B<!--after-->", "<![CDATA[B]]>", "B<![CDATA[]]>"] {
+        let input = source(&format!(
+            "<ChildItems><InputField name='A' id='1'><Element>{content}</Element></InputField><InputField name='B' id='2'/></ChildItems>"
+        ));
+        let (edit, _) = plan(
+            &input,
+            &request(
+                &input,
+                vec![FormOperation::CopyElements {
+                    targets: vec![FormTarget::Element { id: 1 }, FormTarget::Element { id: 2 }],
+                    parent: FormTarget::Root {},
+                    before: None,
+                }],
+            ),
+        )
+        .unwrap();
+        let xml = document::xml(edit.output()).unwrap();
+        let copy = document::target(&xml, &FormTarget::Element { id: 3 }).unwrap();
+        let text: String = document::child(copy, "Element")
+            .unwrap()
+            .children()
+            .filter(roxmltree::Node::is_text)
+            .filter_map(|node| node.text())
+            .collect();
+        assert_eq!(text, "B_Copy1", "{content}");
+    }
+    for content in [
+        "B<!--split-->other",
+        "B<?keep instruction?>",
+        "B<![CDATA[.X]]>",
+    ] {
+        let input = source(&format!(
+            "<ChildItems><InputField name='A' id='1'><Element>{content}</Element></InputField><InputField name='B' id='2'/></ChildItems>"
+        ));
+        assert!(matches!(
+            plan(
+                &input,
+                &request(
+                    &input,
+                    vec![FormOperation::CopyElements {
+                        targets: vec![FormTarget::Element { id: 1 }, FormTarget::Element { id: 2 }],
+                        parent: FormTarget::Root {},
+                        before: None,
+                    }]
+                )
+            ),
+            Err(FormEditError::Edit(EditError::UnsupportedValue))
+        ));
+    }
 }

@@ -25,6 +25,7 @@ use crate::project::{
 pub use appearance::AppearanceRule;
 pub use document::{empty_form, plan};
 pub(crate) use document::{plan_with_steps, removed_targets};
+pub(crate) use operations::{export_elements, identifier_parts};
 pub use schema::{
     FormDefinitionSchema, FormDraftSchema, FormEditNode, FormEditProperty, FormEditSchema,
     FormElementKindSchema, child_kinds, inspect, inspect_draft,
@@ -94,6 +95,33 @@ pub struct FormElementSpec {
     pub auxiliary: Vec<Self>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub enum FormGroupDirection {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FormPasteBindings {
+    #[serde(default)]
+    pub data: BTreeMap<String, String>,
+    #[serde(default)]
+    pub commands: BTreeMap<String, String>,
+    #[serde(default)]
+    pub handlers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormClipboardFragment {
+    pub xml: String,
+    pub data: Vec<String>,
+    pub commands: Vec<String>,
+    pub handlers: Vec<String>,
+    pub external_elements: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "kind",
@@ -135,11 +163,38 @@ pub enum FormOperation {
         before: Option<i64>,
         name: String,
     },
+    CopyElements {
+        targets: Vec<FormTarget>,
+        parent: FormTarget,
+        #[serde(default)]
+        before: Option<i64>,
+    },
+    PasteElements {
+        fragment: String,
+        bindings: FormPasteBindings,
+        parent: FormTarget,
+        #[serde(default)]
+        before: Option<i64>,
+    },
     MoveElement {
         target: FormTarget,
         parent: FormTarget,
         #[serde(default)]
         before: Option<i64>,
+    },
+    MoveElements {
+        targets: Vec<FormTarget>,
+        parent: FormTarget,
+        #[serde(default)]
+        before: Option<i64>,
+    },
+    GroupElements {
+        targets: Vec<FormTarget>,
+        name: String,
+        group: FormGroupDirection,
+    },
+    UngroupElements {
+        targets: Vec<FormTarget>,
     },
     AddDefinition {
         section: FormDefinitionKind,
@@ -148,6 +203,10 @@ pub enum FormOperation {
         name: String,
         #[serde(default)]
         properties: Vec<MetadataProperty>,
+    },
+    RenameAttribute {
+        target: FormTarget,
+        name: String,
     },
     Remove {
         target: FormTarget,
@@ -195,6 +254,7 @@ pub(crate) struct RemovedFormTarget {
     pub target: FormTarget,
     pub names: Vec<String>,
     pub force: bool,
+    pub scan_qualified_strings: bool,
 }
 
 pub(crate) struct FormChanges {

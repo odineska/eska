@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     DIRECTORY, EditError, Guard, Journal, MAX_JOURNAL_BYTES, RecoveryStatus, cleanup, current,
-    data, directory_exists, finish, io, read, write_file,
+    data, directory_exists, finish, io, local, read, write_file,
 };
 
 fn load(
@@ -85,7 +85,8 @@ pub fn recovery_status(guard: &Guard, source: &Path) -> Result<Option<RecoverySt
             files.insert(directory.path.clone());
         }
         if !committed && !restored {
-            conflicts = rollback_conflicts(journal)?;
+            conflicts = local::conflicts(journal, &staging)?;
+            conflicts.extend(rollback_conflicts(journal, &staging)?);
         }
     }
     Ok(Some(RecoveryStatus {
@@ -136,9 +137,12 @@ pub fn recover(guard: &Guard, source: &Path, expected: &str) -> Result<bool, Edi
 
 pub(super) fn rollback(journal: &Journal, staging: &Path) -> Result<(), EditError> {
     // Preflight all files and newly created folders before restoring even the first byte.
-    if !rollback_conflicts(journal)?.is_empty() {
+    if !local::conflicts(journal, staging)?.is_empty()
+        || !rollback_conflicts(journal, staging)?.is_empty()
+    {
         return Err(EditError::Conflict);
     }
+    local::cleanup(journal, staging)?;
     let temporary = io::path(staging, Path::new("publish.tmp"))?;
     if temporary.try_exists().map_err(EditError::Io)? {
         fs::remove_file(temporary).map_err(EditError::Io)?;
@@ -163,15 +167,24 @@ pub(super) fn rollback(journal: &Journal, staging: &Path) -> Result<(), EditErro
     Ok(())
 }
 
-fn rollback_conflicts(journal: &Journal) -> Result<Vec<PathBuf>, EditError> {
+fn rollback_conflicts(journal: &Journal, staging: &Path) -> Result<Vec<PathBuf>, EditError> {
     let mut conflicts = BTreeSet::new();
-    let owned: BTreeSet<_> = journal
+    let mut owned: BTreeSet<_> = journal
         .files
         .iter()
-        .map(|entry| &entry.path)
-        .chain(journal.directories.iter().map(|entry| &entry.path))
+        .map(|entry| entry.path.clone())
+        .chain(journal.directories.iter().map(|entry| entry.path.clone()))
         .collect();
     for file in &journal.files {
+        if file.before.is_some() && file.after.is_some() {
+            let temporary = local::path(journal, staging, file)?;
+            owned.insert(
+                temporary
+                    .strip_prefix(&journal.source)
+                    .map_err(|_| EditError::UnsafePath)?
+                    .to_owned(),
+            );
+        }
         let actual = current(&io::planned_path(&journal.source, &file.path)?)?;
         if actual != file.before && actual != file.after {
             conflicts.insert(file.path.clone());

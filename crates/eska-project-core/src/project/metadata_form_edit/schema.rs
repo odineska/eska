@@ -33,6 +33,10 @@ pub struct FormEditNode {
     pub properties: Vec<FormEditProperty>,
     pub qualifiers: Vec<(PropertyKey, String)>,
     pub layout_child: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ungroup: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rename_attribute: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -148,6 +152,8 @@ pub fn inspect_draft(input: &str, writable: bool) -> Result<FormDraftSchema, For
                 })
                 .collect();
             Some(FormEditNode {
+                rename_attribute: writable && operations::can_rename_attribute(node),
+                ungroup: writable && operations::can_ungroup(node),
                 layout_child: node.parent().is_some_and(|parent| {
                     parent.has_tag_name((FORM_NAMESPACE, "ChildItems"))
                         && document::element(node).is_some()

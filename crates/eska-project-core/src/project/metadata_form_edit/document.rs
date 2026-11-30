@@ -1,6 +1,6 @@
 //! Checked byte-level operations retain unknown XML and all untouched source bytes.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use roxmltree::{Document, Node};
 
@@ -164,16 +164,39 @@ pub fn removed_targets(before: &str, after: &str) -> Result<Vec<RemovedFormTarge
     let before = xml(before)?;
     let after = xml(after)?;
     let remaining: HashSet<_> = after.descendants().filter_map(named_target).collect();
-    Ok(before
+    let attributes: HashMap<_, _> = after.descendants().filter_map(attribute_identity).collect();
+    let renamed: Vec<_> = before
         .descendants()
-        .filter_map(named_target)
+        .filter_map(attribute_identity)
+        .filter_map(|(id, old)| {
+            let new = attributes.get(&id)?;
+            (old != *new).then(|| super::operations::rename_reference_check(old, new))
+        })
+        .collect();
+    let renamed_targets: HashSet<_> = renamed.iter().map(|check| &check.target).collect();
+    let mut checks: Vec<_> = before
+        .descendants()
+        .filter_map(|node| {
+            let target = named_target(node)?;
+            (!renamed_targets.contains(&target.0)).then_some(target)
+        })
         .filter(|target| !remaining.contains(target))
         .map(|(target, name)| RemovedFormTarget {
             target,
             names: vec![name],
             force: false,
+            scan_qualified_strings: false,
         })
-        .collect())
+        .collect();
+    checks.extend(renamed);
+    Ok(checks)
+}
+
+fn attribute_identity<'a>(node: Node<'a, '_>) -> Option<(i64, &'a str)> {
+    if !super::operations::can_rename_attribute(node) {
+        return None;
+    }
+    Some((node.attribute("id")?.parse().ok()?, node.attribute("name")?))
 }
 
 fn named_target(node: Node<'_, '_>) -> Option<(FormTarget, String)> {

@@ -11,6 +11,7 @@ use eska_build_runtime::{
     runtime::apply::{Progress, Stage},
 };
 use eska_presentation::localization::Localizer;
+use eska_terminal::process_output::{decorate_status, diagnostic_styling_enabled};
 use serde_json::json;
 
 const INTERVAL: Duration = Duration::from_secs(15);
@@ -34,6 +35,7 @@ struct Timeline {
 
 struct Output {
     json: bool,
+    info_prefix: String,
     elapsed: String,
     quiet: String,
     waiting: String,
@@ -68,6 +70,7 @@ impl Output {
             }
             let _ = writeln!(stderr, "{row}");
         } else {
+            let _ = write!(stderr, "{}", self.info_prefix);
             if let Some(component) = &state.component {
                 let _ = write!(stderr, "[{component}] ");
             }
@@ -155,6 +158,7 @@ impl<'a> Reporter<'a> {
         let enabled = structured || (!json && setting.as_deref().is_none_or(|value| value != "0"));
         let output = Arc::new(Output {
             json: structured,
+            info_prefix: decorate_status("[INFO]", "", diagnostic_styling_enabled(), "36"),
             elapsed: localizer.text("op-elapsed"),
             quiet: localizer.text("op-quiet"),
             waiting: localizer.text("op-no-output"),
@@ -362,12 +366,30 @@ impl<'a> Reporter<'a> {
     }
 
     pub(super) fn diagnostic<'b>(&self, line: &'b [u8]) -> std::borrow::Cow<'b, [u8]> {
-        if self.output.json && line.starts_with(b"{") {
-            [b"[1C] ".as_slice(), line].concat().into()
+        if self.output.json {
+            distinguish_native_json(line)
         } else {
             line.into()
         }
     }
+}
+
+fn distinguish_native_json(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let is_json =
+        |record: &[u8]| record.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{');
+    let records = || bytes.split_inclusive(|byte| matches!(byte, b'\r' | b'\n'));
+    if !records().any(is_json) {
+        return bytes.into();
+    }
+    let mut escaped = Vec::with_capacity(bytes.len() + 5);
+    // Native CR records and indented JSON must not impersonate telemetry records.
+    for record in records() {
+        if is_json(record) {
+            escaped.extend_from_slice(b"[1C] ");
+        }
+        escaped.extend_from_slice(record);
+    }
+    escaped.into()
 }
 
 impl Drop for Reporter<'_> {
@@ -391,5 +413,37 @@ const fn command_step(command: ProgressCommand) -> &'static str {
         ProgressCommand::ExportConfiguration => "export_configuration",
         ProgressCommand::SaveConfiguration => "save_configuration",
         ProgressCommand::ReadExtensionInfo => "read_extension_info",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::distinguish_native_json;
+
+    #[test]
+    fn native_json_cannot_impersonate_progress_with_indentation_or_record_separators() {
+        for prefix in ["", " ", "\t", " \t"] {
+            let record = format!("{prefix}{{\"kind\":\"operation_progress\"}}");
+            assert_eq!(
+                distinguish_native_json(record.as_bytes()).as_ref(),
+                format!("[1C] {record}").as_bytes()
+            );
+            for separator in ["\r", "\n", "\r\n"] {
+                let native = format!("native message{separator}{record}{separator}");
+                assert_eq!(
+                    distinguish_native_json(native.as_bytes()).as_ref(),
+                    format!("native message{separator}[1C] {record}{separator}").as_bytes()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_native_bytes_and_line_endings_remain_unchanged() {
+        let native = b"[INFO] Updating database configuration...\r\n\xff\n";
+        assert!(matches!(
+            distinguish_native_json(native),
+            std::borrow::Cow::Borrowed(bytes) if bytes == native
+        ));
     }
 }

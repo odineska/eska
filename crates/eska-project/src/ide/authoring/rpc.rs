@@ -1,7 +1,7 @@
 //! IDE mutations retain the same commit, read-only and refresh boundaries as property edits.
 
 use eska_project_core::project::{
-    metadata_form_edit::{FormEditRequest, PreparedFormEdit, inspect_draft},
+    metadata_form_edit::{FormEditRequest, FormTarget, PreparedFormEdit, inspect_draft},
     metadata_model::ObjectId,
     metadata_objects::{ObjectRequest, PreparedObject},
     metadata_workspace::ProjectSession,
@@ -77,6 +77,15 @@ pub(in crate::ide) fn query(
             let form: ObjectId = params::decode(&args["form"])?;
             let expected: String = params::decode(&args["snapshot"])?;
             Ok(json!(project.form_edit_history(&form, &expected)))
+        }
+        "metadata/formClipboard" => {
+            let form: ObjectId = params::decode(&args["form"])?;
+            let expected: String = params::decode(&args["snapshot"])?;
+            let targets: Vec<FormTarget> = params::decode(&args["targets"])?;
+            project
+                .form_clipboard_fragment(&form, &expected, &targets)
+                .map(|fragment| json!(fragment))
+                .map_err(super::form_failure)
         }
         _ => Err(error(-32601)),
     }
