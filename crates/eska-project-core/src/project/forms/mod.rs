@@ -20,8 +20,10 @@ mod references;
 mod resources;
 mod root_commands;
 mod style_data;
+mod style_items;
 mod table_commands;
 
+pub(crate) use additions::source_type as addition_source_type;
 pub use appearance::{AppearanceDiagnostic, ResolvedColor, ResolvedFont};
 pub use catalog::{ElementFamily, ElementKind};
 pub use commands::AutoCommandItem;
@@ -51,10 +53,12 @@ pub use presentation::{
     FormPresentation, FormScriptVariant, InspectorDataField, NumberSign, PresentationText,
     TableColumnAppearance, TabularTotalCaption, present,
 };
-pub(crate) use references::metadata_type_id;
 pub use references::{FormReference, ReferenceSlot};
+pub(crate) use references::{authored_namespace, metadata_type_id};
 pub use resources::FormResource;
 pub use style_data::{FormStyleData, StyleValue};
+pub(crate) use style_items::style_items;
+pub use style_items::{FormStyleItem, FormStyleItemKind};
 
 use std::ops::Range;
 

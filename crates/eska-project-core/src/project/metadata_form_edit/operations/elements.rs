@@ -8,8 +8,11 @@ use roxmltree::{Document, Node};
 
 use super::super::{FormEditError, FormElementSpec, FormTarget, document, invalid, render, schema};
 use crate::project::{
-    forms::{ElementFamily, ElementKind, FORM_NAMESPACE, authoring_properties},
+    forms::{
+        ElementFamily, ElementKind, FORM_NAMESPACE, addition_source_type, authoring_properties,
+    },
     metadata_edit::{EditPlan, Replacement, escape_attribute, text_replacement},
+    metadata_model::{MetadataProperty, MetadataValue},
     metadata_rename::{same_name, validate_name},
 };
 
@@ -27,6 +30,104 @@ pub(super) fn add(
     let fragment = allocation.render(spec, scope, assigned, 0, false)?;
     layout_parent(parent, kind(&spec.kind)?)?;
     Ok(vec![insert_child(input, xml, parent, before, &fragment)?])
+}
+
+const TABLE_PARTS: [ElementKind; 5] = [
+    ElementKind::ContextMenu,
+    ElementKind::AutoCommandBar,
+    ElementKind::SearchStringAddition,
+    ElementKind::ViewStatusAddition,
+    ElementKind::SearchControlAddition,
+];
+
+pub(in super::super) fn missing_table_parts(table: Node<'_, '_>) -> Vec<ElementKind> {
+    if document::element(table) != Some(ElementKind::Table) {
+        return Vec::new();
+    }
+    TABLE_PARTS
+        .into_iter()
+        .filter(|kind| document::child(table, kind.xml_name()).is_none())
+        .collect()
+}
+
+pub(in super::super) fn table_part(node: Node<'_, '_>) -> Option<ElementKind> {
+    document::element(node).filter(|kind| {
+        TABLE_PARTS.contains(kind)
+            && node
+                .parent()
+                .is_some_and(|parent| document::element(parent) == Some(ElementKind::Table))
+    })
+}
+
+fn table_part_order(name: &str) -> Option<usize> {
+    [
+        "ContextMenu",
+        "AutoCommandBar",
+        "ExtendedTooltip",
+        "SearchStringAddition",
+        "ViewStatusAddition",
+        "SearchControlAddition",
+        "Events",
+        "ChildItems",
+    ]
+    .iter()
+    .position(|part| *part == name)
+}
+
+pub(super) fn add_table_part(
+    input: &str,
+    xml: &Document<'_>,
+    table: &FormTarget,
+    part: &str,
+    name: &str,
+    assigned: &mut Assignments<'_>,
+) -> Result<Vec<Replacement>, FormEditError> {
+    let table = document::target(xml, table)?;
+    if document::element(table) != Some(ElementKind::Table) {
+        return Err(invalid("table", "not_table"));
+    }
+    let part_kind = kind(part)?;
+    if !TABLE_PARTS.contains(&part_kind) {
+        return Err(invalid("part", "not_table_part"));
+    }
+    let order = table_part_order(part).ok_or(invalid("part", "not_table_part"))?;
+    if document::child(table, part).is_some() {
+        return Err(invalid("part", "already_present"));
+    }
+    let mut properties = Vec::new();
+    if let Some(source) = addition_source_type(part_kind) {
+        let item = table
+            .attribute("name")
+            .filter(|name| !name.is_empty())
+            .ok_or(invalid("table", "missing_name"))?;
+        properties.push(MetadataProperty {
+            key: render::key(FORM_NAMESPACE, "AdditionSource"),
+            qualifiers: Vec::new(),
+            value: MetadataValue::Record(
+                [("Item", item), ("Type", source)]
+                    .into_iter()
+                    .map(|(key, value)| MetadataProperty {
+                        key: render::key(FORM_NAMESPACE, key),
+                        qualifiers: Vec::new(),
+                        value: MetadataValue::Text(value.to_owned()),
+                    })
+                    .collect(),
+            ),
+        });
+    }
+    let spec = FormElementSpec {
+        kind: part.to_owned(),
+        name: name.to_owned(),
+        properties,
+        children: Vec::new(),
+        auxiliary: Vec::new(),
+    };
+    let fragment = Allocation::new(xml)?.render(&spec, table, assigned, 0, true)?;
+    let before = table.children().filter(Node::is_element).find(|child| {
+        child.tag_name().namespace() == Some(FORM_NAMESPACE)
+            && table_part_order(child.tag_name().name()).is_some_and(|existing| existing > order)
+    });
+    Ok(vec![document::insert(input, table, &fragment, before)?])
 }
 
 pub(super) fn copy(
@@ -372,7 +473,11 @@ impl Allocation {
                 })
                 .ok_or(invalid("property", "unknown_property"))?;
             schema::validate_value(definition, &property.value)?;
-            content.push_str(&render::property(property, scope)?);
+            content.push_str(&render::property_with_reference(
+                property,
+                scope,
+                render::reference_namespace(property, definition.editor, None),
+            )?);
         }
         for spec in &spec.auxiliary {
             content.push_str(&self.render(spec, scope, assigned, depth + 1, true)?);

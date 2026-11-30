@@ -6,6 +6,7 @@ use roxmltree::Node;
 
 use super::{FormEditError, invalid};
 use crate::project::{
+    forms::{PaletteEditor, authored_namespace},
     metadata_edit::{escape_attribute, escape_xml},
     metadata_model::{MetadataProperty, MetadataValue, PropertyKey},
 };
@@ -13,22 +14,72 @@ use crate::project::{
 pub(super) const CORE: &str = "http://v8.1c.ru/8.1/data/core";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
+type ReferenceNamespace<'a> = (&'a str, &'a str);
+
+pub(super) fn reference_namespace<'a>(
+    property: &'a MetadataProperty,
+    editor: PaletteEditor,
+    current: Option<Node<'a, '_>>,
+) -> Option<ReferenceNamespace<'a>> {
+    let (text, font) = match editor {
+        PaletteEditor::Color => match &property.value {
+            MetadataValue::Text(text) | MetadataValue::TypedText { text, .. } => (text, false),
+            _ => return None,
+        },
+        PaletteEditor::Font => (
+            &property
+                .qualifiers
+                .iter()
+                .find(|(key, _)| key.namespace.is_none() && key.name == "ref")?
+                .1,
+            true,
+        ),
+        _ => return None,
+    };
+    let (prefix, name) = text.trim().split_once(':')?;
+    if !ncname(name) {
+        return None;
+    }
+    // Canonical authoring tokens repair missing or rebound declarations, even on unchanged values.
+    if let Some(namespace) = authored_namespace(prefix, font) {
+        return Some(namespace);
+    }
+    // A local alias remains in scope when replacing either the QName or another attribute.
+    current?
+        .lookup_namespace_uri(Some(prefix))
+        .map(|uri| (prefix, uri))
+}
+
 pub(super) fn property(
     value: &MetadataProperty,
     scope: Node<'_, '_>,
 ) -> Result<String, FormEditError> {
-    render(value, &Names::scope(scope), 0)
+    property_with_reference(value, scope, None)
+}
+
+pub(super) fn property_with_reference(
+    value: &MetadataProperty,
+    scope: Node<'_, '_>,
+    reference: Option<ReferenceNamespace<'_>>,
+) -> Result<String, FormEditError> {
+    render(value, &Names::scope(scope), 0, reference)
 }
 
 fn render(
     property: &MetadataProperty,
     scope: &BTreeMap<String, String>,
     depth: usize,
+    reference: Option<ReferenceNamespace<'_>>,
 ) -> Result<String, FormEditError> {
     if depth > 48 {
         return Err(invalid("property", "too_deep"));
     }
     let mut names = Names::new(scope);
+    if let Some((prefix, uri)) = reference
+        && scope.get(prefix).is_none_or(|current| current != uri)
+    {
+        names.declare(prefix.to_owned(), uri.to_owned());
+    }
     let tag = names.name(&property.key, false)?;
     let mut attributes = String::new();
     let mut keys = Vec::new();
@@ -67,7 +118,7 @@ fn render(
         }
         MetadataValue::Record(children) => children
             .iter()
-            .map(|child| render(child, &names.bindings, depth + 1))
+            .map(|child| render(child, &names.bindings, depth + 1, None))
             .collect::<Result<String, _>>()?,
         MetadataValue::Localized(values) => {
             let mut languages = std::collections::HashSet::new();
@@ -92,7 +143,7 @@ fn render(
                         },
                     ]),
                 };
-                content.push_str(&render(&item, &names.bindings, depth + 1)?);
+                content.push_str(&render(&item, &names.bindings, depth + 1, None)?);
             }
             content
         }

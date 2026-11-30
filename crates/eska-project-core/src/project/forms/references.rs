@@ -12,6 +12,17 @@ pub(super) const WEB_COLOR: &str = "http://v8.1c.ru/8.1/data/ui/colors/web";
 pub(super) const WINDOWS_COLOR: &str = "http://v8.1c.ru/8.1/data/ui/colors/windows";
 pub(super) const PALETTE_COLOR: &str = "http://v8.1c.ru/8.1/data/ui/colors/palette";
 
+pub fn authored_namespace(prefix: &str, font: bool) -> Option<(&'static str, &'static str)> {
+    match (prefix, font) {
+        ("style", _) => Some(("style", STYLE)),
+        ("sys", true) => Some(("sys", SYSTEM_FONT)),
+        ("web", false) => Some(("web", WEB_COLOR)),
+        ("win", false) => Some(("win", WINDOWS_COLOR)),
+        ("palette", false) => Some(("palette", PALETTE_COLOR)),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ReferenceSlot {

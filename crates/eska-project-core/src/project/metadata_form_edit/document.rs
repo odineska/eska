@@ -125,6 +125,18 @@ pub(super) fn validate(input: &str) -> Result<(), FormEditError> {
         return Err(invalid("form", "borrowed_form"));
     }
     let document = xml(input)?;
+    let mut targets = HashSet::new();
+    for node in document.descendants() {
+        if let Some(
+            target @ (FormTarget::Attribute { .. }
+            | FormTarget::Command { .. }
+            | FormTarget::Parameter { .. }),
+        ) = target_of(node)
+            && !targets.insert(target)
+        {
+            return Err(invalid("form", "duplicate_definition_path"));
+        }
+    }
     for container in document.descendants().filter(|node| {
         node.tag_name().namespace() == Some(FORM_NAMESPACE)
             && (matches!(
@@ -132,11 +144,27 @@ pub(super) fn validate(input: &str) -> Result<(), FormEditError> {
                 "Attributes" | "Commands" | "Parameters"
             ) && node.parent() == Some(document.root_element())
                 || node.tag_name().name() == "Columns"
-                    && node.parent().and_then(target_of).is_some())
+                    && node.parent().and_then(target_of).is_some()
+                || node.tag_name().name() == "AdditionalColumns"
+                    && node
+                        .parent()
+                        .is_some_and(|parent| parent.has_tag_name((FORM_NAMESPACE, "Columns")))
+                    && node
+                        .parent()
+                        .and_then(|parent| parent.parent())
+                        .and_then(target_of)
+                        .is_some())
     }) {
         let mut names = std::collections::HashSet::new();
         let mut ids = std::collections::HashSet::new();
+        let mut tables = std::collections::HashSet::new();
         for item in container.children().filter(Node::is_element) {
+            if item.has_tag_name((FORM_NAMESPACE, "AdditionalColumns"))
+                && let Some(table) = item.attribute("table")
+                && !tables.insert(table.to_lowercase())
+            {
+                return Err(invalid("table", "ambiguous_path"));
+            }
             if let Some(name) = item.attribute("name")
                 && !names.insert(name.to_lowercase())
             {
@@ -251,34 +279,11 @@ pub(super) fn target<'a, 'input>(
                     .and_then(|value| value.parse::<i64>().ok())
                     == Some(*id)
         }),
-        FormTarget::Attribute { name }
-        | FormTarget::Command { name }
-        | FormTarget::Parameter { name } => {
-            let section = match target {
-                FormTarget::Attribute { .. } => "Attributes",
-                FormTarget::Command { .. } => "Commands",
-                _ => "Parameters",
-            };
-            let mut parts = name.split('.');
-            let mut found = child(root, section).and_then(|container| {
-                container.children().find(|node| {
-                    node.tag_name().namespace() == Some(FORM_NAMESPACE)
-                        && node.attribute("name") == parts.clone().next()
-                })
-            });
-            parts.next();
-            for part in parts {
-                found = found
-                    .and_then(|node| child(node, "Columns"))
-                    .and_then(|container| {
-                        container.children().find(|node| {
-                            node.has_tag_name((FORM_NAMESPACE, "Column"))
-                                && node.attribute("name") == Some(part)
-                        })
-                    });
-            }
-            found
-        }
+        FormTarget::Attribute { .. }
+        | FormTarget::Command { .. }
+        | FormTarget::Parameter { .. } => root
+            .descendants()
+            .find(|node| target_of(*node).is_some_and(|candidate| candidate == *target)),
     };
     found.ok_or_else(|| FormEditError::MissingTarget(target.clone()))
 }
@@ -305,20 +310,34 @@ pub(super) fn target_of(node: Node<'_, '_>) -> Option<FormTarget> {
         {
             Some(FormTarget::Attribute { name })
         }
-        "Column"
-            if parent.has_tag_name((FORM_NAMESPACE, "Columns"))
+        "Column" => {
+            let owner = if parent.has_tag_name((FORM_NAMESPACE, "Columns")) {
+                parent.parent().and_then(target_of)
+            } else if parent.has_tag_name((FORM_NAMESPACE, "AdditionalColumns"))
                 && parent
                     .parent()
-                    .and_then(target_of)
-                    .is_some_and(|target| matches!(target, FormTarget::Attribute { .. })) =>
-        {
-            let mut names: Vec<_> = node
-                .ancestors()
-                .filter_map(|parent| parent.attribute("name"))
-                .collect();
-            names.reverse();
+                    .is_some_and(|node| node.has_tag_name((FORM_NAMESPACE, "Columns")))
+            {
+                let table = parent.attribute("table")?;
+                let FormTarget::Attribute { name: owner } =
+                    parent.parent()?.parent().and_then(target_of)?
+                else {
+                    return None;
+                };
+                if !table.starts_with(&format!("{owner}.")) {
+                    return None;
+                }
+                Some(FormTarget::Attribute {
+                    name: table.to_owned(),
+                })
+            } else {
+                None
+            };
+            let FormTarget::Attribute { name: owner } = owner? else {
+                return None;
+            };
             Some(FormTarget::Attribute {
-                name: names.join("."),
+                name: format!("{owner}.{name}"),
             })
         }
         "Command"

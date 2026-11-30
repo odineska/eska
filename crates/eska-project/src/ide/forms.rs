@@ -311,7 +311,7 @@ fn limit() -> Value {
 fn failure(reason: &str) -> Value {
     domain("form_preview_failed", json!({"reason":reason}))
 }
-fn preview_error(error: FormPreviewError) -> Value {
+pub(super) fn preview_error(error: FormPreviewError) -> Value {
     match error {
         FormPreviewError::Workspace(error) => errors::workspace(&error),
         FormPreviewError::Context(context) => match *context {

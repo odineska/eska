@@ -1627,17 +1627,23 @@ fn column_binding(
         .find(|value| value.property.key.name == "Columns")?;
     let mut value = &columns.property.value;
     let mut found = None;
-    for (index, part) in remaining.iter().enumerate() {
+    let mut index = 0;
+    while index < remaining.len() {
+        if let Some((additional, prefix)) =
+            additional_column_container(value, attribute.name.as_deref(), remaining, index)
+        {
+            value = additional;
+            index = prefix;
+        }
+        let part = remaining[index];
         let MetadataValue::Record(fields) = value else {
             break;
         };
-        let Some(column) = fields
-            .iter()
-            .find(|field| appearance::qualifier(field, "name") == Some(*part))
-        else {
+        let Some(column) = named_column(fields, part) else {
             break;
         };
-        found = Some((column, index + 1));
+        index += 1;
+        found = Some((column, index));
         value = record(&column.value, "Columns").map_or(&column.value, |field| &field.value);
     }
     let (column, consumed) = found?;
@@ -1651,6 +1657,49 @@ fn column_binding(
         },
         consumed,
     ))
+}
+
+fn named_column<'a>(columns: &'a [MetadataProperty], name: &str) -> Option<&'a MetadataProperty> {
+    columns.iter().find(|column| {
+        column.key.name == "Column"
+            && column.key.namespace.as_deref() == Some(super::FORM_NAMESPACE)
+            && appearance::qualifier(column, "name") == Some(name)
+    })
+}
+
+fn additional_column_container<'a>(
+    value: &'a MetadataValue,
+    root: Option<&str>,
+    remaining: &[&str],
+    consumed: usize,
+) -> Option<(&'a MetadataValue, usize)> {
+    let MetadataValue::Record(fields) = value else {
+        return None;
+    };
+    let root = root?;
+    fields
+        .iter()
+        .filter_map(|field| {
+            if field.key.name != "AdditionalColumns"
+                || field.key.namespace.as_deref() != Some(super::FORM_NAMESPACE)
+            {
+                return None;
+            }
+            let mut parts = appearance::qualifier(field, "table")?.split('.');
+            if parts.next()? != root {
+                return None;
+            }
+            let prefix = parts.clone().count();
+            if prefix <= consumed || !parts.eq(remaining.iter().take(prefix).copied()) {
+                return None;
+            }
+            let MetadataValue::Record(columns) = &field.value else {
+                return None;
+            };
+            named_column(columns, remaining.get(prefix)?)?;
+            Some((&field.value, prefix))
+        })
+        .max_by_key(|(_, prefix)| *prefix)
 }
 
 #[cfg(test)]
