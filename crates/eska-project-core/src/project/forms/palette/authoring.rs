@@ -50,11 +50,8 @@ pub fn authoring_properties(kind: ElementKind) -> Vec<AuthoringProperty> {
         {
             continue;
         }
-        let mut values: Vec<_> = definition
-            .enum_captions
-            .iter()
-            .map(|(token, _)| *token)
-            .collect();
+        let (editor, enum_captions) = authoring_editor(definition, name);
+        let mut values: Vec<_> = enum_captions.iter().map(|(token, _)| *token).collect();
         if matches!(
             definition.absent,
             PlatformPropertyValue::Auto | PlatformPropertyValue::AutoStretch
@@ -77,14 +74,52 @@ pub fn authoring_properties(kind: ElementKind) -> Vec<AuthoringProperty> {
             id: definition.id,
             name,
             source,
-            editor: definition.editor,
+            editor,
             default,
             values,
             category: definition.category,
-            enum_captions: definition.enum_captions,
+            enum_captions,
         });
     }
     output
+}
+
+/// XML authoring includes serialized choices even when the native palette hides them by context.
+fn authoring_editor(
+    definition: &PaletteDefinition,
+    name: &str,
+) -> (PaletteEditor, &'static [(&'static str, &'static str)]) {
+    let captions: &'static [(&'static str, &'static str)] = match name {
+        "Group" if definition.enum_captions == common::GROUPING => &[
+            ("Vertical", "vertical"),
+            ("Horizontal", "horizontal"),
+            ("HorizontalIfPossible", "horizontalIfPossible"),
+            ("AlwaysHorizontal", "alwaysHorizontal"),
+        ],
+        "TitleLocation" => &[
+            ("Left", "left"),
+            ("Right", "right"),
+            ("Top", "top"),
+            ("Bottom", "bottom"),
+            ("None", "none"),
+        ],
+        "EditMode" => &[("Directly", "directly"), ("EnterOnInput", "enterOnInput")],
+        "LocationInCommandBar" => &[
+            ("InCommandBar", "inCommandBar"),
+            ("InAdditionalSubmenu", "inAdditionalSubmenu"),
+            (
+                "InCommandBarAndInAdditionalSubmenu",
+                "inCommandBarAndInAdditionalSubmenu",
+            ),
+        ],
+        _ => definition.enum_captions,
+    };
+    let editor = if matches!(name, "Format" | "EditFormat") {
+        PaletteEditor::Localized
+    } else {
+        definition.editor
+    };
+    (editor, captions)
 }
 
 fn definitions(kind: ElementKind) -> Vec<&'static PaletteDefinition> {
@@ -101,6 +136,7 @@ fn definitions(kind: ElementKind) -> Vec<&'static PaletteDefinition> {
             .map(|(row, _)| row)
             .collect(),
         ElementKind::UsualGroup => super::USUAL_GROUP.iter().collect(),
+        ElementKind::LabelDecoration => LABEL_DECORATION.iter().collect(),
         ElementKind::ContextMenu => super::CONTEXT_MENU.iter().collect(),
         ElementKind::CommandBar
         | ElementKind::AutoCommandBar
@@ -122,6 +158,174 @@ fn definitions(kind: ElementKind) -> Vec<&'static PaletteDefinition> {
                 fields.push(&common::READ_ONLY);
             }
             fields
+        }
+    }
+}
+
+const LABEL_DECORATION: &[PaletteDefinition] = &[
+    common::NAME,
+    common::TITLE,
+    common::VISIBLE,
+    common::USER_VISIBILITY,
+    common::ENABLED,
+    common::TOOLTIP,
+    common::WIDTH,
+    PaletteDefinition::new(
+        "TextColor",
+        super::PaletteCategory::Appearance,
+        PaletteEditor::Color,
+        PlatformPropertyValue::Auto,
+    ),
+    PaletteDefinition::new(
+        "Font",
+        super::PaletteCategory::Appearance,
+        PaletteEditor::Font,
+        PlatformPropertyValue::Auto,
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialized_form_choices_can_be_authored_before_binding() {
+        for (kind, name, value) in [
+            (ElementKind::UsualGroup, "Group", "Horizontal"),
+            (ElementKind::InputField, "TitleLocation", "None"),
+            (ElementKind::CheckBoxField, "TitleLocation", "Right"),
+            (ElementKind::InputField, "EditMode", "EnterOnInput"),
+            (ElementKind::InputField, "EditMode", "Directly"),
+            (
+                ElementKind::Button,
+                "LocationInCommandBar",
+                "InAdditionalSubmenu",
+            ),
+            (
+                ElementKind::Button,
+                "LocationInCommandBar",
+                "InCommandBarAndInAdditionalSubmenu",
+            ),
+        ] {
+            let fields = authoring_properties(kind);
+            let field = fields.iter().find(|field| field.name == name).unwrap();
+            assert!(field.values.contains(&value), "{kind:?}.{name}");
+        }
+        let fields = authoring_properties(ElementKind::InputField);
+        for name in ["Format", "EditFormat"] {
+            assert!(matches!(
+                fields
+                    .iter()
+                    .find(|field| field.name == name)
+                    .unwrap()
+                    .editor,
+                PaletteEditor::Localized
+            ));
+        }
+    }
+
+    #[test]
+    fn label_decoration_can_recreate_style_and_initial_visibility() {
+        let fields = authoring_properties(ElementKind::LabelDecoration);
+        for name in ["Font", "TextColor", "UserVisible"] {
+            assert!(fields.iter().any(|field| field.name == name));
+        }
+    }
+
+    #[test]
+    fn new_form_properties_round_trip_through_the_form_planner() {
+        use crate::project::{
+            forms::FORM_NAMESPACE,
+            metadata_edit::snapshot,
+            metadata_form_edit::{FormEditRequest, FormOperation, FormTarget, inspect, plan},
+            metadata_model::{
+                LocalizedText, MetadataProperty, MetadataValue, ObjectId, PropertyKey,
+            },
+        };
+        let form = ObjectId::from_parts(None, "CommonForm", "Authoring");
+        let input = format!(
+            "<Form xmlns='{FORM_NAMESPACE}'><ChildItems><UsualGroup name='Group' id='1'/><InputField name='Value' id='2'/><CheckBoxField name='Flag' id='3'/><LabelDecoration name='Notice' id='4'/></ChildItems><Commands><Command name='Change' id='1'/></Commands></Form>"
+        );
+        let text = |namespace: &str, name: &str, text: &str| MetadataProperty {
+            key: PropertyKey {
+                namespace: Some(namespace.into()),
+                name: name.into(),
+            },
+            qualifiers: Vec::new(),
+            value: MetadataValue::Text(text.into()),
+        };
+        let element = |id, name: &str, value: &str| FormOperation::SetProperty {
+            target: FormTarget::Element { id },
+            property: text(FORM_NAMESPACE, name, value),
+        };
+        let readable = "http://v8.1c.ru/8.3/xcf/readable";
+        let mut visible = text(FORM_NAMESPACE, "UserVisible", "");
+        visible.value = MetadataValue::Record(vec![text(readable, "Common", "false")]);
+        let mut picture = text(FORM_NAMESPACE, "Picture", "");
+        picture.value = MetadataValue::Record(vec![
+            text(readable, "Ref", "StdPicture.Change"),
+            text(readable, "LoadTransparent", "true"),
+        ]);
+        let mut format = text(FORM_NAMESPACE, "Format", "");
+        format.value = MetadataValue::Localized(vec![LocalizedText {
+            language: "ru".into(),
+            content: "ЧН=0".into(),
+        }]);
+        let operations = vec![
+            element(1, "Group", "Horizontal"),
+            element(2, "TitleLocation", "None"),
+            element(2, "EditMode", "EnterOnInput"),
+            element(3, "TitleLocation", "Right"),
+            element(4, "TextColor", "web:LightSlateGray"),
+            FormOperation::SetProperty {
+                target: FormTarget::Element { id: 2 },
+                property: format,
+            },
+            FormOperation::SetProperty {
+                target: FormTarget::Element { id: 4 },
+                property: visible,
+            },
+            FormOperation::SetProperty {
+                target: FormTarget::Command {
+                    name: "Change".into(),
+                },
+                property: picture,
+            },
+        ];
+        let (edit, _) = plan(
+            &input,
+            &FormEditRequest {
+                form: form.clone(),
+                snapshot: snapshot(&input),
+                operations,
+            },
+        )
+        .unwrap();
+        let output = edit.output();
+        let schema = inspect(&form, "Form.xml".into(), output, true).unwrap();
+        assert!(output.contains("<Group>Horizontal</Group>"));
+        assert!(output.contains("ЧН=0"));
+        for (target, property) in [
+            (FormTarget::Element { id: 4 }, "UserVisible"),
+            (
+                FormTarget::Command {
+                    name: "Change".into(),
+                },
+                "Picture",
+            ),
+        ] {
+            let node = schema
+                .nodes
+                .iter()
+                .find(|node| node.target == target)
+                .unwrap();
+            let field = node
+                .properties
+                .iter()
+                .find(|field| field.property.key.name == property)
+                .unwrap();
+            assert!(field.writable);
+            assert!(matches!(field.property.value, MetadataValue::Record(_)));
         }
     }
 }
