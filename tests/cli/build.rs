@@ -670,13 +670,13 @@ fn streams_humanized_diagnostics_while_build_is_running() {
     loop {
         first_line.clear();
         assert_ne!(stderr.read_line(&mut first_line).unwrap(), 0, "{stages:?}");
-        if first_line.starts_with("[INFO]") {
+        if first_line.starts_with("[INFO] File:") {
             break;
         }
         stages.push(first_line.trim_end().to_owned());
     }
     assert!(
-        stages.iter().any(|line| line == "Импорт исходников"),
+        stages.iter().any(|line| line == "[INFO] Импорт исходников"),
         "{stages:?}"
     );
 
@@ -711,7 +711,7 @@ fn streams_humanized_diagnostics_while_build_is_running() {
     assert!(
         remaining_stderr
             .lines()
-            .any(|line| line == "Публикация артефакта")
+            .any(|line| line == "[INFO] Публикация артефакта")
     );
     assert!(stdout.contains("✓ Собран"), "{stdout}");
 }
