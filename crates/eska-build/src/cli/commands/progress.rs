@@ -11,6 +11,7 @@ use eska_build_runtime::{
     runtime::apply::{Progress, Stage},
 };
 use eska_presentation::localization::Localizer;
+use eska_terminal::process_output::{decorate_status, diagnostic_styling_enabled};
 use serde_json::json;
 
 const INTERVAL: Duration = Duration::from_secs(15);
@@ -34,6 +35,7 @@ struct Timeline {
 
 struct Output {
     json: bool,
+    info_prefix: String,
     elapsed: String,
     quiet: String,
     waiting: String,
@@ -68,6 +70,7 @@ impl Output {
             }
             let _ = writeln!(stderr, "{row}");
         } else {
+            let _ = write!(stderr, "{}", self.info_prefix);
             if let Some(component) = &state.component {
                 let _ = write!(stderr, "[{component}] ");
             }
@@ -155,6 +158,7 @@ impl<'a> Reporter<'a> {
         let enabled = structured || (!json && setting.as_deref().is_none_or(|value| value != "0"));
         let output = Arc::new(Output {
             json: structured,
+            info_prefix: decorate_status("[INFO]", "", diagnostic_styling_enabled(), "36"),
             elapsed: localizer.text("op-elapsed"),
             quiet: localizer.text("op-quiet"),
             waiting: localizer.text("op-no-output"),

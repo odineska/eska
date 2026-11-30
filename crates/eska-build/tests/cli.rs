@@ -564,6 +564,37 @@ fn standalone_unpacks_four_types_in_both_languages() {
     }
 }
 
+#[test]
+fn human_unpack_progress_uses_the_info_prefix() {
+    let fixture = support::TestDir::new();
+    let binary = ibcmd_fixture::executable(&repository());
+    let input = fixture.0.join("project.cf");
+    fs::write(&input, r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Configuration uuid="11111111-1111-1111-1111-111111111111"><Properties><Name>Demo</Name></Properties></Configuration></MetaDataObject>"#).unwrap();
+    for (locale, label) in [
+        ("ru", "Распаковка артефакта"),
+        ("en", "Unpacking the artifact"),
+    ] {
+        let output = command(&fixture.0, &fixture.0.join("config"), locale)
+            .env_remove("ESKA_OPERATION_PROGRESS")
+            .arg("unpack")
+            .arg(&input)
+            .arg(fixture.0.join(locale))
+            .args(["--platform-version", "8.3.27.2325", "--ibcmd"])
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let progress: Vec<_> = stderr.lines().filter(|line| line.contains(label)).collect();
+        assert!(!progress.is_empty(), "{stderr}");
+        assert!(
+            progress.iter().all(|line| line.starts_with("[INFO] ")),
+            "{stderr}"
+        );
+        assert!(!stderr.contains('\x1b'), "{stderr}");
+    }
+}
+
 /// Existing output is rejected before discovering or spawning any platform process.
 #[test]
 fn unpack_does_not_replace_existing_directories() {

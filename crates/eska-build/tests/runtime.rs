@@ -252,6 +252,38 @@ fn confirmed_apply_streams_sanitized_restructuring_before_the_process_exits() {
 }
 
 #[test]
+fn human_restructuring_progress_uses_the_info_prefix() {
+    let directory = TestDir::new();
+    let root = &directory.0;
+    prepare(root);
+    fs::write(
+        root.join("progress-log"),
+        "[INFO] Processing data Restructuring Catalog.Goods\n",
+    )
+    .unwrap();
+    fs::write(root.join("release-apply"), "").unwrap();
+    let (_, preview) = apply(root, "en", &["--initialize"]);
+    let token = preview["plan"]["confirmation"].as_str().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_eska-build"))
+        .current_dir(root)
+        .env("TMPDIR", root)
+        .env_remove("ESKA_OPERATION_PROGRESS")
+        .args(["--lang", "en", "apply", "--initialize", "--confirm", token])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.lines().any(|line| {
+            line.starts_with("[INFO] Applying the database configuration")
+                && line.contains("Catalog.Goods")
+        }),
+        "{stderr}"
+    );
+    assert!(!stderr.contains('\x1b'), "{stderr}");
+}
+
+#[test]
 fn full_file_apply_records_the_new_generation_only_if_the_imported_contents_match() {
     let directory = TestDir::new();
     let root = &directory.0;
