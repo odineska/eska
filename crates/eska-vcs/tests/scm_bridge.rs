@@ -110,6 +110,92 @@ fn unborn_crud_exact_rename_binary_and_locale_independence() {
     assert!(!root.join("b").exists());
 }
 #[test]
+fn batch_stage_and_discard_keep_literal_paths_and_unselected_changes() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    fs::create_dir(root.join("removed")).unwrap();
+    for path in [
+        "literal[1].bsl",
+        "literal1.bsl",
+        "removed/deleted.bsl",
+        "other.bsl",
+    ] {
+        fs::write(root.join(path), "base\n").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    fs::write(root.join("literal[1].bsl"), "selected\n").unwrap();
+    fs::write(root.join("literal1.bsl"), "unselected wildcard match\n").unwrap();
+    fs::write(root.join("other.bsl"), "unselected\n").unwrap();
+    fs::remove_file(root.join("removed/deleted.bsl")).unwrap();
+    fs::remove_dir(root.join("removed")).unwrap();
+    bridge(
+        root,
+        "ru",
+        &["scm-files", "stage", "--paths-stdin"],
+        Some(json!([
+            "literal[1].bsl",
+            "removed/deleted.bsl",
+            "literal[1].bsl"
+        ])),
+        true,
+    );
+    let staged = Command::new("git")
+        .current_dir(root)
+        .args(["diff", "--cached", "--name-only", "-z"])
+        .output()
+        .unwrap();
+    assert!(staged.status.success());
+    assert_eq!(staged.stdout, b"literal[1].bsl\0removed/deleted.bsl\0");
+    fs::write(root.join("literal[1].bsl"), "later unstaged\n").unwrap();
+    bridge(
+        root,
+        "en",
+        &["scm-files", "discard", "--", "literal[1].bsl"],
+        None,
+        true,
+    );
+    assert_eq!(
+        fs::read(root.join("literal[1].bsl")).unwrap(),
+        b"selected\n"
+    );
+    assert_eq!(
+        fs::read(root.join("literal1.bsl")).unwrap(),
+        b"unselected wildcard match\n"
+    );
+    assert_eq!(fs::read(root.join("other.bsl")).unwrap(), b"unselected\n");
+    assert!(!root.join("removed/deleted.bsl").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_preserves_native_non_utf8_paths() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    let path = OsStr::from_bytes(b"raw-\xff.bsl");
+    fs::write(root.join(path), "selected\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+        .args(["--lang", "ru", "--project-dir"])
+        .arg(root)
+        .args(["__bridge", "scm-files", "stage", "--"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let staged = Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "-z"])
+        .output()
+        .unwrap();
+    assert!(staged.status.success());
+    assert_eq!(staged.stdout, b"raw-\xff.bsl\0");
+}
+
+#[test]
 fn rejects_recursive_foreign_and_metadata_paths_before_mutation() {
     let fixture = support::TestDir::new();
     let root = &fixture.0;

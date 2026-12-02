@@ -99,6 +99,15 @@ pub fn status(start: &Path) -> Reply {
 
 /// Reject recursive pathspecs, metadata and traversal through foreign worktrees or symlink directories.
 pub(super) fn validate(repo: &Repository, path: &Path) -> Result<(), Value> {
+    let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
+    validate_with_index(repo, &index, path)
+}
+
+fn validate_with_index(
+    repo: &Repository,
+    index: &gix::index::State,
+    path: &Path,
+) -> Result<(), Value> {
     if path.as_os_str().is_empty()
         || path.components().any(
             |part| !matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")),
@@ -106,7 +115,6 @@ pub(super) fn validate(repo: &Repository, path: &Path) -> Result<(), Value> {
     {
         return Err(json!("path"));
     }
-    let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
     let mut relative = PathBuf::new();
     let mut full = repo.work_dir().to_owned();
     let count = path.components().count();
@@ -191,10 +199,30 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
         return Err(json!("paths_limit"));
     }
     let repo = repository(start)?;
-    let status = repo.status().map_err(|_| json!("status"))?;
     let mut expanded = paths.to_vec();
     expanded.sort();
     expanded.dedup();
+    let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
+    for path in &expanded {
+        validate_with_index(&repo, &index, path)?;
+    }
+    // Unstaging either side of an exact rename must also restore the other side.
+    // Stage/discard affect only validated file paths, so unrelated changes need
+    // neither a worktree traversal nor content comparison during their preflight.
+    let status = if matches!(action, Action::Unstage) {
+        repo.status()
+    } else {
+        let paths = expanded
+            .iter()
+            .map(|path| {
+                gix::path::into_bstr(path.as_path())
+                    .map(|path| gix::path::to_unix_separators_on_windows(path).into_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| json!("path"))?;
+        repo.status_paths(&paths, &repo.status_config().map_err(|_| json!("status"))?)
+    }
+    .map_err(|_| json!("status"))?;
     if matches!(action, Action::Unstage) {
         for (from, to) in
             super::scm_details::renames(&repo, &status).map_err(|_| json!("status"))?
@@ -215,11 +243,10 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
             }
         }
     }
-    let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
     let mut tracked = Vec::new();
     let mut untracked = Vec::new();
     for path in &expanded {
-        validate(&repo, path)?;
+        validate_with_index(&repo, &index, path)?;
         let bytes = gix::path::into_bstr(path.as_path()).map_err(|_| json!("path"))?;
         let bytes = gix::path::to_unix_separators_on_windows(bytes);
         let entry = status
