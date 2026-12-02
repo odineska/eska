@@ -192,7 +192,7 @@ impl PatchHandler<'_> {
             "patch",
             localizer,
         );
-        eska_build_runtime::patch::execute_observed(
+        let result = eska_build_runtime::patch::execute_observed(
             &plan.description,
             &tool,
             output,
@@ -206,8 +206,9 @@ impl PatchHandler<'_> {
                 client.prepare(&plan.fingerprint, workspace, localizer)
             },
             |phase, signal| progress.observe(phase, None, signal),
-        )
-        .map_err(|error| {
+        );
+        drop(progress);
+        result.map_err(|error| {
             let detail = format!("[{}] {}", tool.version().as_str(), error.detail);
             self.fail(&error.code, &detail, localizer)
         })

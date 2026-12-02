@@ -24,7 +24,7 @@ const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 struct ProgressState {
     output: Mutex<()>,
     frame: AtomicUsize,
-    message: String,
+    message: Mutex<String>,
     styled: bool,
 }
 
@@ -42,7 +42,7 @@ impl ProgressLine {
         let state = Arc::new(ProgressState {
             output: Mutex::new(()),
             frame: AtomicUsize::new(0),
-            message,
+            message: Mutex::new(message),
             styled,
         });
         let (stop, receiver) = mpsc::channel();
@@ -64,6 +64,20 @@ impl ProgressLine {
             worker: Some(worker),
             active: true,
         }
+    }
+
+    /// Update the localized stage label without restarting its animation.
+    ///
+    /// # Errors
+    /// Returns an error if the message lock was poisoned.
+    pub fn set_message(&self, message: String) -> io::Result<()> {
+        *self
+            .state
+            .message
+            .lock()
+            .map_err(|_| io::Error::other("platform progress message lock was poisoned"))? =
+            message;
+        Ok(())
     }
 
     /// Clear the spinner, write one complete diagnostic line, then restore it.
@@ -134,7 +148,21 @@ fn draw_progress(state: &ProgressState) -> io::Result<()> {
 /// Draw the current animation frame as the terminal's last line.
 fn draw_progress_locked(stderr: &mut impl io::Write, state: &ProgressState) -> io::Result<()> {
     let frame = state.frame.load(Ordering::Relaxed) % SPINNER_FRAMES.len();
-    let message = decorate_status(SPINNER_FRAMES[frame], &state.message, state.styled, "36");
+    // Only bundled localized phase/step labels reach this renderer. RU/EN glyphs
+    // occupy one cell; keep the last column free to avoid terminal line wrapping.
+    let width = crossterm::terminal::size().map_or(80, |(width, _)| width);
+    if width < 3 {
+        return clear_progress(stderr);
+    }
+    let label: String = state
+        .message
+        .lock()
+        .map_err(|_| io::Error::other("platform progress message lock was poisoned"))?
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(usize::from(width - 3))
+        .collect();
+    let message = decorate_status(SPINNER_FRAMES[frame], &label, state.styled, "36");
     queue!(
         stderr,
         MoveToColumn(0),

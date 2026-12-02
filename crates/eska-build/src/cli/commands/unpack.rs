@@ -74,9 +74,10 @@ impl UnpackArgs {
         let prepared = output::unpack(&input, &destination, &tool, human, localizer)
             .map_err(|error| failure(&error, localizer))?;
         let identity = prepared.identity().clone();
-        let path = prepared
-            .publish_new(&destination, &|| tool.was_interrupted())
-            .map_err(|error| failure(&error, localizer))?;
+        let progress = super::progress::Reporter::new(!human, "unpack", localizer);
+        let path = prepared.publish_new(&destination, &|| tool.was_interrupted());
+        drop(progress);
+        let path = path.map_err(|error| failure(&error, localizer))?;
         if human {
             output::success(&localizer.format(
                 "unpack-complete",
