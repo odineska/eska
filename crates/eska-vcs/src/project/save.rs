@@ -1,6 +1,10 @@
 //! Safe project-scoped commits without exposing Git staging in the public UX.
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 use gix::{
     ObjectId,
@@ -10,7 +14,7 @@ use gix::{
 use super::{Project, Workspace};
 use crate::vcs::{
     command::{Error as CommandError, Executor},
-    repository::{Error as RepositoryError, Head, Repository},
+    repository::{CommitIndex, Error as RepositoryError, Head, Repository},
     status::{Change, PathStatus},
 };
 
@@ -148,7 +152,7 @@ fn plan_staged_scope(root: &std::path::Path) -> Result<SavePlan, SaveError> {
 fn prepare_staged_index(
     root: &std::path::Path,
     repository: &Repository,
-) -> Result<(SavePlan, gix::index::State), SaveError> {
+) -> Result<(SavePlan, CommitIndex), SaveError> {
     ensure_scope_in_repository(root, repository)?;
     if matches!(
         repository.head().map_err(SaveError::Repository)?,
@@ -186,26 +190,25 @@ fn execute_staged_scope(root: &std::path::Path, message: &str) -> Result<SaveRes
     // Keep the real index immutable until Git has finished running hooks and signing.
     let _lock = repository.lock_index().map_err(SaveError::Repository)?;
     let (plan, state) = prepare_staged_index(root, &repository)?;
-    let directory = repository.git_dir();
+    let directory = repository.git_dir().to_owned();
+    drop(repository);
     let snapshot_error = |source| SaveError::IndexSnapshot {
         path: index_path.clone(),
         source,
     };
     let mut temporary = gix::tempfile::new(
-        directory,
+        &directory,
         gix::tempfile::ContainingDirectory::Exists,
         gix::tempfile::AutoRemove::Tempfile,
     )
     .map_err(snapshot_error)?;
-    temporary
-        .with_mut(|output| {
-            gix::index::File::from_state(state, output.path())
-                .write_to(output, gix::index::write::Options::default())
+    let temporary_path = temporary
+        .with_mut(|output| -> io::Result<_> {
+            let path = output.path().to_owned();
+            state.write_snapshot(&index_path, &path, output.as_file_mut())?;
+            Ok(path)
         })
         .map_err(snapshot_error)?
-        .map_err(|source| snapshot_error(io::Error::other(source)))?;
-    let temporary_path = temporary
-        .with_mut(|output| output.path().to_owned())
         .map_err(snapshot_error)?;
     let temporary = temporary.close().map_err(snapshot_error)?;
     // The real entries already match the new HEAD inside scope, so no index rewrite
@@ -214,8 +217,8 @@ fn execute_staged_scope(root: &std::path::Path, message: &str) -> Result<SaveRes
         .commit_index(&temporary_path, message)
         .map_err(SaveError::Command)?;
     drop(temporary);
-    let commit = repository
-        .head()
+    let commit = Repository::discover(root)
+        .and_then(|repository| repository.head())
         .map_err(SaveError::Repository)?
         .id()
         .ok_or(SaveError::CommitNotCreated)?;
@@ -223,6 +226,36 @@ fn execute_staged_scope(root: &std::path::Path, message: &str) -> Result<SaveRes
         commit,
         files: plan.files.len(),
     })
+}
+
+impl CommitIndex {
+    fn write_snapshot(
+        self,
+        index_path: &Path,
+        snapshot_path: &Path,
+        output: &mut fs::File,
+    ) -> io::Result<()> {
+        match self {
+            Self::CopyCurrent => {
+                let mut source = fs::File::open(index_path)?;
+                io::copy(&mut source, output)?;
+                // Keep Git's timestamp boundary for racy-clean worktree entries.
+                output.set_modified(source.metadata()?.modified()?)
+            }
+            Self::Scoped(state) => {
+                let mut writer = io::BufWriter::new(output);
+                // copy_metadata_from has already invalidated the affected cache entries.
+                let options = gix::index::write::Options {
+                    extensions: gix::index::write::Extensions::AllUnconditionally,
+                    ..Default::default()
+                };
+                gix::index::File::from_state(*state, snapshot_path)
+                    .write_to(&mut writer, options)
+                    .map_err(io::Error::other)?;
+                writer.flush()
+            }
+        }
+    }
 }
 
 /// Validate a supplied commit message before preparing or executing a save.

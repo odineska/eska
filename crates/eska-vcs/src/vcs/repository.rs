@@ -18,6 +18,12 @@ pub struct Repository {
     work_dir: PathBuf,
 }
 
+/// Contents for the private index used by commit hooks and signing.
+pub(crate) enum CommitIndex {
+    CopyCurrent,
+    Scoped(Box<gix::index::State>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
     Unborn { reference: BString },
@@ -236,7 +242,7 @@ impl Repository {
     pub(crate) fn scoped_staged_index(
         &self,
         root: &Path,
-    ) -> Result<(Vec<super::status::PathStatus>, gix::index::State), Error> {
+    ) -> Result<(Vec<super::status::PathStatus>, CommitIndex), Error> {
         let error = |source| Error::operation(Operation::Status, source);
         self.check_index_size()?;
         let index = self.inner.index_or_empty().map_err(error)?;
@@ -267,7 +273,7 @@ impl Repository {
                     worktree: None,
                 })
                 .collect();
-            return Ok((paths, gix::index::State::new(self.inner.object_hash())));
+            return Ok((paths, CommitIndex::CopyCurrent));
         }
         let tree = match self.head()?.id() {
             Some(id) => self
@@ -292,6 +298,7 @@ impl Repository {
             )
             .map_err(error)?;
         let mut paths = std::collections::BTreeMap::new();
+        let mut has_sibling_changes = false;
         let outcome = self
             .inner
             .tree_index_status(
@@ -305,16 +312,28 @@ impl Repository {
                         .is_ok_and(|path| self.work_dir.join(path).starts_with(root))
                     {
                         super::status::record_index(&mut paths, &change.into_owned());
+                    } else {
+                        has_sibling_changes = true;
                     }
                     Ok(gix::diff::index::Action::Continue(()))
                 },
             )
             .map_err(error)?;
+        if !has_sibling_changes
+            && index.entries().iter().all(|entry| {
+                !entry
+                    .flags
+                    .contains(gix::index::entry::Flags::INTENT_TO_ADD)
+            })
+            && !index.entries().is_empty()
+        {
+            return Ok((paths.into_values().collect(), CommitIndex::CopyCurrent));
+        }
         let mut target = outcome.tree_index;
         target.remove_entries(|_, path, _| paths.contains_key(path));
-        for entry in index.entries() {
-            let path = entry.path(&index);
-            if paths.contains_key(path) {
+        for path in paths.keys() {
+            let path = path.as_bstr();
+            if let Some(entry) = index.entry_by_path(path) {
                 target.dangerously_push_entry(
                     gix::index::entry::Stat::default(),
                     entry.id,
@@ -325,7 +344,11 @@ impl Repository {
             }
         }
         target.sort_entries();
-        Ok((paths.into_values().collect(), target))
+        target.copy_metadata_from(&index).map_err(error)?;
+        Ok((
+            paths.into_values().collect(),
+            CommitIndex::Scoped(Box::new(target)),
+        ))
     }
 
     /// Read HEAD and validate its commit target, distinguishing unborn and detached states.

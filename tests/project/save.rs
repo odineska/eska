@@ -198,6 +198,56 @@ fn staged_save_preserves_partial_staging_and_sibling_index() {
 }
 
 #[test]
+fn staged_save_reuses_unchanged_entries_in_whole_and_scoped_indexes() {
+    let (fixture, root) = nested_project();
+    let repo = &fixture.0;
+    let project = discovery::discover(&root).unwrap();
+    let watched = repo.join("stable.txt");
+    let marker = repo.join(".git/clean-filter-ran");
+    fs::write(repo.join(".gitattributes"), "stable.txt filter=observe\n").unwrap();
+    fs::write(&watched, "unchanged contents\n").unwrap();
+    // Give the entry an unambiguously non-racy timestamp, even on coarse filesystems.
+    fs::File::options()
+        .write(true)
+        .open(&watched)
+        .unwrap()
+        .set_modified(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800),
+        )
+        .unwrap();
+    git(
+        repo,
+        &[
+            "config",
+            "filter.observe.clean",
+            "echo run >> .git/clean-filter-ran && cat",
+        ],
+    );
+    git(repo, &["add", ".gitattributes", "stable.txt"]);
+    git(repo, &["commit", "-m", "add watched file"]);
+    fs::remove_file(&marker).unwrap();
+
+    for with_sibling in [false, true] {
+        fs::write(
+            root.join("src/module.bsl"),
+            format!("selected {with_sibling}\n"),
+        )
+        .unwrap();
+        git(repo, &["add", "workspace/Billing/src/module.bsl"]);
+        if with_sibling {
+            fs::write(repo.join("outside.txt"), "staged sibling\n").unwrap();
+            git(repo, &["add", "outside.txt"]);
+        }
+        save::execute_staged(&project, "selected").unwrap();
+        assert!(
+            !marker.exists(),
+            "re-read unchanged file with sibling={with_sibling}"
+        );
+        assert_eq!(git(repo, &["show", "HEAD:outside.txt"]), b"base\n");
+    }
+}
+
+#[test]
 fn staged_save_does_not_fall_back_to_unstaged_changes() {
     let (fixture, root) = nested_project();
     fs::write(root.join("src/module.bsl"), "unstaged\n").unwrap();
