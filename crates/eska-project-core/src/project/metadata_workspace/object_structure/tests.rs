@@ -566,6 +566,92 @@ fn blank_form_and_catalog_use_native_identity_slots_and_shared_schema() {
 }
 
 #[test]
+fn new_form_command_bar_uses_configuration_script_variant_and_tracks_its_input() {
+    for (variant, expected) in [
+        (Some("Russian"), "ФормаКоманднаяПанель"),
+        (Some("English"), "FormCommandBar"),
+        (Some("Unknown"), "FormCommandBar"),
+        (None, "FormCommandBar"),
+    ] {
+        let stand = Stand::new();
+        let variant_property = variant
+            .map(|value| format!("<ScriptVariant>{value}</ScriptVariant>"))
+            .unwrap_or_default();
+        stand.write(
+            "Configuration.xml",
+            &descriptor(
+                "Configuration",
+                "Demo",
+                1,
+                &variant_property,
+                "<Document>Origin</Document><HTTPService>Api</HTTPService>",
+            ),
+        );
+        let existing_path = stand
+            .source()
+            .join("Documents/Origin/Forms/Main/Ext/Form.xml");
+        let existing = fs::read(&existing_path).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let owner = id(MetadataKind::Document, "Origin", None);
+        for (kind, parent, path) in [
+            (
+                MetadataKind::CommonForm,
+                None,
+                "CommonForms/Created/Ext/Form.xml",
+            ),
+            (
+                MetadataKind::Form,
+                Some(&owner),
+                "Documents/Origin/Forms/Created/Ext/Form.xml",
+            ),
+        ] {
+            let request = ObjectRequest::Create {
+                kind,
+                name: "Created".into(),
+                parent: parent.cloned(),
+                template: None,
+                property_values: BTreeMap::new(),
+                property_references: BTreeMap::new(),
+                property_types: BTreeMap::new(),
+            };
+            let plan = project.preview_object(&request).unwrap();
+            project.apply_object(&plan.prepared).unwrap();
+            let contents = fs::read_to_string(stand.source().join(path)).unwrap();
+            assert!(contents.contains(&format!("<AutoCommandBar name=\"{expected}\" id=\"-1\"/>")));
+        }
+        assert_eq!(fs::read(existing_path).unwrap(), existing);
+        let request = ObjectRequest::Create {
+            kind: MetadataKind::Form,
+            name: "Pending".into(),
+            parent: Some(owner),
+            template: None,
+            property_values: BTreeMap::new(),
+            property_references: BTreeMap::new(),
+            property_types: BTreeMap::new(),
+        };
+        let plan = project.preview_object(&request).unwrap();
+        let configuration_path = stand.source().join("Configuration.xml");
+        let configuration = fs::read_to_string(&configuration_path).unwrap();
+        fs::write(
+            configuration_path,
+            configuration.replace(
+                "<Name>Demo</Name>",
+                "<Name>Demo</Name><Comment>changed after preview</Comment>",
+            ),
+        )
+        .unwrap();
+        assert!(project.apply_object(&plan.prepared).is_err());
+        assert!(
+            !stand
+                .source()
+                .join("Documents/Origin/Forms/Pending/Ext/Form.xml")
+                .exists()
+        );
+    }
+}
+
+#[test]
 fn copied_http_service_requires_explicit_unique_property_override() {
     let stand = Stand::new();
     let mut workspace = stand.workspace();

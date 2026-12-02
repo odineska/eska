@@ -19,14 +19,24 @@ use crate::project::{
 /// Minimal managed form accepted and normalized by the platform for both form owners.
 #[must_use]
 pub fn empty_form() -> String {
-    concat!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" version=\"2.20\">\n",
-        "\t<AutoCommandBar name=\"FormCommandBar\" id=\"-1\"/>\n",
-        "\t<Attributes/>\n",
-        "</Form>\n"
+    empty_form_for_script_variant(None)
+}
+
+pub(crate) fn empty_form_for_script_variant(
+    variant: Option<crate::project::forms::FormScriptVariant>,
+) -> String {
+    let command_bar = if variant == Some(crate::project::forms::FormScriptVariant::Russian) {
+        "ФормаКоманднаяПанель"
+    } else {
+        "FormCommandBar"
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" version=\"2.20\">\n\
+         \t<AutoCommandBar name=\"{command_bar}\" id=\"-1\"/>\n\
+         \t<Attributes/>\n\
+         </Form>\n"
     )
-    .to_owned()
 }
 
 /// Compute semantic changes without writing files or allocating nondeterministic identities.
