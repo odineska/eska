@@ -207,12 +207,12 @@ fn selected_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Value> {
 fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     let mut expanded = selected_paths(paths)?;
     let repo = repository(start)?;
+    if matches!(action, Action::Stage) {
+        return stage_selected(repo, &expanded);
+    }
     let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
     for path in &expanded {
         validate_with_index(&repo, &index, path)?;
-    }
-    if matches!(action, Action::Stage) {
-        return stage_files(repo, index, &expanded);
     }
     // Unstaging either side of an exact rename must also restore the other side.
     // Stage/discard affect only validated file paths, so unrelated changes need
@@ -300,7 +300,38 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     Ok(json!({}))
 }
 
-fn stage_files(repo: Repository, index: gix::worktree::Index, paths: &[PathBuf]) -> Reply {
+fn stage_selected(repo: Repository, paths: &[PathBuf]) -> Reply {
+    let keys = paths
+        .iter()
+        .map(|path| {
+            gix::path::into_bstr(path.as_path())
+                .map(|path| gix::path::to_unix_separators_on_windows(path).into_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| json!("path"))?;
+    let projected =
+        super::scm_stage::read_selected_index(&repo.inner, &keys).map_err(|_| json!("index"))?;
+    let streamed = projected.as_ref().map(|(_, checksum)| *checksum);
+    let index: gix::worktree::IndexPersistedOrInMemory = match projected {
+        Some((index, _)) => index.into(),
+        None => repo
+            .inner
+            .index_or_empty()
+            .map_err(|_| json!("index"))?
+            .into(),
+    };
+    for path in paths {
+        validate_with_index(&repo, &index, path)?;
+    }
+    stage_files(repo, index, paths, streamed)
+}
+
+fn stage_files(
+    repo: Repository,
+    index: gix::worktree::IndexPersistedOrInMemory,
+    paths: &[PathBuf],
+    streamed: Option<gix::hash::ObjectId>,
+) -> Reply {
     let keys = paths
         .iter()
         .map(|path| {
@@ -312,10 +343,27 @@ fn stage_files(repo: Repository, index: gix::worktree::Index, paths: &[PathBuf])
     let tracked_only = keys
         .iter()
         .all(|key| index.entry_by_path(key.as_ref()).is_some());
+    let plumbing_supported = tracked_only
+        && keys.iter().all(|key| {
+            index.entry_by_path(key.as_ref()).is_some_and(|entry| {
+                !entry.flags.intersects(
+                    gix::index::entry::Flags::SKIP_WORKTREE
+                        | gix::index::entry::Flags::ASSUME_VALID,
+                )
+            })
+        });
     let effective = repo.status_config().map_err(|_| json!("status"))?;
-    let status = repo
-        .worktree_status_paths(&keys, &effective, tracked_only)
-        .map_err(|_| json!("status"))?;
+    // Porcelain applies sparse-checkout policy beyond an entry's skip bit.
+    let plumbing_supported = plumbing_supported
+        && effective
+            .boolean("core.sparseCheckout")
+            .is_ok_and(|value| value != Some(true));
+    let status = if streamed.is_some() {
+        repo.selected_worktree_status_paths(&keys, &effective, index.clone().into_owned())
+    } else {
+        repo.worktree_status_paths(&keys, &effective, tracked_only)
+    }
+    .map_err(|_| json!("status"))?;
     let missing = keys
         .iter()
         .filter(|key| {
@@ -345,14 +393,25 @@ fn stage_files(repo: Repository, index: gix::worktree::Index, paths: &[PathBuf])
     for path in paths {
         validate_with_index(&repo, &index, path)?;
     }
+    if plumbing_supported
+        && let Some(checksum) = streamed
+        && super::scm_stage_write::try_stage(&repo, &index, paths, &keys, &effective, checksum)
+            .map_err(|_| json!("mutation"))?
+    {
+        return Ok(json!({}));
+    }
     let root = repo.work_dir().to_owned();
     let unborn = matches!(repo.head().map_err(|_| json!("head"))?, Head::Unborn { .. });
     drop(status);
     drop(index);
     drop(repo);
-    Executor::new(&root)
-        .scm_files("stage", unborn, paths)
-        .map_err(|_| json!("mutation"))?;
+    let executor = Executor::new(&root);
+    if plumbing_supported {
+        executor.stage_tracked_paths(paths)
+    } else {
+        executor.scm_files("stage", unborn, paths)
+    }
+    .map_err(|_| json!("mutation"))?;
     Ok(json!({}))
 }
 

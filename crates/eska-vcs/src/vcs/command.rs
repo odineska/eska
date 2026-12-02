@@ -423,7 +423,7 @@ impl<'a> Executor<'a> {
             .is_ok_and(|output| output.status.success())
     }
 
-    fn command(&self) -> Command {
+    pub(super) fn command(&self) -> Command {
         let mut command = Command::new("git");
         remove_repository_redirects(&mut command);
         command.current_dir(self.work_dir);
