@@ -225,6 +225,71 @@ mod tests {
     }
 
     #[test]
+    fn table_file_drag_mode_exposes_serialized_choices_and_round_trips() {
+        use crate::project::{
+            forms::FORM_NAMESPACE,
+            metadata_edit::snapshot,
+            metadata_form_edit::{FormEditRequest, FormOperation, FormTarget, plan},
+            metadata_model::{MetadataProperty, MetadataValue, ObjectId, PropertyKey},
+        };
+
+        let fields = authoring_properties(ElementKind::Table);
+        let field = fields
+            .iter()
+            .find(|field| field.name == "FileDragMode")
+            .unwrap();
+        assert_eq!(field.values, ["AsFile", "AsFileReference"]);
+        assert!(matches!(
+            field.default,
+            PlatformPropertyValue::Choice("AsFileReference")
+        ));
+        let form = ObjectId::from_parts(None, "CommonForm", "Files");
+        let input = format!(
+            "<Form xmlns='{FORM_NAMESPACE}'><ChildItems><Table name='Files' id='1'><EnableDrag>true</EnableDrag><FileDragMode>AsFile</FileDragMode></Table></ChildItems></Form>"
+        );
+        let key = PropertyKey {
+            namespace: Some(FORM_NAMESPACE.into()),
+            name: "FileDragMode".into(),
+        };
+        for &value in &field.values {
+            let (edit, _) = plan(
+                &input,
+                &FormEditRequest {
+                    form: form.clone(),
+                    snapshot: snapshot(&input),
+                    operations: vec![FormOperation::SetProperty {
+                        target: FormTarget::Element { id: 1 },
+                        property: MetadataProperty {
+                            key: key.clone(),
+                            qualifiers: Vec::new(),
+                            value: MetadataValue::Text(value.into()),
+                        },
+                    }],
+                },
+            )
+            .unwrap();
+            assert!(
+                edit.output()
+                    .contains(&format!("<FileDragMode>{value}</FileDragMode>"))
+            );
+        }
+        let (edit, _) = plan(
+            &input,
+            &FormEditRequest {
+                form,
+                snapshot: snapshot(&input),
+                operations: vec![FormOperation::RemoveProperty {
+                    target: FormTarget::Element { id: 1 },
+                    key,
+                }],
+            },
+        )
+        .unwrap();
+        assert!(!edit.output().contains("FileDragMode"));
+        assert!(edit.output().contains("<EnableDrag>true</EnableDrag>"));
+    }
+
+    #[test]
     fn label_decoration_can_recreate_style_and_initial_visibility() {
         let fields = authoring_properties(ElementKind::LabelDecoration);
         for name in ["Font", "TextColor", "UserVisible"] {
