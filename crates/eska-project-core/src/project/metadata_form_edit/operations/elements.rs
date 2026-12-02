@@ -32,9 +32,10 @@ pub(super) fn add(
     Ok(vec![insert_child(input, xml, parent, before, &fragment)?])
 }
 
-const TABLE_PARTS: [ElementKind; 5] = [
+const TABLE_PARTS: [ElementKind; 6] = [
     ElementKind::ContextMenu,
     ElementKind::AutoCommandBar,
+    ElementKind::ExtendedTooltip,
     ElementKind::SearchStringAddition,
     ElementKind::ViewStatusAddition,
     ElementKind::SearchControlAddition,
@@ -50,7 +51,10 @@ fn owner_parts(owner: Node<'_, '_>) -> &'static [ElementKind] {
             | ElementKind::SearchStringAddition
             | ElementKind::ViewStatusAddition
             | ElementKind::SearchControlAddition,
-        ) => &[ElementKind::ContextMenu],
+        ) => &[ElementKind::ContextMenu, ElementKind::ExtendedTooltip],
+        Some(ElementKind::CommandBar | ElementKind::Button | ElementKind::UsualGroup) => {
+            &[ElementKind::ExtendedTooltip]
+        }
         _ => &[],
     }
 }

@@ -3258,13 +3258,14 @@ API до 1.56 получает прежний профиль и не получ�
 ### API 1.59 — служебные части таблиц и дополнительные колонки реквизитов
 
 В схемах формы и черновика `tableParts` содержит отсутствующие служебные
-части конкретного владельца. Для таблицы доступны все пять частей ниже;
+части конкретного владельца. Для таблицы доступны все шесть частей ниже;
 для `InputField`, `SearchStringAddition`, `ViewStatusAddition` и
-`SearchControlAddition` — только `ContextMenu`. У существующей части `tablePart` содержит её XML-тип
-и обозначает неподвижный узел с доступной структурной операцией удаления.
+`SearchControlAddition` — `ContextMenu` и `ExtendedTooltip`. Для `CommandBar`,
+`Button` и `UsualGroup` доступен `ExtendedTooltip`. У существующей части поле
+`tablePart` содержит её XML-тип и обозначает неподвижный узел с доступной структурной операцией удаления.
 `addTablePart {table, part, name}` создаёт часть непосредственно в XML владельца
 (поле `table` сохраняет своё имя и для перечисленных нетабличных владельцев).
-Допустимы `ContextMenu`, `AutoCommandBar`, `SearchStringAddition`,
+Допустимы `ContextMenu`, `AutoCommandBar`, `ExtendedTooltip`, `SearchStringAddition`,
 `ViewStatusAddition` и `SearchControlAddition`. Повторное создание части
 отклоняется. Три поисковые части получают `AdditionSource` с именем таблицы
 и соответствующим типом связи. Кнопки добавляются в меню или панель обычной

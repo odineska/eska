@@ -111,7 +111,7 @@ fn table_parts_use_designer_slots_and_bind_to_the_owning_table() {
             .iter()
             .filter(|node| node.table_part.is_some())
             .count(),
-        parts.len()
+        parts.len() + 1
     );
     assert!(edit_schema.nodes.iter().all(|node| {
         (node.target != table || node.table_parts.is_empty())
@@ -165,7 +165,11 @@ fn nested_context_menus_use_their_designer_owner_slots() {
                 .find(|node| node.target == target)
                 .unwrap()
                 .table_parts,
-            [ElementKind::ContextMenu]
+            if id == 5 {
+                vec![ElementKind::ContextMenu]
+            } else {
+                vec![ElementKind::ContextMenu, ElementKind::ExtendedTooltip]
+            }
         );
         operations.push(FormOperation::AddTablePart {
             table: target,
@@ -198,7 +202,7 @@ fn nested_context_menus_use_their_designer_owner_slots() {
             .iter()
             .find(|node| node.target == target)
             .unwrap();
-        assert!(owner_schema.table_parts.is_empty());
+        assert!(!owner_schema.table_parts.contains(&ElementKind::ContextMenu));
         let menu_schema = schema
             .nodes
             .iter()
@@ -228,10 +232,67 @@ fn nested_context_menus_use_their_designer_owner_slots() {
     assert!(matches!(
         plan(output, &request(output, vec![invalid])),
         Err(FormEditError::Invalid {
-            reason: "not_table",
+            reason: "not_table_part",
             ..
         })
     ));
+}
+
+#[test]
+fn extended_tooltips_use_observed_designer_owner_slots() {
+    for owner_kind in [
+        "CommandBar",
+        "Button",
+        "UsualGroup",
+        "Table",
+        "InputField",
+        "SearchStringAddition",
+        "ViewStatusAddition",
+        "SearchControlAddition",
+    ] {
+        let input = source(&format!(
+            "<ChildItems><{owner_kind} name='Owner' id='1'><Events/><ChildItems/></{owner_kind}></ChildItems>"
+        ));
+        let target = FormTarget::Element { id: 1 };
+        let add = || FormOperation::AddTablePart {
+            table: target.clone(),
+            part: "ExtendedTooltip".into(),
+            name: "РасширеннаяПодсказка".into(),
+        };
+        let (edit, _) = plan(&input, &request(&input, vec![add()])).unwrap();
+        let output = edit.output();
+        let xml = document::xml(output).unwrap();
+        let owner = document::target(&xml, &target).unwrap();
+        let tooltip = document::child(owner, "ExtendedTooltip").unwrap();
+        assert_eq!(tooltip.children().count(), 0);
+        assert_eq!(
+            tooltip
+                .next_siblings()
+                .skip(1)
+                .find(roxmltree::Node::is_element)
+                .unwrap()
+                .tag_name()
+                .name(),
+            "Events"
+        );
+        let schema = inspect(&form_id(), "Form.xml".into(), output, true).unwrap();
+        assert!(
+            !schema
+                .nodes
+                .iter()
+                .find(|node| node.target == target)
+                .unwrap()
+                .table_parts
+                .contains(&ElementKind::ExtendedTooltip)
+        );
+        assert!(matches!(
+            plan(output, &request(output, vec![add()])),
+            Err(FormEditError::Invalid {
+                reason: "already_present",
+                ..
+            })
+        ));
+    }
 }
 
 #[test]
