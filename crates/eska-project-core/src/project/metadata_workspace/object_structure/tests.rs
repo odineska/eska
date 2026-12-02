@@ -574,9 +574,8 @@ fn new_form_command_bar_uses_configuration_script_variant_and_tracks_its_input()
         (None, "FormCommandBar"),
     ] {
         let stand = Stand::new();
-        let variant_property = variant
-            .map(|value| format!("<ScriptVariant>{value}</ScriptVariant>"))
-            .unwrap_or_default();
+        let variant_property =
+            variant.map_or_default(|value| format!("<ScriptVariant>{value}</ScriptVariant>"));
         stand.write(
             "Configuration.xml",
             &descriptor(

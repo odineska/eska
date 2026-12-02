@@ -22,7 +22,7 @@ pub fn empty_form() -> String {
     empty_form_for_script_variant(None)
 }
 
-pub(crate) fn empty_form_for_script_variant(
+pub fn empty_form_for_script_variant(
     variant: Option<crate::project::forms::FormScriptVariant>,
 ) -> String {
     let command_bar = if variant == Some(crate::project::forms::FormScriptVariant::Russian) {

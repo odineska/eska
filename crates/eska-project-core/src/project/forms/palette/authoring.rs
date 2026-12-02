@@ -51,42 +51,39 @@ pub fn authoring_properties(kind: ElementKind) -> Vec<AuthoringProperty> {
             continue;
         }
         let (editor, enum_captions) = authoring_editor(definition, name);
-        let mut values: Vec<_> = enum_captions.iter().map(|(token, _)| *token).collect();
-        if name == "CommandSet" && matches!(kind, ElementKind::Form | ElementKind::Table) {
-            values = if kind == ElementKind::Form {
-                vec![
-                    "Abort",
-                    "Cancel",
-                    "Close",
-                    "CustomizeForm",
-                    "Help",
-                    "Ignore",
-                    "No",
-                    "RestoreValues",
-                    "Retry",
-                    "SaveValues",
-                    "Yes",
-                ]
-            } else {
-                vec![
-                    "Add",
-                    "Change",
-                    "CheckAll",
-                    "Copy",
-                    "CopyToClipboard",
-                    "Delete",
-                    "EndEdit",
-                    "MoveDown",
-                    "MoveUp",
-                    "SelectAll",
-                    "ShowMultipleSelection",
-                    "ShowRowRearrangement",
-                    "SortListAsc",
-                    "SortListDesc",
-                    "UncheckAll",
-                ]
-            };
-        }
+        let mut values = match (name, kind) {
+            ("CommandSet", ElementKind::Form) => vec![
+                "Abort",
+                "Cancel",
+                "Close",
+                "CustomizeForm",
+                "Help",
+                "Ignore",
+                "No",
+                "RestoreValues",
+                "Retry",
+                "SaveValues",
+                "Yes",
+            ],
+            ("CommandSet", ElementKind::Table) => vec![
+                "Add",
+                "Change",
+                "CheckAll",
+                "Copy",
+                "CopyToClipboard",
+                "Delete",
+                "EndEdit",
+                "MoveDown",
+                "MoveUp",
+                "SelectAll",
+                "ShowMultipleSelection",
+                "ShowRowRearrangement",
+                "SortListAsc",
+                "SortListDesc",
+                "UncheckAll",
+            ],
+            _ => enum_captions.iter().map(|(token, _)| *token).collect(),
+        };
         if matches!(
             definition.absent,
             PlatformPropertyValue::Auto | PlatformPropertyValue::AutoStretch
