@@ -1688,3 +1688,69 @@ fn tracked_stage_preserves_configured_post_index_change_hook() {
         b"configured"
     );
 }
+
+#[test]
+fn stage_keeps_exact_ancestors_when_lexical_neighbors_intervene() {
+    for locale in ["ru", "en"] {
+        let fixture = support::TestDir::new();
+        let root = &fixture.0;
+        git(root, &["init"]);
+        for path in ["foo", "foo.bar", "unchanged", "sentinel"] {
+            fs::write(root.join(path), "base\n").unwrap();
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "base"]);
+        fs::write(root.join("sentinel"), "keep staged\n").unwrap();
+        git(root, &["add", "sentinel"]);
+        let baseline = fs::read(root.join(".git/index")).unwrap();
+        fs::remove_file(root.join("foo")).unwrap();
+        fs::create_dir(root.join("foo")).unwrap();
+        fs::write(root.join("foo/file"), "new leaf\n").unwrap();
+        fs::write(root.join("foo.bar"), "neighbor\n").unwrap();
+        let rejected = bridge(
+            root,
+            locale,
+            &["scm-files", "stage", "--paths-stdin"],
+            Some(json!(["foo.bar", "foo/file", "unchanged"])),
+            false,
+        );
+        assert_eq!(rejected["error"], "stale_status");
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), baseline);
+        git(root, &["add", "--all", "--", "foo.bar", "foo/file"]);
+        let expected = Command::new("git")
+            .current_dir(root)
+            .args(["ls-files", "--stage", "-z"])
+            .output()
+            .unwrap();
+        assert!(expected.status.success());
+        fs::write(root.join(".git/index"), baseline).unwrap();
+        bridge(
+            root,
+            locale,
+            &["scm-files", "stage", "--paths-stdin"],
+            Some(json!(["foo.bar", "foo/file"])),
+            true,
+        );
+        let actual = Command::new("git")
+            .current_dir(root)
+            .args(["ls-files", "--stage", "-z"])
+            .output()
+            .unwrap();
+        assert!(actual.status.success());
+        assert_eq!(actual.stdout, expected.stdout);
+        let index = gix::open(root).unwrap().index().unwrap();
+        index.verify_entries().unwrap();
+        assert!(index.entry_by_path(gix::bstr::BStr::new(b"foo")).is_none());
+        assert!(
+            index
+                .entry_by_path(gix::bstr::BStr::new(b"foo/file"))
+                .is_some()
+        );
+        let tree = Command::new("git")
+            .current_dir(root)
+            .arg("write-tree")
+            .output()
+            .unwrap();
+        assert!(tree.status.success(), "{tree:?}");
+    }
+}

@@ -64,6 +64,18 @@ pub(super) fn read_selected_index(
     let mut wanted = paths.iter().map(|path| path.as_slice()).collect::<Vec<_>>();
     wanted.sort_unstable();
     wanted.dedup();
+    // Lexical neighbors such as `foo.bar` can sort between a tracked ancestor
+    // `foo` and a selected leaf `foo/file`. Look up exact ancestor names.
+    let mut needed = wanted.clone();
+    for path in &wanted {
+        needed.extend(
+            path.iter()
+                .enumerate()
+                .filter_map(|(position, byte)| (*byte == b'/').then_some(&path[..position])),
+        );
+    }
+    needed.sort_unstable();
+    needed.dedup();
     let mut count = 0u32;
     let mut record = super::index_stream::Record::default();
     while reader.next_entry(&mut record)? {
@@ -74,16 +86,12 @@ pub(super) fn read_selected_index(
         }) {
             return Ok(None);
         }
-        let position = wanted.partition_point(|candidate| *candidate < key);
-        if wanted.get(position).is_some_and(|candidate| {
-            *candidate == key
-                || candidate
-                    .strip_prefix(key)
-                    .is_some_and(|rest| rest.starts_with(b"/"))
-        }) || matches!(
-            key.rsplit(|byte| *byte == b'/').next(),
-            Some(b".gitattributes" | b".gitignore")
-        ) {
+        if needed.binary_search(&key).is_ok()
+            || matches!(
+                key.rsplit(|byte| *byte == b'/').next(),
+                Some(b".gitattributes" | b".gitignore")
+            )
+        {
             projected.extend_from_slice(record.bytes());
             count += 1;
         }
