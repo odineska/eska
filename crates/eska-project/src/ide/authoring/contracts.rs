@@ -133,7 +133,7 @@ pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
         ),
         operation(
             "addTablePart",
-            json!({"table":target_ref,"part":{"enum":["ContextMenu","AutoCommandBar","SearchStringAddition","ViewStatusAddition","SearchControlAddition"]},"name":string}),
+            json!({"table":target_ref,"part":{"enum":["ContextMenu","AutoCommandBar","ExtendedTooltip","SearchStringAddition","ViewStatusAddition","SearchControlAddition"]},"name":string}),
             &["table", "part", "name"],
         ),
         operation(

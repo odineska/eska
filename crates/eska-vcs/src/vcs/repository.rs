@@ -18,6 +18,53 @@ pub struct Repository {
     work_dir: PathBuf,
 }
 
+#[path = "staged_tree.rs"]
+mod staged_tree;
+
+/// Contents for the private index used by commit hooks and signing.
+pub(crate) enum CommitIndex {
+    CopyCurrent(Option<gix::worktree::Index>),
+    Scoped(Box<gix::index::State>),
+}
+
+impl CommitIndex {
+    fn for_selection(
+        mut base: gix::index::State,
+        index: gix::worktree::Index,
+        selected: &std::collections::BTreeMap<BString, super::status::PathStatus>,
+        has_sibling_changes: bool,
+    ) -> gix::Result<Self> {
+        use gix::index::entry::{Flags, Stat};
+
+        if selected.is_empty()
+            || (!has_sibling_changes
+                && !index.entries().is_empty()
+                && index
+                    .entries()
+                    .iter()
+                    .all(|entry| !entry.flags.contains(Flags::INTENT_TO_ADD)))
+        {
+            return Ok(Self::CopyCurrent(Some(index)));
+        }
+        base.remove_entries(|_, path, _| selected.contains_key(path));
+        for path in selected.keys() {
+            let path = path.as_bstr();
+            if let Some(entry) = index.entry_by_path(path) {
+                base.dangerously_push_entry(
+                    Stat::default(),
+                    entry.id,
+                    entry.flags,
+                    entry.mode,
+                    path,
+                );
+            }
+        }
+        base.sort_entries();
+        base.copy_metadata_from(&index)?;
+        Ok(Self::Scoped(Box::new(base)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
     Unborn { reference: BString },
@@ -236,7 +283,7 @@ impl Repository {
     pub(crate) fn scoped_staged_index(
         &self,
         root: &Path,
-    ) -> Result<(Vec<super::status::PathStatus>, gix::index::State), Error> {
+    ) -> Result<(Vec<super::status::PathStatus>, CommitIndex), Error> {
         let error = |source| Error::operation(Operation::Status, source);
         self.check_index_size()?;
         let index = self.inner.index_or_empty().map_err(error)?;
@@ -267,7 +314,7 @@ impl Repository {
                     worktree: None,
                 })
                 .collect();
-            return Ok((paths, gix::index::State::new(self.inner.object_hash())));
+            return Ok((paths, CommitIndex::CopyCurrent(None)));
         }
         let tree = match self.head()?.id() {
             Some(id) => self
@@ -292,6 +339,7 @@ impl Repository {
             )
             .map_err(error)?;
         let mut paths = std::collections::BTreeMap::new();
+        let mut has_sibling_changes = false;
         let outcome = self
             .inner
             .tree_index_status(
@@ -305,27 +353,17 @@ impl Repository {
                         .is_ok_and(|path| self.work_dir.join(path).starts_with(root))
                     {
                         super::status::record_index(&mut paths, &change.into_owned());
+                    } else {
+                        has_sibling_changes = true;
                     }
                     Ok(gix::diff::index::Action::Continue(()))
                 },
             )
             .map_err(error)?;
-        let mut target = outcome.tree_index;
-        target.remove_entries(|_, path, _| paths.contains_key(path));
-        for entry in index.entries() {
-            let path = entry.path(&index);
-            if paths.contains_key(path) {
-                target.dangerously_push_entry(
-                    gix::index::entry::Stat::default(),
-                    entry.id,
-                    entry.flags,
-                    entry.mode,
-                    path,
-                );
-            }
-        }
-        target.sort_entries();
-        Ok((paths.into_values().collect(), target))
+        let snapshot =
+            CommitIndex::for_selection(outcome.tree_index, index, &paths, has_sibling_changes)
+                .map_err(error)?;
+        Ok((paths.into_values().collect(), snapshot))
     }
 
     /// Read HEAD and validate its commit target, distinguishing unborn and detached states.

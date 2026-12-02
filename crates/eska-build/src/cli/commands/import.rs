@@ -85,6 +85,7 @@ impl ImportHandler<'_> {
         localizer: &Localizer,
         vcs: Option<&Path>,
     ) -> Result<Value, Failure> {
+        let human = self.options.format == Format::Human;
         let cancellation = artifact::cancellation_scope(localizer)?;
         let context = discovery::discover_context(base).map_err(|error| {
             Failure::new(
@@ -123,7 +124,7 @@ impl ImportHandler<'_> {
             &base.join(&self.options.file),
             project.source(),
             &tool,
-            self.options.format == Format::Human,
+            human,
             localizer,
         )
         .map_err(|error| artifact::present(&error, localizer))?;
@@ -136,11 +137,11 @@ impl ImportHandler<'_> {
         let confirmation = plan
             .requires_confirmation(prepared.identity())
             .map_err(|error| artifact::present(&error, localizer).with_details(document.clone()))?;
-        if self.options.format == Format::Human {
+        if human {
             present_preview(&plan, &prepared, project.source(), localizer);
         }
         if self.options.dry_run {
-            if self.options.format == Format::Human {
+            if human {
                 artifact::report("ℹ", &localizer.text("artifact-dry-run-completed"), "36");
             }
             return Ok(document);
@@ -155,9 +156,13 @@ impl ImportHandler<'_> {
                 localizer.text("artifact-cancelled"),
             ));
         }
-        let result = plan
-            .apply(&prepared, confirmation)
-            .map_err(|error| artifact::present(&error, localizer))?;
+        let progress = super::progress::Reporter::new(!human, "import", localizer);
+        let result = plan.apply(&prepared, confirmation);
+        // Staging may still own the native input and managed infobase. Keep the
+        // indicator alive while removing those potentially large temporary files.
+        drop(prepared);
+        drop(progress);
+        let result = result.map_err(|error| artifact::present(&error, localizer))?;
         document["applied"] = json!(true);
         if let Some(backup) = result.retained_backup {
             artifact::report(
@@ -176,7 +181,7 @@ impl ImportHandler<'_> {
             );
             document["retained_backup"] = path_document(&backup);
         }
-        if self.options.format == Format::Human {
+        if human {
             artifact::success(&localizer.text("artifact-imported"));
         }
         Ok(document)

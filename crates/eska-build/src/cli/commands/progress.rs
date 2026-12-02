@@ -1,6 +1,6 @@
 //! Live stderr telemetry. The final stdout document and the operation's result have separate lifetimes.
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -11,7 +11,9 @@ use eska_build_runtime::{
     runtime::apply::{Progress, Stage},
 };
 use eska_presentation::localization::Localizer;
-use eska_terminal::process_output::{decorate_status, diagnostic_styling_enabled};
+use eska_terminal::process_output::{
+    self, decorate_status, diagnostic_styling_enabled, progress::ProgressLine,
+};
 use serde_json::json;
 
 const INTERVAL: Duration = Duration::from_secs(15);
@@ -34,6 +36,7 @@ struct Timeline {
 }
 
 struct Output {
+    progress: Option<ProgressLine>,
     json: bool,
     info_prefix: String,
     elapsed: String,
@@ -51,7 +54,7 @@ impl Output {
         let phase_elapsed = now.duration_since(state.phase_started);
         let quiet = state.last_native.map(|last| now.duration_since(last));
         let db_age = state.db_changed.map(|last| now.duration_since(last));
-        let mut stderr = io::stderr().lock();
+        let mut stderr = Vec::new();
         if self.json {
             let mut row = json!({"schema_version":1,"kind":"operation_progress","event":event,
                 "phase":state.phase,"elapsed_ms":elapsed.as_millis(), "stage_elapsed_ms":phase_elapsed.as_millis(),
@@ -111,6 +114,14 @@ impl Output {
             }
             let _ = writeln!(stderr);
         }
+        if let Some(progress) = &self.progress {
+            let label = state.step.as_ref().map_or_else(
+                || state.label.clone(),
+                |(_, step)| format!("{} · {step}", state.label),
+            );
+            let _ = progress.set_message(label);
+        }
+        let _ = process_output::write_diagnostic(&stderr, false, self.progress.as_ref());
     }
 }
 
@@ -157,6 +168,12 @@ impl<'a> Reporter<'a> {
         let structured = setting.as_deref().is_some_and(|value| value == "1");
         let enabled = structured || (!json && setting.as_deref().is_none_or(|value| value != "0"));
         let output = Arc::new(Output {
+            progress: (enabled && !json && !structured && io::stderr().is_terminal()).then(|| {
+                ProgressLine::start(
+                    localizer.text(&format!("op-{}", phase.replace('_', "-"))),
+                    diagnostic_styling_enabled(),
+                )
+            }),
             json: structured,
             info_prefix: decorate_status("[INFO]", "", diagnostic_styling_enabled(), "36"),
             elapsed: localizer.text("op-elapsed"),
@@ -363,6 +380,10 @@ impl<'a> Reporter<'a> {
             self.output.report(state, "native", now);
             state.pending_object = false;
         }
+    }
+
+    pub(super) fn line(&self) -> Option<&ProgressLine> {
+        self.output.progress.as_ref()
     }
 
     pub(super) fn diagnostic<'b>(&self, line: &'b [u8]) -> std::borrow::Cow<'b, [u8]> {

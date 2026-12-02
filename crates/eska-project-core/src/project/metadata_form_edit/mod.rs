@@ -23,6 +23,7 @@ use crate::project::{
 };
 
 pub use appearance::AppearanceRule;
+pub(crate) use document::empty_form_for_script_variant;
 pub use document::{empty_form, plan};
 pub(crate) use document::{plan_with_steps, removed_targets};
 pub(crate) use operations::{export_elements, identifier_parts};

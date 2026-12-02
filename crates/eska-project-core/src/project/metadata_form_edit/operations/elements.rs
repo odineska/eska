@@ -32,30 +32,45 @@ pub(super) fn add(
     Ok(vec![insert_child(input, xml, parent, before, &fragment)?])
 }
 
-const TABLE_PARTS: [ElementKind; 5] = [
+const TABLE_PARTS: [ElementKind; 6] = [
     ElementKind::ContextMenu,
     ElementKind::AutoCommandBar,
+    ElementKind::ExtendedTooltip,
     ElementKind::SearchStringAddition,
     ElementKind::ViewStatusAddition,
     ElementKind::SearchControlAddition,
 ];
 
-pub(in super::super) fn missing_table_parts(table: Node<'_, '_>) -> Vec<ElementKind> {
-    if document::element(table) != Some(ElementKind::Table) {
-        return Vec::new();
+// Keep the existing protocol names for Designer-owned auxiliary slots. These
+// menus belong directly to their owner, rather than to its ChildItems layout.
+fn owner_parts(owner: Node<'_, '_>) -> &'static [ElementKind] {
+    match document::element(owner) {
+        Some(ElementKind::Table) => &TABLE_PARTS,
+        Some(
+            ElementKind::InputField
+            | ElementKind::SearchStringAddition
+            | ElementKind::ViewStatusAddition
+            | ElementKind::SearchControlAddition,
+        ) => &[ElementKind::ContextMenu, ElementKind::ExtendedTooltip],
+        Some(ElementKind::CommandBar | ElementKind::Button | ElementKind::UsualGroup) => {
+            &[ElementKind::ExtendedTooltip]
+        }
+        _ => &[],
     }
-    TABLE_PARTS
-        .into_iter()
+}
+
+pub(in super::super) fn missing_table_parts(table: Node<'_, '_>) -> Vec<ElementKind> {
+    owner_parts(table)
+        .iter()
+        .copied()
         .filter(|kind| document::child(table, kind.xml_name()).is_none())
         .collect()
 }
 
 pub(in super::super) fn table_part(node: Node<'_, '_>) -> Option<ElementKind> {
     document::element(node).filter(|kind| {
-        TABLE_PARTS.contains(kind)
-            && node
-                .parent()
-                .is_some_and(|parent| document::element(parent) == Some(ElementKind::Table))
+        node.parent()
+            .is_some_and(|parent| owner_parts(parent).contains(kind))
     })
 }
 
@@ -83,11 +98,11 @@ pub(super) fn add_table_part(
     assigned: &mut Assignments<'_>,
 ) -> Result<Vec<Replacement>, FormEditError> {
     let table = document::target(xml, table)?;
-    if document::element(table) != Some(ElementKind::Table) {
+    if owner_parts(table).is_empty() {
         return Err(invalid("table", "not_table"));
     }
     let part_kind = kind(part)?;
-    if !TABLE_PARTS.contains(&part_kind) {
+    if !owner_parts(table).contains(&part_kind) {
         return Err(invalid("part", "not_table_part"));
     }
     let order = table_part_order(part).ok_or(invalid("part", "not_table_part"))?;

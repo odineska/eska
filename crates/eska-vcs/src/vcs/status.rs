@@ -78,15 +78,37 @@ impl Repository {
         paths: &[BString],
         effective: &gix::config::File,
     ) -> Result<Status, Error> {
+        self.status_paths_inner(paths, effective, None, None)
+    }
+
+    /// Check selected worktree paths without materializing the entire HEAD tree.
+    pub(super) fn worktree_status_paths(
+        &self,
+        paths: &[BString],
+        effective: &gix::config::File,
+        tracked_only: bool,
+    ) -> Result<Status, Error> {
+        self.status_paths_inner(paths, effective, Some(tracked_only), None)
+    }
+
+    pub(super) fn selected_worktree_status_paths(
+        &self,
+        paths: &[BString],
+        effective: &gix::config::File,
+        index: gix::index::File,
+    ) -> Result<Status, Error> {
+        self.status_paths_inner(paths, effective, Some(true), Some(index))
+    }
+
+    fn status_paths_inner(
+        &self,
+        paths: &[BString],
+        effective: &gix::config::File,
+        worktree_tracked_only: Option<bool>,
+        selected_index: Option<gix::index::File>,
+    ) -> Result<Status, Error> {
         self.check_index_size()?;
-        let patterns = paths
-            .iter()
-            .map(|path| {
-                let mut pattern = BString::from(":(top,literal)");
-                pattern.extend_from_slice(path);
-                pattern
-            })
-            .collect::<Vec<_>>();
+        let patterns = literal_patterns(paths);
         let autocrlf = effective
             .string_implicit(Core::AUTO_CRLF)
             .map(|value| value.unwrap_or_else(|| "true".into()));
@@ -121,9 +143,14 @@ impl Repository {
             } else {
                 repository
             };
-            let index = repository
-                .index_or_empty()
-                .map_err(|source| Error::operation(Operation::Status, source))?;
+            let index = if let Some(index) = selected_index.as_ref() {
+                gix::worktree::IndexPersistedOrInMemory::InMemory(index.clone())
+            } else {
+                repository
+                    .index_or_empty()
+                    .map_err(|source| Error::operation(Operation::Status, source))?
+                    .into()
+            };
             Some(
                 attributes_source
                     .attributes_only(
@@ -135,16 +162,29 @@ impl Repository {
         } else {
             None
         };
-        let platform = repository
-            .status(gix::progress::Discard)
-            .map_err(|source| Error::operation(Operation::Status, source))?
-            .untracked_files(gix::status::UntrackedFiles::Files)
-            .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
-            .index_worktree_rewrites(None)
-            .dirwalk_options(|options| options.empty_patterns_match_prefix(false));
-        let iter = platform
-            .into_iter(patterns)
-            .map_err(|source| Error::operation(Operation::Status, source))?;
+        let platform = selected_status_platform(repository, worktree_tracked_only)?;
+        let iter: Box<dyn Iterator<Item = gix::Result<gix::status::Item>> + '_> =
+            if let Some(index) = selected_index {
+                Box::new(
+                    super::scm_stage::selected_changes(repository, &index, patterns)
+                        .map_err(|source| Error::operation(Operation::Status, source))?
+                        .into_iter()
+                        .map(Ok),
+                )
+            } else if worktree_tracked_only.is_some() {
+                Box::new(
+                    platform
+                        .into_index_worktree_iter(patterns)
+                        .map_err(|source| Error::operation(Operation::Status, source))?
+                        .map(|item| item.map(gix::status::Item::IndexWorktree)),
+                )
+            } else {
+                Box::new(
+                    platform
+                        .into_iter(patterns)
+                        .map_err(|source| Error::operation(Operation::Status, source))?,
+                )
+            };
         let mut paths = BTreeMap::new();
         for item in iter {
             match item.map_err(|source| Error::operation(Operation::Status, source))? {
@@ -160,13 +200,7 @@ impl Repository {
                 }
             }
         }
-        for entry in paths.values() {
-            gix::path::from_bstr(entry.path.as_bstr())
-                .map_err(|source| Error::operation(Operation::Status, source))?;
-        }
-        Ok(Status {
-            entries: paths.into_values().collect(),
-        })
+        checked_status(paths)
     }
 
     pub(super) fn check_index_size(&self) -> Result<(), Error> {
@@ -185,6 +219,45 @@ impl Repository {
             Err(source) => Err(Error::Io { path, source }),
         }
     }
+}
+
+fn checked_status(paths: BTreeMap<BString, PathStatus>) -> Result<Status, Error> {
+    for entry in paths.values() {
+        gix::path::from_bstr(entry.path.as_bstr())
+            .map_err(|source| Error::operation(Operation::Status, source))?;
+    }
+    Ok(Status {
+        entries: paths.into_values().collect(),
+    })
+}
+
+fn selected_status_platform(
+    repository: &gix::Repository,
+    tracked_only: Option<bool>,
+) -> Result<gix::status::Platform<'_, gix::progress::Discard>, Error> {
+    let platform = repository
+        .status(gix::progress::Discard)
+        .map_err(|source| Error::operation(Operation::Status, source))?
+        .untracked_files(if tracked_only == Some(true) {
+            gix::status::UntrackedFiles::None
+        } else {
+            gix::status::UntrackedFiles::Files
+        })
+        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
+        .index_worktree_rewrites(None)
+        .dirwalk_options(|options| options.empty_patterns_match_prefix(false));
+    Ok(platform)
+}
+
+fn literal_patterns(paths: &[BString]) -> Vec<BString> {
+    paths
+        .iter()
+        .map(|path| {
+            let mut pattern = BString::from(":(top,literal)");
+            pattern.extend_from_slice(path);
+            pattern
+        })
+        .collect()
 }
 
 /// Resolve Git's file scopes and includes for the worktree being compared.

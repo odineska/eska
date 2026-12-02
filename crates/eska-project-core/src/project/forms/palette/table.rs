@@ -170,7 +170,8 @@ const TABLE: &[Row] = &[
     Row::new("Shortcut", Usage, Shortcut, Empty),
     Row::new("EnableStartDrag", Usage, Boolean, UNCHECKED),
     Row::new("EnableDrag", Usage, Boolean, UNCHECKED),
-    Row::new("FileDragMode", Usage, Enum, Choice("asFileReference")),
+    Row::new("FileDragMode", Usage, Enum, Choice("asFileReference"))
+        .with_enum_captions(&[("AsFile", "asFile"), ("AsFileReference", "asFileReference")]),
     TOOLTIP,
     TOOLTIP_REPRESENTATION,
     Row::new("AutoRefresh", Usage, Boolean, UNCHECKED),

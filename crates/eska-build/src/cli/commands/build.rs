@@ -449,8 +449,13 @@ impl BuildHandler<'_> {
         let mut output_error = None;
         let on_output = |stage: BuildStage, _: build::ProcessStream, line: &[u8]| {
             if output_error.is_none()
-                && let Err(error) =
-                    write_diagnostic(&progress.diagnostic(line), project, localizer, styled, None)
+                && let Err(error) = write_diagnostic(
+                    &progress.diagnostic(line),
+                    project,
+                    localizer,
+                    styled,
+                    progress.line(),
+                )
             {
                 output_error = Some(error);
             }

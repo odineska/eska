@@ -9,6 +9,7 @@ mod object_model;
 mod patch;
 mod save;
 mod semantic;
+mod staged_tree;
 mod start;
 mod switch;
 mod templates;

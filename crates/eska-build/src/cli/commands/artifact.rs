@@ -121,8 +121,11 @@ pub fn unpack(
     let mut output_error = None;
     let result = PreparedArtifact::unpack(input, destination, tool, |_, line| {
         if output_error.is_none()
-            && let Err(error) =
-                process_output::write_diagnostic(&progress.diagnostic(line), styled, None)
+            && let Err(error) = process_output::write_diagnostic(
+                &progress.diagnostic(line),
+                styled,
+                progress.line(),
+            )
         {
             output_error = Some(error);
         }

@@ -6,7 +6,7 @@ use crate::project::{
     metadata_model::{MetadataKind, ObjectId},
     metadata_objects::{
         ObjectError, ObjectPlan, ObjectRequest,
-        inventory::{Inputs, target_directories},
+        inventory::{Inputs, target_directories, text},
         templates, xml,
     },
     metadata_write::FileChange,
@@ -14,6 +14,42 @@ use crate::project::{
 use std::collections::BTreeMap;
 
 impl ProjectSession {
+    // Read only the root descriptor and retain it as a prepared-plan dependency.
+    // UI locale does not determine technical Designer element names.
+    fn new_form_script_variant(
+        &self,
+        inputs: &mut Inputs,
+    ) -> Result<Option<crate::project::forms::FormScriptVariant>, ObjectError> {
+        use crate::project::forms::FormScriptVariant;
+        if self.source.root().kind() != MetadataKind::Configuration {
+            return Ok(None);
+        }
+        let Some(location) = self
+            .source
+            .object_descriptor(self.source.root().id())
+            .map_err(super::WorkspaceError::Source)?
+        else {
+            return Ok(None);
+        };
+        let bytes = inputs.required(self.project().source(), &location.path)?;
+        let document = xml::document(text(&bytes)?)?;
+        let variant = document
+            .root_element()
+            .children()
+            .find(|node| node.has_tag_name((xml::MD, "Configuration")))
+            .and_then(|node| xml::properties(node).ok())
+            .and_then(|node| {
+                node.children()
+                    .find(|child| child.has_tag_name((xml::MD, "ScriptVariant")))
+            })
+            .and_then(|node| node.text());
+        Ok(match variant {
+            Some("Russian") => Some(FormScriptVariant::Russian),
+            Some("English") => Some(FormScriptVariant::English),
+            _ => None,
+        })
+    }
+
     pub(super) fn create_object(
         &mut self,
         kind: MetadataKind,
@@ -43,7 +79,12 @@ impl ProjectSession {
                 plan.files.push(FileChange {
                     path: payload,
                     before: None,
-                    after: Some(crate::project::metadata_form_edit::empty_form().into_bytes()),
+                    after: Some(
+                        crate::project::metadata_form_edit::empty_form_for_script_variant(
+                            self.new_form_script_variant(inputs)?,
+                        )
+                        .into_bytes(),
+                    ),
                 });
             }
             xml::add_reference(&owner.input, owner.range, kind.designer_tag(), name)?

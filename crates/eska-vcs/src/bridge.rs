@@ -40,6 +40,8 @@ enum ScmOperation {
         #[arg(long)]
         cursor: Option<String>,
     },
+    #[command(name = "scm-commit-message")]
+    CommitMessage { id: String },
     #[command(name = "scm-status")]
     Status,
     #[command(name = "scm-branches")]
@@ -187,6 +189,7 @@ impl ScmOperation {
             Self::History { limit, cursor } => {
                 ("scm_history", scm::history(root, *limit, cursor.as_deref()))
             }
+            Self::CommitMessage { id } => ("scm_commit_message", scm::commit_message(root, id)),
             Self::Root => ("scm_root", scm::root(root)),
             Self::Status => ("scm_status", scm::status(root)),
             Self::Branches => ("scm_branches", scm::branches(root)),

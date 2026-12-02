@@ -209,6 +209,7 @@ pub fn install_extension(
         )
         .map_err(|error| present_apply_error(&error, localizer))
     });
+    drop(progress);
     extension_response(
         "extension_install",
         args.format,
@@ -244,6 +245,7 @@ pub fn remove_extension(
         )
         .map_err(|error| present_apply_error(&error, localizer))
     });
+    drop(progress);
     extension_response(
         "extension_remove",
         args.format,
@@ -429,7 +431,10 @@ fn apply_application(
     let progress = Reporter::new(json_output, "inspect", localizer);
     let observe = |event| progress.apply(event, "apply_progress");
     let failure = if let Some(token) = args.confirm.as_deref() {
-        match application::execute_observed(start, name, profile, args.initialize, token, observe) {
+        let result =
+            application::execute_observed(start, name, profile, args.initialize, token, observe);
+        drop(progress);
+        match result {
             Ok(applied) => {
                 if json_output {
                     println!(
@@ -445,7 +450,9 @@ fn apply_application(
             Err(failure) => failure,
         }
     } else {
-        match application::preview_observed(start, name, profile, args.initialize, observe) {
+        let result = application::preview_observed(start, name, profile, args.initialize, observe);
+        drop(progress);
+        match result {
             Ok(plan) => {
                 if json_output {
                     println!(

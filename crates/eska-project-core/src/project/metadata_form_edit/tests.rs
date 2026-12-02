@@ -111,11 +111,12 @@ fn table_parts_use_designer_slots_and_bind_to_the_owning_table() {
             .iter()
             .filter(|node| node.table_part.is_some())
             .count(),
-        parts.len()
+        parts.len() + 1
     );
-    assert!(edit_schema.nodes.iter().all(
-        |node| node.table_parts.is_empty() && (node.table_part.is_none() || !node.layout_child)
-    ));
+    assert!(edit_schema.nodes.iter().all(|node| {
+        (node.target != table || node.table_parts.is_empty())
+            && (node.table_part.is_none() || !node.layout_child)
+    }));
     assert!(output.contains("<SearchStringAddition name='StandaloneSearch' id='4'/>"));
     let menu = rows.first_element_child().unwrap();
     let add_button = FormOperation::AddElement {
@@ -138,6 +139,219 @@ fn table_parts_use_designer_slots_and_bind_to_the_owning_table() {
             plan(output, &request(output, vec![add(target, part, "Invalid")])),
             Err(FormEditError::Invalid { reason: actual, .. }) if actual == reason
         ));
+    }
+}
+
+#[test]
+fn nested_context_menus_use_their_designer_owner_slots() {
+    // The table search additions and input column reproduce the buhmfo list.
+    let input = source(
+        "<ChildItems><Table name='Список' id='1'>\
+         <SearchStringAddition name='СписокСтрокаПоиска' id='2'><Events/></SearchStringAddition>\
+         <ViewStatusAddition name='СписокСостояниеПросмотра' id='3'><Events/></ViewStatusAddition>\
+         <SearchControlAddition name='СписокУправлениеПоиском' id='4'><Events/></SearchControlAddition>\
+         <ChildItems><InputField name='СписокЗначение' id='5'><DataPath>Список.Value</DataPath>\
+         <ExtendedTooltip name='Tip' id='6'/><Events/></InputField></ChildItems>\
+         </Table><Button name='Action' id='7'/></ChildItems>",
+    );
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    let mut operations = Vec::new();
+    for id in 2..=5 {
+        let target = FormTarget::Element { id };
+        assert_eq!(
+            schema
+                .nodes
+                .iter()
+                .find(|node| node.target == target)
+                .unwrap()
+                .table_parts,
+            if id == 5 {
+                vec![ElementKind::ContextMenu]
+            } else {
+                vec![ElementKind::ContextMenu, ElementKind::ExtendedTooltip]
+            }
+        );
+        operations.push(FormOperation::AddTablePart {
+            table: target,
+            part: "ContextMenu".into(),
+            name: format!("Menu{id}"),
+        });
+    }
+    let (edit, assigned) = plan(&input, &request(&input, operations)).unwrap();
+    assert_eq!(assigned.len(), 4);
+    let output = edit.output();
+    let xml = document::xml(output).unwrap();
+    let schema = inspect(&form_id(), "Form.xml".into(), output, true).unwrap();
+    for id in 2..=5 {
+        let target = FormTarget::Element { id };
+        let owner = document::target(&xml, &target).unwrap();
+        let menu = document::child(owner, "ContextMenu").unwrap();
+        assert_eq!(menu.attribute("name"), Some(format!("Menu{id}").as_str()));
+        assert_eq!(
+            menu.next_siblings()
+                .skip(1)
+                .find(roxmltree::Node::is_element)
+                .unwrap()
+                .tag_name()
+                .name(),
+            if id == 5 { "ExtendedTooltip" } else { "Events" }
+        );
+        assert!(document::child(owner, "ChildItems").is_none());
+        let owner_schema = schema
+            .nodes
+            .iter()
+            .find(|node| node.target == target)
+            .unwrap();
+        assert!(!owner_schema.table_parts.contains(&ElementKind::ContextMenu));
+        let menu_schema = schema
+            .nodes
+            .iter()
+            .find(|node| node.target == document::target_of(menu).unwrap())
+            .unwrap();
+        assert_eq!(menu_schema.table_part, Some(ElementKind::ContextMenu));
+        assert!(!menu_schema.layout_child);
+        for (part, reason) in [
+            ("ContextMenu", "already_present"),
+            ("AutoCommandBar", "not_table_part"),
+        ] {
+            let operation = FormOperation::AddTablePart {
+                table: target.clone(),
+                part: part.into(),
+                name: "Duplicate".into(),
+            };
+            assert!(
+                matches!(plan(output, &request(output, vec![operation])), Err(FormEditError::Invalid { reason: actual, .. }) if actual == reason)
+            );
+        }
+    }
+    let invalid = FormOperation::AddTablePart {
+        table: FormTarget::Element { id: 7 },
+        part: "ContextMenu".into(),
+        name: "ButtonMenu".into(),
+    };
+    assert!(matches!(
+        plan(output, &request(output, vec![invalid])),
+        Err(FormEditError::Invalid {
+            reason: "not_table_part",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn extended_tooltips_use_observed_designer_owner_slots() {
+    for owner_kind in [
+        "CommandBar",
+        "Button",
+        "UsualGroup",
+        "Table",
+        "InputField",
+        "SearchStringAddition",
+        "ViewStatusAddition",
+        "SearchControlAddition",
+    ] {
+        let input = source(&format!(
+            "<ChildItems><{owner_kind} name='Owner' id='1'><Events/><ChildItems/></{owner_kind}></ChildItems>"
+        ));
+        let target = FormTarget::Element { id: 1 };
+        let add = || FormOperation::AddTablePart {
+            table: target.clone(),
+            part: "ExtendedTooltip".into(),
+            name: "РасширеннаяПодсказка".into(),
+        };
+        let (edit, _) = plan(&input, &request(&input, vec![add()])).unwrap();
+        let output = edit.output();
+        let xml = document::xml(output).unwrap();
+        let owner = document::target(&xml, &target).unwrap();
+        let tooltip = document::child(owner, "ExtendedTooltip").unwrap();
+        assert_eq!(tooltip.children().count(), 0);
+        assert_eq!(
+            tooltip
+                .next_siblings()
+                .skip(1)
+                .find(roxmltree::Node::is_element)
+                .unwrap()
+                .tag_name()
+                .name(),
+            "Events"
+        );
+        let schema = inspect(&form_id(), "Form.xml".into(), output, true).unwrap();
+        assert!(
+            !schema
+                .nodes
+                .iter()
+                .find(|node| node.target == target)
+                .unwrap()
+                .table_parts
+                .contains(&ElementKind::ExtendedTooltip)
+        );
+        assert!(matches!(
+            plan(output, &request(output, vec![add()])),
+            Err(FormEditError::Invalid {
+                reason: "already_present",
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn command_sets_roundtrip_included_excluded_and_default_states() {
+    let input = source("<ChildItems><Table name='Rows' id='1'></Table></ChildItems>");
+    for target in [FormTarget::Root {}, FormTarget::Element { id: 1 }] {
+        let commands = MetadataProperty {
+            key: render::key(FORM_NAMESPACE, "CommandSet"),
+            qualifiers: Vec::new(),
+            value: MetadataValue::Record(vec![
+                property("ExcludedCommand", "MoveUp"),
+                property("ExcludedCommand", "MoveDown"),
+                property("IncludedCommand", "Change"),
+            ]),
+        };
+        let operation = FormOperation::SetProperty {
+            target: target.clone(),
+            property: commands.clone(),
+        };
+        let (edit, _) = plan(&input, &request(&input, vec![operation.clone()])).unwrap();
+        let output = edit.output();
+        let xml = document::xml(output).unwrap();
+        let node = document::target(&xml, &target).unwrap();
+        let set = document::child(node, "CommandSet").unwrap();
+        assert_eq!(
+            set.children().filter(roxmltree::Node::is_element).count(),
+            3
+        );
+        let (same, _) = plan(output, &request(output, vec![operation])).unwrap();
+        assert_eq!(same.output(), output);
+        let reset = FormOperation::RemoveProperty {
+            target: target.clone(),
+            key: commands.key.clone(),
+        };
+        let (reset, _) = plan(output, &request(output, vec![reset])).unwrap();
+        assert_eq!(reset.output(), input);
+        for value in [
+            MetadataValue::Record(vec![
+                property("ExcludedCommand", "MoveUp"),
+                property("IncludedCommand", "MoveUp"),
+            ]),
+            MetadataValue::Record(vec![property("Other", "MoveUp")]),
+            MetadataValue::Text("raw XML".into()),
+        ] {
+            let operation = FormOperation::SetProperty {
+                target: target.clone(),
+                property: MetadataProperty {
+                    value,
+                    ..commands.clone()
+                },
+            };
+            assert!(matches!(
+                plan(&input, &request(&input, vec![operation])),
+                Err(FormEditError::Invalid {
+                    reason: "invalid_command_set",
+                    ..
+                })
+            ));
+        }
     }
 }
 

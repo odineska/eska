@@ -17,5 +17,8 @@ mod scm_history;
 
 pub mod scm_details;
 
+mod index_stream;
 mod lfs;
+mod scm_stage;
 mod scm_stage_lines;
+mod scm_stage_write;
