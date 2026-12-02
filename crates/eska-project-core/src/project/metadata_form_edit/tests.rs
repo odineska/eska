@@ -113,9 +113,10 @@ fn table_parts_use_designer_slots_and_bind_to_the_owning_table() {
             .count(),
         parts.len()
     );
-    assert!(edit_schema.nodes.iter().all(
-        |node| node.table_parts.is_empty() && (node.table_part.is_none() || !node.layout_child)
-    ));
+    assert!(edit_schema.nodes.iter().all(|node| {
+        (node.target != table || node.table_parts.is_empty())
+            && (node.table_part.is_none() || !node.layout_child)
+    }));
     assert!(output.contains("<SearchStringAddition name='StandaloneSearch' id='4'/>"));
     let menu = rows.first_element_child().unwrap();
     let add_button = FormOperation::AddElement {
@@ -139,6 +140,98 @@ fn table_parts_use_designer_slots_and_bind_to_the_owning_table() {
             Err(FormEditError::Invalid { reason: actual, .. }) if actual == reason
         ));
     }
+}
+
+#[test]
+fn nested_context_menus_use_their_designer_owner_slots() {
+    // The table search additions and input column reproduce the buhmfo list.
+    let input = source(
+        "<ChildItems><Table name='Список' id='1'>\
+         <SearchStringAddition name='СписокСтрокаПоиска' id='2'><Events/></SearchStringAddition>\
+         <ViewStatusAddition name='СписокСостояниеПросмотра' id='3'><Events/></ViewStatusAddition>\
+         <SearchControlAddition name='СписокУправлениеПоиском' id='4'><Events/></SearchControlAddition>\
+         <ChildItems><InputField name='СписокЗначение' id='5'><DataPath>Список.Value</DataPath>\
+         <ExtendedTooltip name='Tip' id='6'/><Events/></InputField></ChildItems>\
+         </Table><Button name='Action' id='7'/></ChildItems>",
+    );
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    let mut operations = Vec::new();
+    for id in 2..=5 {
+        let target = FormTarget::Element { id };
+        assert_eq!(
+            schema
+                .nodes
+                .iter()
+                .find(|node| node.target == target)
+                .unwrap()
+                .table_parts,
+            [ElementKind::ContextMenu]
+        );
+        operations.push(FormOperation::AddTablePart {
+            table: target,
+            part: "ContextMenu".into(),
+            name: format!("Menu{id}"),
+        });
+    }
+    let (edit, assigned) = plan(&input, &request(&input, operations)).unwrap();
+    assert_eq!(assigned.len(), 4);
+    let output = edit.output();
+    let xml = document::xml(output).unwrap();
+    let schema = inspect(&form_id(), "Form.xml".into(), output, true).unwrap();
+    for id in 2..=5 {
+        let target = FormTarget::Element { id };
+        let owner = document::target(&xml, &target).unwrap();
+        let menu = document::child(owner, "ContextMenu").unwrap();
+        assert_eq!(menu.attribute("name"), Some(format!("Menu{id}").as_str()));
+        assert_eq!(
+            menu.next_siblings()
+                .skip(1)
+                .find(roxmltree::Node::is_element)
+                .unwrap()
+                .tag_name()
+                .name(),
+            if id == 5 { "ExtendedTooltip" } else { "Events" }
+        );
+        assert!(document::child(owner, "ChildItems").is_none());
+        let owner_schema = schema
+            .nodes
+            .iter()
+            .find(|node| node.target == target)
+            .unwrap();
+        assert!(owner_schema.table_parts.is_empty());
+        let menu_schema = schema
+            .nodes
+            .iter()
+            .find(|node| node.target == document::target_of(menu).unwrap())
+            .unwrap();
+        assert_eq!(menu_schema.table_part, Some(ElementKind::ContextMenu));
+        assert!(!menu_schema.layout_child);
+        for (part, reason) in [
+            ("ContextMenu", "already_present"),
+            ("AutoCommandBar", "not_table_part"),
+        ] {
+            let operation = FormOperation::AddTablePart {
+                table: target.clone(),
+                part: part.into(),
+                name: "Duplicate".into(),
+            };
+            assert!(
+                matches!(plan(output, &request(output, vec![operation])), Err(FormEditError::Invalid { reason: actual, .. }) if actual == reason)
+            );
+        }
+    }
+    let invalid = FormOperation::AddTablePart {
+        table: FormTarget::Element { id: 7 },
+        part: "ContextMenu".into(),
+        name: "ButtonMenu".into(),
+    };
+    assert!(matches!(
+        plan(output, &request(output, vec![invalid])),
+        Err(FormEditError::Invalid {
+            reason: "not_table",
+            ..
+        })
+    ));
 }
 
 #[test]
