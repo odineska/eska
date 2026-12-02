@@ -10,6 +10,9 @@ use std::{
 
 use gix::bstr::{BString, ByteSlice};
 
+#[path = "commit_tree.rs"]
+mod commit_tree;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     Fetch,
@@ -309,6 +312,88 @@ impl<'a> Executor<'a> {
                 stderr: output.stderr.into(),
             })
         }
+    }
+
+    /// Whether a private commit index can omit refresh without changing external callbacks.
+    ///
+    /// Ask Git for its effective configuration, including conditional includes and
+    /// command-scoped environment configuration. Hooks, signing, filesystem
+    /// monitors and any uncertainty use the normal index.
+    pub(crate) fn commit_can_skip_worktree_refresh(&self) -> bool {
+        let Ok(config) = self
+            .command()
+            .args([
+                "config",
+                "--type=bool",
+                "--get-regexp",
+                "^(core\\.fsmonitor|commit\\.gpgsign|hook\\..*)$",
+            ])
+            .output()
+        else {
+            return false;
+        };
+        if !config.stderr.is_empty()
+            || !(config.status.code() == Some(1)
+                || config.status.success()
+                    && config.stdout.split(|byte| *byte == b'\n').all(|line| {
+                        matches!(
+                            line.trim_ascii(),
+                            b"" | b"core.fsmonitor false" | b"commit.gpgsign false"
+                        )
+                    }))
+        {
+            return false;
+        }
+        let Ok(hooks) = self
+            .command()
+            .args(["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
+            .output()
+        else {
+            return false;
+        };
+        if !hooks.status.success() || !hooks.stderr.is_empty() {
+            return false;
+        }
+        // Git prints a native path with one trailing line ending. Do not trim
+        // whitespace that may be part of the configured directory name.
+        let mut path = hooks.stdout.as_slice();
+        if let Some(without_lf) = path.strip_suffix(b"\n") {
+            path = without_lf;
+            #[cfg(windows)]
+            if let Some(without_cr) = path.strip_suffix(b"\r") {
+                path = without_cr;
+            }
+        }
+        let Ok(path) = gix::path::from_bstr(path.as_bstr()) else {
+            return false;
+        };
+        let hooks = if path.is_absolute() {
+            path.into_owned()
+        } else {
+            self.work_dir.join(path)
+        };
+        for name in [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+            "post-index-change",
+            "reference-transaction",
+            "pre-auto-gc",
+        ] {
+            // Even non-executable hooks select compatibility mode to retain
+            // Git's warnings. An empty hooksPath points at the repository root;
+            // unrelated files there are not hooks.
+            match std::fs::symlink_metadata(hooks.join(name)) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Ok(_) | Err(_) => return false,
+            }
+        }
+        true
     }
 
     /// Execute a validated, literal list of SCM file paths.

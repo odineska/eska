@@ -246,6 +246,133 @@ fn staged_save_reuses_unchanged_entries_in_whole_and_scoped_indexes() {
 }
 
 #[test]
+fn staged_save_does_not_refresh_replaced_worktree_files() {
+    let (fixture, root) = nested_project();
+    let repo = &fixture.0;
+    let marker = repo.join(".git/clean-filter-ran");
+    fs::write(repo.join(".gitattributes"), "outside.txt filter=observe\n").unwrap();
+    git(
+        repo,
+        &[
+            "config",
+            "filter.observe.clean",
+            "echo run >> .git/clean-filter-ran && cat",
+        ],
+    );
+    git(repo, &["add", ".gitattributes"]);
+    git(repo, &["commit", "-m", "observe refresh"]);
+    let project = discovery::discover(&root).unwrap();
+    for with_sibling in [false, true] {
+        fs::write(
+            root.join("src/module.bsl"),
+            format!("selected {with_sibling}\n"),
+        )
+        .unwrap();
+        git(repo, &["add", "workspace/Billing/src/module.bsl"]);
+        if with_sibling {
+            fs::write(repo.join("outside.txt"), "next\n").unwrap();
+            git(repo, &["add", "outside.txt"]);
+            // A non-directory hooksPath disables callbacks, as /dev/null does
+            // in repositories that explicitly disable all Git hooks.
+            let disabled_hooks = repo.join("disabled-hooks");
+            fs::write(&disabled_hooks, "").unwrap();
+            git(
+                repo,
+                &["config", "core.hooksPath", disabled_hooks.to_str().unwrap()],
+            );
+        }
+        // A fresh export can replace every worktree file after staging. None
+        // of those contents participates in an explicit staged-only commit.
+        fs::write(repo.join("outside.txt"), "edit\n").unwrap();
+        if marker.exists() {
+            fs::remove_file(&marker).unwrap();
+        }
+        let index = fs::read(repo.join(".git/index")).unwrap();
+        save::execute_staged(&project, "selected").unwrap();
+        assert!(
+            !marker.exists(),
+            "refreshed worktree with sibling={with_sibling}"
+        );
+        assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+        assert_eq!(git(repo, &["show", "HEAD:outside.txt"]), b"base\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_save_preserves_hook_worktree_visibility_and_rejection() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (fixture, root) = nested_project();
+    let repo = &fixture.0;
+    fs::write(root.join("src/module.bsl"), "selected\n").unwrap();
+    git(repo, &["add", "workspace/Billing/src/module.bsl"]);
+    fs::write(root.join("src/module.bsl"), "unstaged\n").unwrap();
+    let hooks = repo.join("custom-hooks");
+    fs::create_dir(&hooks).unwrap();
+    git(repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    let hook = hooks.join("pre-commit");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ngit diff --quiet -- workspace/Billing/src/module.bsl\n",
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    let index = fs::read(repo.join(".git/index")).unwrap();
+    let project = discovery::discover(&root).unwrap();
+    assert!(matches!(
+        save::execute_staged(&project, "selected"),
+        Err(save::SaveError::Command(_))
+    ));
+    assert_eq!(git(repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_save_preserves_signer_worktree_visibility() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (fixture, root) = nested_project();
+    let repo = &fixture.0;
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("eska.toml"),
+        "[project]\ntype = 'configuration'\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/module.bsl"), "selected\n").unwrap();
+    git(repo, &["add", "workspace/Billing/src/module.bsl"]);
+    fs::write(root.join("src/module.bsl"), "unstaged\n").unwrap();
+    let signer = repo.join("signer");
+    fs::write(
+        &signer,
+        "#!/bin/sh\ngit diff --name-only > \"$0.seen\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).unwrap();
+    git(repo, &["config", "commit.gpgsign", "true"]);
+    git(repo, &["config", "gpg.format", "openpgp"]);
+    git(repo, &["config", "gpg.program", signer.to_str().unwrap()]);
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    let index = fs::read(repo.join(".git/index")).unwrap();
+    let project = discovery::discover(repo).unwrap();
+    assert!(matches!(
+        save::execute_staged(&project, "selected"),
+        Err(save::SaveError::Command(_))
+    ));
+    assert!(
+        fs::read(repo.join("signer.seen"))
+            .unwrap()
+            .as_bstr()
+            .contains_str("src/module.bsl")
+    );
+    assert_eq!(git(repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+}
+
+#[test]
 fn staged_save_does_not_fall_back_to_unstaged_changes() {
     let (fixture, root) = nested_project();
     fs::write(root.join("src/module.bsl"), "unstaged\n").unwrap();

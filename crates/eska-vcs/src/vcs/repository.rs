@@ -18,16 +18,19 @@ pub struct Repository {
     work_dir: PathBuf,
 }
 
+#[path = "staged_tree.rs"]
+mod staged_tree;
+
 /// Contents for the private index used by commit hooks and signing.
 pub(crate) enum CommitIndex {
-    CopyCurrent,
+    CopyCurrent(Option<gix::worktree::Index>),
     Scoped(Box<gix::index::State>),
 }
 
 impl CommitIndex {
     fn for_selection(
         mut base: gix::index::State,
-        index: &gix::index::State,
+        index: gix::worktree::Index,
         selected: &std::collections::BTreeMap<BString, super::status::PathStatus>,
         has_sibling_changes: bool,
     ) -> gix::Result<Self> {
@@ -41,7 +44,7 @@ impl CommitIndex {
                     .iter()
                     .all(|entry| !entry.flags.contains(Flags::INTENT_TO_ADD)))
         {
-            return Ok(Self::CopyCurrent);
+            return Ok(Self::CopyCurrent(Some(index)));
         }
         base.remove_entries(|_, path, _| selected.contains_key(path));
         for path in selected.keys() {
@@ -57,7 +60,7 @@ impl CommitIndex {
             }
         }
         base.sort_entries();
-        base.copy_metadata_from(index)?;
+        base.copy_metadata_from(&index)?;
         Ok(Self::Scoped(Box::new(base)))
     }
 }
@@ -311,7 +314,7 @@ impl Repository {
                     worktree: None,
                 })
                 .collect();
-            return Ok((paths, CommitIndex::CopyCurrent));
+            return Ok((paths, CommitIndex::CopyCurrent(None)));
         }
         let tree = match self.head()?.id() {
             Some(id) => self
@@ -358,7 +361,7 @@ impl Repository {
             )
             .map_err(error)?;
         let snapshot =
-            CommitIndex::for_selection(outcome.tree_index, &index, &paths, has_sibling_changes)
+            CommitIndex::for_selection(outcome.tree_index, index, &paths, has_sibling_changes)
                 .map_err(error)?;
         Ok((paths.into_values().collect(), snapshot))
     }

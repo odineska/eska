@@ -465,6 +465,290 @@ fn staged_save_with_an_empty_selection_refuses_to_stage_the_worktree() {
 
 #[cfg(unix)]
 #[test]
+fn staged_save_honors_command_scoped_hooks_configuration() {
+    for locale in ["ru", "en"] {
+        let (fixture, root) = whole_project();
+        let repo = &fixture.0;
+        fs::write(root.join("src/module.bsl"), "selected\n").unwrap();
+        git_ok(repo, &["add", "src/module.bsl"]);
+        fs::write(root.join("src/module.bsl"), "unstaged\n").unwrap();
+        let hooks = repo.join("external-hooks");
+        fs::create_dir(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        fs::write(&hook, "#!/bin/sh\ngit diff --quiet -- src/module.bsl\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let head = git_ok(repo, &["rev-parse", "HEAD"]);
+        let index = fs::read(repo.join(".git/index")).unwrap();
+        let output = Command::new(crate::vcs_cli())
+            .current_dir(&root)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", &hooks)
+            .args(["--lang", locale, "save", "--staged", "-m", "selected"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+        assert_eq!(git_ok(repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+    }
+}
+
+fn whole_project() -> (TestDir, PathBuf) {
+    let fixture = TestDir::new();
+    let root = fixture.0.clone();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype = 'configuration'\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/module.bsl"), "base\n").unwrap();
+    git_ok(&root, &["init", "--initial-branch=main", "--template="]);
+    git_ok(&root, &["config", "user.name", "Eska Test"]);
+    git_ok(&root, &["config", "user.email", "eska@example.invalid"]);
+    git_ok(&root, &["add", "."]);
+    git_ok(&root, &["commit", "-m", "base"]);
+    (fixture, root)
+}
+
+#[test]
+fn staged_save_preserves_configured_git_hook_worktree_visibility() {
+    for locale in ["ru", "en"] {
+        let (_fixture, root) = whole_project();
+        if !text(&git_ok(&root, &["help", "--config"])).contains("hook.<friendly-name>.command") {
+            return;
+        }
+        fs::write(root.join("src/module.bsl"), "selected\n").unwrap();
+        git_ok(&root, &["add", "src/module.bsl"]);
+        fs::write(root.join("src/module.bsl"), "unstaged\n").unwrap();
+        let head = git_ok(&root, &["rev-parse", "HEAD"]);
+        let index = fs::read(root.join(".git/index")).unwrap();
+        let output = Command::new(crate::vcs_cli())
+            .current_dir(&root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("absent-global-config"))
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "hook.reject.event")
+            .env("GIT_CONFIG_VALUE_0", "pre-commit")
+            .env("GIT_CONFIG_KEY_1", "hook.reject.command")
+            .env("GIT_CONFIG_VALUE_1", "git diff --quiet -- src/module.bsl")
+            .args(["--lang", locale, "save", "--staged", "-m", "selected"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+        assert_eq!(git_ok(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    }
+}
+
+#[test]
+fn staged_tree_commit_matches_native_identity_message_and_reflogs() {
+    for (locale, message) in ["ru", "en"].into_iter().flat_map(|locale| {
+        [
+            "Сохранение #1",
+            "Сохранение #1\n\nПервый абзац тела.\nВторая строка абзаца.\n\nВторой абзац.\n# Это строка тела",
+            "Сохранение #1\n\nПервый абзац тела.\n\nВторой абзац.\n",
+        ].map(move |message| (locale, message))
+    }) {
+        let (_fixture, root) = whole_project();
+        let native = TestDir::new();
+        git_ok(
+            &root,
+            &["clone", "--local", ".", native.0.to_str().unwrap()],
+        );
+        for path in [&root, &native.0] {
+            fs::write(path.join("src/module.bsl"), "selected\n").unwrap();
+            git_ok(path, &["add", "src/module.bsl"]);
+            fs::write(path.join("src/module.bsl"), "unstaged\n").unwrap();
+        }
+        let identities = |command: &mut Command| {
+            command
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("absent-global-config"))
+                .env("GIT_AUTHOR_NAME", "Автор User")
+                .env("GIT_AUTHOR_EMAIL", "author@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Committer User")
+                .env("GIT_COMMITTER_EMAIL", "committer@example.invalid")
+                .env("GIT_AUTHOR_DATE", "2026-01-02T03:04:05-02:00")
+                .env("GIT_COMMITTER_DATE", "2026-01-03T04:05:06+03:00");
+        };
+        let mut porcelain = Command::new("git");
+        identities(&mut porcelain);
+        let expected = porcelain
+            .current_dir(&native.0)
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                message,
+            ])
+            .output()
+            .unwrap();
+        assert!(expected.status.success(), "{}", text(&expected.stderr));
+        let original_index = fs::read(root.join(".git/index")).unwrap();
+        let trace = root.join(".git/commit-trace.json");
+        let mut common = Command::new(crate::vcs_cli());
+        identities(&mut common);
+        let actual = common
+            .current_dir(&root)
+            .env("GIT_TRACE2_EVENT", &trace)
+            .args(["--lang", locale, "save", "--staged", "-m", message])
+            .output()
+            .unwrap();
+        assert!(actual.status.success(), "{}", text(&actual.stderr));
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), original_index);
+        assert_eq!(
+            git_ok(&root, &["cat-file", "commit", "HEAD"]),
+            git_ok(&native.0, &["cat-file", "commit", "HEAD"])
+        );
+        assert_eq!(
+            fs::read(root.join(".git/COMMIT_EDITMSG")).unwrap(),
+            fs::read(native.0.join(".git/COMMIT_EDITMSG")).unwrap()
+        );
+        for log in ["HEAD", "refs/heads/main"] {
+            let actual = fs::read(root.join(".git/logs").join(log)).unwrap();
+            let expected = fs::read(native.0.join(".git/logs").join(log)).unwrap();
+            assert_eq!(
+                actual.trim_ascii().rsplit(|byte| *byte == b'\n').next(),
+                expected.trim_ascii().rsplit(|byte| *byte == b'\n').next()
+            );
+        }
+        let commands = fs::read_to_string(trace).unwrap();
+        assert!(
+            commands.lines().any(|line| {
+                let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                event["event"] == "cmd_name" && event["name"] == "commit-tree"
+            }),
+            "did not use the prepared-tree path: {commands}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_tree_commit_rejects_same_oid_head_switch_without_retrying() {
+    let (_fixture, root) = whole_project();
+    fs::write(root.join("src/module.bsl"), "selected\n").unwrap();
+    git_ok(&root, &["add", "src/module.bsl"]);
+    let head = git_ok(&root, &["rev-parse", "HEAD"]);
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let tools = root.join("test-tools");
+    fs::create_dir(&tools).unwrap();
+    let real_git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real_git.status.success());
+    let wrapper = tools.join("git");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nif [ \"$1\" = commit-tree ]; then\n  \"$ESKA_TEST_REAL_GIT\" \"$@\"\n  result=$?\n  if [ \"$result\" = 0 ]; then\n    \"$ESKA_TEST_REAL_GIT\" branch other HEAD\n    \"$ESKA_TEST_REAL_GIT\" symbolic-ref HEAD refs/heads/other\n  fi\n  exit \"$result\"\nfi\nexec \"$ESKA_TEST_REAL_GIT\" \"$@\"\n",
+    ).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![tools];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let trace = root.join(".git/commit-race.json");
+    let output = Command::new(crate::vcs_cli())
+        .current_dir(&root)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("ESKA_TEST_REAL_GIT", text(&real_git.stdout).trim())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", root.join("absent-global-config"))
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["--lang", "en", "save", "--staged", "-m", "selected"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+    assert_eq!(git_ok(&root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git_ok(&root, &["rev-parse", "refs/heads/main"]), head);
+    assert_eq!(
+        git_ok(&root, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/other\n"
+    );
+    assert_eq!(git_ok(&root, &["rev-list", "--all", "--count"]), b"1\n");
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    let commands: Vec<serde_json::Value> = fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|event| event["event"] == "cmd_name" && event["name"] == "commit-tree")
+            .count(),
+        1
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|event| event["event"] == "cmd_name" && event["name"] == "commit")
+    );
+}
+
+#[test]
+fn staged_tree_commit_falls_back_for_cleanup_and_encoding_configuration() {
+    for locale in ["ru", "en"] {
+        for (key, value, message, succeeds) in [
+            ("commit.cleanup", "strip", "# comment", false),
+            ("commit.cleanup", "verbatim", "canonical", true),
+            ("i18n.commitEncoding", "ISO-8859-1", "canonical", true),
+        ] {
+            let (_fixture, root) = whole_project();
+            fs::write(root.join("src/module.bsl"), "selected\n").unwrap();
+            git_ok(&root, &["add", "src/module.bsl"]);
+            git_ok(&root, &["config", key, value]);
+            let head = git_ok(&root, &["rev-parse", "HEAD"]);
+            let index = fs::read(root.join(".git/index")).unwrap();
+            let trace = root.join(".git/fallback-trace.json");
+            let output = Command::new(crate::vcs_cli())
+                .current_dir(&root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", root.join("absent-global-config"))
+                .env("GIT_TRACE2_EVENT", &trace)
+                .args(["--lang", locale, "save", "--staged", "-m", message])
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.success(),
+                succeeds,
+                "{}",
+                text(&output.stderr)
+            );
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+            if !succeeds {
+                assert_eq!(git_ok(&root, &["rev-parse", "HEAD"]), head);
+            } else if key == "i18n.commitEncoding" {
+                assert!(
+                    text(&git_ok(&root, &["cat-file", "commit", "HEAD"]))
+                        .contains("encoding ISO-8859-1\n")
+                );
+            }
+            let commands: Vec<serde_json::Value> = fs::read_to_string(trace)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert!(
+                commands
+                    .iter()
+                    .any(|event| event["event"] == "cmd_name" && event["name"] == "commit")
+            );
+            assert!(
+                !commands
+                    .iter()
+                    .any(|event| event["event"] == "cmd_name" && event["name"] == "commit-tree")
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn rejected_staged_save_exposes_only_the_selected_index_to_hooks() {
     let (fixture, root) = project();
     let repo = &fixture.0;
