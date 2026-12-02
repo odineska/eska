@@ -296,6 +296,66 @@ fn extended_tooltips_use_observed_designer_owner_slots() {
 }
 
 #[test]
+fn command_sets_roundtrip_included_excluded_and_default_states() {
+    let input = source("<ChildItems><Table name='Rows' id='1'></Table></ChildItems>");
+    for target in [FormTarget::Root {}, FormTarget::Element { id: 1 }] {
+        let commands = MetadataProperty {
+            key: render::key(FORM_NAMESPACE, "CommandSet"),
+            qualifiers: Vec::new(),
+            value: MetadataValue::Record(vec![
+                property("ExcludedCommand", "MoveUp"),
+                property("ExcludedCommand", "MoveDown"),
+                property("IncludedCommand", "Change"),
+            ]),
+        };
+        let operation = FormOperation::SetProperty {
+            target: target.clone(),
+            property: commands.clone(),
+        };
+        let (edit, _) = plan(&input, &request(&input, vec![operation.clone()])).unwrap();
+        let output = edit.output();
+        let xml = document::xml(output).unwrap();
+        let node = document::target(&xml, &target).unwrap();
+        let set = document::child(node, "CommandSet").unwrap();
+        assert_eq!(
+            set.children().filter(roxmltree::Node::is_element).count(),
+            3
+        );
+        let (same, _) = plan(output, &request(output, vec![operation])).unwrap();
+        assert_eq!(same.output(), output);
+        let reset = FormOperation::RemoveProperty {
+            target: target.clone(),
+            key: commands.key.clone(),
+        };
+        let (reset, _) = plan(output, &request(output, vec![reset])).unwrap();
+        assert_eq!(reset.output(), input);
+        for value in [
+            MetadataValue::Record(vec![
+                property("ExcludedCommand", "MoveUp"),
+                property("IncludedCommand", "MoveUp"),
+            ]),
+            MetadataValue::Record(vec![property("Other", "MoveUp")]),
+            MetadataValue::Text("raw XML".into()),
+        ] {
+            let operation = FormOperation::SetProperty {
+                target: target.clone(),
+                property: MetadataProperty {
+                    value,
+                    ..commands.clone()
+                },
+            };
+            assert!(matches!(
+                plan(&input, &request(&input, vec![operation])),
+                Err(FormEditError::Invalid {
+                    reason: "invalid_command_set",
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[test]
 fn known_color_reference_repairs_missing_namespace_on_unchanged_text() {
     let input = source(
         "<ChildItems><LabelDecoration name='Notice' id='1'><TextColor>web:LightSlateGray</TextColor></LabelDecoration></ChildItems>",

@@ -335,6 +335,24 @@ pub(super) fn validate_value(
     if !supported_value(value) {
         return Err(invalid("property", "unsupported_value"));
     }
+    if definition.name == "CommandSet" {
+        let valid = match value {
+            MetadataValue::Text(text) => text.is_empty(),
+            MetadataValue::Record(fields) => {
+                let mut commands = std::collections::HashSet::new();
+                fields.iter().all(|field| {
+                    field.key.namespace.as_deref() == Some(FORM_NAMESPACE)
+                        && matches!(field.key.name.as_str(), "IncludedCommand" | "ExcludedCommand")
+                        && field.qualifiers.is_empty()
+                        && matches!(&field.value, MetadataValue::Text(text) if crate::project::metadata_rename::validate_name(text).is_ok() && commands.insert(text.as_str()))
+                })
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid("property", "invalid_command_set"));
+        }
+    }
     match definition.editor {
         PaletteEditor::Boolean if !matches!(value, MetadataValue::Text(text) if matches!(text.as_str(), "true" | "false" | "1" | "0")) => {
             Err(invalid("property", "invalid_boolean"))
