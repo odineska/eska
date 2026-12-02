@@ -24,6 +24,44 @@ pub(crate) enum CommitIndex {
     Scoped(Box<gix::index::State>),
 }
 
+impl CommitIndex {
+    fn for_selection(
+        mut base: gix::index::State,
+        index: &gix::index::State,
+        selected: &std::collections::BTreeMap<BString, super::status::PathStatus>,
+        has_sibling_changes: bool,
+    ) -> gix::Result<Self> {
+        use gix::index::entry::{Flags, Stat};
+
+        if selected.is_empty()
+            || (!has_sibling_changes
+                && !index.entries().is_empty()
+                && index
+                    .entries()
+                    .iter()
+                    .all(|entry| !entry.flags.contains(Flags::INTENT_TO_ADD)))
+        {
+            return Ok(Self::CopyCurrent);
+        }
+        base.remove_entries(|_, path, _| selected.contains_key(path));
+        for path in selected.keys() {
+            let path = path.as_bstr();
+            if let Some(entry) = index.entry_by_path(path) {
+                base.dangerously_push_entry(
+                    Stat::default(),
+                    entry.id,
+                    entry.flags,
+                    entry.mode,
+                    path,
+                );
+            }
+        }
+        base.sort_entries();
+        base.copy_metadata_from(index)?;
+        Ok(Self::Scoped(Box::new(base)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
     Unborn { reference: BString },
@@ -319,36 +357,10 @@ impl Repository {
                 },
             )
             .map_err(error)?;
-        if !has_sibling_changes
-            && index.entries().iter().all(|entry| {
-                !entry
-                    .flags
-                    .contains(gix::index::entry::Flags::INTENT_TO_ADD)
-            })
-            && !index.entries().is_empty()
-        {
-            return Ok((paths.into_values().collect(), CommitIndex::CopyCurrent));
-        }
-        let mut target = outcome.tree_index;
-        target.remove_entries(|_, path, _| paths.contains_key(path));
-        for path in paths.keys() {
-            let path = path.as_bstr();
-            if let Some(entry) = index.entry_by_path(path) {
-                target.dangerously_push_entry(
-                    gix::index::entry::Stat::default(),
-                    entry.id,
-                    entry.flags,
-                    entry.mode,
-                    path,
-                );
-            }
-        }
-        target.sort_entries();
-        target.copy_metadata_from(&index).map_err(error)?;
-        Ok((
-            paths.into_values().collect(),
-            CommitIndex::Scoped(Box::new(target)),
-        ))
+        let snapshot =
+            CommitIndex::for_selection(outcome.tree_index, &index, &paths, has_sibling_changes)
+                .map_err(error)?;
+        Ok((paths.into_values().collect(), snapshot))
     }
 
     /// Read HEAD and validate its commit target, distinguishing unborn and detached states.

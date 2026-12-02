@@ -211,9 +211,7 @@ fn staged_save_reuses_unchanged_entries_in_whole_and_scoped_indexes() {
         .write(true)
         .open(&watched)
         .unwrap()
-        .set_modified(
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800),
-        )
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
         .unwrap();
     git(
         repo,
