@@ -5,6 +5,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 
+pub fn commit_message(root: &Path, id: &str) -> Result<Value, Value> {
+    let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(|_| json!("input"))?;
+    let repository = Repository::discover(root).map_err(|_| json!("repository"))?;
+    let commit = repository
+        .inner
+        .find_commit(id)
+        .map_err(|_| json!("history"))?;
+    let decoded = commit.decode().map_err(|_| json!("history"))?;
+    let (message, message_encoding) = json_git_text(decoded.message);
+    let encoding = decoded
+        .encoding
+        .and_then(|name| std::str::from_utf8(name).ok());
+    Ok(json!({"message":message,"message_encoding":message_encoding,"git_encoding":encoding}))
+}
+
 pub fn history(root: &Path, limit: usize, cursor: Option<&str>) -> Result<Value, Value> {
     if !(1..=200).contains(&limit) {
         return Err(json!("input"));

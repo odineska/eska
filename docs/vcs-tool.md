@@ -271,7 +271,7 @@ Explorer. Они возвращают один JSON-документ
 `{schema_version:1, operation, data, error}` и не зависят от языка CLI.
 `operation` использует имена `scm_root`, `scm_status`, `scm_blob`, `scm_files`,
 `scm_branches`, `scm_checkout`, `scm_refs`, `scm_switch`, `scm_stage_lines`,
-`scm_history`.
+`scm_history`, `scm_commit_message`.
 При ошибке `data` равен `null`, `error` содержит машинный код, exit code — 1.
 
 - `scm-root` находит ближайший рабочий репозиторий от `--project-dir` и возвращает
@@ -308,6 +308,12 @@ Explorer. Они возвращают один JSON-документ
   Страницы ограничивают объём ответа, но
   топологическая сортировка может прочитать всю достижимую историю до первой
   страницы; при продолжении обход повторяется. Второго watcher нет.
+- `scm-commit-message ID` читает полное сообщение одного коммита. ID — полный
+  хеш объекта коммита. `history_message_available: true` в `scm-root`
+  сообщает поддержку. Ответ содержит `message`, `message_encoding`
+  (`utf-8` или `percent`) и `git_encoding` (кодировка из заголовка Git или
+  `null`). Включая заголовок, пустые строки и трейлеры, текст возвращается
+  как записан в объекте. Ошибки — `input`, `repository`, `history`.
 - `scm-branches` возвращает список локальных веток в формате
   `{branches:[{name,name_encoding}]}`. Короткие имена из `refs/heads/`
   отсортированы по исходным байтам. Кодировки `utf-8` и `percent` совпадают

@@ -916,6 +916,62 @@ fn history_reads_merge_multi_tip_refs_and_snapshot_paging() {
 }
 
 #[test]
+fn selected_commit_message_preserves_the_body_and_trailers() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "main"]);
+    let body = "Первый абзац.\n\n    Вложенная строка.\n\nRefs: #42";
+    git(
+        root,
+        &[
+            "commit",
+            "--allow-empty",
+            "--cleanup=verbatim",
+            "-m",
+            "Заголовок",
+            "-m",
+            body,
+        ],
+    );
+    let history = bridge(root, "en", &["scm-history"], None, true);
+    let commit = &history["data"]["commits"][0];
+    assert_eq!(commit["subject"], "Заголовок");
+    assert!(commit.get("message").is_none());
+    assert_eq!(
+        bridge(root, "en", &["scm-root"], None, true)["data"]["history_message_available"],
+        true
+    );
+    let args = ["scm-commit-message", commit["id"].as_str().unwrap()];
+    let message = bridge(root, "en", &args, None, true);
+    assert_eq!(message, bridge(root, "ru", &args, None, true));
+    assert_eq!(
+        message["data"],
+        json!({"message":format!("Заголовок\n\n{body}\n"),"message_encoding":"utf-8","git_encoding":null})
+    );
+    assert_eq!(
+        bridge(root, "en", &["scm-commit-message", "HEAD"], None, false)["error"],
+        "input"
+    );
+    let tree = Command::new("git")
+        .current_dir(root)
+        .arg("write-tree")
+        .output()
+        .unwrap();
+    assert!(tree.status.success());
+    let tree = std::str::from_utf8(&tree.stdout).unwrap();
+    assert_eq!(
+        bridge(
+            root,
+            "en",
+            &["scm-commit-message", tree.trim()],
+            None,
+            false
+        )["error"],
+        "history"
+    );
+}
+
+#[test]
 fn history_respects_shallow_boundary_and_reports_broken_ancestry() {
     let fixture = support::TestDir::new();
     let root = &fixture.0;
