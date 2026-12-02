@@ -43,6 +43,10 @@ def main():
     repository = Path(__file__).resolve().parent.parent
     playground = Path(os.environ["ESKA_TEST_ROOT"]).resolve()
     assert playground == (repository.parent / "eska-playground").resolve()
+    if os.name == "nt":
+        subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s",
+                        str(repository / "tests/components"), "-p", "test_installer_takeover.py",
+                        "-k", "windows_cleanup"], cwd=repository, check=True, timeout=30)
     tools = {"eska", "eska-project", "eska-check", "eska-build", "eska-vcs", "eska-fmt", "eska-debug"}
     suffix = ".exe" if os.name == "nt" else ""
     command = (["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", artifacts / "eska-installer.ps1"]
