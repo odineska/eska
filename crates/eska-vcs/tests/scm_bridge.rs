@@ -1526,3 +1526,165 @@ fn tracked_stage_preserves_post_index_change_hook() {
         b"hook"
     );
 }
+
+#[test]
+fn new_stage_checks_ignored_leaves_before_mutating_the_batch() {
+    for locale in ["ru", "en"] {
+        let fixture = support::TestDir::new();
+        let root = &fixture.0;
+        git(root, &["init"]);
+        fs::write(root.join(".gitignore"), "*.tmp\n!allowed.tmp\n").unwrap();
+        fs::write(root.join("base"), "base\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "base"]);
+        for path in ["blocked.tmp", "allowed.tmp", "local-ignored"] {
+            fs::write(root.join(path), "new\n").unwrap();
+        }
+        fs::write(root.join(".git/info/exclude"), "local-ignored\n").unwrap();
+        let index = fs::read(root.join(".git/index")).unwrap();
+        for blocked in ["blocked.tmp", "local-ignored"] {
+            let rejected = bridge(
+                root,
+                locale,
+                &["scm-files", "stage", "--paths-stdin"],
+                Some(json!(["allowed.tmp", blocked])),
+                false,
+            );
+            assert_eq!(rejected["error"], "stale_status");
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        }
+        bridge(
+            root,
+            locale,
+            &["scm-files", "stage", "--", "allowed.tmp"],
+            None,
+            true,
+        );
+        let staged = bridge(
+            root,
+            locale,
+            &["scm-blob", "--revision", "index", "--", "allowed.tmp"],
+            None,
+            true,
+        );
+        assert_eq!(staged["data"]["content"], "bmV3Cg==");
+    }
+}
+
+#[test]
+fn new_stage_merges_entries_and_rebuilds_index_accelerators() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    for directory in ["source/Alpha", "source/Middle", "source/Zulu"] {
+        fs::create_dir_all(root.join(directory)).unwrap();
+        fs::write(root.join(directory).join("file"), "base\n").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    git(root, &["config", "index.threads", "2"]);
+    git(root, &["update-index", "--force-write-index"]);
+    let baseline = fs::read(root.join(".git/index")).unwrap();
+    let selected = [
+        "A-new/file",
+        "source/Middle/another",
+        "source/Middle/zzz",
+        "zz-new/file",
+        "source/Alpha/file",
+    ];
+    for path in selected {
+        let full = root.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, "updated\n").unwrap();
+    }
+    git(root, &["add", "--all"]);
+    let expected = Command::new("git")
+        .current_dir(root)
+        .arg("write-tree")
+        .output()
+        .unwrap();
+    assert!(expected.status.success());
+    fs::write(root.join(".git/index"), baseline).unwrap();
+    bridge(
+        root,
+        "en",
+        &["scm-files", "stage", "--paths-stdin"],
+        Some(json!(selected)),
+        true,
+    );
+    let index = gix::open(root).unwrap().index().unwrap();
+    index.verify_entries().unwrap();
+    assert_eq!(index.entries().len(), 7);
+    let tree = index.tree().unwrap();
+    let source = tree
+        .children
+        .iter()
+        .find(|tree| tree.name.as_slice() == b"source")
+        .unwrap();
+    assert_eq!(
+        source
+            .children
+            .iter()
+            .find(|tree| tree.name.as_slice() == b"Zulu")
+            .unwrap()
+            .num_entries,
+        Some(1)
+    );
+    let actual = Command::new("git")
+        .current_dir(root)
+        .arg("write-tree")
+        .output()
+        .unwrap();
+    assert!(actual.status.success());
+    assert_eq!(actual.stdout, expected.stdout);
+    // A real subsequent commit consumes the rewritten index and all new trees.
+    git(root, &["commit", "-m", "new leaves"]);
+    let committed = Command::new("git")
+        .current_dir(root)
+        .args(["show", "-s", "--format=%T", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(committed.stdout, expected.stdout);
+}
+
+#[test]
+fn tracked_stage_preserves_configured_post_index_change_hook() {
+    let supported = Command::new("git")
+        .args(["help", "--config"])
+        .output()
+        .unwrap();
+    if !supported
+        .stdout
+        .windows(b"hook.<friendly-name>.event".len())
+        .any(|window| window == b"hook.<friendly-name>.event")
+    {
+        return;
+    }
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    fs::write(root.join("file"), "base\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    fs::write(root.join("file"), "updated\n").unwrap();
+    git(root, &["config", "hook.audit.event", "post-index-change"]);
+    git(
+        root,
+        &[
+            "config",
+            "hook.audit.command",
+            "printf configured > .git/configured-hook-result",
+        ],
+    );
+    bridge(
+        root,
+        "en",
+        &["scm-files", "stage", "--", "file"],
+        None,
+        true,
+    );
+    assert_eq!(
+        fs::read(root.join(".git/configured-hook-result")).unwrap(),
+        b"configured"
+    );
+}

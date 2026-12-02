@@ -1,4 +1,4 @@
-//! Selective ordinary tracked-file updates with a streaming index rewrite.
+//! Selective ordinary-file staging with a streaming index rewrite.
 
 use super::{
     command::Executor,
@@ -49,7 +49,11 @@ pub(super) fn try_stage(
         if !matches!(&signature, b"TREE" | b"IEOT" | b"EOIE") || size > 8 * 1024 * 1024 {
             return Ok(false);
         }
-        extensions.push((signature, reader.extension_bytes(size)?));
+        let data = reader.extension_bytes(size)?;
+        if signature == *b"IEOT" && ieot_blocks(&data).is_err() {
+            return Ok(false);
+        }
+        extensions.push((signature, data));
     }
     let before = paths
         .iter()
@@ -77,12 +81,21 @@ pub(super) fn try_stage(
         } else {
             index
                 .entry_by_path(key.as_ref())
-                .ok_or_else(|| io::Error::other("missing selected entry"))?
-                .mode
+                .map_or(Mode::FILE, |entry| entry.mode)
         };
         updates.insert(key.clone(), Update { stat, mode, id });
     }
-    rewrite(repo, &mut lock, checksum, &updates, extensions)?;
+    let additions = keys
+        .iter()
+        .filter(|key| index.entry_by_path(key.as_ref()).is_none())
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Err(error) = rewrite(repo, &mut lock, checksum, &updates, &additions, extensions) {
+        if error.kind() == io::ErrorKind::Unsupported {
+            return Ok(false);
+        }
+        return Err(error);
+    }
     // File metadata is checked once more after writing the index; no stat entry
     // can claim bytes read before a concurrent worktree edit.
     for (path, key) in paths.iter().zip(keys) {
@@ -117,7 +130,7 @@ fn supported(
     }
     for key in keys {
         let Some(entry) = index.entry_by_path(key.as_ref()) else {
-            return Ok(false);
+            continue;
         };
         if entry.stage() != Stage::Unconflicted
             || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
@@ -138,7 +151,9 @@ fn supported(
         let key = entry.path(index);
         if key.rsplit(|byte| *byte == b'/').next() == Some(b".gitattributes") {
             let path = gix::path::from_bstr(key).map_err(io::Error::other)?;
-            if !repo.work_dir().join(path).is_file() {
+            if !std::fs::symlink_metadata(repo.work_dir().join(path))
+                .is_ok_and(|meta| meta.is_file() && !meta.is_symlink())
+            {
                 return Ok(false);
             }
         }
@@ -227,6 +242,7 @@ fn environment_allows_streaming() -> bool {
             "extensions.",
             "include.",
             "includeif.",
+            "hook.",
         ]
         .iter()
         .any(|prefix| key.starts_with(prefix))
@@ -234,6 +250,19 @@ fn environment_allows_streaming() -> bool {
 }
 
 fn hooks_allow_streaming(repo: &Repository, config: &gix::config::File) -> io::Result<bool> {
+    // Configured commands exist independently of core.hooksPath. Keep native
+    // handling of multi-valued events, resets and enabled flags.
+    if config.sections_by_name("hook").is_some_and(|mut sections| {
+        sections.any(|section| {
+            section
+                .body()
+                .values("event")
+                .iter()
+                .any(|event| event.as_slice() == b"post-index-change")
+        })
+    }) {
+        return Ok(false);
+    }
     let hooks = if let Some(path) = config.string("core.hooksPath") {
         // Tilde expansion and inherited platform paths belong to native Git.
         if path.starts_with(b"~") {
@@ -331,6 +360,7 @@ fn rewrite(
     lock: &mut gix::lock::File,
     checksum: gix::hash::ObjectId,
     updates: &BTreeMap<BString, Update>,
+    additions: &std::collections::BTreeSet<BString>,
     extensions: Vec<([u8; 4], Vec<u8>)>,
 ) -> io::Result<()> {
     let Some(mut reader) = Reader::open(&repo.index_path(), repo.inner.object_hash())? else {
@@ -339,39 +369,17 @@ fn rewrite(
     if reader.checksum() != checksum {
         return Err(io::Error::other("index changed while hashing"));
     }
-    let source_seconds = reader
-        .timestamp()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_secs();
+    let blocks = extensions
+        .iter()
+        .find(|(signature, _)| signature == b"IEOT")
+        .map(|(_, data)| ieot_blocks(data))
+        .transpose()?;
     let mut out = DigestWriter {
         out: std::io::BufWriter::new(lock),
         hasher: gix::hash::hasher(repo.inner.object_hash()),
         count: 0,
     };
-    out.write_all(b"DIRC")?;
-    out.write_all(&reader.version().to_be_bytes())?;
-    out.write_all(&reader.entry_count().to_be_bytes())?;
-    let mut record = Record::default();
-    let mut changed = 0;
-    while reader.next_entry(&mut record)? {
-        if let Some(update) = updates.get(record.path()) {
-            update_record(record.bytes_mut(), update);
-            changed += 1;
-        } else {
-            let seconds =
-                u32::from_be_bytes(record.bytes()[8..12].try_into().map_err(io::Error::other)?);
-            // Advancing the index timestamp must not turn an untouched racy
-            // stat entry into a trusted cache hit.
-            if u64::from(seconds) >= source_seconds {
-                record.bytes_mut()[36..40].fill(0);
-            }
-        }
-        out.write_all(record.bytes())?;
-    }
-    if changed != updates.len() {
-        return Err(io::Error::other("selected index entries changed"));
-    }
+    let ieot = write_entries(&mut reader, &mut out, updates, additions, blocks)?;
     let offset = u32::try_from(out.count).map_err(io::Error::other)?;
     let mut prior = Vec::new();
     let mut eoie = false;
@@ -380,10 +388,18 @@ fn rewrite(
             eoie = true;
             continue;
         }
-        if signature == *b"TREE" {
+        if signature == *b"IEOT" {
+            let size = u32::try_from(ieot.len()).map_err(io::Error::other)?;
+            out.write_all(&signature)?;
+            out.write_all(&size.to_be_bytes())?;
+            out.write_all(&ieot)?;
+            prior.push((signature, size));
+        } else if signature == *b"TREE" {
             let mut tree =
                 gix::index::extension::tree::decode(&data, repo.inner.object_hash(), None)
-                    .ok_or_else(|| io::Error::other("invalid cache-tree"))?;
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::Unsupported, "unsupported cache-tree")
+                    })?;
             for key in updates.keys() {
                 invalidate_tree(&mut tree, key);
             }
@@ -413,6 +429,113 @@ fn rewrite(
     let checksum = out.hasher.try_finalize().map_err(io::Error::other)?;
     out.out.write_all(checksum.as_bytes())?;
     out.out.flush()
+}
+
+fn ieot_blocks(data: &[u8]) -> io::Result<u32> {
+    if data.len() < 12 || !(data.len() - 4).is_multiple_of(8) || data[..4] != 1u32.to_be_bytes() {
+        return Err(io::Error::other("invalid index offset table"));
+    }
+    u32::try_from((data.len() - 4) / 8).map_err(io::Error::other)
+}
+
+fn write_entries<W: Write>(
+    reader: &mut Reader,
+    out: &mut DigestWriter<W>,
+    updates: &BTreeMap<BString, Update>,
+    additions: &std::collections::BTreeSet<BString>,
+    blocks: Option<u32>,
+) -> io::Result<Vec<u8>> {
+    let source_seconds = reader
+        .timestamp()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_secs();
+    let total = reader
+        .entry_count()
+        .checked_add(u32::try_from(additions.len()).map_err(io::Error::other)?)
+        .ok_or_else(|| io::Error::other("too many index entries"))?;
+    out.write_all(b"DIRC")?;
+    out.write_all(&reader.version().to_be_bytes())?;
+    out.write_all(&total.to_be_bytes())?;
+    let block_size = blocks.map_or(u32::MAX, |blocks| total.div_ceil(blocks).max(1));
+    let mut offsets = Vec::new();
+    let mut emitted = 0u32;
+    let mut pending = additions.iter().peekable();
+    let mut record = Record::default();
+    let mut changed = 0;
+    while reader.next_entry(&mut record)? {
+        while pending
+            .peek()
+            .is_some_and(|key| key.as_slice() < record.path())
+        {
+            let key = pending
+                .next()
+                .ok_or_else(|| io::Error::other("missing pending entry"))?;
+            let raw = added_record(key, &updates[key]);
+            emit_entry(out, &raw, block_size, &mut emitted, &mut offsets)?;
+            changed += 1;
+        }
+        if let Some(update) = updates.get(record.path()) {
+            update_record(record.bytes_mut(), update);
+            changed += 1;
+        } else {
+            let seconds =
+                u32::from_be_bytes(record.bytes()[8..12].try_into().map_err(io::Error::other)?);
+            // Advancing the timestamp must not turn an untouched racy stat
+            // entry into a trusted cache hit.
+            if u64::from(seconds) >= source_seconds {
+                record.bytes_mut()[36..40].fill(0);
+            }
+        }
+        emit_entry(out, record.bytes(), block_size, &mut emitted, &mut offsets)?;
+    }
+    for key in pending {
+        emit_entry(
+            out,
+            &added_record(key, &updates[key]),
+            block_size,
+            &mut emitted,
+            &mut offsets,
+        )?;
+        changed += 1;
+    }
+    if changed != updates.len() || emitted != total {
+        return Err(io::Error::other("selected index entries changed"));
+    }
+    let mut data = 1u32.to_be_bytes().to_vec();
+    for (offset, count) in offsets {
+        data.extend_from_slice(&offset.to_be_bytes());
+        data.extend_from_slice(&count.to_be_bytes());
+    }
+    Ok(data)
+}
+
+fn emit_entry<W: Write>(
+    out: &mut DigestWriter<W>,
+    raw: &[u8],
+    block_size: u32,
+    emitted: &mut u32,
+    offsets: &mut Vec<(u32, u32)>,
+) -> io::Result<()> {
+    if emitted.is_multiple_of(block_size) {
+        offsets.push((u32::try_from(out.count).map_err(io::Error::other)?, 0));
+    }
+    if let Some((_, count)) = offsets.last_mut() {
+        *count += 1;
+    }
+    out.write_all(raw)?;
+    *emitted += 1;
+    Ok(())
+}
+
+fn added_record(key: &[u8], update: &Update) -> Vec<u8> {
+    let fixed = 42 + update.id.as_bytes().len();
+    let mut raw = vec![0; (fixed + key.len() + 1).next_multiple_of(8)];
+    update_record(&mut raw, update);
+    let flags = u16::try_from(key.len().min(0xfff)).unwrap_or(0xfff);
+    raw[fixed - 2..fixed].copy_from_slice(&flags.to_be_bytes());
+    raw[fixed..fixed + key.len()].copy_from_slice(key);
+    raw
 }
 
 fn update_record(record: &mut [u8], update: &Update) {

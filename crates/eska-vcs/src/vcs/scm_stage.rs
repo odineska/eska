@@ -45,7 +45,7 @@ impl Executor<'_> {
     }
 }
 
-/// Read only entries needed by an exact tracked batch, with bounded scratch
+/// Read only entries needed by an exact file batch, with bounded scratch
 /// storage. Unsupported index layouts return `None` before any mutation.
 pub(super) fn read_selected_index(
     repo: &gix::Repository,
@@ -61,13 +61,23 @@ pub(super) fn read_selected_index(
     let mut projected = b"DIRC".to_vec();
     projected.extend_from_slice(&reader.version().to_be_bytes());
     projected.extend_from_slice(&0u32.to_be_bytes());
+    let mut wanted = paths.iter().map(|path| path.as_slice()).collect::<Vec<_>>();
+    wanted.sort_unstable();
+    wanted.dedup();
     let mut count = 0u32;
     let mut record = super::index_stream::Record::default();
     while reader.next_entry(&mut record)? {
         let key = record.path();
-        if paths.iter().any(|selected| {
-            selected.as_slice() == key
-                || selected
+        // A new file replacing an indexed directory needs Git's D/F orchestration.
+        if key.iter().enumerate().any(|(position, byte)| {
+            *byte == b'/' && wanted.binary_search(&&key[..position]).is_ok()
+        }) {
+            return Ok(None);
+        }
+        let position = wanted.partition_point(|candidate| *candidate < key);
+        if wanted.get(position).is_some_and(|candidate| {
+            *candidate == key
+                || candidate
                     .strip_prefix(key)
                     .is_some_and(|rest| rest.starts_with(b"/"))
         }) || matches!(
@@ -93,12 +103,6 @@ pub(super) fn read_selected_index(
         gix::index::decode::Options::default(),
     )
     .map_err(io::Error::other)?;
-    if paths
-        .iter()
-        .any(|path| state.entry_by_path(path.as_ref()).is_none())
-    {
-        return Ok(None);
-    }
     Ok(Some((
         gix::index::File::from_state(state, repo.index_path()),
         checksum,
@@ -144,4 +148,73 @@ pub(super) fn selected_changes(
         .into_iter()
         .map(|entry| gix::status::Item::IndexWorktree(entry.into()))
         .collect())
+}
+
+/// Validate new leaves against Git's ignore stack before the entire batch mutates.
+/// Ambiguous tracked replacements and sparse/case-folding policies use porcelain.
+pub(super) fn new_paths(
+    repo: &super::repository::Repository,
+    index: &gix::index::State,
+    paths: &[PathBuf],
+    keys: &[gix::bstr::BString],
+) -> Result<Option<Vec<gix::bstr::BString>>, serde_json::Value> {
+    use serde_json::json;
+    let missing = keys
+        .iter()
+        .filter(|key| index.entry_by_path(key.as_ref()).is_none())
+        .cloned()
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(Some(missing));
+    }
+    let config = repo.status_config().map_err(|_| json!("status"))?;
+    if [
+        "core.sparseCheckout",
+        "core.ignoreCase",
+        "core.precomposeUnicode",
+    ]
+    .iter()
+    .any(|key| !config.boolean(*key).is_ok_and(|value| value != Some(true)))
+    {
+        return Ok(None);
+    }
+    let mut configured = repo.inner.clone();
+    if let Some(value) = config.string("core.excludesFile") {
+        let mut snapshot = configured.config_snapshot_mut();
+        snapshot
+            .set_value(&gix::config::tree::Core::EXCLUDES_FILE, value)
+            .and_then(|_| snapshot.commit())
+            .map_err(|_| json!("status"))?;
+    }
+    let mut excludes = configured
+        .excludes(
+            index,
+            None,
+            gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+        )
+        .map_err(|_| json!("status"))?;
+    for (path, key) in paths.iter().zip(keys) {
+        if !missing.contains(key) {
+            continue;
+        }
+        if index.entries().iter().any(|entry| {
+            key.strip_prefix::<[u8]>(entry.path(index).as_ref())
+                .is_some_and(|rest| rest.starts_with(b"/"))
+        }) {
+            return Ok(None);
+        }
+        if !std::fs::symlink_metadata(repo.work_dir().join(path))
+            .is_ok_and(|meta| meta.is_file() || meta.is_symlink())
+        {
+            return Ok(None);
+        }
+        if excludes
+            .at_path(path, None)
+            .map_err(|_| json!("status"))?
+            .is_excluded()
+        {
+            return Err(json!("stale_status"));
+        }
+    }
+    Ok(Some(missing))
 }

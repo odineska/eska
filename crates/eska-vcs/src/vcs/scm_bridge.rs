@@ -7,7 +7,7 @@ use crate::vcs::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eska_presentation::encoding::{json_git_text, json_path};
-use gix::bstr::ByteSlice;
+use gix::bstr::{BString, ByteSlice};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -323,7 +323,14 @@ fn stage_selected(repo: Repository, paths: &[PathBuf]) -> Reply {
     for path in paths {
         validate_with_index(&repo, &index, path)?;
     }
-    stage_files(repo, index, paths, streamed)
+    if streamed.is_some() {
+        if let Some(new) = super::scm_stage::new_paths(&repo, &index, paths, &keys)? {
+            return stage_files(repo, index, paths, streamed, &new);
+        }
+        let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
+        return stage_files(repo, index.into(), paths, None, &[]);
+    }
+    stage_files(repo, index, paths, streamed, &[])
 }
 
 fn stage_files(
@@ -331,6 +338,7 @@ fn stage_files(
     index: gix::worktree::IndexPersistedOrInMemory,
     paths: &[PathBuf],
     streamed: Option<gix::hash::ObjectId>,
+    new: &[BString],
 ) -> Reply {
     let keys = paths
         .iter()
@@ -343,27 +351,35 @@ fn stage_files(
     let tracked_only = keys
         .iter()
         .all(|key| index.entry_by_path(key.as_ref()).is_some());
-    let plumbing_supported = tracked_only
-        && keys.iter().all(|key| {
-            index.entry_by_path(key.as_ref()).is_some_and(|entry| {
-                !entry.flags.intersects(
-                    gix::index::entry::Flags::SKIP_WORKTREE
-                        | gix::index::entry::Flags::ASSUME_VALID,
-                )
-            })
-        });
+    let plumbing_supported = keys.iter().all(|key| {
+        index.entry_by_path(key.as_ref()).is_none_or(|entry| {
+            !entry.flags.intersects(
+                gix::index::entry::Flags::SKIP_WORKTREE | gix::index::entry::Flags::ASSUME_VALID,
+            )
+        })
+    });
     let effective = repo.status_config().map_err(|_| json!("status"))?;
     // Porcelain applies sparse-checkout policy beyond an entry's skip bit.
     let plumbing_supported = plumbing_supported
         && effective
             .boolean("core.sparseCheckout")
             .is_ok_and(|value| value != Some(true));
-    let status = if streamed.is_some() {
+    let mut status = if streamed.is_some() {
         repo.selected_worktree_status_paths(&keys, &effective, index.clone().into_owned())
     } else {
         repo.worktree_status_paths(&keys, &effective, tracked_only)
     }
     .map_err(|_| json!("status"))?;
+    for path in new {
+        status.entries.push(super::status::PathStatus {
+            path: path.clone(),
+            index: None,
+            worktree: Some(Change::Untracked),
+        });
+    }
+    status
+        .entries
+        .sort_by(|left, right| left.path.cmp(&right.path));
     let missing = keys
         .iter()
         .filter(|key| {
@@ -406,7 +422,7 @@ fn stage_files(
     drop(index);
     drop(repo);
     let executor = Executor::new(&root);
-    if plumbing_supported {
+    if plumbing_supported && tracked_only {
         executor.stage_tracked_paths(paths)
     } else {
         executor.scm_files("stage", unborn, paths)
