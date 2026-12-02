@@ -39,8 +39,13 @@ fn form_style_catalog_is_lazy_typed_and_locale_independent() {
             } else {
                 format!("<Type>{kind}</Type>")
             };
+            let value = if name == "ProbeColor" {
+                "<Value>#123456</Value>"
+            } else {
+                ""
+            };
             fs::write(directory.0.join(format!("src/StyleItems/{name}.xml")), format!(
-                "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\"><StyleItem uuid=\"11111111-1111-1111-1111-111111111111\"><Properties><Name>{name}</Name>{kind}</Properties></StyleItem></MetaDataObject>"
+                "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\"><StyleItem uuid=\"11111111-1111-1111-1111-111111111111\"><Properties><Name>{name}</Name>{kind}{value}</Properties></StyleItem></MetaDataObject>"
             )).unwrap();
         }
         let mut client = Client::new(locale);
@@ -66,7 +71,7 @@ fn form_style_catalog_is_lazy_typed_and_locale_independent() {
         assert_eq!(
             schema["styleItems"],
             json!([
-                {"name":"ProbeColor","kind":"color"}, {"name":"ProbeFont","kind":"font"}
+                {"name":"ProbeColor","kind":"color","color":{"kind":"rgb","value":"#123456"}}, {"name":"ProbeFont","kind":"font"}
             ])
         );
         // A malformed unused style does not affect callers which do not request the catalog.
@@ -76,10 +81,23 @@ fn form_style_catalog_is_lazy_typed_and_locale_independent() {
             context(&opened, json!({"form":"common-form:Styled"})),
         );
         assert!(default_schema.get("styleItems").is_none());
-        let partial = client.ok("metadata/formEditSchema", context(&opened, args));
+        let partial = client.ok("metadata/formEditSchema", context(&opened, args.clone()));
         assert_eq!(
             partial["styleItems"],
-            json!([{"name":"ProbeColor","kind":"color"}])
+            json!([{"name":"ProbeColor","kind":"color","color":{"kind":"rgb","value":"#123456"}}])
+        );
+        let color_path = directory.0.join("src/StyleItems/ProbeColor.xml");
+        let xml = fs::read_to_string(&color_path).unwrap().replace(
+            "<Value>#123456</Value>",
+            "<Value xmlns:web=\"http://v8.1c.ru/8.1/data/ui/colors/web\">web:Tomato</Value>",
+        );
+        fs::write(&color_path, xml).unwrap();
+        let web = client.ok("metadata/formEditSchema", context(&opened, args));
+        assert_eq!(
+            web["styleItems"],
+            json!([
+                {"name":"ProbeColor","kind":"color","color":{"kind":"web","value":"Tomato"}}
+            ])
         );
         if locale == "ru-RU" {
             let mut declarations = String::new();

@@ -495,7 +495,7 @@ fn load_payload(
     })
 }
 
-fn load_style(
+pub(super) fn load_style(
     context: &ContextSnapshot,
     source: &DesignerSource,
     metadata: &ParsedDescriptor,

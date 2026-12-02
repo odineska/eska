@@ -1,6 +1,7 @@
 //! Resolve style references and partial font overrides without coupling the model to browser CSS.
 
 use serde::Serialize;
+use std::collections::HashMap;
 
 use super::{
     FormDocument, FormReference, FormResource, PropertySource, ReferenceSlot, SourcedProperty,
@@ -54,7 +55,14 @@ pub(super) struct Appearance<'a> {
     documents: &'a [FormDocument],
     resources: &'a [FormResource],
     active_style: Option<String>,
+    index: Option<AppearanceIndex<'a>>,
     pub diagnostics: Vec<AppearanceDiagnostic>,
+}
+
+struct AppearanceIndex<'a> {
+    items: HashMap<&'a str, SourcedProperty>,
+    references: HashMap<(&'a str, usize, usize, bool), &'a PropertyKey>,
+    styles: HashMap<&'a str, &'a SourcedProperty>,
 }
 impl<'a> Appearance<'a> {
     pub fn new(documents: &'a [FormDocument], resources: &'a [FormResource]) -> Self {
@@ -82,8 +90,92 @@ impl<'a> Appearance<'a> {
             documents,
             resources,
             active_style,
+            index: None,
             diagnostics: Vec::new(),
         }
+    }
+
+    /// Catalogs resolve every declaration; previews usually touch only a small subset.
+    pub(super) fn indexed(resources: &'a [FormResource]) -> Self {
+        let mut result = Self::new(&[], resources);
+        let mut definitions = HashMap::new();
+        let mut items = HashMap::new();
+        let mut references = HashMap::new();
+        let mut styles = HashMap::new();
+        let mut layer_styles = HashMap::new();
+        for resource in resources {
+            for reference in &resource.references {
+                references.insert(
+                    (
+                        resource.source.as_str(),
+                        reference.range.start,
+                        reference.range.end,
+                        reference.slot == ReferenceSlot::Text,
+                    ),
+                    &reference.target,
+                );
+            }
+            for object in &resource.descriptor.objects {
+                if object.metadata.kind() == MetadataKind::StyleItem {
+                    let name = object.metadata.name();
+                    definitions
+                        .entry(name)
+                        .or_insert(resource.layer_source.as_str());
+                    if let Some(value) = object.properties.as_ref().and_then(|properties| {
+                        properties
+                            .iter()
+                            .find(|value| value.property.key.name == "Value")
+                    }) {
+                        items.insert(
+                            name,
+                            SourcedProperty {
+                                origin: PropertySource {
+                                    source: resource.source.clone(),
+                                    range: value.range.clone(),
+                                },
+                                property: value.property.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            if let Some(style) = &resource.style {
+                for reference in &style.references {
+                    references.insert(
+                        (
+                            style.source.as_str(),
+                            reference.range.start,
+                            reference.range.end,
+                            reference.slot == ReferenceSlot::Text,
+                        ),
+                        &reference.target,
+                    );
+                }
+                if resource.descriptor.objects.iter().any(|object| {
+                    object.metadata.kind() == MetadataKind::Style
+                        && Some(object.metadata.name()) == result.active_style.as_deref()
+                }) {
+                    for item in &style.items {
+                        styles.insert(item.name.as_str(), &item.value);
+                        layer_styles.insert(
+                            (resource.layer_source.as_str(), item.name.as_str()),
+                            &item.value,
+                        );
+                    }
+                }
+            }
+        }
+        for (name, layer) in definitions {
+            if let Some(value) = layer_styles.get(&(layer, format!("StyleItem.{name}").as_str())) {
+                items.insert(name, (*value).clone());
+            }
+        }
+        result.index = Some(AppearanceIndex {
+            items,
+            references,
+            styles,
+        });
+        result
     }
 
     pub fn font(&mut self, property: Option<&SourcedProperty>, role: &str) -> ResolvedFont {
@@ -111,6 +203,21 @@ impl<'a> Appearance<'a> {
             return self.resolve_color(property, role, &mut visited);
         }
         self.default_color(role, &mut visited)
+    }
+    pub(super) fn item_color(&mut self, name: &str) -> Option<ResolvedColor> {
+        let target = PropertyKey {
+            namespace: Some(references::CONFIG.into()),
+            name: format!("StyleItem.{name}"),
+        };
+        let property = self.item(&target)?;
+        let diagnostics = self.diagnostics.len();
+        let color = self.resolve_color(&property, "", &mut vec![target]);
+        if self.diagnostics.len() != diagnostics
+            || matches!(&color, ResolvedColor::Role(role) if role.is_empty())
+        {
+            return None;
+        }
+        Some(color)
     }
     fn default_color(&mut self, role: &str, visited: &mut Vec<PropertyKey>) -> ResolvedColor {
         let selected = match role {
@@ -166,12 +273,29 @@ impl<'a> Appearance<'a> {
             .unwrap_or_default()
     }
     fn target(&self, property: &SourcedProperty, slot: ReferenceSlot) -> Option<PropertyKey> {
+        if let Some(index) = &self.index {
+            return index
+                .references
+                .get(&(
+                    property.origin.source.as_str(),
+                    property.origin.range.start,
+                    property.origin.range.end,
+                    slot == ReferenceSlot::Text,
+                ))
+                .map(|target| (*target).clone());
+        }
         self.refs(&property.origin.source)
             .iter()
             .find(|reference| reference.range == property.origin.range && reference.slot == slot)
             .map(|reference| reference.target.clone())
     }
     fn style_property(&self, name: &str, layer: Option<&str>) -> Option<SourcedProperty> {
+        self.active_style.as_ref()?;
+        if let Some(index) = &self.index {
+            // Indexed item overrides already account for their defining layer.
+            debug_assert!(layer.is_none());
+            return index.styles.get(name).map(|value| (*value).clone());
+        }
         self.resources.iter().rev().find_map(|resource| {
             if layer.is_some_and(|layer| resource.layer_source != layer) {
                 return None;
@@ -196,6 +320,9 @@ impl<'a> Appearance<'a> {
             .name
             .strip_prefix("StyleItem.")
             .unwrap_or(&target.name);
+        if let Some(index) = &self.index {
+            return index.items.get(name).cloned();
+        }
         let definition = self.resources.iter().find(|resource| {
             resource.descriptor.objects.iter().any(|object| {
                 object.metadata.kind() == MetadataKind::StyleItem && object.metadata.name() == name

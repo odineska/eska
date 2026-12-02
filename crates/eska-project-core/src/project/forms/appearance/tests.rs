@@ -25,6 +25,72 @@ fn view(body: &str, resources: &[FormResource]) -> super::super::FormPresentatio
     present(&compose(&document, &[]), &[document], resources)
 }
 #[test]
+fn item_color_resolves_inherited_values_and_references_without_guessing_colors() {
+    let resources = [
+        resource("Base", "<Value>#12ABef</Value>"),
+        resource("Base", "<Type>Color</Type>"),
+        resource("Alias", "<Value>s:Base</Value>"),
+        resource("Missing", "<Value>s:Unknown</Value>"),
+        resource("Cycle", "<Value>s:Cycle</Value>"),
+        resource("Auto", "<Value>Auto</Value>"),
+        resource("Invalid", "<Value>#xyzxyz</Value>"),
+        resource("Short", "<Value>#abc</Value>"),
+        resource("Role", "<Value>s:FieldTextColor</Value>"),
+        resource(
+            "Web",
+            "<Value xmlns:w=\"http://v8.1c.ru/8.1/data/ui/colors/web\">w:Tomato</Value>",
+        ),
+        resource(
+            "System",
+            "<Value xmlns:w=\"http://v8.1c.ru/8.1/data/ui/colors/windows\">w:Window</Value>",
+        ),
+        resource("Empty", "<Value/>"),
+    ];
+    let mut appearance = Appearance::new(&[], &resources);
+    let mut indexed = Appearance::indexed(&resources);
+    for name in [
+        "Base", "Alias", "Missing", "Cycle", "Auto", "Invalid", "Short", "Role", "Web", "System",
+        "Empty",
+    ] {
+        assert_eq!(
+            indexed.item_color(name),
+            appearance.item_color(name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        appearance.item_color("Base"),
+        Some(ResolvedColor::Rgb("#12abef".into()))
+    );
+    assert_eq!(
+        appearance.item_color("Alias"),
+        Some(ResolvedColor::Rgb("#12abef".into()))
+    );
+    for name in ["Missing", "Cycle", "Auto", "Invalid", "Short", "Empty"] {
+        assert_eq!(appearance.item_color(name), None, "{name}");
+    }
+    assert_eq!(
+        appearance.item_color("Role"),
+        Some(ResolvedColor::Role("FieldTextColor".into()))
+    );
+    assert_eq!(
+        appearance.item_color("Web"),
+        Some(ResolvedColor::Web("Tomato".into()))
+    );
+    assert_eq!(
+        appearance.item_color("System"),
+        Some(ResolvedColor::System("Window".into()))
+    );
+    let resources = [
+        resource("Base", "<Value>#112233</Value>"),
+        resource("Base", "<Value>#445566</Value>"),
+    ];
+    assert_eq!(
+        Appearance::new(&[], &resources).item_color("Base"),
+        Some(ResolvedColor::Rgb("#445566".into()))
+    );
+}
+#[test]
 fn custom_style_item_partial_font_and_explicit_color_resolve_with_provenance() {
     let resources = [
         resource(
@@ -189,6 +255,46 @@ const NATIVE_STYLE: &str = include_str!(concat!(
 ));
 
 #[test]
+fn indexed_catalog_preserves_defining_layer_and_shared_color_roles() {
+    let mut extension_item = resource("ProbeColor", "<Value>#112233</Value>");
+    extension_item.source = "extension-item".into();
+    extension_item.layer_source = "extension".into();
+    let mut extension_style = styled_resource(
+        "ProbeStyleValues",
+        "extension-style",
+        &NATIVE_STYLE.replace("#9800FF", "#445566"),
+    );
+    extension_style.layer_source = "extension".into();
+    let resources = [
+        descriptor(
+            "Configuration",
+            "Config",
+            "<DefaultStyle>Style.ProbeStyleValues</DefaultStyle>",
+        ),
+        resource("ProbeColor", "<Value>#abcdef</Value>"),
+        styled_resource("ProbeStyleValues", "base-style", NATIVE_STYLE),
+        extension_item,
+        extension_style,
+        resource("Alias", "<Value>s:ProbeColor</Value>"),
+        resource("Role", "<Value>s:AccentColor</Value>"),
+    ];
+    let mut ordinary = Appearance::new(&[], &resources);
+    let mut indexed = Appearance::indexed(&resources);
+    for name in ["ProbeColor", "Alias", "Role"] {
+        assert_eq!(
+            indexed.item_color(name),
+            ordinary.item_color(name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        indexed.item_color("ProbeColor"),
+        Some(ResolvedColor::Rgb("#9800ff".into()))
+    );
+    assert!(indexed.diagnostics.is_empty());
+}
+
+#[test]
 fn selected_native_style_overrides_named_items_and_retains_font_provenance() {
     let mut resources = vec![
         descriptor(
@@ -210,6 +316,10 @@ fn selected_native_style_overrides_named_items_and_retains_font_provenance() {
                 .replace("height=\"18\"", "height=\"21\""),
         ),
     ];
+    assert_eq!(
+        Appearance::indexed(&resources).item_color("ProbeColor"),
+        Some(ResolvedColor::Rgb("#9800ff".into()))
+    );
     let body = "<Font ref=\"s:ProbeFont\" italic=\"true\"/><TitleFont ref=\"s:ProbeFont\" height=\"10\"/><TextColor>s:ProbeColor</TextColor>";
     let result = view(body, &resources);
     assert!(result.diagnostics.is_empty());

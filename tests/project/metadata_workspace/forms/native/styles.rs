@@ -195,7 +195,20 @@ fn native_style_catalog_uses_selected_application_and_inherits_adopted_types() {
             serde_json::json!({"name":"ProbeColor", "kind":"color"}),
             serde_json::json!({"name":"ProbeFont", "kind":"font"}),
         ]);
-        assert_eq!(items, Value::Array(expected), "case {}", case["id"]);
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["color"] == case["expected"]["color"]),
+            "case {}: catalog matches selected style",
+            case["id"]
+        );
+        let mut declarations = items;
+        for item in declarations.as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("color");
+        }
+        assert_eq!(declarations, Value::Array(expected), "case {}", case["id"]);
         assert!(
             project
                 .form_style_items(&form, Some("missing"), None)
@@ -203,6 +216,41 @@ fn native_style_catalog_uses_selected_application_and_inherits_adopted_types() {
         );
         assert_eq!(bytes(&directory.0), before);
     }
+}
+
+#[test]
+fn native_style_catalog_retains_declarations_when_selected_style_payload_is_invalid() {
+    let matrix = style_matrix();
+    let case = matrix["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "styles-base-only")
+        .unwrap();
+    let (directory, mut workspace, node) = setup_style(case);
+    fs::write(
+        directory
+            .0
+            .join("base/src/Styles/ProbeStyleValues/Ext/Style.xml"),
+        "<broken",
+    )
+    .unwrap();
+    let NodeId::Object(form) = node else {
+        panic!("expected a form object")
+    };
+    let items = serde_json::to_value(
+        style_project(&mut workspace, "base")
+            .form_style_items(&form, Some("native"), None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        items,
+        serde_json::json!([
+            {"name":"ProbeColor", "kind":"color", "color":{"kind":"web","value":"DarkOrange"}},
+            {"name":"ProbeFont", "kind":"font"},
+        ])
+    );
 }
 
 #[test]
