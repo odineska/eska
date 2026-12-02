@@ -98,14 +98,7 @@ impl Repository {
         worktree_tracked_only: Option<bool>,
     ) -> Result<Status, Error> {
         self.check_index_size()?;
-        let patterns = paths
-            .iter()
-            .map(|path| {
-                let mut pattern = BString::from(":(top,literal)");
-                pattern.extend_from_slice(path);
-                pattern
-            })
-            .collect::<Vec<_>>();
+        let patterns = literal_patterns(paths);
         let autocrlf = effective
             .string_implicit(Core::AUTO_CRLF)
             .map(|value| value.unwrap_or_else(|| "true".into()));
@@ -220,6 +213,17 @@ impl Repository {
             Err(source) => Err(Error::Io { path, source }),
         }
     }
+}
+
+fn literal_patterns(paths: &[BString]) -> Vec<BString> {
+    paths
+        .iter()
+        .map(|path| {
+            let mut pattern = BString::from(":(top,literal)");
+            pattern.extend_from_slice(path);
+            pattern
+        })
+        .collect()
 }
 
 /// Resolve Git's file scopes and includes for the worktree being compared.

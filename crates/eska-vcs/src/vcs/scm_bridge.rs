@@ -187,7 +187,7 @@ pub fn files_input(start: &Path, action: Action, paths: &[PathBuf], stdin: bool)
     let paths: Vec<PathBuf> = serde_json::from_slice(&input).map_err(|_| json!("paths"))?;
     files(start, action, &paths)
 }
-fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
+fn selected_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Value> {
     if paths.is_empty()
         || paths.len() > 2048
         || paths
@@ -198,10 +198,15 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     {
         return Err(json!("paths_limit"));
     }
-    let repo = repository(start)?;
     let mut expanded = paths.to_vec();
     expanded.sort();
     expanded.dedup();
+    Ok(expanded)
+}
+
+fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
+    let mut expanded = selected_paths(paths)?;
+    let repo = repository(start)?;
     let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
     for path in &expanded {
         validate_with_index(&repo, &index, path)?;
@@ -308,33 +313,36 @@ fn stage_files(repo: Repository, index: gix::worktree::Index, paths: &[PathBuf])
         .iter()
         .all(|key| index.entry_by_path(key.as_ref()).is_some());
     let effective = repo.status_config().map_err(|_| json!("status"))?;
-    let mut status = repo
+    let status = repo
         .worktree_status_paths(&keys, &effective, tracked_only)
         .map_err(|_| json!("status"))?;
     let missing = keys
         .iter()
-        .filter(|key| !status.entries.iter().any(|entry| entry.path == **key))
+        .filter(|key| {
+            status
+                .entries
+                .binary_search_by(|entry| entry.path.cmp(key))
+                .is_err()
+        })
         .cloned()
         .collect::<Vec<_>>();
     if !missing.is_empty() {
         // Already-staged paths can have clean worktree bytes. Keep the exact
         // full-status semantics for these uncommon requests, without building
         // a HEAD index for the usual batch of actual worktree changes.
-        status.entries.extend(
-            repo.status_paths(&missing, &effective)
-                .map_err(|_| json!("status"))?
-                .entries,
-        );
-    }
-    let changed = status
-        .entries
-        .iter()
-        .map(|entry| entry.path.as_bstr())
-        .collect::<std::collections::BTreeSet<_>>();
-    for (path, key) in paths.iter().zip(&keys) {
-        if !changed.contains(key.as_bstr()) {
+        let staged = repo
+            .status_paths(&missing, &effective)
+            .map_err(|_| json!("status"))?;
+        if missing.iter().any(|key| {
+            staged
+                .entries
+                .binary_search_by(|entry| entry.path.cmp(key))
+                .is_err()
+        }) {
             return Err(json!("stale_status"));
         }
+    }
+    for path in paths {
         validate_with_index(&repo, &index, path)?;
     }
     let root = repo.work_dir().to_owned();
