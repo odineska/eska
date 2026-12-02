@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -231,6 +232,60 @@ try {
             self.assertIn("component-installation-receipt-required", result.stdout + result.stderr)
             self.assertIn("Для перехода", result.stdout + result.stderr)
             self.assertEqual(self.snapshot(fixture[0]), before, result)
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing locks are required")
+    def test_windows_cleanup_retries_locks_and_retains_claim_on_persistent_failure(self):
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                      wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        for transient in (True, False):
+            with self.subTest(transient=transient):
+                root = self.base / str(transient)
+                stage = root / ".eska-full-install.test"
+                stage.mkdir(parents=True)
+                backup = stage / "backup.exe"
+                backup.write_bytes(b"previous installation")
+                claim = root / ".eska-components.claim"
+                claim.write_text("owned", encoding="utf-8")
+                driver = root / "cleanup.ps1"
+                driver.write_text(
+                    '$ErrorActionPreference = "Stop"\n'
+                    + (ROOT / "tools/release-install-guard.ps1").read_text(encoding="utf-8")
+                    + '\n$script:EskaFullInstall = @{ Root = $PSScriptRoot; '
+                    'Stage = Join-Path $PSScriptRoot ".eska-full-install.test"; '
+                    'Token = "owned"; Ready = $false; Committed = $true }\n'
+                    'Write-Output "cleanup ready"\nStop-EskaFullInstall\n', encoding="utf-8")
+                handle = kernel.CreateFileW(str(backup), 0x80000000, 0, None, 3, 0x80, None)
+                self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
+                try:
+                    with subprocess.Popen(["pwsh", "-NoProfile", "-File", str(driver)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          text=True, encoding="utf-8") as process:
+                        self.assertEqual(process.stdout.readline().strip(), "cleanup ready")
+                        if transient:
+                            time.sleep(0.4)
+                            self.assertTrue(claim.exists())
+                            kernel.CloseHandle(handle)
+                            handle = None
+                        output, error = process.communicate(timeout=15)
+                        if transient:
+                            self.assertEqual(process.returncode, 0, output + error)
+                            self.assertFalse(stage.exists())
+                            self.assertFalse(claim.exists())
+                        else:
+                            self.assertNotEqual(process.returncode, 0)
+                            self.assertTrue(claim.exists())
+                            kernel.CloseHandle(handle)
+                            handle = None
+                            self.assertEqual(backup.read_bytes(), b"previous installation")
+                finally:
+                    if handle is not None:
+                        kernel.CloseHandle(handle)
 
     @unittest.skipIf(os.name == "nt", "Creating Windows symlinks requires host-specific privileges")
     def test_linked_component_receipt_does_not_authorize_takeover(self):

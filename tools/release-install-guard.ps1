@@ -27,6 +27,20 @@ function Restore-EskaFile($Entry) {
   }
 }
 
+function Remove-EskaFullInstallStage($Path) {
+  # Windows scanners can briefly retain a handle to a copied executable. Keep
+  # the ownership claim until cleanup succeeds, and never hide a persistent failure.
+  for ($attempt = 0; ; $attempt++) {
+    try {
+      [IO.Directory]::Delete($Path, $true)
+      return
+    } catch [IO.IOException] {
+      if ($attempt -ge 9) { throw }
+      Start-Sleep -Milliseconds 200
+    }
+  }
+}
+
 function Stop-EskaFullInstall {
   $state = $script:EskaFullInstall
   if ($null -eq $state) { return }
@@ -41,11 +55,11 @@ function Stop-EskaFullInstall {
         "component-installation-rollback: Could not restore the previous installation. Backups: $($state.Stage)")
     }
   }
+  Remove-EskaFullInstallStage $state.Stage
   $claim = Join-Path $state.Root ".eska-components.claim"
   if ((Test-Path -LiteralPath $claim -PathType Leaf) -and ([IO.File]::ReadAllText($claim) -eq $state.Token)) {
     Remove-Item -LiteralPath $claim -Force -ErrorAction Stop
   }
-  Remove-Item -LiteralPath $state.Stage -Recurse -Force -ErrorAction Stop
   $script:EskaFullInstall = $null
 }
 
