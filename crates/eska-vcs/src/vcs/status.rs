@@ -78,6 +78,25 @@ impl Repository {
         paths: &[BString],
         effective: &gix::config::File,
     ) -> Result<Status, Error> {
+        self.status_paths_inner(paths, effective, None)
+    }
+
+    /// Check selected worktree paths without materializing the entire HEAD tree.
+    pub(super) fn worktree_status_paths(
+        &self,
+        paths: &[BString],
+        effective: &gix::config::File,
+        tracked_only: bool,
+    ) -> Result<Status, Error> {
+        self.status_paths_inner(paths, effective, Some(tracked_only))
+    }
+
+    fn status_paths_inner(
+        &self,
+        paths: &[BString],
+        effective: &gix::config::File,
+        worktree_tracked_only: Option<bool>,
+    ) -> Result<Status, Error> {
         self.check_index_size()?;
         let patterns = paths
             .iter()
@@ -138,13 +157,29 @@ impl Repository {
         let platform = repository
             .status(gix::progress::Discard)
             .map_err(|source| Error::operation(Operation::Status, source))?
-            .untracked_files(gix::status::UntrackedFiles::Files)
+            .untracked_files(if worktree_tracked_only == Some(true) {
+                gix::status::UntrackedFiles::None
+            } else {
+                gix::status::UntrackedFiles::Files
+            })
             .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
             .index_worktree_rewrites(None)
             .dirwalk_options(|options| options.empty_patterns_match_prefix(false));
-        let iter = platform
-            .into_iter(patterns)
-            .map_err(|source| Error::operation(Operation::Status, source))?;
+        let iter: Box<dyn Iterator<Item = gix::Result<gix::status::Item>> + '_> =
+            if worktree_tracked_only.is_some() {
+                Box::new(
+                    platform
+                        .into_index_worktree_iter(patterns)
+                        .map_err(|source| Error::operation(Operation::Status, source))?
+                        .map(|item| item.map(gix::status::Item::IndexWorktree)),
+                )
+            } else {
+                Box::new(
+                    platform
+                        .into_iter(patterns)
+                        .map_err(|source| Error::operation(Operation::Status, source))?,
+                )
+            };
         let mut paths = BTreeMap::new();
         for item in iter {
             match item.map_err(|source| Error::operation(Operation::Status, source))? {

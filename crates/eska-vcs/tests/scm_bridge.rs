@@ -196,6 +196,64 @@ fn stage_preserves_native_non_utf8_paths() {
 }
 
 #[test]
+fn stage_accepts_staged_only_paths_and_rejects_clean_paths_before_mutation() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    for path in ["staged", "deleted", "clean", "unstaged"] {
+        fs::write(root.join(path), "base\n").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    fs::write(root.join("staged"), "staged\n").unwrap();
+    fs::remove_file(root.join("deleted")).unwrap();
+    git(root, &["add", "staged", "deleted"]);
+    bridge(
+        root,
+        "ru",
+        &["scm-files", "stage", "--paths-stdin"],
+        Some(json!(["staged"])),
+        true,
+    );
+    fs::write(root.join("unstaged"), "keep unstaged\n").unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let failed = bridge(
+        root,
+        "en",
+        &["scm-files", "stage", "--paths-stdin"],
+        Some(json!(["unstaged", "clean"])),
+        false,
+    );
+    assert_eq!(failed["error"], "stale_status");
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(root.join("unstaged")).unwrap(), b"keep unstaged\n");
+}
+
+#[test]
+fn stage_rejects_missing_directory_with_staged_descendant_deletions() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    fs::create_dir(root.join("removed")).unwrap();
+    fs::write(root.join("removed/file"), "base\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    fs::remove_file(root.join("removed/file")).unwrap();
+    fs::remove_dir(root.join("removed")).unwrap();
+    git(root, &["add", "-A"]);
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let failed = bridge(
+        root,
+        "ru",
+        &["scm-files", "stage", "--", "removed"],
+        None,
+        false,
+    );
+    assert_eq!(failed["error"], "stale_status");
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+}
+
+#[test]
 fn rejects_recursive_foreign_and_metadata_paths_before_mutation() {
     let fixture = support::TestDir::new();
     let root = &fixture.0;

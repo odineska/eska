@@ -206,6 +206,9 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     for path in &expanded {
         validate_with_index(&repo, &index, path)?;
     }
+    if matches!(action, Action::Stage) {
+        return stage_files(repo, index, &expanded);
+    }
     // Unstaging either side of an exact rename must also restore the other side.
     // Stage/discard affect only validated file paths, so unrelated changes need
     // neither a worktree traversal nor content comparison during their preflight.
@@ -289,6 +292,59 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     for path in untracked {
         fs::remove_file(repo.work_dir().join(path)).map_err(|_| json!("mutation"))?;
     }
+    Ok(json!({}))
+}
+
+fn stage_files(repo: Repository, index: gix::worktree::Index, paths: &[PathBuf]) -> Reply {
+    let keys = paths
+        .iter()
+        .map(|path| {
+            gix::path::into_bstr(path.as_path())
+                .map(|path| gix::path::to_unix_separators_on_windows(path).into_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| json!("path"))?;
+    let tracked_only = keys
+        .iter()
+        .all(|key| index.entry_by_path(key.as_ref()).is_some());
+    let effective = repo.status_config().map_err(|_| json!("status"))?;
+    let mut status = repo
+        .worktree_status_paths(&keys, &effective, tracked_only)
+        .map_err(|_| json!("status"))?;
+    let missing = keys
+        .iter()
+        .filter(|key| !status.entries.iter().any(|entry| entry.path == **key))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        // Already-staged paths can have clean worktree bytes. Keep the exact
+        // full-status semantics for these uncommon requests, without building
+        // a HEAD index for the usual batch of actual worktree changes.
+        status.entries.extend(
+            repo.status_paths(&missing, &effective)
+                .map_err(|_| json!("status"))?
+                .entries,
+        );
+    }
+    let changed = status
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_bstr())
+        .collect::<std::collections::BTreeSet<_>>();
+    for (path, key) in paths.iter().zip(&keys) {
+        if !changed.contains(key.as_bstr()) {
+            return Err(json!("stale_status"));
+        }
+        validate_with_index(&repo, &index, path)?;
+    }
+    let root = repo.work_dir().to_owned();
+    let unborn = matches!(repo.head().map_err(|_| json!("head"))?, Head::Unborn { .. });
+    drop(status);
+    drop(index);
+    drop(repo);
+    Executor::new(&root)
+        .scm_files("stage", unborn, paths)
+        .map_err(|_| json!("mutation"))?;
     Ok(json!({}))
 }
 
