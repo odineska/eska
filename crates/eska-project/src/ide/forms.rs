@@ -343,6 +343,41 @@ pub(super) fn preview_error(error: FormPreviewError) -> Value {
     }
 }
 
+/// Private Explorer transport. Input is one JSON string, including for deleted forms.
+pub fn form_snapshot() -> std::process::ExitCode {
+    use eska_project_core::project::forms::{MAX_FORM_BYTES, parse};
+    use std::io::Read;
+    let reader = std::io::stdin()
+        .lock()
+        .take((MAX_FORM_BYTES * 6 + 3) as u64);
+    let result = serde_json::from_reader::<_, String>(reader)
+        .ok()
+        .and_then(|xml| parse("scm", xml).ok())
+        .and_then(|document| {
+            // A duplicate XML identity cannot be matched unambiguously across versions.
+            use eska_project_core::project::forms::FormIssue;
+            if document.diagnostics.iter().any(|d| {
+                matches!(
+                    d.issue,
+                    FormIssue::DuplicateIdentity | FormIssue::InvalidIdentity
+                )
+            }) {
+                return None;
+            }
+            let residual = document.scm_unmapped_fingerprint();
+            let preview = FormPreview::from_document(document);
+            let labels = super::dto::Labels::new().ok()?;
+            let (mut model, _) = dto::model(&labels, &preview, super::API_MINOR).ok()?;
+            model["unmapped"] = json!(residual);
+            Some(model)
+        });
+    if result.is_some() && serde_json::to_writer(std::io::stdout().lock(), &result).is_ok() {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
 #[cfg(test)]
 mod profile_tests {
     use super::*;

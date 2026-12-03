@@ -63,6 +63,29 @@ pub struct FormPreview {
     pub expanded_data: Vec<Vec<String>>,
 }
 
+impl FormPreview {
+    /// Render an isolated SCM blob without consulting the live project or opening an edit session.
+    #[must_use]
+    pub fn from_document(document: FormDocument) -> Self {
+        let documents = vec![document];
+        let form = super::compose(&documents[0], &[]);
+        let presentation = super::present(&form, &documents, &[]);
+        Self {
+            context_fingerprint: String::new(),
+            application: None,
+            limited_context: true,
+            form_help_available: false,
+            form_owner: None,
+            dependencies: vec![],
+            resources: vec![],
+            documents,
+            form,
+            presentation,
+            expanded_data: vec![],
+        }
+    }
+}
+
 /// Inputs to one atomic form snapshot, including the data branches requested by its inspector.
 #[derive(Default)]
 pub struct FormPreviewInput<'a> {

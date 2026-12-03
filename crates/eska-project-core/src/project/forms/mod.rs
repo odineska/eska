@@ -220,6 +220,67 @@ pub struct FormSnapshot {
 }
 
 impl FormDocument {
+    /// Fingerprint authored content outside the element comparison, independent of byte offsets.
+    #[must_use]
+    pub fn scm_unmapped_fingerprint(&self) -> Option<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        fn add(hash: &mut Option<Sha256>, value: &str) {
+            let hash = hash.get_or_insert_with(Sha256::new);
+            hash.update(value.len().to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+        fn extra(element: &FormElement, hash: &mut Option<Sha256>) {
+            for qualifier in &element.qualifiers {
+                if qualifier.key.namespace.is_some()
+                    || !matches!(qualifier.key.name.as_str(), "id" | "name")
+                {
+                    add(
+                        hash,
+                        &format!(
+                            "{:?}:{:?}:{}",
+                            element.identity, qualifier.key, qualifier.text
+                        ),
+                    );
+                }
+            }
+            for child in element.children.iter().chain(&element.auxiliary) {
+                extra(child, hash);
+            }
+        }
+        let mut hash = None;
+        // Merge overlapping ranges before hashing. Unsupported nested structures may report
+        // multiple diagnostics on the same subtree.
+        let mut ranges: Vec<_> = self
+            .attributes
+            .iter()
+            .chain(&self.commands)
+            .chain(&self.parameters)
+            .map(|d| d.range.clone())
+            .chain(self.diagnostics.iter().map(|d| d.range.clone()))
+            .collect();
+        if self.base.is_some() {
+            ranges.push(0..self.input.len());
+        }
+        ranges.sort_unstable_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+        let mut end = 0;
+        for range in ranges {
+            if range.end > end {
+                add(&mut hash, &self.input[range.start.max(end)..range.end]);
+                end = range.end;
+            }
+        }
+        if let Ok(xml) = super::metadata_parser::parse_xml(&self.input, 262_144) {
+            for node in xml
+                .descendants()
+                .filter(|node| node.is_comment() || node.is_pi())
+            {
+                add(&mut hash, &self.input[node.range()]);
+            }
+        }
+        extra(&self.root, &mut hash);
+        hash.map(|hash| hash.finalize().to_vec())
+    }
+
     #[must_use]
     pub fn input(&self) -> &str {
         &self.input
