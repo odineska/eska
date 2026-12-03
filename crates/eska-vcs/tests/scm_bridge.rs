@@ -124,12 +124,25 @@ fn edited_form_rename_uses_index_content_even_with_an_unstaged_replacement() {
         writeln!(&mut text, "<Field id=\"{i}\"/>").unwrap();
     }
     fs::write(root.join(old), &text).unwrap();
+    fs::write(root.join("other.bsl"), b"base").unwrap();
     git(root, &["add", "."]);
     git(root, &["commit", "-qm", "base"]);
     git(root, &["mv", old, new]);
     fs::write(root.join(new), text.replacen("Field", "RenamedField", 1)).unwrap();
     git(root, &["add", "--", new]);
     fs::write(root.join(new), b"<different/>").unwrap();
+    fs::write(root.join("other.bsl"), b"staged").unwrap();
+    git(root, &["add", "--", "other.bsl"]);
+    fs::write(root.join("other.bsl"), b"pending").unwrap();
+    bridge(
+        root,
+        "en",
+        &["scm-files", "unstage", "--", "other.bsl"],
+        None,
+        true,
+    );
+    git(root, &["diff", "--cached", "--quiet", "--", "other.bsl"]);
+    assert_eq!(fs::read(root.join("other.bsl")).unwrap(), b"pending");
     let index = fs::read(root.join(".git/index")).unwrap();
     let status = bridge(root, "en", &["scm-status"], None, true);
     assert_eq!(
@@ -137,6 +150,8 @@ fn edited_form_rename_uses_index_content_even_with_an_unstaged_replacement() {
         json!([{ "from": old, "from_encoding": "utf-8", "to": new, "to_encoding": "utf-8", "stage": "index" }])
     );
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    bridge(root, "en", &["scm-files", "unstage", "--", new], None, true);
+    git(root, &["diff", "--cached", "--quiet"]);
     assert_eq!(fs::read(root.join(new)).unwrap(), b"<different/>");
 }
 #[test]

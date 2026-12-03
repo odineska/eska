@@ -204,6 +204,35 @@ fn selected_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Value> {
     Ok(expanded)
 }
 
+/// A tracked blob modified between HEAD and the index cannot be a rename endpoint.
+fn staged_file_modified(
+    repo: &Repository,
+    index: &gix::index::State,
+    path: &Path,
+) -> Result<bool, Value> {
+    use gix::index::entry::{Mode, Stage};
+    let key = gix::path::into_bstr(path).map_err(|_| json!("path"))?;
+    let key = gix::path::to_unix_separators_on_windows(key);
+    let Some(entry) = index.entry_by_path_and_stage(key.as_ref(), Stage::Unconflicted) else {
+        return Ok(false);
+    };
+    if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE) || entry.id.is_null() {
+        return Ok(false);
+    }
+    let Some(head) = repo.head().map_err(|_| json!("head"))?.id() else {
+        return Ok(false);
+    };
+    let tree = repo
+        .inner
+        .find_commit(head)
+        .and_then(|commit| commit.tree())
+        .map_err(|_| json!("status"))?;
+    let previous = tree
+        .lookup_entry_by_path(path)
+        .map_err(|_| json!("status"))?;
+    Ok(previous.is_some_and(|old| old.mode().is_blob() && old.object_id() != entry.id))
+}
+
 fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     let mut expanded = selected_paths(paths)?;
     let repo = repository(start)?;
@@ -214,23 +243,25 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     for path in &expanded {
         validate_with_index(&repo, &index, path)?;
     }
-    // Unstaging either side of an exact rename must also restore the other side.
-    // Stage/discard affect only validated file paths, so unrelated changes need
-    // neither a worktree traversal nor content comparison during their preflight.
-    let status = if matches!(action, Action::Unstage) {
-        repo.status()
-    } else {
-        let paths = expanded
-            .iter()
-            .map(|path| {
-                gix::path::into_bstr(path.as_path())
-                    .map(|path| gix::path::to_unix_separators_on_windows(path).into_owned())
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| json!("path"))?;
-        repo.status_paths(&paths, &repo.status_config().map_err(|_| json!("status"))?)
+    if matches!(action, Action::Unstage)
+        && let [path] = expanded.as_slice()
+        && staged_file_modified(&repo, &index, path)?
+    {
+        Executor::new(repo.work_dir())
+            .scm_files("unstage", false, &expanded)
+            .map_err(|_| json!("mutation"))?;
+        return Ok(json!({}));
     }
-    .map_err(|_| json!("status"))?;
+    // An unstage selection can have a rename partner outside the selected paths.
+    let scope = if matches!(action, Action::Unstage) {
+        Vec::new()
+    } else {
+        path_keys(&expanded)?
+    };
+    let config = repo.status_config().map_err(|_| json!("status"))?;
+    let status = repo
+        .status_paths(&scope, &config)
+        .map_err(|_| json!("status"))?;
     if matches!(action, Action::Unstage) {
         for (from, to) in
             super::scm_details::renames(&repo, &status).map_err(|_| json!("status"))?
@@ -300,15 +331,19 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     Ok(json!({}))
 }
 
-fn stage_selected(repo: Repository, paths: &[PathBuf]) -> Reply {
-    let keys = paths
+fn path_keys(paths: &[PathBuf]) -> Result<Vec<BString>, Value> {
+    paths
         .iter()
         .map(|path| {
             gix::path::into_bstr(path.as_path())
                 .map(|path| gix::path::to_unix_separators_on_windows(path).into_owned())
         })
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| json!("path"))?;
+        .map_err(|_| json!("path"))
+}
+
+fn stage_selected(repo: Repository, paths: &[PathBuf]) -> Reply {
+    let keys = path_keys(paths)?;
     let projected =
         super::scm_stage::read_selected_index(&repo.inner, &keys).map_err(|_| json!("index"))?;
     let streamed = projected.as_ref().map(|(_, checksum)| *checksum);
