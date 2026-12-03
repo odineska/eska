@@ -1,5 +1,6 @@
 //! Autonomous SCM process contract and targeted mutation safety.
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::{
     fs,
     io::Write,
@@ -108,6 +109,35 @@ fn unborn_crud_exact_rename_binary_and_locale_independence() {
     assert_eq!(fs::read(root.join("a")).unwrap(), b"\0\xffabc");
     bridge(root, "en", &["scm-files", "discard", "--", "b"], None, true);
     assert!(!root.join("b").exists());
+}
+#[test]
+fn edited_form_rename_uses_index_content_even_with_an_unstaged_replacement() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    let old = "Form[1]/Ext/Form.xml";
+    let new = "New form/Ext/Form.xml";
+    git(root, &["init"]);
+    fs::create_dir_all(root.join("Form[1]/Ext")).unwrap();
+    fs::create_dir_all(root.join("New form/Ext")).unwrap();
+    let mut text = String::new();
+    for i in 1..=100 {
+        writeln!(&mut text, "<Field id=\"{i}\"/>").unwrap();
+    }
+    fs::write(root.join(old), &text).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["mv", old, new]);
+    fs::write(root.join(new), text.replacen("Field", "RenamedField", 1)).unwrap();
+    git(root, &["add", "--", new]);
+    fs::write(root.join(new), b"<different/>").unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let status = bridge(root, "en", &["scm-status"], None, true);
+    assert_eq!(
+        status["data"]["renames"],
+        json!([{ "from": old, "from_encoding": "utf-8", "to": new, "to_encoding": "utf-8", "stage": "index" }])
+    );
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(fs::read(root.join(new)).unwrap(), b"<different/>");
 }
 #[test]
 fn batch_stage_and_discard_keep_literal_paths_and_unselected_changes() {

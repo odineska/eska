@@ -249,7 +249,7 @@ fn selected_status_platform(
     Ok(platform)
 }
 
-fn literal_patterns(paths: &[BString]) -> Vec<BString> {
+pub(super) fn literal_patterns(paths: &[BString]) -> Vec<BString> {
     paths
         .iter()
         .map(|path| {
