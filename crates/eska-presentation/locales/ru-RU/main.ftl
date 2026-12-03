@@ -1453,6 +1453,7 @@ op-verify = Проверка результата в базе
 op-prepare-base = Подготовка базовой конфигурации
 op-create-infobase = Создание информационной базы
 op-build = Сборка артефакта
+op-export-xml = Экспорт конфигурации в XML
 op-unpack = Распаковка артефакта
 op-patch = Сборка патча
 op-elapsed = прошло

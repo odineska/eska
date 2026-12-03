@@ -70,10 +70,7 @@ impl ImportHandler<'_> {
             localizer,
         );
         if cancellation.is_some_and(eska_tool_runtime::Operation::is_cancelled) {
-            return Err(Failure::new(
-                "cancelled",
-                localizer.text("artifact-cancelled"),
-            ));
+            return Err(cancelled(localizer));
         }
         Ok(artifact::attach_cancellation(tool_result?, cancellation))
     }
@@ -151,12 +148,12 @@ impl ImportHandler<'_> {
                 .map_err(|error| error.with_details(document.clone()))?;
         }
         if tool.was_interrupted() {
-            return Err(Failure::new(
-                "cancelled",
-                localizer.text("artifact-cancelled"),
-            ));
+            return Err(cancelled(localizer));
         }
         let progress = super::progress::Reporter::new(!human, "import", localizer);
+        if progress.human_progress() {
+            progress.observe("import", None, None);
+        }
         let result = plan.apply(&prepared, confirmation);
         // Staging may still own the native input and managed infobase. Keep the
         // indicator alive while removing those potentially large temporary files.
@@ -310,6 +307,10 @@ fn present_preview(
     }
 }
 
+fn cancelled(localizer: &Localizer) -> Failure {
+    Failure::new("cancelled", localizer.text("artifact-cancelled"))
+}
+
 /// Require explicit consent after displaying the complete replacement preview.
 fn confirm(
     format: Format,
@@ -328,10 +329,7 @@ fn confirm(
     if confirmed {
         Ok(())
     } else {
-        Err(Failure::new(
-            "cancelled",
-            localizer.text("artifact-cancelled"),
-        ))
+        Err(cancelled(localizer))
     }
 }
 

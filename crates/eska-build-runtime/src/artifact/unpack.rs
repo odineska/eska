@@ -12,6 +12,29 @@ use super::{
 use crate::build::{Ibcmd, ProcessStream};
 use eska_project_core::{artifact::Staging, project::ProjectType};
 
+/// Stages correspond to actual native invocations, including the direct-export fallback.
+#[derive(Clone, Copy)]
+pub enum UnpackStage {
+    CreateInfobase,
+    LoadConfiguration,
+    ExportXml,
+}
+
+impl UnpackStage {
+    const fn error_key(self) -> &'static str {
+        match self {
+            Self::CreateInfobase => "create-infobase",
+            Self::LoadConfiguration => "load-configuration",
+            Self::ExportXml => "export",
+        }
+    }
+}
+
+pub enum UnpackEvent<'a> {
+    Started(UnpackStage),
+    Output(ProcessStream, &'a [u8]),
+}
+
 /// An owned, unpacked artifact whose sources survive until publication or cancellation.
 pub struct PreparedArtifact {
     staging: Staging,
@@ -32,6 +55,26 @@ impl PreparedArtifact {
     ) -> Result<Self, ArtifactError>
     where
         F: FnMut(ProcessStream, &[u8]),
+    {
+        Self::unpack_with_progress(input, destination, tool, |event| {
+            if let UnpackEvent::Output(stream, line) = event {
+                output(stream, line);
+            }
+        })
+    }
+
+    /// Unpack with a stage notification before each platform process starts.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::unpack`].
+    pub fn unpack_with_progress<F>(
+        input: &Path,
+        destination: &Path,
+        tool: &Ibcmd,
+        mut output: F,
+    ) -> Result<Self, ArtifactError>
+    where
+        F: FnMut(UnpackEvent<'_>),
     {
         tool.begin_interruptible_operation()
             .map_err(ArtifactError::Run)?;
@@ -61,7 +104,7 @@ impl PreparedArtifact {
             run(
                 tool,
                 &pid,
-                "create-infobase",
+                UnpackStage::CreateInfobase,
                 vec!["infobase".into(), "create".into(), option("--data=", &data)],
                 &mut output,
             )?;
@@ -233,13 +276,13 @@ fn export_sources<F>(
     output: &mut F,
 ) -> Result<(), ArtifactError>
 where
-    F: FnMut(ProcessStream, &[u8]),
+    F: FnMut(UnpackEvent<'_>),
 {
     if tool.supports_standalone_config_files() {
         let direct = run(
             tool,
             pid,
-            "export",
+            UnpackStage::ExportXml,
             vec![
                 "config".into(),
                 "export".into(),
@@ -273,7 +316,7 @@ where
         let compatibility = run(
             tool,
             pid,
-            "create-infobase",
+            UnpackStage::CreateInfobase,
             vec!["infobase".into(), "create".into(), option("--data=", data)],
             output,
         )
@@ -299,7 +342,7 @@ fn export_via_infobase<F>(
     output: &mut F,
 ) -> Result<(), ArtifactError>
 where
-    F: FnMut(ProcessStream, &[u8]),
+    F: FnMut(UnpackEvent<'_>),
 {
     let mut arguments = vec![
         "infobase".into(),
@@ -314,7 +357,7 @@ where
         run(
             tool,
             pid,
-            "load-configuration",
+            UnpackStage::LoadConfiguration,
             vec![
                 "infobase".into(),
                 "config".into(),
@@ -328,7 +371,7 @@ where
         arguments.push(option("--file=", snapshot));
     }
     arguments.push(native_path(destination).as_os_str().to_owned());
-    run(tool, pid, "export", arguments, output)
+    run(tool, pid, UnpackStage::ExportXml, arguments, output)
 }
 
 /// Construct one native argument without lossy path conversion or shell interpolation.
@@ -342,19 +385,22 @@ fn option(prefix: &str, path: &Path) -> OsString {
 fn run<F>(
     tool: &Ibcmd,
     pid: &Path,
-    stage: &'static str,
+    stage: UnpackStage,
     arguments: Vec<OsString>,
     output: &mut F,
 ) -> Result<(), ArtifactError>
 where
-    F: FnMut(ProcessStream, &[u8]),
+    F: FnMut(UnpackEvent<'_>),
 {
+    output(UnpackEvent::Started(stage));
     let result = tool
-        .run_interruptible(arguments, pid, output)
+        .run_interruptible(arguments, pid, &mut |stream, line| {
+            output(UnpackEvent::Output(stream, line));
+        })
         .map_err(ArtifactError::Run)?;
     if !result.status.success() {
         return Err(ArtifactError::Platform {
-            stage,
+            stage: stage.error_key(),
             output: format!(
                 "{}{}",
                 String::from_utf8_lossy(&result.stdout),

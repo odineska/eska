@@ -18,7 +18,7 @@ use crate::{
         },
     },
     project::{
-        artifact::{ArtifactError, PreparedArtifact},
+        artifact::{ArtifactError, PreparedArtifact, UnpackEvent, UnpackStage},
         build::{Ibcmd, PlatformVersion, ToolError},
     },
 };
@@ -119,7 +119,22 @@ pub fn unpack(
     let progress = super::progress::Reporter::new(!human, "unpack", localizer);
     progress.observe("unpack", None, None);
     let mut output_error = None;
-    let result = PreparedArtifact::unpack(input, destination, tool, |_, line| {
+    let mut phase = "unpack";
+    let result = PreparedArtifact::unpack_with_progress(input, destination, tool, |event| {
+        let line = match event {
+            UnpackEvent::Started(stage) => {
+                if progress.human_progress() {
+                    phase = match stage {
+                        UnpackStage::CreateInfobase => "create_infobase",
+                        UnpackStage::LoadConfiguration => "import_configuration",
+                        UnpackStage::ExportXml => "export_xml",
+                    };
+                    progress.observe(phase, None, None);
+                }
+                return;
+            }
+            UnpackEvent::Output(_, line) => line,
+        };
         if output_error.is_none()
             && let Err(error) = process_output::write_diagnostic(
                 &progress.diagnostic(line),
@@ -132,7 +147,7 @@ pub fn unpack(
         if !line.is_empty() {
             let signal = eska_build_runtime::progress::classify(line)
                 .unwrap_or(eska_build_runtime::progress::Signal::Activity);
-            progress.observe("unpack", None, Some(signal));
+            progress.observe(phase, None, Some(signal));
         }
     });
     let prepared = result?;

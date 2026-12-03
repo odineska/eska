@@ -1453,6 +1453,7 @@ op-verify = Verifying the resulting database state
 op-prepare-base = Preparing the base configuration
 op-create-infobase = Creating the infobase
 op-build = Building the artifact
+op-export-xml = Exporting configuration to XML
 op-unpack = Unpacking the artifact
 op-patch = Building the patch
 op-elapsed = elapsed
