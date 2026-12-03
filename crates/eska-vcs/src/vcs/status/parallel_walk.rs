@@ -15,10 +15,15 @@ use super::StatusItems;
 /// Keep small trees on a single walk. Each extra worker opens the root and
 /// the ancestors of its range; it must have enough independent work to do.
 pub(super) fn workers(entries: usize) -> usize {
-    thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(entries / 4096)
-        .clamp(1, 4)
+    let available = thread::available_parallelism().map_or(1, usize::from);
+    // Additional walks pay off on large indexes; leave cores for the
+    // simultaneous tracked-file comparison and other SCM work.
+    let limit = if available >= 8 && entries >= 65_536 {
+        6
+    } else {
+        4
+    };
+    available.min(entries / 4096).clamp(1, limit)
 }
 
 /// Split the entire pathname space, including names absent from the index.
