@@ -921,3 +921,94 @@ fn module_authoring_discovers_roles_and_creates_each_only_once_in_both_locales()
         assert_eq!(final_schema["result"]["moduleRoles"], json!([]));
     }
 }
+
+#[test]
+fn attribute_creation_preserves_local_xml_layout() {
+    for unit in ["\t", "    "] {
+        for eol in ["\n", "\r\n"] {
+            for empty in [false, true] {
+                let root = fixture();
+                let config = root.0.join("src/Configuration.xml");
+                let input = fs::read_to_string(&config).unwrap();
+                fs::write(
+                    config,
+                    input.replace(
+                        "<ChildObjects/>",
+                        "<ChildObjects><Document>Order</Document></ChildObjects>",
+                    ),
+                )
+                .unwrap();
+                let path = root.0.join("src/Documents/Order.xml");
+                fs::create_dir(path.parent().unwrap()).unwrap();
+                let group = if empty {
+                    "<ChildObjects/>"
+                } else {
+                    "<ChildObjects>\n~~~<Attribute uuid='33333333-3333-4333-8333-333333333333'>\n~~~~<Properties><Name>Old</Name></Properties>\n~~~</Attribute>\n~~</ChildObjects>"
+                };
+                let input = format!("\u{feff}<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'>\n~<Document uuid='22222222-2222-4222-8222-222222222222'>\n~~<Properties><Name>Order</Name><Comment> A &amp; B </Comment></Properties><!-- keep -->\n~~{group}\n~</Document>\n</MetaDataObject>").replace('~', unit).replace('\n', eol);
+                // The declaration uses a different EOL to distinguish local style from file-wide detection.
+                let header_eol = if eol == "\n" { "\r\n" } else { "\n" };
+                let input = input.replacen(
+                    '\u{feff}',
+                    &format!("\u{feff}<?xml version='1.0'?>{header_eol}"),
+                    1,
+                );
+                fs::write(&path, &input).unwrap();
+                call(
+                    &root,
+                    "en-US",
+                    &[
+                        "create",
+                        "--kind",
+                        "attribute",
+                        "--parent",
+                        "document:Order",
+                        "--name",
+                        "Added",
+                        "--no-input",
+                    ],
+                    None,
+                    true,
+                );
+                let output = fs::read_to_string(path).unwrap();
+                let parsed = roxmltree::Document::parse(&output).unwrap();
+                let attribute = parsed
+                    .descendants()
+                    .find(|n| n.tag_name().name() == "Name" && n.text() == Some("Added"))
+                    .unwrap()
+                    .ancestors()
+                    .nth(2)
+                    .unwrap();
+                let raw = &output[attribute.range()];
+                let lines = [
+                    "<Properties>",
+                    "<Name>Added</Name>",
+                    "<Synonym/>",
+                    "<Comment/>",
+                    "<Type>",
+                    "<v8:Type>xs:string</v8:Type>",
+                    "<v8:StringQualifiers>",
+                    "<v8:Length>0</v8:Length>",
+                    "<v8:AllowedLength>Variable</v8:AllowedLength>",
+                    "</v8:StringQualifiers>",
+                    "</Type>",
+                    "</Properties>",
+                    "</Attribute>",
+                ];
+                let depths = [4, 5, 5, 5, 5, 6, 6, 7, 7, 6, 5, 4, 3];
+                let mut expected = raw[..=raw.find('>').unwrap()].to_owned();
+                for (tag, depth) in lines.into_iter().zip(depths) {
+                    expected.push_str(&format!("{eol}{}{tag}", unit.repeat(depth)));
+                }
+                let close = format!("{eol}{unit}{unit}</ChildObjects>");
+                let insertion = format!("{eol}{}{expected}{close}", unit.repeat(3));
+                let expected = if empty {
+                    input.replace("<ChildObjects/>", &format!("<ChildObjects>{insertion}"))
+                } else {
+                    input.replace(&close, &insertion)
+                };
+                assert_eq!(output, expected);
+            }
+        }
+    }
+}
