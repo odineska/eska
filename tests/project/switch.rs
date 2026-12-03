@@ -188,11 +188,7 @@ fn target_checked_out_elsewhere_is_rejected_before_capture() {
     let root = repository();
     commit(&root.0, "initial");
     git(&root.0, &["branch", "task/A"]);
-    let linked = root.0.join("linked");
-    git(
-        &root.0,
-        &["worktree", "add", linked.to_str().unwrap(), "task/A"],
-    );
+    git(&root.0, &["worktree", "add", "linked", "task/A"]);
     let project = project(&root.0);
     fs::write(root.0.join("pending"), b"source pending").unwrap();
     assert!(matches!(

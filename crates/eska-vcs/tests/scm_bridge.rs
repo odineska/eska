@@ -666,10 +666,7 @@ fn branch_checkout_preserves_conflicting_tracked_staged_untracked_and_ignored_fi
             }
         }
         let foreign = root.join("other-worktree");
-        git(
-            root,
-            &["worktree", "add", foreign.to_str().unwrap(), "target"],
-        );
+        git(root, &["worktree", "add", "other-worktree", "target"]);
         let rejected = bridge(root, locale, &["scm-checkout", "--", "target"], None, false);
         assert_eq!(rejected["error"], "checkout_failed");
         assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "base\n");
@@ -914,11 +911,7 @@ fn branch_picker_supports_unborn_and_rejects_missing_refs_and_occupied_branches(
             false,
         );
     }
-    let worktree = root.join("linked");
-    git(
-        root,
-        &["worktree", "add", worktree.to_str().unwrap(), "from-commit"],
-    );
+    git(root, &["worktree", "add", "linked", "from-commit"]);
     bridge(
         root,
         "ru",
@@ -1414,7 +1407,9 @@ fn tracked_stream_stage_preserves_stats_and_cached_sibling_trees() {
     for directory in ["selected", "sibling"] {
         fs::create_dir(root.join(directory)).unwrap();
         fs::write(root.join(directory).join("file"), "base\n").unwrap();
-        fs::File::open(root.join(directory).join("file"))
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(directory).join("file"))
             .unwrap()
             .set_times(
                 fs::FileTimes::new().set_modified(
