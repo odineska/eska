@@ -946,7 +946,7 @@ fn attribute_creation_preserves_local_xml_layout() {
                 } else {
                     "<ChildObjects>\n~~~<Attribute uuid='33333333-3333-4333-8333-333333333333'>\n~~~~<Properties><Name>Old</Name></Properties>\n~~~</Attribute>\n~~</ChildObjects>"
                 };
-                let input = format!("\u{feff}<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'>\n~<Document uuid='22222222-2222-4222-8222-222222222222'>\n~~<Properties><Name>Order</Name><Comment> A &amp; B </Comment></Properties><!-- keep -->\n~~{group}\n~</Document>\n</MetaDataObject>").replace('~', unit).replace('\n', eol);
+                let input = format!("\u{feff}<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'>\n~<Document uuid='22222222-2222-4222-8222-222222222222'>\n~~<Properties><Name>Order</Name><Comment> A &amp; B </Comment></Properties><!-- keep --><?vendor ok?><v:Opaque xmlns:v='urn:vendor'> text <![CDATA[a < b]]><v:child/> tail &amp; </v:Opaque>\n~~{group}\n~</Document>\n</MetaDataObject>").replace('~', unit).replace('\n', eol);
                 // The declaration uses a different EOL to distinguish local style from file-wide detection.
                 let header_eol = if eol == "\n" { "\r\n" } else { "\n" };
                 let input = input.replacen(
@@ -954,6 +954,8 @@ fn attribute_creation_preserves_local_xml_layout() {
                     &format!("\u{feff}<?xml version='1.0'?>{header_eol}"),
                     1,
                 );
+                let close = format!("{header_eol}{unit}{unit}</ChildObjects>");
+                let input = input.replace(&format!("{eol}{unit}{unit}</ChildObjects>"), &close);
                 fs::write(&path, &input).unwrap();
                 call(
                     &root,
@@ -1001,7 +1003,11 @@ fn attribute_creation_preserves_local_xml_layout() {
                 for (tag, depth) in lines.into_iter().zip(depths) {
                     write!(expected, "{eol}{}{tag}", unit.repeat(depth)).unwrap();
                 }
-                let close = format!("{eol}{unit}{unit}</ChildObjects>");
+                let close = if empty {
+                    format!("{eol}{unit}{unit}</ChildObjects>")
+                } else {
+                    close
+                };
                 let insertion = format!("{eol}{}{expected}{close}", unit.repeat(3));
                 let expected = if empty {
                     input.replace("<ChildObjects/>", &format!("<ChildObjects>{insertion}"))
@@ -1012,4 +1018,30 @@ fn attribute_creation_preserves_local_xml_layout() {
             }
         }
     }
+}
+
+#[test]
+fn malformed_attribute_owner_remains_byte_exact_on_failure() {
+    let root = field_fixture();
+    let path = root.0.join("src/Documents/Order.xml");
+    let mut xml = fs::read(&path).unwrap();
+    xml.extend_from_slice(b"<!-- unfinished");
+    fs::write(&path, &xml).unwrap();
+    call(
+        &root,
+        "en-US",
+        &[
+            "create",
+            "--kind",
+            "attribute",
+            "--parent",
+            "document:Order",
+            "--name",
+            "Added",
+            "--no-input",
+        ],
+        None,
+        false,
+    );
+    assert_eq!(fs::read(path).unwrap(), xml);
 }

@@ -385,8 +385,14 @@ pub fn insert_child(
         indentation(input, close).map_or_else(
             || (close..close, format!("{separator}{text}{eol}{base}")),
             |trailing| {
-                let at = close - trailing.len();
-                (at..at, format!("{child_indent}{text}{eol}"))
+                // Keep the closing tag's original EOL and indent together, even in a mixed-EOL file.
+                let line_start = close - trailing.len();
+                let before = &input[..line_start];
+                let at = before
+                    .strip_suffix("\r\n")
+                    .or_else(|| before.strip_suffix(['\r', '\n']))
+                    .map_or(line_start, str::len);
+                (at..at, format!("{separator}{text}"))
             },
         )
     };
