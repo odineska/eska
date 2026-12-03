@@ -111,6 +111,65 @@ fn unborn_crud_exact_rename_binary_and_locale_independence() {
     assert!(!root.join("b").exists());
 }
 #[test]
+fn tree_blobs_read_the_selected_commit_without_a_usable_index() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    let read = |revision: &str, path: &str, success| {
+        bridge(
+            root,
+            "en",
+            &["scm-blob", "--revision", revision, "--", path],
+            None,
+            success,
+        )
+    };
+    assert!(read("head", "a", true)["data"]["content"].is_null());
+    fs::write(root.join("a"), "old").unwrap();
+    git(root, &["add", "a"]);
+    git(root, &["commit", "-qm", "old"]);
+    git(root, &["tag", "-a", "old", "-m", "old"]);
+    let oid = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(oid.status.success());
+    let oid = String::from_utf8(oid.stdout).unwrap();
+    git(
+        root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},module", oid.trim()),
+        ],
+    );
+    fs::write(root.join("a"), "new").unwrap();
+    git(root, &["add", "a"]);
+    git(root, &["commit", "-qm", "new"]);
+    fs::write(root.join("a"), "draft").unwrap();
+    fs::write(root.join(".git/index"), b"broken index").unwrap();
+    for revision in ["head", "HEAD"] {
+        assert_eq!(read(revision, "a", true)["data"]["content"], "bmV3");
+    }
+    for revision in ["refs/tags/old", oid.trim()] {
+        assert_eq!(read(revision, "a", true)["data"]["content"], "b2xk");
+        assert!(read(revision, "missing", true)["data"]["content"].is_null());
+        assert_eq!(read(revision, "../a", false)["error"], "path");
+        assert_eq!(read(revision, ".git/HEAD", false)["error"], "path");
+    }
+    assert_eq!(read("head", "module", false)["error"], "path");
+    assert!(read("head", "module/file", true)["data"]["content"].is_null());
+    assert_eq!(read("refs/tags/absent", "a", false)["error"], "revision");
+    for revision in ["index", "base", "ours", "theirs"] {
+        assert_eq!(read(revision, "a", false)["error"], "index");
+    }
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), b"broken index");
+    assert_eq!(fs::read(root.join("a")).unwrap(), b"draft");
+}
+
+#[test]
 fn edited_form_rename_uses_index_content_even_with_an_unstaged_replacement() {
     let fixture = support::TestDir::new();
     let root = &fixture.0;

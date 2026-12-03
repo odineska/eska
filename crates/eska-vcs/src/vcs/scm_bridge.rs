@@ -17,13 +17,33 @@ use std::{
 pub use super::scm_history::{commit_message, history};
 
 type Reply = Result<Value, Value>;
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+#[derive(Clone, Debug)]
 pub enum Revision {
     Head,
-    Index,
-    Base,
-    Ours,
-    Theirs,
+    Index(gix::index::entry::Stage),
+    Commit(String),
+}
+
+impl std::str::FromStr for Revision {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        use gix::index::entry::Stage;
+        match value {
+            "HEAD" | "head" => Ok(Self::Head),
+            "index" => Ok(Self::Index(Stage::Unconflicted)),
+            "base" => Ok(Self::Index(Stage::Base)),
+            "ours" => Ok(Self::Index(Stage::Ours)),
+            "theirs" => Ok(Self::Index(Stage::Theirs)),
+            name if (name.starts_with("refs/")
+                && gix::validate::reference::name(name.as_bytes().as_bstr()).is_ok())
+                || gix::ObjectId::from_hex(name.as_bytes()).is_ok() =>
+            {
+                Ok(Self::Commit(name.to_owned()))
+            }
+            _ => Err("expected a snapshot, full ref name, or full commit ID"),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Action {
@@ -100,12 +120,12 @@ pub fn status(start: &Path) -> Reply {
 /// Reject recursive pathspecs, metadata and traversal through foreign worktrees or symlink directories.
 pub(super) fn validate(repo: &Repository, path: &Path) -> Result<(), Value> {
     let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
-    validate_with_index(repo, &index, path)
+    validate_path(repo, Some(&index), path)
 }
 
-fn validate_with_index(
+fn validate_path(
     repo: &Repository,
-    index: &gix::index::State,
+    index: Option<&gix::index::State>,
     path: &Path,
 ) -> Result<(), Value> {
     if path.as_os_str().is_empty()
@@ -120,14 +140,16 @@ fn validate_with_index(
     let count = path.components().count();
     for (number, part) in path.components().enumerate() {
         full.push(part);
-        relative.push(part);
-        let key = gix::path::into_bstr(relative.as_path()).map_err(|_| json!("path"))?;
-        let key = gix::path::to_unix_separators_on_windows(key);
-        if index
-            .entry_by_path(key.as_ref())
-            .is_some_and(|entry| entry.mode.is_submodule())
-        {
-            return Err(json!("path"));
+        if let Some(index) = index {
+            relative.push(part);
+            let key = gix::path::into_bstr(relative.as_path()).map_err(|_| json!("path"))?;
+            let key = gix::path::to_unix_separators_on_windows(key);
+            if index
+                .entry_by_path(key.as_ref())
+                .is_some_and(|entry| entry.mode.is_submodule())
+            {
+                return Err(json!("path"));
+            }
         }
         if number + 1 < count {
             match fs::symlink_metadata(&full) {
@@ -145,24 +167,46 @@ fn validate_with_index(
     }
     Ok(())
 }
-pub fn blob(start: &Path, revision: Revision, path: &Path) -> Reply {
+pub fn blob(start: &Path, revision: &Revision, path: &Path) -> Reply {
     let repo = repository(start)?;
-    validate(&repo, path)?;
-    let bytes = gix::path::into_bstr(path).map_err(|_| json!("path"))?;
-    let bytes = gix::path::to_unix_separators_on_windows(bytes);
-    let content = repo
-        .file_version_reader()
-        .map_err(|_| json!("index"))?
-        .scm_blob(
-            bytes.as_ref(),
-            match revision {
-                Revision::Head => None,
-                Revision::Index => Some(gix::index::entry::Stage::Unconflicted),
-                Revision::Base => Some(gix::index::entry::Stage::Base),
-                Revision::Ours => Some(gix::index::entry::Stage::Ours),
-                Revision::Theirs => Some(gix::index::entry::Stage::Theirs),
-            },
-        )
+    let id = match revision {
+        Revision::Head | Revision::Commit(_) => {
+            validate_path(&repo, None, path)?;
+            let tree = if let Revision::Commit(name) = revision {
+                let commit = repo.resolve_commit(name).map_err(|_| json!("revision"))?;
+                repo.inner
+                    .find_commit(commit.id)
+                    .map_err(|_| json!("blob"))?
+                    .tree()
+                    .map_err(|_| json!("blob"))?
+            } else {
+                let id = repo
+                    .inner
+                    .head_tree_id_or_empty()
+                    .map_err(|_| json!("blob"))?;
+                repo.inner.find_tree(id).map_err(|_| json!("blob"))?
+            };
+            let entry = tree.lookup_entry_by_path(path).map_err(|_| json!("blob"))?;
+            match entry {
+                Some(entry) if entry.mode().is_blob_or_symlink() => Some(entry.object_id()),
+                Some(_) => return Err(json!("path")),
+                None => None,
+            }
+        }
+        Revision::Index(stage) => {
+            repo.check_index_size().map_err(|_| json!("index"))?;
+            let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
+            validate_path(&repo, Some(&index), path)?;
+            let key = gix::path::into_bstr(path).map_err(|_| json!("path"))?;
+            let key = gix::path::to_unix_separators_on_windows(key);
+            index
+                .entry_by_path_and_stage(key.as_ref(), *stage)
+                .map(|entry| entry.id)
+        }
+    };
+    let content = id
+        .map(|id| repo.bounded_scm_blob(id))
+        .transpose()
         .map_err(|_| json!("blob"))?;
     Ok(json!({"content":content.map(|bytes| STANDARD.encode(&bytes))}))
 }
@@ -241,7 +285,7 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     }
     let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
     for path in &expanded {
-        validate_with_index(&repo, &index, path)?;
+        validate_path(&repo, Some(&index), path)?;
     }
     if matches!(action, Action::Unstage)
         && let [path] = expanded.as_slice()
@@ -285,7 +329,7 @@ fn files(start: &Path, action: Action, paths: &[PathBuf]) -> Reply {
     let mut tracked = Vec::new();
     let mut untracked = Vec::new();
     for path in &expanded {
-        validate_with_index(&repo, &index, path)?;
+        validate_path(&repo, Some(&index), path)?;
         let bytes = gix::path::into_bstr(path.as_path()).map_err(|_| json!("path"))?;
         let bytes = gix::path::to_unix_separators_on_windows(bytes);
         let entry = status
@@ -356,7 +400,7 @@ fn stage_selected(repo: Repository, paths: &[PathBuf]) -> Reply {
             .into(),
     };
     for path in paths {
-        validate_with_index(&repo, &index, path)?;
+        validate_path(&repo, Some(&index), path)?;
     }
     if streamed.is_some() {
         if let Some(new) = super::scm_stage::new_paths(&repo, &index, paths, &keys)? {
@@ -442,7 +486,7 @@ fn stage_files(
         }
     }
     for path in paths {
-        validate_with_index(&repo, &index, path)?;
+        validate_path(&repo, Some(&index), path)?;
     }
     if plumbing_supported
         && let Some(checksum) = streamed
