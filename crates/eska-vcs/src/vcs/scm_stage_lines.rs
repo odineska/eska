@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
     time::SystemTime,
 };
@@ -197,10 +197,14 @@ fn stage(start: &Path, path: &Path, request: &Request) -> Reply {
         index.dangerously_push_entry(Stat::default(), id, Flags::empty(), mode, key.as_ref());
         index.sort_entries();
     }
-    gix::index::File::from_state(index, repo.index_path())
-        .write_to(&mut lock, gix::index::write::Options::default())
-        .map_err(|_| json!("mutation"))?;
-    lock.flush().map_err(|_| json!("mutation"))?;
+    {
+        // The index encoder writes individual fields. Buffer them before publishing the lock.
+        let mut writer = BufWriter::with_capacity(64 * 1024, &mut lock);
+        gix::index::File::from_state(index, repo.index_path())
+            .write_to(&mut writer, gix::index::write::Options::default())
+            .map_err(|_| json!("mutation"))?;
+        writer.flush().map_err(|_| json!("mutation"))?;
+    }
     lock.commit().map_err(|_| json!("mutation"))?;
     Ok(json!({}))
 }
