@@ -3,6 +3,7 @@
 use crate::support::TestDir;
 use serde_json::{Value, json};
 use std::{
+    fmt::Write as _,
     fs,
     io::Write,
     process::{Command, Stdio},
@@ -998,7 +999,7 @@ fn attribute_creation_preserves_local_xml_layout() {
                 let depths = [4, 5, 5, 5, 5, 6, 6, 7, 7, 6, 5, 4, 3];
                 let mut expected = raw[..=raw.find('>').unwrap()].to_owned();
                 for (tag, depth) in lines.into_iter().zip(depths) {
-                    expected.push_str(&format!("{eol}{}{tag}", unit.repeat(depth)));
+                    write!(expected, "{eol}{}{tag}", unit.repeat(depth)).unwrap();
                 }
                 let close = format!("{eol}{unit}{unit}</ChildObjects>");
                 let insertion = format!("{eol}{}{expected}{close}", unit.repeat(3));

@@ -219,6 +219,7 @@ pub fn add_reference(
     insert_child(input, parent_range, Fragment::Verbatim(&fragment))
 }
 
+#[derive(Clone, Copy)]
 pub enum Fragment<'a, 'input> {
     Generated(Node<'a, 'input>),
     Verbatim(&'a str),
@@ -381,12 +382,13 @@ pub fn insert_child(
         )
     } else {
         let close = bounds.start + source.rfind("</").ok_or(EditError::InvalidXml)?;
-        if let Some(trailing) = indentation(input, close) {
-            let at = close - trailing.len();
-            (at..at, format!("{child_indent}{text}{eol}"))
-        } else {
-            (close..close, format!("{separator}{text}{eol}{base}"))
-        }
+        indentation(input, close).map_or_else(
+            || (close..close, format!("{separator}{text}{eol}{base}")),
+            |trailing| {
+                let at = close - trailing.len();
+                (at..at, format!("{child_indent}{text}{eol}"))
+            },
+        )
     };
     let output = EditPlan::from_replacements(input, vec![Replacement { range, text }])?
         .output()
