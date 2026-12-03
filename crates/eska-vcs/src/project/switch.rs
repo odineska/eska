@@ -130,25 +130,40 @@ fn execute_scope(
     } else {
         Some(Session::acquire(&repository).map_err(SwitchError::Shelf)?)
     };
-    let mut result = prepare(
+    let (mut result, same_branch) = prepare_target(
         &repository,
         branch,
         matches!(target, SwitchTarget::Base),
         dry_run,
     )?;
+    if !same_branch
+        && repository
+            .status()
+            .map_err(SwitchError::Repository)?
+            .is_dirty()
+    {
+        // Capture makes its own fresh plan under the session lock. A preview is
+        // only needed for dry runs; building it first would repeat a full status.
+        result.saved = Some(
+            session
+                .as_ref()
+                .map_or_else(|| shelves::plan(&repository), Session::capture)
+                .map_err(SwitchError::Shelf)?,
+        );
+    }
     if let Some(session) = session {
         apply(&repository, &session, &mut result)?;
     }
     Ok(result)
 }
 
-/// Preview the complete branch transition, including the current and target shelves.
-fn prepare(
+/// Validate the target, including its pending shelf, before touching the source branch.
+fn prepare_target(
     repository: &Repository,
     branch: String,
     base: bool,
     dry_run: bool,
-) -> Result<SwitchResult, SwitchError> {
+) -> Result<(SwitchResult, bool), SwitchError> {
     let (current, _) = shelves::switch_preflight(repository).map_err(SwitchError::Shelf)?;
     let target_ref = format!("refs/heads/{branch}");
     let target_id = repository
@@ -195,22 +210,15 @@ fn prepare(
             shelves::restore_plan(repository, Some(&saved.id)).map_err(SwitchError::Shelf)?;
         }
     }
-    let saved = if !same_branch
-        && repository
-            .status()
-            .map_err(SwitchError::Repository)?
-            .is_dirty()
-    {
-        Some(shelves::plan(repository).map_err(SwitchError::Shelf)?)
-    } else {
-        None
-    };
-    Ok(SwitchResult {
-        branch,
-        saved,
-        restored,
-        dry_run,
-    })
+    Ok((
+        SwitchResult {
+            branch,
+            saved: None,
+            restored,
+            dry_run,
+        },
+        same_branch,
+    ))
 }
 
 /// Capture before switching, then restore only the target branch's matching shelf.
@@ -219,9 +227,6 @@ fn apply(
     session: &Session<'_>,
     result: &mut SwitchResult,
 ) -> Result<(), SwitchError> {
-    if result.saved.is_some() {
-        result.saved = Some(session.capture().map_err(SwitchError::Shelf)?);
-    }
     let (current, _) = shelves::switch_preflight(repository).map_err(SwitchError::Shelf)?;
     if current != format!("refs/heads/{}", result.branch).as_bytes() {
         checkout_with_rollback(session, result.saved.as_ref(), || {
