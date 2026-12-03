@@ -56,6 +56,13 @@ impl Status {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Comparison {
+    Snapshot,
+    Switch,
+    Worktree { tracked_only: bool },
+}
+
 impl Repository {
     /// Compare HEAD, index and worktree; list individual untracked files across the repository.
     /// Renames are represented as deletion/addition pairs, avoiding similarity scans.
@@ -68,6 +75,12 @@ impl Repository {
         self.status_paths(&[], &self.status_config()?)
     }
 
+    /// A switch needs a live whole-worktree status even if the index TREE was
+    /// invalidated by a previous checkout or restoration.
+    pub(crate) fn switch_status(&self) -> Result<Status, Error> {
+        self.status_paths_inner(&[], &self.status_config()?, Comparison::Switch, None)
+    }
+
     pub(super) fn status_config(&self) -> Result<gix::config::File, Error> {
         effective_git_config(&self.inner)
             .map_err(|source| Error::operation(Operation::Status, source))
@@ -78,7 +91,7 @@ impl Repository {
         paths: &[BString],
         effective: &gix::config::File,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, None, None)
+        self.status_paths_inner(paths, effective, Comparison::Snapshot, None)
     }
 
     /// Check selected worktree paths without materializing the entire HEAD tree.
@@ -88,7 +101,12 @@ impl Repository {
         effective: &gix::config::File,
         tracked_only: bool,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, Some(tracked_only), None)
+        self.status_paths_inner(
+            paths,
+            effective,
+            Comparison::Worktree { tracked_only },
+            None,
+        )
     }
 
     pub(super) fn selected_worktree_status_paths(
@@ -97,14 +115,19 @@ impl Repository {
         effective: &gix::config::File,
         index: gix::index::File,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, Some(true), Some(index))
+        self.status_paths_inner(
+            paths,
+            effective,
+            Comparison::Worktree { tracked_only: true },
+            Some(index),
+        )
     }
 
     fn status_paths_inner(
         &self,
         paths: &[BString],
         effective: &gix::config::File,
-        worktree_tracked_only: Option<bool>,
+        comparison: Comparison,
         selected_index: Option<gix::index::File>,
     ) -> Result<Status, Error> {
         self.check_index_size()?;
@@ -162,6 +185,10 @@ impl Repository {
         } else {
             None
         };
+        let worktree_tracked_only = match comparison {
+            Comparison::Worktree { tracked_only } => Some(tracked_only),
+            Comparison::Snapshot | Comparison::Switch => None,
+        };
         let platform = selected_status_platform(repository, worktree_tracked_only)?;
         let iter: Box<dyn Iterator<Item = gix::Result<gix::status::Item>> + '_> =
             if let Some(index) = selected_index {
@@ -179,11 +206,8 @@ impl Repository {
                         .map(|item| item.map(gix::status::Item::IndexWorktree)),
                 )
             } else {
-                Box::new(
-                    platform
-                        .into_iter(patterns)
-                        .map_err(|source| Error::operation(Operation::Status, source))?,
-                )
+                full_status_items(repository, platform, patterns, comparison)
+                    .map_err(|source| Error::operation(Operation::Status, source))?
             };
         let mut paths = BTreeMap::new();
         for item in iter {
@@ -219,6 +243,110 @@ impl Repository {
             Err(source) => Err(Error::Io { path, source }),
         }
     }
+}
+
+type StatusItems = Box<dyn Iterator<Item = gix::Result<gix::status::Item>>>;
+
+/// For a large unfiltered status, avoid expanding HEAD into a second complete index
+/// when its tree can be proved identical from the current index entries.
+fn full_status_items(
+    repo: &gix::Repository,
+    platform: gix::status::Platform<'_, gix::progress::Discard>,
+    patterns: Vec<BString>,
+    comparison: Comparison,
+) -> gix::Result<StatusItems> {
+    let index = repo.index_or_empty()?;
+    let platform = platform.index(index.clone().into());
+    // Small or path-limited comparisons are cheaper via the ordinary iterator.
+    if !patterns.is_empty()
+        || index.entries().len() < 4096
+        || index.is_sparse()
+        || index.link().is_some()
+    {
+        return Ok(Box::new(platform.into_iter(patterns)?));
+    }
+    let head = repo.head_tree_id_or_empty()?.detach();
+    // Exact snapshots need the staged paths on a mismatch. An invalidated
+    // TREE commonly means there are staged edits: use the ordinary diff then.
+    // This hint can only opt out. It never establishes index equality.
+    if matches!(comparison, Comparison::Snapshot)
+        && !index
+            .tree()
+            .is_some_and(|tree| tree.num_entries.is_some() && tree.id == head)
+    {
+        return Ok(Box::new(platform.head_tree(head).into_iter(patterns)?));
+    }
+    // Gitoxide starts the live tracked and untracked scan when the iterator is
+    // created. Hash the same index concurrently, without writing any objects.
+    // A switch also tries the proof when the TREE hint is missing.
+    let worktree = platform
+        .into_index_worktree_iter(Vec::<BString>::new())?
+        .map(|item| item.map(gix::status::Item::IndexWorktree));
+    if index_tree_id(&index, repo.object_hash()) == Some(head) {
+        return Ok(Box::new(worktree));
+    }
+    // Preserve the ordinary staged comparison on a mismatch or an unusual
+    // index. Consume the worktree scan already in progress exactly once.
+    let mut staged = Vec::new();
+    let mut pathspec = repo.pathspec(
+        false,
+        None::<&str>,
+        false,
+        &index,
+        gix::worktree::stack::state::attributes::Source::IdMapping,
+    )?;
+    repo.tree_index_status(
+        &head,
+        &index,
+        Some(&mut pathspec),
+        gix::status::tree_index::TrackRenames::Disabled,
+        |change, _, _| {
+            staged.push(Ok(gix::status::Item::TreeIndex(change.into_owned())));
+            Ok(std::ops::ControlFlow::Continue(()))
+        },
+    )?;
+    Ok(Box::new(staged.into_iter().chain(worktree)))
+}
+
+fn index_tree_id(index: &gix::index::State, kind: gix::hash::Kind) -> Option<gix::ObjectId> {
+    use gix::{
+        index::entry::{Flags, Mode, Stage},
+        objs::WriteTo,
+    };
+    let mut tree =
+        gix::objs::tree::Editor::new(gix::objs::Tree::default(), &gix::objs::find::Never, kind);
+    for entry in index.entries() {
+        if entry.stage() != Stage::Unconflicted
+            || entry
+                .flags
+                .intersects(Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE)
+            || !matches!(
+                entry.mode,
+                Mode::FILE | Mode::FILE_EXECUTABLE | Mode::SYMLINK
+            )
+            || entry.id.is_null()
+        {
+            return None;
+        }
+        let path: &[u8] = entry.path(index).as_ref();
+        tree.upsert(
+            path.split(|&b| b == b'/').map(BStr::new),
+            entry.mode.to_tree_entry_mode()?.kind(),
+            entry.id,
+        )
+        .ok()?;
+    }
+    let mut bytes = Vec::new();
+    let mut leaves = 0;
+    let id = tree
+        .write(|node| {
+            leaves += node.entries.iter().filter(|e| !e.mode.is_tree()).count();
+            bytes.clear();
+            node.write_to(&mut bytes).map_err(|_| ())?;
+            gix::objs::compute_hash(kind, gix::objs::Kind::Tree, &bytes).map_err(|_| ())
+        })
+        .ok()?;
+    (leaves == index.entries().len()).then_some(id)
 }
 
 fn checked_status(paths: BTreeMap<BString, PathStatus>) -> Result<Status, Error> {

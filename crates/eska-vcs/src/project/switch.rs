@@ -138,7 +138,7 @@ fn execute_scope(
     )?;
     if !same_branch
         && repository
-            .status()
+            .switch_status()
             .map_err(SwitchError::Repository)?
             .is_dirty()
     {
@@ -256,7 +256,7 @@ pub(crate) fn execute_selection(
     let session = Session::acquire(repository).map_err(SwitchError::Shelf)?;
     shelves::switch_preflight(repository).map_err(SwitchError::Shelf)?;
     let saved = if repository
-        .status()
+        .switch_status()
         .map_err(SwitchError::Repository)?
         .is_dirty()
     {

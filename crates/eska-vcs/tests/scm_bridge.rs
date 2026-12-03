@@ -1794,3 +1794,51 @@ fn stage_keeps_exact_ancestors_when_lexical_neighbors_intervene() {
         assert!(tree.status.success(), "{tree:?}");
     }
 }
+
+#[test]
+fn large_status_checks_the_actual_index_and_preserves_nested_drafts() {
+    use eska_vcs::vcs::{repository::Repository, status::Change};
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    for n in 0..4096 {
+        fs::write(nested.join(format!("row-{n:04}")), b"base").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let status = || Repository::discover(root).unwrap().status().unwrap();
+    assert_eq!(status().entries.len(), 0);
+    let repo = gix::open(root).unwrap();
+    let mut index = repo.open_index().unwrap();
+    let head = repo.head_tree_id().unwrap();
+    assert_eq!(index.tree().unwrap().id, head.detach());
+    index.entries_mut()[0].id = repo.write_blob(b"staged").unwrap().detach();
+    let mut bytes = Vec::new();
+    // Model a writer that kept the old TREE extension and updated the checksum.
+    index
+        .write_to(
+            &mut bytes,
+            gix::index::write::Options {
+                extensions: gix::index::write::Extensions::AllUnconditionally,
+                ..gix::index::write::Options::default()
+            },
+        )
+        .unwrap();
+    fs::write(repo.index_path(), &bytes).unwrap();
+    fs::write(nested.join("row-0000"), b"unstaged working copy").unwrap();
+    fs::write(nested.join("new"), b"untracked").unwrap();
+    let result = status();
+    assert_eq!(result.entries.len(), 2);
+    assert_eq!(result.entries[0].path.as_slice(), b"nested/new");
+    assert_eq!(result.entries[0].worktree, Some(Change::Untracked));
+    assert_eq!(result.entries[1].path.as_slice(), b"nested/row-0000");
+    assert_eq!(result.entries[1].index, Some(Change::Modified));
+    assert_eq!(result.entries[1].worktree, Some(Change::Modified));
+    assert_eq!(fs::read(repo.index_path()).unwrap(), bytes);
+    assert_eq!(
+        fs::read(nested.join("row-0000")).unwrap(),
+        b"unstaged working copy"
+    );
+}
