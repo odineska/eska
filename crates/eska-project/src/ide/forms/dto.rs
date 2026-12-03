@@ -177,9 +177,12 @@ fn element(
         .chain(value.children.iter().filter(|child| legacy_addition(child)))
         .map(dto)
         .collect::<Vec<_>>();
-    json!({"identity":identity(&value.identity),"origin":origin(&value.origin),"kind":value.kind.map(eska_project_core::project::forms::ElementKind::xml_name),"name":value.name,"xmlName":value.xml_name,
-        "properties":form.inspectable_properties(value).map(|value| property(labels,references,value)).collect::<Vec<_>>(),"presentation":presentation,
-        "children":children,"auxiliary":auxiliary})
+    let mut model = json!({"identity":identity(&value.identity),"origin":origin(&value.origin),"kind":value.kind.map(eska_project_core::project::forms::ElementKind::xml_name),"name":value.name,"xmlName":value.xml_name,
+        "properties":form.inspectable_properties(value).map(|value| property(labels,references,value)).collect::<Vec<_>>()});
+    model["presentation"] = presentation.unwrap_or(Value::Null);
+    model["children"] = Value::Array(children);
+    model["auxiliary"] = Value::Array(auxiliary);
+    model
 }
 fn definition(
     labels: &Labels,
@@ -195,11 +198,11 @@ fn definition(
     }
     result
 }
-pub(super) fn model(
+pub(super) fn model_value(
     labels: &Labels,
     preview: &FormPreview,
     api_minor: u32,
-) -> Result<(Value, usize), Value> {
+) -> Result<Value, Value> {
     let references: References = preview
         .documents
         .iter()
@@ -259,9 +262,17 @@ pub(super) fn model(
         .map(|value| handler(labels, value))
         .collect::<Vec<_>>();
     let definition = |value| definition(labels, &references, value, api_minor);
-    let mut model = json!({"root":element(labels,&references,&preview.form,&preview.form.root,&presentations,api_minor),"importantColor":preview.presentation.important_color,"assets":assets,"handlers":handlers,"attributes":preview.form.attributes.iter().map(definition).collect::<Vec<_>>(),
+    let mut model = json!({"importantColor":preview.presentation.important_color,"assets":assets,"handlers":handlers,"attributes":preview.form.attributes.iter().map(definition).collect::<Vec<_>>(),
         "commands":preview.form.commands.iter().map(definition).collect::<Vec<_>>(),"parameters":preview.form.parameters.iter().map(definition).collect::<Vec<_>>(),
         "diagnostics":{"composition":preview.form.diagnostics,"appearance":preview.presentation.diagnostics}});
+    model["root"] = element(
+        labels,
+        &references,
+        &preview.form,
+        &preview.form.root,
+        &presentations,
+        api_minor,
+    );
     if api_minor >= 45 {
         model["dataFields"] = json!(inspector_fields(labels, preview));
     }
@@ -275,6 +286,15 @@ pub(super) fn model(
     if let Some(variant) = preview.presentation.script_variant {
         model["scriptVariant"] = json!(variant);
     }
+    Ok(model)
+}
+
+pub(super) fn model(
+    labels: &Labels,
+    preview: &FormPreview,
+    api_minor: u32,
+) -> Result<(Value, usize), Value> {
+    let model = model_value(labels, preview, api_minor)?;
     let bytes = serde_json::to_vec(&model)
         .map_err(|_| super::failure("invalid_model"))?
         .len();
