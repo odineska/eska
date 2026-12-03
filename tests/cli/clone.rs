@@ -220,6 +220,10 @@ fn authentication_required_is_localized_and_rolls_back_without_a_prompt() {
                     }
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode on Windows.
+            stream
+                .set_nonblocking(false)
+                .expect("blocking request stream");
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .expect("bounded request");

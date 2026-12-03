@@ -463,7 +463,7 @@ fn untracked_shelf_in_linked_worktree_needs_no_system_git() {
             "add",
             "-b",
             "task/linked",
-            linked.to_str().unwrap(),
+            eska_vcs::vcs::git::native_path(&linked).to_str().unwrap(),
         ],
     );
     let empty_path = fixture.0.join("empty-path");
