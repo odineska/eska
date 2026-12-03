@@ -256,10 +256,15 @@ impl FormDocument {
             .chain(&self.commands)
             .chain(&self.parameters)
             .map(|d| d.range.clone())
+            .chain(
+                self.attribute_properties
+                    .iter()
+                    .map(|property| property.range.clone()),
+            )
             .chain(self.diagnostics.iter().map(|d| d.range.clone()))
             .collect();
-        if self.base.is_some() {
-            ranges.push(0..self.input.len());
+        if let Some(base) = &self.base {
+            ranges.push(base.root.range.clone());
         }
         ranges.sort_unstable_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
         let mut end = 0;
@@ -270,11 +275,29 @@ impl FormDocument {
             }
         }
         if let Ok(xml) = super::metadata_parser::parse_xml(&self.input, 262_144) {
-            for node in xml
-                .descendants()
-                .filter(|node| node.is_comment() || node.is_pi())
-            {
-                add(&mut hash, &self.input[node.range()]);
+            for node in xml.descendants() {
+                if node.is_comment() || node.is_pi() {
+                    add(&mut hash, &self.input[node.range()]);
+                } else if node.tag_name().namespace() == Some(FORM_NAMESPACE)
+                    && matches!(
+                        node.tag_name().name(),
+                        "ChildItems" | "Attributes" | "Commands" | "Parameters"
+                    )
+                    && node.attributes().len() > 0
+                {
+                    add(&mut hash, node.tag_name().name());
+                    if let Some(id) = node
+                        .parent_element()
+                        .and_then(|parent| parent.attribute("id"))
+                    {
+                        add(&mut hash, id);
+                    }
+                    for attr in node.attributes() {
+                        add(&mut hash, attr.namespace().unwrap_or_default());
+                        add(&mut hash, attr.name());
+                        add(&mut hash, attr.value());
+                    }
+                }
             }
         }
         extra(&self.root, &mut hash);
