@@ -152,6 +152,10 @@ fn export_configuration(arguments: &[OsString]) -> Result<(), String> {
         .ok_or("missing destination")?;
     let contents = fs::read(&source).map_err(|error| error.to_string())?;
     wait_for_test_release();
+    if let Some(project) = env::var_os("FAKE_IBCMD_EDIT_PROJECT") {
+        observe_and_edit_source(Path::new(&project))
+            .map_err(|error| format!("edit during export: {error}"))?;
+    }
     if String::from_utf8_lossy(&contents).contains("<External") {
         fs::write(destination.with_extension("xml"), contents).map_err(|error| error.to_string())
     } else {
@@ -159,6 +163,33 @@ fn export_configuration(arguments: &[OsString]) -> Result<(), String> {
         fs::write(destination.join("Configuration.xml"), contents)
             .map_err(|error| error.to_string())
     }
+}
+
+/// Observe the live import and perform the independent edit before returning exported XML.
+fn observe_and_edit_source(project: &Path) -> io::Result<()> {
+    let observation = env::var_os("FAKE_IBCMD_EDIT_OBSERVATION")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("missing edit observation directory"))?;
+    let status = process::Command::new("git")
+        .current_dir(project)
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .output()?;
+    if !status.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&status.stderr).into_owned(),
+        ));
+    }
+    fs::write(observation.join("git-status"), status.stdout)?;
+    fs::copy(project.join(".gitignore"), observation.join("gitignore"))?;
+    let entries = fs::read_dir(project.join(".eska/import"))?.collect::<io::Result<Vec<_>>>()?;
+    fs::write(
+        observation.join("import-entries"),
+        entries.len().to_string(),
+    )?;
+    fs::write(
+        project.join("src/Configuration.xml"),
+        fs::read(observation.join("replacement.xml"))?,
+    )
 }
 
 /// Append arguments in the stable form asserted by the parent integration tests.
