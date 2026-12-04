@@ -1,4 +1,5 @@
 //! Snapshot-checked line staging without changing worktree bytes.
+use super::sha256_hex;
 use super::{repository::Repository, scm_bridge};
 use gix::{
     config::{AsKey, tree::Core},
@@ -7,7 +8,6 @@ use gix::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufWriter, Read, Write},
@@ -66,14 +66,6 @@ fn hash_valid(hash: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
-fn hash(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut result = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        let _ = write!(result, "{byte:02x}");
-    }
-    result
-}
 fn raw_index(repo: &Repository) -> Result<Vec<u8>, Value> {
     match fs::read(repo.index_path()) {
         Ok(bytes) => Ok(bytes),
@@ -110,7 +102,7 @@ fn stage(start: &Path, path: &Path, request: &Request) -> Reply {
     repo.check_index_size().map_err(|_| json!("index"))?;
     let raw = raw_index(&repo)?;
     let current = worktree(&repo, path)?;
-    if hash(current.as_deref().unwrap_or_default()) != request.worktree_sha256 {
+    if sha256_hex(current.as_deref().unwrap_or_default()) != request.worktree_sha256 {
         return Err(json!("stale_status"));
     }
     let mut index = decode_index(&repo, &raw)?;
@@ -171,7 +163,7 @@ fn stage(start: &Path, path: &Path, request: &Request) -> Reply {
         }
         _ => Vec::new(),
     };
-    if hash(&old) != request.index_sha256 {
+    if sha256_hex(&old) != request.index_sha256 {
         return Err(json!("stale_status"));
     }
     text(&old)?;

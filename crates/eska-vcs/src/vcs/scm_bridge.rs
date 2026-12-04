@@ -60,7 +60,7 @@ pub fn root(start: &Path) -> Reply {
     let (root, root_encoding) = json_path(repo.work_dir().as_os_str());
     let git_available = Executor::new(repo.work_dir()).git_available();
     Ok(json!({"root":root,"root_encoding":root_encoding,
-        "history_available":true,"history_message_available":true,"safe_switch_available":true,"mutations_available":git_available,"branches_available":git_available,"branch_actions_available":git_available,"line_staging_available":true}))
+        "index_blobs_available":true,"history_available":true,"history_message_available":true,"safe_switch_available":true,"mutations_available":git_available,"branches_available":git_available,"branch_actions_available":git_available,"line_staging_available":true}))
 }
 /// List existing local branch names without remote guessing or a second repository watcher.
 pub fn branches(start: &Path) -> Reply {
@@ -166,6 +166,10 @@ pub(super) fn validate_path(
         }
     }
     Ok(())
+}
+mod index_blobs;
+pub fn index_blobs(start: &Path) -> Reply {
+    index_blobs::read(start, std::io::stdin().lock())
 }
 pub fn blob(start: &Path, revision: &Revision, path: &Path) -> Reply {
     let repo = repository(start)?;

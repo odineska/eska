@@ -2311,3 +2311,61 @@ fn sparse_status_preserves_index_and_reports_visible_and_staged_changes() {
     assert_eq!(live[0]["worktree"], "modified");
     assert_eq!(fs::read(repo.index_path()).unwrap(), original);
 }
+#[test]
+fn bulk_index_blobs_bind_version_mode_path_and_binary_content() {
+    use sha2::{Digest, Sha256};
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    fs::write(root.join("a"), b"base").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    fs::write(root.join("a"), [0, 255]).unwrap();
+    fs::write(root.join("big"), vec![7; 65537]).unwrap();
+    git(root, &["add", "."]);
+    let raw = fs::read(root.join(".git/index")).unwrap();
+    let read = || {
+        bridge(
+            root,
+            "en",
+            &["scm-index-blobs"],
+            Some(json!(["a", "big", "absent"])),
+            true,
+        )["data"]
+            .clone()
+    };
+    let packet = read();
+    assert_eq!(packet["handled"], true);
+    let digest = Sha256::digest(&raw).to_vec();
+    let signature = packet["version"].as_str().unwrap();
+    let got = (0..signature.len())
+        .step_by(2)
+        .map(|n| u8::from_str_radix(&signature[n..n + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(got, digest);
+    let row = &packet["rows"][0];
+    assert_eq!(row["path"], "a");
+    assert_eq!(row["mode"], 0o100_644);
+    assert_eq!(row["content"], "AP8=");
+    let oid = Command::new("git")
+        .args(["rev-parse", ":a"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(row["oid"], std::str::from_utf8(&oid.stdout).unwrap().trim());
+    assert!(packet["rows"][1].is_null() && packet["rows"][2].is_null());
+    assert_eq!(raw, fs::read(root.join(".git/index")).unwrap());
+    fs::write(root.join("a"), b"new").unwrap();
+    git(root, &["add", "a"]);
+    assert_ne!(read()["version"], packet["version"]);
+    assert_eq!(
+        bridge(
+            root,
+            "en",
+            &["scm-index-blobs"],
+            Some(json!(["../a"])),
+            false
+        )["error"],
+        "path"
+    );
+}

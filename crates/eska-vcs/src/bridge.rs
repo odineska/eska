@@ -72,6 +72,8 @@ enum ScmOperation {
     },
     #[command(name = "scm-checkout")]
     Checkout { branch: String },
+    #[command(name = "scm-index-blobs")]
+    IndexBlobs,
     #[command(name = "scm-blob")]
     Blob {
         #[arg(long)]
@@ -226,6 +228,7 @@ impl ScmOperation {
                 crate::vcs::scm_branches::change(root, *kind, target, branch.as_deref(), *detached),
             ),
             Self::Checkout { branch } => ("scm_checkout", scm::checkout(root, branch)),
+            Self::IndexBlobs => ("scm_index_blobs", scm::index_blobs(root)),
             Self::Blob { revision, file } => ("scm_blob", scm::blob(root, revision, file)),
             Self::Files {
                 action,
