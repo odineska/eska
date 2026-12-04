@@ -279,7 +279,7 @@ impl ProjectSession {
             .map_err(|error| FormEditError::Committed(Box::new(error)))
     }
 
-    fn swap_support_parses(&mut self, other: &mut Self) {
+    const fn swap_support_parses(&mut self, other: &mut Self) {
         std::mem::swap(
             &mut self.support_descriptors,
             &mut other.support_descriptors,
