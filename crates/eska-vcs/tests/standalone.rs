@@ -397,6 +397,12 @@ fn task_switch_and_shelves_preserve_both_stages_without_other_components() {
         let saved = json(&vcs(&["shelve", "--format", "json"]));
         let shelf = saved["shelf"]["id"].as_str().unwrap();
         let switched = json(&vcs(&["switch", "--base", "--format", "json"]));
+        assert_eq!(
+            switched["verified_commit"].as_str().unwrap().as_bytes(),
+            git(&root, &["rev-parse", "HEAD"]).trim_ascii()
+        );
+        let preview = json(&vcs(&["switch", "--base", "--dry-run", "--format", "json"]));
+        assert!(preview["verified_commit"].is_null());
         assert_eq!(switched["saved"], serde_json::Value::Null);
         assert_eq!(switched["restored"], serde_json::Value::Null);
         let protected_tree = git(&root, &["rev-parse", &format!("refs/eska/shelves/{shelf}")]);

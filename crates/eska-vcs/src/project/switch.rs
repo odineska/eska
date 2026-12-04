@@ -19,6 +19,8 @@ pub enum SwitchTarget<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchResult {
     pub branch: String,
+    /// Commit observed on the requested branch after the live clean-worktree check.
+    pub verified_commit: Option<gix::ObjectId>,
     pub saved: Option<Shelf>,
     pub restored: Option<Shelf>,
     pub dry_run: bool,
@@ -157,7 +159,7 @@ fn execute_scope(
     {
         return Err(SwitchError::TargetCheckedOut { branch });
     }
-    checked_switch(
+    let verified_commit = checked_switch(
         &repository,
         &current,
         &target_ref,
@@ -167,6 +169,7 @@ fn execute_scope(
     )?;
     Ok(SwitchResult {
         branch,
+        verified_commit,
         saved: None,
         restored: None,
         dry_run,
@@ -181,7 +184,7 @@ fn checked_switch(
     expected_ref: Option<&str>,
     preview: bool,
     switch: impl FnOnce() -> Result<(), CommandError>,
-) -> Result<(), SwitchError> {
+) -> Result<Option<gix::ObjectId>, SwitchError> {
     // Coordinate with explicit shelve/unshelve and finish without reading or changing a shelf.
     let _session = if preview {
         None
@@ -224,7 +227,7 @@ fn checked_switch(
         return Err(SwitchError::SourceChanged);
     }
     if preview {
-        return Ok(());
+        return Ok(None);
     }
     let outcome = switch();
     let live = Repository::discover(repo.work_dir()).map_err(|_| SwitchError::NeedsReview)?;
@@ -246,10 +249,11 @@ fn checked_switch(
             .switch_status()
             .map_err(|_| SwitchError::NeedsReview)?
             .is_dirty()
+        || live.head().map_err(|_| SwitchError::NeedsReview)? != head
     {
         return Err(SwitchError::NeedsReview);
     }
-    Ok(())
+    Ok(head.id())
 }
 
 pub(crate) fn execute_selection(
@@ -271,4 +275,5 @@ pub(crate) fn execute_selection(
     checked_switch(repo, &source, target, expected.as_deref(), false, || {
         Executor::new(repo.work_dir()).scm_switch(kind, name, target, branch, detached)
     })
+    .map(|_| ())
 }

@@ -58,6 +58,7 @@ impl SwitchHandler<'_> {
                 &serde_json::json!({
                     "schema_version": 1, "operation": "switch", "dry_run": result.dry_run,
                     "task": null, "branch": result.branch,
+                    "verified_commit": result.verified_commit.map(|id| id.to_string()),
                     "saved": result.saved.as_ref().map(ShelfDocument::from),
                     "restored": result.restored.as_ref().map(ShelfDocument::from),
                 }),
