@@ -20,17 +20,17 @@ struct Temporary {
 }
 
 impl Temporary {
-    fn owned(path: PathBuf, file: fs::File) -> Result<(Self, fs::File), EditError> {
-        #[cfg(windows)]
-        let id = windows::file_id(&file).map_err(EditError::Io)?;
-        Ok((
-            Self {
-                path,
-                #[cfg(windows)]
-                id,
-            },
-            file,
-        ))
+    fn from_open(
+        path: PathBuf,
+        opened: std::io::Result<fs::File>,
+    ) -> Result<(Self, fs::File), EditError> {
+        let file = opened.map_err(EditError::Io)?;
+        let guard = Self {
+            path,
+            #[cfg(windows)]
+            id: windows::file_id(&file).map_err(EditError::Io)?,
+        };
+        Ok((guard, file))
     }
 }
 
@@ -137,12 +137,8 @@ fn publish_bytes(
     let parent = path.parent().ok_or(EditError::UnsafePath)?;
     let (temporary, mut file) = if let Some(path) = staging {
         let path = path.to_owned();
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(EditError::Io)?;
-        Temporary::owned(path, file)?
+        let opened = OpenOptions::new().write(true).create_new(true).open(&path);
+        Temporary::from_open(path, opened)?
     } else {
         temporary(parent)?
     };
@@ -230,9 +226,8 @@ fn temporary(parent: &Path) -> Result<(Temporary, fs::File), EditError> {
             std::process::id()
         ));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Temporary::owned(path, file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(EditError::Io(error)),
+            opened => return Temporary::from_open(path, opened),
         }
     }
     Err(EditError::Io(std::io::Error::from(

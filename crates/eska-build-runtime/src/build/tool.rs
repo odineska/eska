@@ -1628,16 +1628,13 @@ mod tests {
                         version: Some(PlatformVersion::parse_exact("8.5.4.2072").unwrap()),
                     },
                     InstallationCandidate {
-                        source: ToolSource::Path(path_ibcmd.clone()),
+                        source: ToolSource::Path(path_ibcmd),
                         version: None,
                     },
                 ],
             )
             .unwrap();
-            assert_eq!(
-                platform.source,
-                ToolSource::Standard(standard_ibcmd.clone())
-            );
+            assert_eq!(platform.source, ToolSource::Standard(standard_ibcmd));
             let tool = Ibcmd::from_installation(platform, &options);
             assert!(tool.designer_available().unwrap());
             let probes: usize = [&standard, &path_bin]
