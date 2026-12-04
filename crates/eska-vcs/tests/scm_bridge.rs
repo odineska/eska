@@ -2105,3 +2105,91 @@ fn switch_preserves_untracked_drafts_when_git_display_hides_them() {
     assert!(!switch("source", false)["restored"].is_null());
     assert_eq!(fs::read(draft).unwrap(), b"draft bytes");
 }
+
+#[test]
+fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    git(root, &["config", "core.ignoreCase", "false"]);
+    fs::write(root.join("file"), b"original\n").unwrap();
+    git(root, &["add", "file"]);
+    git(root, &["commit", "-qm", "base"]);
+    fs::write(root.join("file"), b"staged\n").unwrap();
+    fs::write(root.join("neighbor"), b"keep\n").unwrap();
+    git(root, &["add", "file", "neighbor"]);
+    let snap = bridge(root, "en", &["scm-status"], None, true);
+    let head = snap["data"]["repository"]["commit"].as_str().unwrap();
+    let position = snap["data"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|v| v["path"] == "file")
+        .unwrap();
+    let row = snap["data"]["index_entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["change_index"] == position)
+        .unwrap();
+    let id = row["id"].as_str().unwrap();
+    let mode = row["mode"].to_string();
+    let args = [
+        "scm-unstage-modified",
+        "--head",
+        head,
+        "--blob",
+        id,
+        "--mode",
+        &mode,
+        "--",
+        "file",
+    ];
+    let guarded = |success: bool| {
+        let output = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+            .args(["--project-dir"])
+            .arg(root)
+            .arg("__bridge")
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    fs::write(root.join("file"), b"working\n").unwrap();
+    let index = root.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    git(root, &["config", "core.sparseCheckout", "true"]);
+    assert_eq!(guarded(true)["data"]["applied"], false);
+    assert_eq!(fs::read(&index).unwrap(), before);
+    git(root, &["config", "--unset", "core.sparseCheckout"]);
+    let lock = root.join(".git/index.lock");
+    fs::write(&lock, b"occupied").unwrap();
+    assert_eq!(guarded(false)["error"], "index_locked");
+    fs::remove_file(lock).unwrap();
+    git(root, &["add", "file"]);
+    let newer = fs::read(&index).unwrap();
+    assert_eq!(guarded(false)["error"], "stale_status");
+    assert_eq!(fs::read(&index).unwrap(), newer);
+    fs::write(root.join("file"), b"staged\n").unwrap();
+    git(root, &["add", "file"]);
+    fs::write(root.join("file"), b"draft\n").unwrap();
+    assert_eq!(guarded(true)["data"]["applied"], true);
+    git(root, &["diff", "--cached", "--quiet", "HEAD", "--", "file"]);
+    let neighbor = Command::new("git")
+        .current_dir(root)
+        .args(["show", ":neighbor"])
+        .output()
+        .unwrap();
+    assert!(neighbor.status.success());
+    assert_eq!(neighbor.stdout, b"keep\n");
+    assert_eq!(fs::read(root.join("file")).unwrap(), b"draft\n");
+}

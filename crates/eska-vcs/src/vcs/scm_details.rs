@@ -12,6 +12,7 @@ pub type Rename = (Vec<u8>, Vec<u8>);
 pub struct Details {
     pub renames: Vec<Rename>,
     pub conflicts: Vec<Conflict>,
+    pub modified: BTreeMap<Vec<u8>, (u32, gix::ObjectId)>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
@@ -30,12 +31,33 @@ impl Details {
         if status
             .entries
             .iter()
-            .any(|entry| entry.index == Some(Change::Conflict))
+            .any(|entry| matches!(entry.index, Some(Change::Conflict | Change::Modified)))
         {
             let index = repo
                 .inner
                 .index_or_empty()
                 .map_err(|source| Error::operation(Operation::Status, source))?;
+            if !index.is_sparse() && index.link().is_none() {
+                for changed in status
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.index == Some(Change::Modified))
+                {
+                    if let Some(entry) =
+                        index.entry_by_path_and_stage(changed.path.as_bstr(), Stage::Unconflicted)
+                        && matches!(
+                            entry.mode,
+                            gix::index::entry::Mode::FILE
+                                | gix::index::entry::Mode::FILE_EXECUTABLE
+                        )
+                        && !entry.id.is_null()
+                    {
+                        details
+                            .modified
+                            .insert(changed.path.to_vec(), (entry.mode.bits(), entry.id));
+                    }
+                }
+            }
             for entry in status
                 .entries
                 .iter()

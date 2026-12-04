@@ -42,19 +42,9 @@ pub(super) fn try_stage(
     if reader.checksum() != checksum {
         return Err(io::Error::other("index changed during preflight"));
     }
-    let mut record = Record::default();
-    while reader.next_entry(&mut record)? {}
-    let mut extensions = Vec::new();
-    while let Some((signature, size)) = reader.next_extension_header()? {
-        if !matches!(&signature, b"TREE" | b"IEOT" | b"EOIE") || size > 8 * 1024 * 1024 {
-            return Ok(false);
-        }
-        let data = reader.extension_bytes(size)?;
-        if signature == *b"IEOT" && ieot_blocks(&data).is_err() {
-            return Ok(false);
-        }
-        extensions.push((signature, data));
-    }
+    let Some(extensions) = read_extensions(&mut reader)? else {
+        return Ok(false);
+    };
     let before = paths
         .iter()
         .map(|path| file_stat(&repo.work_dir().join(path)))
@@ -108,6 +98,171 @@ pub(super) fn try_stage(
     Ok(true)
 }
 
+type Extensions = Vec<([u8; 4], Vec<u8>)>;
+
+fn read_extensions(reader: &mut Reader) -> io::Result<Option<Extensions>> {
+    let mut record = Record::default();
+    while reader.next_entry(&mut record)? {}
+    let mut extensions = Vec::new();
+    while let Some((signature, size)) = reader.next_extension_header()? {
+        if !matches!(&signature, b"TREE" | b"IEOT" | b"EOIE") || size > 8 * 1024 * 1024 {
+            return Ok(None);
+        }
+        let data = reader.extension_bytes(size)?;
+        if signature == *b"IEOT" && ieot_blocks(&data).is_err() {
+            return Ok(None);
+        }
+        extensions.push((signature, data));
+    }
+    Ok(Some(extensions))
+}
+
+fn unstage_config_supported(repo: &Repository) -> Result<bool, serde_json::Value> {
+    use serde_json::json;
+    let config = repo.status_config().map_err(|_| json!("status"))?;
+    let ordinary_index = [
+        "core.sparseCheckout",
+        "core.ignoreCase",
+        "core.precomposeUnicode",
+        "index.skipHash",
+        "index.sparse",
+    ]
+    .iter()
+    .all(|key| {
+        config
+            .boolean(*key)
+            .is_ok_and(|setting| setting != Some(true))
+    }) && [
+        "index.version",
+        "index.threads",
+        "core.sharedRepository",
+        "core.fsyncMethod",
+    ]
+    .iter()
+    .all(|key| config.string(*key).is_none())
+        && [
+            "GIT_INDEX_FILE",
+            "GIT_INDEX_VERSION",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+        ]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none());
+    Ok(ordinary_index
+        && configuration_allows_streaming(&config, true)
+        && hooks_allow_streaming(repo, &config).map_err(|_| json!("index"))?)
+}
+
+/// Compare the clicked HEAD and stage-zero entry while holding the real index lock.
+/// Retain every other record; resetting stat avoids claiming that HEAD matches the working file.
+pub(super) fn unstage_modified(
+    repo: &Repository,
+    path: &Path,
+    expected_head: gix::ObjectId,
+    expected_blob: gix::ObjectId,
+    expected_mode: u32,
+) -> Result<bool, serde_json::Value> {
+    use serde_json::json;
+    if !unstage_config_supported(repo)? {
+        return Ok(false);
+    }
+    let mut lock = repo.lock_index().map_err(|_| json!("index_locked"))?;
+    repo.check_index_size().map_err(|_| json!("index"))?;
+    let worktree = repo.work_dir().join(path);
+    let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
+    super::scm_bridge::validate_path(repo, Some(&index), path)?;
+    let Ok(worktree_stat) = file_stat(&worktree) else {
+        return Ok(false);
+    };
+    if index.is_sparse()
+        || index.link().is_some()
+        || index
+            .entries()
+            .iter()
+            .any(|e| e.stage() != Stage::Unconflicted)
+    {
+        return Ok(false);
+    }
+    let key = gix::path::into_bstr(path).map_err(|_| json!("path"))?;
+    let key = gix::path::to_unix_separators_on_windows(key);
+    let entry = index
+        .entry_by_path(key.as_ref())
+        .ok_or_else(|| json!("stale_status"))?;
+    if entry
+        .flags
+        .intersects(Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE | Flags::ASSUME_VALID)
+    {
+        return Ok(false);
+    }
+    if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+        || entry.id != expected_blob
+        || entry.mode.bits() != expected_mode
+        || repo.head().map_err(|_| json!("head"))?.id() != Some(expected_head)
+    {
+        return Err(json!("stale_status"));
+    }
+    let tree = repo
+        .inner
+        .find_commit(expected_head)
+        .and_then(|commit| commit.tree())
+        .map_err(|_| json!("head"))?;
+    let old = tree
+        .lookup_entry_by_path(path)
+        .map_err(|_| json!("head"))?
+        .ok_or_else(|| json!("stale_status"))?;
+    let mode = match old.mode().value() {
+        0o100_644 => Mode::FILE,
+        0o100_755 => Mode::FILE_EXECUTABLE,
+        _ => return Ok(false),
+    };
+    if old.object_id() == entry.id && mode == entry.mode {
+        return Err(json!("stale_status"));
+    }
+    let error = |_| json!("index");
+    let Some(mut reader) =
+        Reader::open(&repo.index_path(), repo.inner.object_hash()).map_err(error)?
+    else {
+        return Ok(false);
+    };
+    let checksum = reader.checksum();
+    if index.checksum() != Some(checksum) {
+        return Err(json!("stale_status"));
+    }
+    let Some(extensions) = read_extensions(&mut reader).map_err(error)? else {
+        return Ok(false);
+    };
+    let updates = BTreeMap::from([(
+        key.into_owned(),
+        Update {
+            stat: Stat::default(),
+            mode,
+            id: old.object_id(),
+        },
+    )]);
+    if let Err(err) = rewrite(
+        repo,
+        &mut lock,
+        checksum,
+        &updates,
+        &std::collections::BTreeSet::default(),
+        extensions,
+    ) {
+        if err.kind() == io::ErrorKind::Unsupported {
+            return Ok(false);
+        }
+        return Err(json!("index"));
+    }
+    if repo.head().map_err(|_| json!("head"))?.id() != Some(expected_head) {
+        return Err(json!("stale_status"));
+    }
+    if file_stat(&worktree).ok() != Some(worktree_stat) {
+        return Err(json!("stale_status"));
+    }
+    lock.flush().map_err(error)?;
+    lock.commit().map_err(|_| json!("mutation"))?;
+    Ok(true)
+}
 fn supported(
     repo: &Repository,
     index: &gix::index::State,
@@ -115,7 +270,7 @@ fn supported(
     keys: &[BString],
     config: &gix::config::File,
 ) -> io::Result<bool> {
-    if !configuration_allows_streaming(config) || !hooks_allow_streaming(repo, config)? {
+    if !configuration_allows_streaming(config, false) || !hooks_allow_streaming(repo, config)? {
         return Ok(false);
     }
     if paths.len() > 512
@@ -189,10 +344,10 @@ fn supported(
     Ok(true)
 }
 
-fn configuration_allows_streaming(config: &gix::config::File) -> bool {
+fn configuration_allows_streaming(config: &gix::config::File, allow_empty_global: bool) -> bool {
     // Native Git owns durability, monitor and automatic index-format policies.
     // Environment-only configuration is intentionally not interpreted by gix.
-    if !environment_allows_streaming() {
+    if !environment_allows_streaming(allow_empty_global) {
         return false;
     }
     if config
@@ -209,14 +364,16 @@ fn configuration_allows_streaming(config: &gix::config::File) -> bool {
         })
 }
 
-fn environment_allows_streaming() -> bool {
-    if [
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
+fn environment_allows_streaming(allow_empty_global: bool) -> bool {
+    if std::env::var_os("GIT_CONFIG_GLOBAL").is_some_and(|path| {
+        !(allow_empty_global
+            && ((cfg!(unix) && path == "/dev/null") || (cfg!(windows) && path == "NUL")))
+    }) {
+        return false;
+    }
+    if ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
     {
         return false;
     }

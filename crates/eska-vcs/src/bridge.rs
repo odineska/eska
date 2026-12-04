@@ -31,6 +31,16 @@ pub struct BridgeArgs {
 enum ScmOperation {
     #[command(name = "scm-root")]
     Root,
+    #[command(name = "scm-unstage-modified")]
+    UnstageModified {
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        blob: String,
+        #[arg(long)]
+        mode: u32,
+        file: PathBuf,
+    },
     #[command(name = "scm-stage-lines")]
     StageLines { file: PathBuf },
     #[command(name = "scm-history")]
@@ -185,6 +195,15 @@ pub fn source_changes(
 impl ScmOperation {
     fn run(&self, root: &Path) -> (&'static str, Result<Value, Value>) {
         match self {
+            Self::UnstageModified {
+                head,
+                blob,
+                mode,
+                file,
+            } => (
+                "scm_unstage_modified",
+                scm::unstage_modified(root, file, head, blob, *mode),
+            ),
             Self::StageLines { file } => ("scm_stage_lines", scm::stage_lines_input(root, file)),
             Self::History { limit, cursor } => {
                 ("scm_history", scm::history(root, *limit, cursor.as_deref()))

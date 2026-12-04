@@ -175,8 +175,12 @@ pub(crate) fn document(snapshot: &Snapshot) -> Value {
     let branch = reference.map(|reference| {
         json_git_text(reference.strip_prefix(b"refs/heads/").unwrap_or(reference))
     });
-    let changes: Vec<_> = snapshot.status.entries.iter().map(|entry| {
+    let mut index_entries = Vec::new();
+    let changes: Vec<_> = snapshot.status.entries.iter().enumerate().map(|(position, entry)| {
         let (path, path_encoding) = json_git_text(&entry.path);
+        if let Some((mode, id)) = snapshot.scm.modified.get(entry.path.as_slice()) {
+            index_entries.push(json!({"change_index":position,"mode":mode,"id":id.to_string()}));
+        }
         json!({"path":path,"path_encoding":path_encoding,"index":entry.index.map(kind),"worktree":entry.worktree.map(kind)})
     }).collect();
     let conflicts: Vec<_> = snapshot.scm.conflicts.iter().map(|entry| {
@@ -188,7 +192,11 @@ pub(crate) fn document(snapshot: &Snapshot) -> Value {
         let (to, to_encoding) = json_git_text(to);
         json!({"stage":"index","from":from,"from_encoding":from_encoding,"to":to,"to_encoding":to_encoding})
     }).collect();
-    json!({"conflicts":conflicts,"renames":renames,"schema_version":1,"kind":"snapshot","repository":{"root":root,"root_encoding":root_encoding,"head":head,"branch":branch.as_ref().map(|(value,_)|value),"branch_encoding":branch.as_ref().map(|(_,encoding)|encoding),"commit":commit},"changes":changes})
+    let mut document = json!({"conflicts":conflicts,"renames":renames,"schema_version":1,"kind":"snapshot","repository":{"root":root,"root_encoding":root_encoding,"head":head,"branch":branch.as_ref().map(|(value,_)|value),"branch_encoding":branch.as_ref().map(|(_,encoding)|encoding),"commit":commit},"changes":changes});
+    if !index_entries.is_empty() {
+        document["index_entries"] = Value::Array(index_entries);
+    }
+    document
 }
 
 const fn kind(change: Change) -> &'static str {
