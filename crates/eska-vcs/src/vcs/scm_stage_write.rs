@@ -36,13 +36,13 @@ pub(super) fn try_stage(
     let mut lock = repo
         .lock_index()
         .map_err(|_| io::Error::other("index locked"))?;
-    let Some(mut reader) = Reader::open(&repo.index_path(), repo.inner.object_hash())? else {
+    let Some(reader) = Reader::open(&repo.index_path(), repo.inner.object_hash())? else {
         return Ok(false);
     };
     if reader.checksum() != checksum {
         return Err(io::Error::other("index changed during preflight"));
     }
-    let Some(extensions) = read_extensions(&mut reader)? else {
+    let Some(extensions) = read_extensions(reader)? else {
         return Ok(false);
     };
     let before = paths
@@ -100,7 +100,8 @@ pub(super) fn try_stage(
 
 type Extensions = Vec<([u8; 4], Vec<u8>)>;
 
-fn read_extensions(reader: &mut Reader) -> io::Result<Option<Extensions>> {
+// Consume the preflight reader so Windows can replace the index when the lock commits.
+fn read_extensions(mut reader: Reader) -> io::Result<Option<Extensions>> {
     let mut record = Record::default();
     while reader.next_entry(&mut record)? {}
     let mut extensions = Vec::new();
@@ -222,7 +223,7 @@ pub(super) fn unstage_modified(
         return Err(json!("stale_status"));
     }
     let error = |_| json!("index");
-    let Some(mut reader) =
+    let Some(reader) =
         Reader::open(&repo.index_path(), repo.inner.object_hash()).map_err(error)?
     else {
         return Ok(false);
@@ -231,7 +232,7 @@ pub(super) fn unstage_modified(
     if index.checksum() != Some(checksum) {
         return Err(json!("stale_status"));
     }
-    let Some(extensions) = read_extensions(&mut reader).map_err(error)? else {
+    let Some(extensions) = read_extensions(reader).map_err(error)? else {
         return Ok(false);
     };
     let updates = BTreeMap::from([(
