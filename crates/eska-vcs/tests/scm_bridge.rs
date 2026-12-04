@@ -2134,10 +2134,13 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
         .unwrap();
     let id = row["id"].as_str().unwrap();
     let mode = row["mode"].to_string();
+    let head_ref = snap["data"]["index_head_ref"].as_str().unwrap();
     let args = [
         "scm-unstage-modified",
         "--head",
         head,
+        "--head-ref",
+        head_ref,
         "--blob",
         id,
         "--mode",
@@ -2167,6 +2170,14 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
     fs::write(root.join("file"), b"working\n").unwrap();
     let index = root.join(".git/index");
     let before = fs::read(&index).unwrap();
+    git(root, &["branch", "same-object", head]);
+    git(root, &["symbolic-ref", "HEAD", "refs/heads/same-object"]);
+    assert_eq!(guarded(false)["error"], "stale_status");
+    assert_eq!(fs::read(&index).unwrap(), before);
+    git(root, &["update-ref", "--no-deref", "HEAD", head]);
+    assert_eq!(guarded(false)["error"], "stale_status");
+    assert_eq!(fs::read(&index).unwrap(), before);
+    git(root, &["symbolic-ref", "HEAD", head_ref]);
     git(root, &["config", "core.sparseCheckout", "true"]);
     assert_eq!(guarded(true)["data"]["applied"], false);
     assert_eq!(fs::read(&index).unwrap(), before);
@@ -2192,4 +2203,59 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
     assert!(neighbor.status.success());
     assert_eq!(neighbor.stdout, b"keep\n");
     assert_eq!(fs::read(root.join("file")).unwrap(), b"draft\n");
+}
+
+#[test]
+fn delayed_unstage_rejects_mode_path_and_new_commit_before_replacing_the_index() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "source"]);
+    git(root, &["config", "core.ignoreCase", "false"]);
+    let path = root.join("file");
+    fs::write(&path, b"base").unwrap();
+    git(root, &["add", "--", "file"]);
+    git(root, &["commit", "-qm", "base"]);
+    fs::write(&path, b"stage").unwrap();
+    git(root, &["add", "--", "file"]);
+    fs::write(&path, b"draft").unwrap();
+    let snap = bridge(root, "en", &["scm-status"], None, true);
+    let data = &snap["data"];
+    let row = &data["index_entries"][0];
+    let mode = row["mode"].to_string();
+    let args = [
+        "scm-unstage-modified",
+        "--head",
+        data["repository"]["commit"].as_str().unwrap(),
+        "--head-ref",
+        data["index_head_ref"].as_str().unwrap(),
+        "--blob",
+        row["id"].as_str().unwrap(),
+        "--mode",
+        &mode,
+        "--",
+        "file",
+    ];
+    let reject = || {
+        let index = root.join(".git/index");
+        let before = fs::read(&index).unwrap();
+        assert_eq!(
+            bridge(root, "en", &args, None, false)["error"],
+            "stale_status"
+        );
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), b"draft");
+    };
+    git(root, &["update-index", "--chmod=+x", "--", "file"]);
+    reject();
+    git(root, &["update-index", "--chmod=-x", "--", "file"]);
+    git(root, &["mv", "--", "file", "moved"]);
+    fs::write(&path, b"draft").unwrap();
+    reject();
+    fs::remove_file(&path).unwrap();
+    git(root, &["mv", "--", "moved", "file"]);
+    git(
+        root,
+        &["commit", "--allow-empty", "--only", "-qm", "new HEAD"],
+    );
+    reject();
 }

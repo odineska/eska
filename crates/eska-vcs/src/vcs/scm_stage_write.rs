@@ -3,7 +3,7 @@
 use super::{
     command::Executor,
     index_stream::{Reader, Record},
-    repository::Repository,
+    repository::{Head, Repository},
 };
 use gix::{
     bstr::{BString, ByteSlice},
@@ -160,6 +160,7 @@ pub(super) fn unstage_modified(
     repo: &Repository,
     path: &Path,
     expected_head: gix::ObjectId,
+    expected_ref: Option<&str>,
     expected_blob: gix::ObjectId,
     expected_mode: u32,
 ) -> Result<bool, serde_json::Value> {
@@ -195,10 +196,11 @@ pub(super) fn unstage_modified(
     {
         return Ok(false);
     }
-    if !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+    let head = repo.head().map_err(|_| json!("head"))?;
+    if !selected_head_matches(&head, expected_head, expected_ref)
+        || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
         || entry.id != expected_blob
         || entry.mode.bits() != expected_mode
-        || repo.head().map_err(|_| json!("head"))?.id() != Some(expected_head)
     {
         return Err(json!("stale_status"));
     }
@@ -253,7 +255,7 @@ pub(super) fn unstage_modified(
         }
         return Err(json!("index"));
     }
-    if repo.head().map_err(|_| json!("head"))?.id() != Some(expected_head) {
+    if repo.head().map_err(|_| json!("head"))? != head {
         return Err(json!("stale_status"));
     }
     if file_stat(&worktree).ok() != Some(worktree_stat) {
@@ -263,6 +265,19 @@ pub(super) fn unstage_modified(
     lock.commit().map_err(|_| json!("mutation"))?;
     Ok(true)
 }
+fn selected_head_matches(
+    head: &Head,
+    expected_id: gix::ObjectId,
+    expected_ref: Option<&str>,
+) -> bool {
+    let target: &[u8] = match head {
+        Head::Attached { reference, .. } => reference.as_slice(),
+        Head::Detached { .. } => b"HEAD",
+        Head::Unborn { .. } => return false,
+    };
+    head.id() == Some(expected_id) && expected_ref.is_none_or(|name| name.as_bytes() == target)
+}
+
 fn supported(
     repo: &Repository,
     index: &gix::index::State,

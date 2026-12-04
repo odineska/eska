@@ -194,6 +194,15 @@ pub(crate) fn document(snapshot: &Snapshot) -> Value {
     }).collect();
     let mut document = json!({"conflicts":conflicts,"renames":renames,"schema_version":1,"kind":"snapshot","repository":{"root":root,"root_encoding":root_encoding,"head":head,"branch":branch.as_ref().map(|(value,_)|value),"branch_encoding":branch.as_ref().map(|(_,encoding)|encoding),"commit":commit},"changes":changes});
     if !index_entries.is_empty() {
+        // Older clients ignore this key. A detached HEAD and a symbolic ref at
+        // the same commit must not authorize each other's delayed writes.
+        if let Some(target) = match &snapshot.head {
+            Head::Attached { reference, .. } => std::str::from_utf8(reference.as_slice()).ok(),
+            Head::Detached { .. } => Some("HEAD"),
+            Head::Unborn { .. } => None,
+        } {
+            document["index_head_ref"] = json!(target);
+        }
         document["index_entries"] = Value::Array(index_entries);
     }
     document

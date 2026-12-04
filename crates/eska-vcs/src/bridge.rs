@@ -36,6 +36,8 @@ enum ScmOperation {
         #[arg(long)]
         head: String,
         #[arg(long)]
+        head_ref: Option<String>,
+        #[arg(long)]
         blob: String,
         #[arg(long)]
         mode: u32,
@@ -197,12 +199,13 @@ impl ScmOperation {
         match self {
             Self::UnstageModified {
                 head,
+                head_ref,
                 blob,
                 mode,
                 file,
             } => (
                 "scm_unstage_modified",
-                scm::unstage_modified(root, file, head, blob, *mode),
+                scm::unstage_modified(root, file, head, head_ref.as_deref(), blob, *mode),
             ),
             Self::StageLines { file } => ("scm_stage_lines", scm::stage_lines_input(root, file)),
             Self::History { limit, cursor } => {

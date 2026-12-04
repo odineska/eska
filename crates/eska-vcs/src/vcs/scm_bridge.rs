@@ -212,12 +212,26 @@ pub fn blob(start: &Path, revision: &Revision, path: &Path) -> Reply {
 }
 
 /// A handled=false response guarantees that neither the index nor the worktree was changed.
-pub fn unstage_modified(start: &Path, path: &Path, head: &str, blob: &str, mode: u32) -> Reply {
+pub fn unstage_modified(
+    start: &Path,
+    path: &Path,
+    head: &str,
+    head_ref: Option<&str>,
+    blob: &str,
+    mode: u32,
+) -> Reply {
     let repo = repository(start)?;
     let parse =
         |value: &str| gix::ObjectId::from_hex(value.as_bytes()).map_err(|_| json!("stale_status"));
-    super::scm_stage_write::unstage_modified(&repo, path, parse(head)?, parse(blob)?, mode)
-        .map(|applied| json!({"applied":applied}))
+    super::scm_stage_write::unstage_modified(
+        &repo,
+        path,
+        parse(head)?,
+        head_ref,
+        parse(blob)?,
+        mode,
+    )
+    .map(|applied| json!({"applied":applied}))
 }
 pub fn files_input(start: &Path, action: Action, paths: &[PathBuf], stdin: bool) -> Reply {
     use std::io::Read;
