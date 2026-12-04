@@ -1574,7 +1574,16 @@ mod tests {
 
     #[test]
     fn equal_series_versions_prefer_the_standard_installation_with_its_designer() {
-        use std::os::unix::{fs::PermissionsExt as _, fs::symlink};
+        #[cfg(windows)]
+        let (ibcmd, script) = (
+            "ibcmd.cmd",
+            "@echo off\r\necho probe>>\"%~dp0ibcmd.calls\"\r\necho 8.5.4.2072\r\n",
+        );
+        #[cfg(unix)]
+        let (ibcmd, script) = (
+            "ibcmd",
+            "#!/bin/sh\nprintf 'probe\\n' >> \"$0.calls\"\nprintf '8.5.4.2072\\n'\n",
+        );
 
         let root = env::var_os("ESKA_TEST_ROOT").expect("ESKA_TEST_ROOT");
         for same_executable in [false, true] {
@@ -1583,20 +1592,32 @@ mod tests {
             let path_bin = directory.path().join("bin");
             std::fs::create_dir(&standard).unwrap();
             std::fs::create_dir(&path_bin).unwrap();
-            let standard_ibcmd = standard.join("ibcmd");
-            let path_ibcmd = path_bin.join("ibcmd");
-            let script = "#!/bin/sh\nprintf 'probe\\n' >> \"$0.calls\"\nprintf '8.5.4.2072\\n'\n";
+            let standard_ibcmd = standard.join(ibcmd);
             std::fs::write(&standard_ibcmd, script).unwrap();
-            std::fs::set_permissions(&standard_ibcmd, std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-            std::fs::write(standard.join("1cv8"), "").unwrap();
-            if same_executable {
-                symlink(&standard_ibcmd, &path_ibcmd).unwrap();
-            } else {
-                std::fs::write(&path_ibcmd, script).unwrap();
-                std::fs::set_permissions(&path_ibcmd, std::fs::Permissions::from_mode(0o755))
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&standard_ibcmd, std::fs::Permissions::from_mode(0o755))
                     .unwrap();
             }
+            std::fs::write(standard.join("1cv8"), "").unwrap();
+            let path_ibcmd = if same_executable {
+                #[cfg(unix)]
+                {
+                    let alias = path_bin.join(ibcmd);
+                    std::os::unix::fs::symlink(&standard_ibcmd, &alias).unwrap();
+                    alias
+                }
+                #[cfg(windows)]
+                {
+                    // A distinct spelling of the same executable needs no symlink privilege.
+                    path_bin.join("..").join("installation").join(ibcmd)
+                }
+            } else {
+                let other = path_bin.join(ibcmd);
+                std::fs::copy(&standard_ibcmd, &other).unwrap();
+                other
+            };
             let options = ToolOptions::default();
             let platform = select_series(
                 &PlatformVersion::parse("8.5.4").unwrap(),
@@ -1619,10 +1640,10 @@ mod tests {
             );
             let tool = Ibcmd::from_installation(platform, &options);
             assert!(tool.designer_available().unwrap());
-            let probes: usize = [&standard_ibcmd, &path_ibcmd]
+            let probes: usize = [&standard, &path_bin]
                 .into_iter()
                 .map(|path| {
-                    std::fs::read_to_string(path.with_file_name("ibcmd.calls"))
+                    std::fs::read_to_string(path.join("ibcmd.calls"))
                         .map_or(0, |calls| calls.lines().count())
                 })
                 .sum();
