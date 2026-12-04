@@ -60,7 +60,7 @@ pub fn root(start: &Path) -> Reply {
     let (root, root_encoding) = json_path(repo.work_dir().as_os_str());
     let git_available = Executor::new(repo.work_dir()).git_available();
     Ok(json!({"root":root,"root_encoding":root_encoding,
-        "index_blobs_available":true,"history_available":true,"history_message_available":true,"safe_switch_available":true,"mutations_available":git_available,"branches_available":git_available,"branch_actions_available":git_available,"line_staging_available":true}))
+        "index_blobs_available":true,"history_available":true,"history_message_available":true,"safe_switch_available":true,"clean_switch_available":true,"mutations_available":git_available,"branches_available":git_available,"branch_actions_available":git_available,"line_staging_available":true}))
 }
 /// List existing local branch names without remote guessing or a second repository watcher.
 pub fn branches(start: &Path) -> Reply {
@@ -84,30 +84,14 @@ pub fn branches(start: &Path) -> Reply {
 
 /// Switch only to an exact local branch; Git retains its worktree safety checks.
 pub fn checkout(start: &Path, branch: &str) -> Reply {
-    let reference = format!("refs/heads/{branch}");
-    if branch.is_empty()
-        || branch.starts_with('-')
-        || branch == "@"
-        || gix::validate::reference::branch_name(reference.as_bytes().as_bstr()).is_err()
-    {
-        return Err(json!("branch_invalid"));
-    }
     let repo = repository(start)?;
-    if !repo
-        .references()
-        .map_err(|_| json!("references"))?
-        .iter()
-        .any(|candidate| candidate.name.as_slice() == reference.as_bytes())
-    {
-        return Err(json!("branch_not_found"));
-    }
-    let executor = Executor::new(repo.work_dir());
-    if !executor.git_available() {
+    if !Executor::new(repo.work_dir()).git_available() {
         return Err(json!("git_unavailable"));
     }
-    executor
-        .switch_existing_branch(branch)
-        .map_err(|_| json!("checkout_failed"))?;
+    crate::project::switch::execute_branch(start, branch, false).map_err(|error| match error {
+        crate::project::switch::SwitchError::TargetCheckedOut { .. } => json!("checkout_failed"),
+        other => super::scm_branches::switch_error(other),
+    })?;
     Ok(json!({}))
 }
 

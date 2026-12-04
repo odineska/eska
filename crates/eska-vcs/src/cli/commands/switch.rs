@@ -46,9 +46,6 @@ impl SwitchHandler<'_> {
         let result = match execution {
             Ok(result) => result,
             Err(error) => {
-                if let switch::SwitchError::Shelf(error) = &error {
-                    return shelves::write_error(self.args.format, error, localizer);
-                }
                 return shelves::fail(
                     self.args.format,
                     error_code(&error),
@@ -66,12 +63,6 @@ impl SwitchHandler<'_> {
                 }),
                 localizer,
             );
-        }
-        if let Some(saved) = &result.saved {
-            shelves::write_human(saved, false, self.args.dry_run, localizer);
-        }
-        if let Some(restored) = &result.restored {
-            shelves::write_human(restored, true, self.args.dry_run, localizer);
         }
         let key = if self.args.dry_run {
             "switch-preview"
@@ -91,12 +82,18 @@ impl SwitchHandler<'_> {
 /// Translate domain failures at the presentation boundary.
 fn present_error(error: &switch::SwitchError, localizer: &Localizer) -> String {
     match error {
+        switch::SwitchError::Dirty => localizer.text("switch-dirty"),
+        switch::SwitchError::SourceChanged => localizer.text("switch-source-changed"),
+        switch::SwitchError::NeedsReview => localizer.text("switch-needs-review"),
         switch::SwitchError::InvalidBranch => localizer.text("switch-branch-invalid"),
         switch::SwitchError::WorkflowNotConfigured => localizer.text("switch-workflow-missing"),
         switch::SwitchError::Policy(_) => localizer.text("switch-policy-error"),
         switch::SwitchError::Repository(_) => localizer.text("switch-repository-error"),
         switch::SwitchError::ProjectOutsideRepository { .. } => {
             localizer.text("switch-project-outside-repository")
+        }
+        switch::SwitchError::Shelf(crate::vcs::shelves::Error::UnsupportedIndex) => {
+            localizer.text("switch-unsupported-index")
         }
         switch::SwitchError::Shelf(error) => {
             localizer.text(&format!("shelf-error-{}", shelves::error_code(error)))
@@ -120,6 +117,9 @@ fn present_error(error: &switch::SwitchError, localizer: &Localizer) -> String {
 /// Preserve locale-independent switch failure codes.
 const fn error_code(error: &switch::SwitchError) -> &'static str {
     match error {
+        switch::SwitchError::Dirty => "dirty",
+        switch::SwitchError::SourceChanged => "source-changed",
+        switch::SwitchError::NeedsReview => "switch-needs-review",
         switch::SwitchError::InvalidBranch => "branch-invalid",
         switch::SwitchError::WorkflowNotConfigured => "workflow-missing",
         switch::SwitchError::Policy(_) => "policy",

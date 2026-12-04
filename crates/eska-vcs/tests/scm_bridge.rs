@@ -703,7 +703,14 @@ fn branch_checkout_preserves_conflicting_tracked_staged_untracked_and_ignored_fi
             }
             let head = fs::read(root.join(".git/HEAD")).unwrap();
             let rejected = bridge(root, locale, &["scm-checkout", "--", "target"], None, false);
-            assert_eq!(rejected["error"], "checkout_failed");
+            assert_eq!(
+                rejected["error"],
+                if path == "ignored" {
+                    "checkout_failed"
+                } else {
+                    "dirty"
+                }
+            );
             assert_eq!(
                 fs::read_to_string(root.join(path)).unwrap(),
                 "keep my work\n"
@@ -780,6 +787,7 @@ fn branches_capability_is_false_without_git_and_reads_remain_available() {
             let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
             if operation == "scm-root" {
                 assert_eq!(reply["data"]["safe_switch_available"], true);
+                assert_eq!(reply["data"]["clean_switch_available"], true);
                 assert_eq!(reply["data"]["history_available"], true);
                 assert_eq!(reply["data"]["branches_available"], false);
                 assert_eq!(reply["data"]["mutations_available"], false);
@@ -1038,9 +1046,9 @@ fn branch_picker_commit_prefix_does_not_resolve_hexadecimal_refs() {
     );
 }
 
-/// Every actual branch-picker checkout shelves source bytes before changing HEAD.
+/// Every picker action rejects a dirty source before changing HEAD or shelves.
 #[test]
-fn branch_picker_shelves_create_remote_tag_and_detached_transitions() {
+fn branch_picker_refuses_dirty_create_remote_tag_and_detached_transitions() {
     for selection in [
         vec!["--kind", "head", "--branch", "created", "--", "HEAD"],
         vec!["--kind", "remote", "--", "origin/remote-topic"],
@@ -1075,19 +1083,10 @@ fn branch_picker_shelves_create_remote_tag_and_detached_transitions() {
         let index = fs::read(root.join(".git/index")).unwrap();
         let mut args = vec!["scm-switch"];
         args.extend(selection);
-        let result = bridge(root, "ru", &args, None, true);
-        assert_eq!(result["data"]["saved"], true);
-        assert_eq!(result["data"]["restored"], false);
-        assert_eq!(fs::read(root.join("file")).unwrap(), b"base");
-        assert!(!root.join("new").exists());
-        let result = bridge(
-            root,
-            "en",
-            &["scm-switch", "--kind", "local", "--", "main"],
-            None,
-            true,
-        );
-        assert_eq!(result["data"]["restored"], true);
+        let head = fs::read(root.join(".git/HEAD")).unwrap();
+        assert_eq!(bridge(root, "ru", &args, None, false)["error"], "dirty");
+        assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), head);
+        assert!(!root.join(".git/eska-shelves").exists());
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         assert_eq!(fs::read(root.join("file")).unwrap(), b"unstaged\r\n");
         assert_eq!(fs::read(root.join("new")).unwrap(), b"untracked");
@@ -2093,17 +2092,99 @@ fn switch_preserves_untracked_drafts_when_git_display_hides_them() {
             cmd.arg("--dry-run");
         }
         let out = cmd.args(["--", target]).current_dir(root).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let before = fs::read(root.join(".git/index")).unwrap();
-    assert!(!switch("target", true)["saved"].is_null());
-    assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
-    assert_eq!(fs::read(&draft).unwrap(), b"draft bytes");
-    assert!(!switch("target", false)["saved"].is_null());
-    assert!(!draft.exists());
-    assert!(!switch("source", false)["restored"].is_null());
-    assert_eq!(fs::read(draft).unwrap(), b"draft bytes");
+    for preview in [true, false] {
+        assert_eq!(switch("target", preview)["error"]["code"], "dirty");
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+        assert_eq!(fs::read(&draft).unwrap(), b"draft bytes");
+        assert!(!root.join(".git/eska-shelves").exists());
+    }
+}
+
+// Place the writer exactly after ESKA's preflight, at entry to its Git child.
+// Only the synthetic child's PATH is changed.
+#[cfg(unix)]
+#[test]
+fn switch_reports_late_writes_without_rollback_or_shelf_mutation() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = support::TestDir::new();
+    let root = fixture.0.join("repository");
+    let bin = fixture.0.join("bin");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&bin).unwrap();
+    git(&root, &["init", "-b", "source"]);
+    fs::write(root.join("affected"), b"old").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "source"]);
+    git(&root, &["switch", "-c", "target"]);
+    fs::write(root.join("affected"), b"new").unwrap();
+    git(&root, &["commit", "-am", "target"]);
+    git(&root, &["switch", "source"]);
+    let driver = bin.join("git");
+    fs::write(
+        &driver,
+        r#"#!/bin/sh
+if [ "$1" = switch ]; then
+    printf 'late' > "$TRIAL_PATH"
+    if [ "$TRIAL_STAGE" = yes ]; then "$TRIAL_GIT" add -- "$TRIAL_PATH" || exit 1; fi
+fi
+exec "$TRIAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let git_bin = std::env::split_paths(&paths)
+        .map(|p| p.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&paths))).unwrap();
+    for (file, stage, code, branch) in [
+        ("affected", "no", "command", "source"),
+        ("loose", "no", "switch-needs-review", "target"),
+        ("loose", "yes", "switch-needs-review", "target"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("TRIAL_GIT", &git_bin)
+            .env("TRIAL_PATH", file)
+            .env("TRIAL_STAGE", stage)
+            .args(["switch", "--format", "json", "--", "target"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["error"]["code"], code, "{output:?}");
+        assert_eq!(fs::read(root.join(file)).unwrap(), b"late");
+        assert_eq!(
+            fs::read_to_string(root.join(".git/HEAD")).unwrap().trim(),
+            format!("ref: refs/heads/{branch}")
+        );
+        assert!(!root.join(".git/eska-shelves").exists());
+        if stage == "yes" {
+            assert_eq!(
+                Command::new(&git_bin)
+                    .current_dir(&root)
+                    .args(["show", ":loose"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+                b"late"
+            );
+            git(&root, &["restore", "--staged", "loose"]);
+        }
+        if file == "affected" {
+            git(&root, &["restore", "affected"]);
+        } else {
+            fs::remove_file(root.join(file)).unwrap();
+        }
+        git(&root, &["switch", "source"]);
+    }
 }
 
 #[test]

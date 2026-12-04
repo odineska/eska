@@ -43,12 +43,11 @@ fn preserves_changes_outside_a_nested_project() {
     git(&root.0, &["branch", "task/FI-34"]);
     let project = project(&root.0.join("nested"));
     fs::write(root.0.join("outside.txt"), "dirty\n").expect("write outside change");
-    let result = switch::execute(&project, switch::SwitchTarget::Branch("task/FI-34"))
-        .expect("save and switch");
-    assert!(result.saved.is_some());
-    assert!(!root.0.join("outside.txt").exists());
-    let result = switch::execute(&project, switch::SwitchTarget::Base).expect("switch and restore");
-    assert!(result.restored.is_some());
+    assert!(matches!(
+        switch::execute(&project, switch::SwitchTarget::Branch("task/FI-34")),
+        Err(switch::SwitchError::Dirty)
+    ));
+    assert_eq!(current_branch(&root.0), b"main");
     assert_eq!(fs::read(root.0.join("outside.txt")).unwrap(), b"dirty\n");
 }
 
@@ -82,9 +81,9 @@ fn current_branch(root: &Path) -> Vec<u8> {
         .to_vec()
 }
 
-/// Two dirty tasks keep independent index and worktree contents across repeated switches.
+/// A refused transition preserves the staged and working versions of the same file.
 #[test]
-fn round_trip_between_two_dirty_tasks_restores_exact_indexes() {
+fn dirty_task_keeps_exact_index_and_worktree() {
     let root = repository();
     commit(&root.0, "file");
     git(&root.0, &["branch", "task/A"]);
@@ -96,27 +95,17 @@ fn round_trip_between_two_dirty_tasks_restores_exact_indexes() {
     fs::write(root.0.join("file"), b"A unstaged\r\n").unwrap();
     fs::write(root.0.join("A new"), b"A").unwrap();
     let a_index = fs::read(root.0.join(".git/index")).unwrap();
-    let transition = switch::execute(&project, switch::SwitchTarget::Branch("task/B")).unwrap();
-    assert!(transition.saved.is_some());
-    assert!(transition.restored.is_none());
-    assert_eq!(fs::read(root.0.join("file")).unwrap(), b"file\n");
-    assert!(!root.0.join("A new").exists());
-    fs::write(root.0.join("file"), b"B staged").unwrap();
-    git(&root.0, &["add", "file"]);
-    fs::remove_file(root.0.join("file")).unwrap();
-    let b_index = fs::read(root.0.join(".git/index")).unwrap();
-    let transition = switch::execute(&project, switch::SwitchTarget::Branch("task/A")).unwrap();
-    assert!(transition.saved.is_some());
-    assert!(transition.restored.is_some());
+    assert!(matches!(
+        switch::execute(&project, switch::SwitchTarget::Branch("task/B")),
+        Err(switch::SwitchError::Dirty)
+    ));
+    assert_eq!(current_branch(&root.0), b"task/A");
     assert_eq!(fs::read(root.0.join(".git/index")).unwrap(), a_index);
     assert_eq!(fs::read(root.0.join("file")).unwrap(), b"A unstaged\r\n");
     assert_eq!(fs::read(root.0.join("A new")).unwrap(), b"A");
-    switch::execute(&project, switch::SwitchTarget::Branch("task/B")).unwrap();
-    assert_eq!(fs::read(root.0.join(".git/index")).unwrap(), b_index);
-    assert!(!root.0.join("file").exists());
 }
 
-/// A moved or corrupt target shelf fails before capturing the source branch.
+/// An old or corrupt shelf persists across both dirty refusal and a clean switch.
 #[test]
 fn invalid_target_shelf_preserves_the_dirty_source() {
     use crate::backend::vcs::{repository::Repository, shelves};
@@ -127,8 +116,9 @@ fn invalid_target_shelf_preserves_the_dirty_source() {
         let project = project(&root.0);
         switch::execute(&project, switch::SwitchTarget::Branch("task/A")).unwrap();
         fs::write(root.0.join("A"), b"target").unwrap();
-        switch::execute(&project, switch::SwitchTarget::Base).unwrap();
         let repo = Repository::discover(&root.0).unwrap();
+        shelves::Session::acquire(&repo).unwrap().capture().unwrap();
+        switch::execute(&project, switch::SwitchTarget::Base).unwrap();
         let saved = shelves::list(&repo).unwrap().remove(0);
         if corrupt {
             fs::write(
@@ -143,20 +133,46 @@ fn invalid_target_shelf_preserves_the_dirty_source() {
                 &["update-ref", "refs/heads/task/A", &next.to_string()],
             );
         }
+        let shelf_dir = root.0.join(".git/eska-shelves").join(&saved.id);
+        let shelf_files = || {
+            fs::read_dir(&shelf_dir)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (entry.file_name(), fs::read(entry.path()).unwrap())
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let protected_refs = || {
+            git(
+                &root.0,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    "refs/eska/shelves",
+                ],
+            )
+        };
+        let before = (shelf_files(), protected_refs());
         fs::write(root.0.join("source"), b"keep").unwrap();
         let index = fs::read(repo.index_path()).unwrap();
         assert!(matches!(
             switch::execute(&project, switch::SwitchTarget::Branch("task/A")),
-            Err(switch::SwitchError::Shelf(_))
+            Err(switch::SwitchError::Dirty)
         ));
         assert_eq!(current_branch(&root.0), b"main");
         assert_eq!(fs::read(root.0.join("source")).unwrap(), b"keep");
         assert_eq!(fs::read(repo.index_path()).unwrap(), index);
+        fs::remove_file(root.0.join("source")).unwrap();
+        let switched = switch::execute(&project, switch::SwitchTarget::Branch("task/A")).unwrap();
+        assert!(switched.saved.is_none() && switched.restored.is_none());
+        assert!(!root.0.join("A").exists());
+        assert_eq!((shelf_files(), protected_refs()), before);
         assert_eq!(shelves::list(&repo).unwrap(), vec![saved]);
     }
 }
 
-/// Checkout refuses ignored collisions and restores the captured source state.
+/// Native Git refuses to overwrite an ignored file even when the tracked tree is clean.
 #[test]
 fn ignored_checkout_collision_keeps_both_file_contents() {
     let root = repository();
@@ -167,7 +183,6 @@ fn ignored_checkout_collision_keeps_both_file_contents() {
     fs::create_dir_all(root.0.join(".git/info")).unwrap();
     fs::write(root.0.join(".git/info/exclude"), b"collision\n").unwrap();
     fs::write(root.0.join("collision"), b"local ignored").unwrap();
-    fs::write(root.0.join("pending"), b"source pending").unwrap();
     let project = project(&root.0);
     assert!(matches!(
         switch::execute(&project, switch::SwitchTarget::Branch("task/A")),
@@ -178,7 +193,6 @@ fn ignored_checkout_collision_keeps_both_file_contents() {
         fs::read(root.0.join("collision")).unwrap(),
         b"local ignored"
     );
-    assert_eq!(fs::read(root.0.join("pending")).unwrap(), b"source pending");
     assert_eq!(git(&root.0, &["show", "task/A:collision"]), b"collision\n");
 }
 

@@ -44,7 +44,7 @@ pub fn localize(command: clap::Command, localizer: &Localizer) -> clap::Command 
             argument.help(localizer.text("shelf-format-help"))
         })
         .mut_arg("dry_run", |argument| {
-            argument.help(localizer.text("shelf-dry-run-help"))
+            argument.help(localizer.text("switch-dry-run-help"))
         })
         .mut_arg("help", |argument| argument.help(localizer.text("cli-help")))
 }
