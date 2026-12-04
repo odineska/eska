@@ -1,4 +1,4 @@
-//! Shared shelf presentation for explicit shelf commands and automatic task switching.
+//! Presentation helpers for explicit shelf commands and the switch JSON contract.
 
 use crate::{
     cli::{

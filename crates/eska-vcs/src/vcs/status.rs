@@ -72,6 +72,11 @@ impl Repository {
         self.status_paths(&[], &self.status_config()?)
     }
 
+    /// Whole-root status for checkout: a partial directory listing cannot authorize a mutation.
+    pub(crate) fn switch_status(&self) -> Result<Status, Error> {
+        self.status_paths_inner(&[], &self.status_config()?, None, None, true)
+    }
+
     pub(super) fn status_config(&self) -> Result<gix::config::File, Error> {
         effective_git_config(&self.inner)
             .map_err(|source| Error::operation(Operation::Status, source))
@@ -82,7 +87,7 @@ impl Repository {
         paths: &[BString],
         effective: &gix::config::File,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, None, None)
+        self.status_paths_inner(paths, effective, None, None, false)
     }
 
     /// Check selected worktree paths without materializing the entire HEAD tree.
@@ -92,7 +97,7 @@ impl Repository {
         effective: &gix::config::File,
         tracked_only: bool,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, Some(tracked_only), None)
+        self.status_paths_inner(paths, effective, Some(tracked_only), None, false)
     }
 
     pub(super) fn selected_worktree_status_paths(
@@ -101,7 +106,7 @@ impl Repository {
         effective: &gix::config::File,
         index: gix::index::File,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, Some(true), Some(index))
+        self.status_paths_inner(paths, effective, Some(true), Some(index), false)
     }
 
     fn status_paths_inner(
@@ -110,6 +115,7 @@ impl Repository {
         effective: &gix::config::File,
         worktree_tracked_only: Option<bool>,
         selected_index: Option<gix::index::File>,
+        strict_walk: bool,
     ) -> Result<Status, Error> {
         self.check_index_size()?;
         let patterns = literal_patterns(paths);
@@ -166,7 +172,15 @@ impl Repository {
         } else {
             None
         };
-        let platform = selected_status_platform(repository, worktree_tracked_only)?;
+        let walk = if worktree_tracked_only == Some(true) {
+            None
+        } else {
+            Some(
+                untracked_options(repository, strict_walk)
+                    .map_err(|error| Error::operation(Operation::Status, error))?,
+            )
+        };
+        let platform = selected_status_platform(repository, walk)?;
         let mut result = BTreeMap::new();
         let iter: Box<dyn Iterator<Item = gix::Result<gix::status::Item>> + '_> =
             if let Some(index) = selected_index {
@@ -184,7 +198,7 @@ impl Repository {
                         .map(|item| item.map(gix::status::Item::IndexWorktree)),
                 )
             } else {
-                full_status_items(repository, platform, patterns, &mut result)
+                full_status_items(repository, platform, patterns, &mut result, walk)
                     .map_err(|source| Error::operation(Operation::Status, source))?
             };
         for item in iter {
@@ -231,6 +245,7 @@ fn full_status_items(
     platform: gix::status::Platform<'_, gix::progress::Discard>,
     patterns: Vec<BString>,
     paths: &mut BTreeMap<BString, PathStatus>,
+    walk: Option<gix::dirwalk::Options>,
 ) -> gix::Result<StatusItems> {
     let index = repo.index_or_empty()?;
     if index.is_sparse() {
@@ -242,8 +257,8 @@ fn full_status_items(
         return Ok(Box::new(platform.into_iter(patterns)?));
     }
     let workers = parallel_walk::workers(index.entries().len());
-    if workers > 1 {
-        return parallel_walk::with_untracked(repo, &index, workers, || {
+    if let Some(options) = walk.filter(|_| workers > 1) {
+        return parallel_walk::with_untracked(repo, &index, workers, options, || {
             compare_large_index(
                 repo,
                 platform.untracked_files(gix::status::UntrackedFiles::None),
@@ -386,18 +401,8 @@ fn checked_status(paths: BTreeMap<BString, PathStatus>) -> Result<Status, Error>
 
 fn selected_status_platform(
     repository: &gix::Repository,
-    tracked_only: Option<bool>,
+    walk: Option<gix::dirwalk::Options>,
 ) -> Result<gix::status::Platform<'_, gix::progress::Discard>, Error> {
-    // A display preference can disable Gitoxide's walk during construction.
-    // SCM status and shelf preflight still need a full inventory of drafts.
-    let walk = if tracked_only == Some(true) {
-        None
-    } else {
-        Some(
-            untracked_options(repository)
-                .map_err(|source| Error::operation(Operation::Status, source))?,
-        )
-    };
     let platform = repository
         .status(gix::progress::Discard)
         .map_err(|source| Error::operation(Operation::Status, source))?
@@ -407,9 +412,14 @@ fn selected_status_platform(
     Ok(platform)
 }
 
-fn untracked_options(repo: &gix::Repository) -> gix::Result<gix::dirwalk::Options> {
+fn untracked_options(repo: &gix::Repository, strict: bool) -> gix::Result<gix::dirwalk::Options> {
+    // This only configures a read-only walk. The default inventory counts and skips
+    // read_dir errors; checkout requires it to return the error to the caller.
+    let mode = strict
+        .then_some(gix::dir::walk::ForDeletionMode::IgnoredDirectoriesCanHideNestedRepositories);
     Ok(repo
         .dirwalk_options()?
+        .for_deletion(mode)
         .emit_untracked(gix::dir::walk::EmissionMode::Matching)
         .empty_patterns_match_prefix(false))
 }

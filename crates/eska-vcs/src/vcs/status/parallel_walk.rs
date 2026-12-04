@@ -33,9 +33,9 @@ pub(super) fn with_untracked(
     repo: &gix::Repository,
     index: &gix::index::State,
     workers: usize,
+    options: gix::dirwalk::Options,
     compare: impl FnOnce() -> gix::Result<StatusItems>,
 ) -> gix::Result<StatusItems> {
-    let options = super::untracked_options(repo)?;
     let boundary = |part: usize| {
         (part > 0 && part < workers).then(|| {
             index.entries()[index.entries().len() * part / workers]

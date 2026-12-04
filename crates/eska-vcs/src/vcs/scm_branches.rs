@@ -139,6 +139,7 @@ pub(super) fn switch_error(error: crate::project::switch::SwitchError) -> Value 
         SwitchError::BranchMissing { .. } => "branch_not_found",
         SwitchError::TargetCheckedOut { .. } => "target-checked-out",
         SwitchError::Command(_) => "checkout_failed",
+        SwitchError::CommandAfterSwitch { .. } => "command-after-switch",
         _ => "repository",
     })
 }

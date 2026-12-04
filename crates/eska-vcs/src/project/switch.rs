@@ -48,6 +48,10 @@ pub enum SwitchError {
     SourceChanged,
     NeedsReview,
     Command(CommandError),
+    CommandAfterSwitch {
+        head: Head,
+        error: CommandError,
+    },
 }
 
 /// Activate an existing local/base branch from a clean working tree.
@@ -205,7 +209,11 @@ fn checked_switch(
     };
     let id = resolve()?;
     let index = shelves::switch_index_digest(repo, true).map_err(SwitchError::Shelf)?;
-    if repo.status().map_err(SwitchError::Repository)?.is_dirty() {
+    if repo
+        .switch_status()
+        .map_err(SwitchError::Repository)?
+        .is_dirty()
+    {
         return Err(SwitchError::Dirty);
     }
     check_state()?;
@@ -225,7 +233,7 @@ fn checked_switch(
         return Err(if head == *source {
             SwitchError::Command(error)
         } else {
-            SwitchError::NeedsReview
+            SwitchError::CommandAfterSwitch { head, error }
         });
     }
     let reference = match &head {
@@ -235,7 +243,7 @@ fn checked_switch(
     if head.id() != id
         || reference != expected_ref.map(str::as_bytes)
         || live
-            .status()
+            .switch_status()
             .map_err(|_| SwitchError::NeedsReview)?
             .is_dirty()
     {

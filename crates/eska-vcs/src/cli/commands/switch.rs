@@ -110,6 +110,26 @@ fn present_error(error: &switch::SwitchError, localizer: &Localizer) -> String {
             "switch-base-branch-missing",
             &[("branch", LocalizationValue::Text(branch))],
         ),
+        switch::SwitchError::CommandAfterSwitch { head, error } => {
+            use crate::vcs::repository::Head;
+            let current = match head {
+                Head::Attached { reference, .. } | Head::Unborn { reference } => {
+                    String::from_utf8_lossy(
+                        reference.strip_prefix(b"refs/heads/").unwrap_or(reference),
+                    )
+                    .into_owned()
+                }
+                Head::Detached { id } => id.to_string(),
+            };
+            let detail = error.to_string();
+            localizer.format(
+                "switch-command-after-switch",
+                &[
+                    ("head", LocalizationValue::Text(&current)),
+                    ("detail", LocalizationValue::Text(&detail)),
+                ],
+            )
+        }
         switch::SwitchError::Command(_) => localizer.text("switch-command-error"),
     }
 }
@@ -130,6 +150,7 @@ const fn error_code(error: &switch::SwitchError) -> &'static str {
         switch::SwitchError::TargetCheckedOut { .. } => "target-checked-out",
         switch::SwitchError::Shelf(error) => shelves::error_code(error),
         switch::SwitchError::Command(_) => "command",
+        switch::SwitchError::CommandAfterSwitch { .. } => "command-after-switch",
     }
 }
 

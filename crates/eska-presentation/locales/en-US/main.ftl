@@ -370,6 +370,7 @@ switch-unsupported-index = Switching with this index configuration is unsupporte
 switch-dry-run-help = Check the branch, index and working tree without switching
 switch-dirty = Save open files and commit pending changes before switching branches.
 switch-source-changed = HEAD, target or index changed. Check the repository and select the branch again.
+switch-command-after-switch = Git reported an error after changing HEAD. Current HEAD is { $head }. Git diagnostic: { $detail }
 switch-needs-review = Check the current branch and working changes. Another process changed the repository during checkout.
 switch-command-error = Git could not switch branches. Check the branch, status and conflicting paths.
 finish-about = Finish the active task according to workflow policy

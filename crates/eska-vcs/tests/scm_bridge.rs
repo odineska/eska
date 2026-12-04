@@ -2104,6 +2104,169 @@ fn switch_preserves_untracked_drafts_when_git_display_hides_them() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn switch_rejects_incomplete_directory_scans_for_small_and_large_indexes() {
+    use std::os::unix::fs::PermissionsExt;
+    for size in [1, 4100] {
+        let fixture = support::TestDir::new();
+        let root = &fixture.0;
+        git(root, &["init", "-b", "source"]);
+        let tracked = root.join("tracked");
+        fs::create_dir(&tracked).unwrap();
+        for n in 0..size {
+            fs::write(tracked.join(n.to_string()), b"base").unwrap();
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "base"]);
+        git(root, &["branch", "target"]);
+        git(root, &["config", "status.showUntrackedFiles", "no"]);
+        let index = fs::read(root.join(".git/index")).unwrap();
+        for dir in [root.join("new"), tracked] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("draft"), b"keep").unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+            let readable = fs::read_dir(&dir).is_ok();
+            let result = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+                .current_dir(root)
+                .args(["switch", "--format", "json", "target"])
+                .output()
+                .unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+            // A privileged runner can enumerate the directory and sees the actual draft.
+            assert_eq!(
+                error["error"]["code"],
+                if readable { "dirty" } else { "repository" }
+            );
+            assert_eq!(
+                fs::read(root.join(".git/HEAD")).unwrap(),
+                b"ref: refs/heads/source\n"
+            );
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+            assert_eq!(fs::read(dir.join("draft")).unwrap(), b"keep");
+            fs::remove_file(dir.join("draft")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn switch_refuses_held_manual_session_without_touching_source_or_shelf() {
+    use eska_vcs::vcs::{repository::Repository, shelves::Session};
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "source"]);
+    fs::write(root.join("file"), b"committed").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "source"]);
+    git(root, &["branch", "target"]);
+    fs::write(root.join("draft"), b"archived").unwrap();
+    let repo = Repository::discover(root).unwrap();
+    let session = Session::acquire(&repo).unwrap();
+    let saved = session.capture().unwrap();
+    let shelf_dir = root.join(".git/eska-shelves").join(&saved.id);
+    let image = || {
+        let files: std::collections::BTreeMap<_, _> = fs::read_dir(&shelf_dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        (
+            files,
+            [
+                ".git/HEAD",
+                ".git/index",
+                "file",
+                &format!(".git/refs/eska/shelves/{}", saved.id),
+            ]
+            .map(|path| fs::read(root.join(path)).unwrap()),
+        )
+    };
+    let before = image();
+    assert_eq!(
+        bridge(root, "en", &["scm-checkout", "--", "target"], None, false)["error"],
+        "locked"
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+        .current_dir(root)
+        .args(["--lang", "en", "switch", "target", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["error"]["code"],
+        "locked"
+    );
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("Another operation")
+    );
+    assert_eq!(image(), before);
+    assert!(!root.join("draft").exists());
+    drop(session);
+    bridge(root, "en", &["scm-checkout", "--", "target"], None, true);
+    assert!(shelf_dir.join("ready").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn failing_post_checkout_hook_keeps_destination_and_reports_git_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "source"]);
+    fs::write(root.join("form"), b"A").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "source"]);
+    git(root, &["switch", "-c", "target"]);
+    fs::write(root.join("form"), b"B").unwrap();
+    git(root, &["commit", "-am", "target"]);
+    git(root, &["switch", "source"]);
+    git(root, &["config", "core.hooksPath", ".git/hooks"]);
+    let hooks = root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(
+        &hook,
+        r#"#!/bin/sh
+"$TRIAL_VCS" shelve --format json > .git/hook-lock.json
+echo 'post-checkout fixture failed' >&2
+exit 23
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+        .current_dir(root)
+        .env("TRIAL_VCS", env!("CARGO_BIN_EXE_eska-vcs"))
+        .args(["--lang", "en", "switch", "target", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["error"]["code"],
+        "command-after-switch"
+    );
+    let diagnostic = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        diagnostic.contains("target") && diagnostic.contains("post-checkout fixture failed"),
+        "{diagnostic}"
+    );
+    let lock: Value =
+        serde_json::from_slice(&fs::read(root.join(".git/hook-lock.json")).unwrap()).unwrap();
+    assert_eq!(lock["error"]["code"], "locked");
+    assert_eq!(
+        fs::read(root.join(".git/HEAD")).unwrap(),
+        b"ref: refs/heads/target\n"
+    );
+    assert_eq!(fs::read(root.join("form")).unwrap(), b"B");
+    assert!(!root.join(".git/eska-shelves").exists());
+}
+
 // Place the writer exactly after ESKA's preflight, at entry to its Git child.
 // Only the synthetic child's PATH is changed.
 #[cfg(unix)]
