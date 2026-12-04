@@ -1,7 +1,7 @@
 //! Ordinary form sidecars are diagnostic inputs; binary dialogs only decide freshness.
 
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -55,45 +55,38 @@ fn named(path: &Path, expected: &str) -> bool {
 
 /// Prefer the canonical spelling just as upstream does, then accept a case variant.
 fn find_ci(directory: &Path, name: &str) -> Result<Option<PathBuf>, Failure> {
-    let exact = directory.join(name);
-    match fs::symlink_metadata(&exact) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
-                return Err(Failure::UnsupportedPath { path: exact });
-            }
-            return Ok(Some(exact));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(Failure::Io {
-                path: exact,
-                source,
-            });
-        }
-    }
-    for entry in fs::read_dir(directory).map_err(|source| Failure::Io {
+    // A successful lookup on a case-insensitive volume does not reveal the stored spelling.
+    // Use the same directory-entry path as the module walk so the snapshot has one key.
+    let directory_error = |source| Failure::Io {
         path: directory.into(),
         source,
-    })? {
-        let entry = entry.map_err(|source| Failure::Io {
-            path: directory.into(),
-            source,
-        })?;
-        if named(&entry.path(), name) {
-            if entry
-                .file_type()
-                .map_err(|source| Failure::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .is_symlink()
-            {
-                return Err(Failure::UnsupportedPath { path: entry.path() });
-            }
-            return Ok(Some(entry.path()));
+    };
+    let mut matched = None;
+    for entry in fs::read_dir(directory).map_err(directory_error)? {
+        let entry = entry.map_err(directory_error)?;
+        if entry.file_name() == name {
+            matched = Some(entry);
+            break;
+        }
+        if matched.is_none() && named(&entry.path(), name) {
+            matched = Some(entry);
         }
     }
-    Ok(None)
+    let Some(entry) = matched else {
+        return Ok(None);
+    };
+    let path = entry.path();
+    if entry
+        .file_type()
+        .map_err(|source| Failure::Io {
+            path: path.clone(),
+            source,
+        })?
+        .is_symlink()
+    {
+        return Err(Failure::UnsupportedPath { path });
+    }
+    Ok(Some(path))
 }
 
 /// Upstream uses only this ordering, not raw times or binary contents. Missing dialogs,
@@ -215,6 +208,12 @@ mod tests {
         capture_test(&mut managed);
         assert_eq!(managed.files.len(), 1);
         assert!(managed.files.contains_key(&xml));
+
+        // An XML already fingerprinted by the directory walk must keep the same physical key.
+        let mut walked = snapshot(form.join("Module.bsl"));
+        walked.files.insert(xml.clone(), managed.files[&xml]);
+        capture_test(&mut walked);
+        assert_eq!(walked.files, managed.files);
     }
 
     #[cfg(unix)]
