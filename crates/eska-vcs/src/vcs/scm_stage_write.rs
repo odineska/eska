@@ -223,8 +223,7 @@ pub(super) fn unstage_modified(
         return Err(json!("stale_status"));
     }
     let error = |_| json!("index");
-    let Some(reader) =
-        Reader::open(&repo.index_path(), repo.inner.object_hash()).map_err(error)?
+    let Some(reader) = Reader::open(&repo.index_path(), repo.inner.object_hash()).map_err(error)?
     else {
         return Ok(false);
     };
