@@ -19,6 +19,13 @@ use super::{
     metadata_rename::transaction::{Guard, RecoveryStatus, finish, io},
 };
 
+#[cfg(all(test, windows))]
+thread_local! {
+    // Install the fixture's reader only after a real first publication in this transaction.
+    pub(crate) static AFTER_FIRST_FILE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 const DIRECTORY: &str = "objects";
 const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -199,6 +206,12 @@ fn commit(journal: &Journal, staging: &Path) -> Result<(), EditError> {
     }
     for (index, file) in journal.files.iter().enumerate() {
         write_file(journal, staging, index, file, false)?;
+        #[cfg(all(test, windows))]
+        if index == 0
+            && let Some(observe) = AFTER_FIRST_FILE.take()
+        {
+            observe();
+        }
     }
     for entry in directories.iter().rev() {
         if entry.before && !entry.after {

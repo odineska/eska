@@ -32,3 +32,6 @@ unicode-general-category = "1.1.0"
 zip = { version = "9.7.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 toml_edit = { version = "0.25.19", default-features = false, features = ["display", "parse"] }
 url = "2.5.8"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"

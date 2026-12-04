@@ -875,6 +875,7 @@ dependencies = [
  "toml_edit",
  "unicode-general-category",
  "url",
+ "winapi-util",
  "zip",
 ]
 
