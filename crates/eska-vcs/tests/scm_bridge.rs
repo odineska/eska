@@ -2302,4 +2302,12 @@ fn sparse_status_preserves_index_and_reports_visible_and_staged_changes() {
     assert_eq!(entries[1]["worktree"], "untracked");
     assert_eq!(fs::read(repo.index_path()).unwrap(), original);
     assert!(!root.join("hidden").exists());
+    fs::create_dir_all(root.join("hidden/deep")).unwrap();
+    fs::write(root.join("hidden/deep/draft"), b"draft").unwrap();
+    assert_eq!(snap()[0]["path"], "hidden/deep/draft");
+    fs::write(root.join("hidden/deep/a"), b"materialized").unwrap();
+    let live = snap();
+    assert_eq!(live[0]["path"], "hidden/deep/a");
+    assert_eq!(live[0]["worktree"], "modified");
+    assert_eq!(fs::read(repo.index_path()).unwrap(), original);
 }

@@ -234,12 +234,7 @@ fn full_status_items(
 ) -> gix::Result<StatusItems> {
     let index = repo.index_or_empty()?;
     if index.is_sparse() {
-        let expanded = expand_sparse(repo, &index)?;
-        return Ok(Box::new(
-            platform
-                .index(gix::worktree::IndexPersistedOrInMemory::InMemory(expanded))
-                .into_iter(patterns)?,
-        ));
+        return sparse_items(repo, platform, &index, patterns);
     }
     let platform = platform.index(index.clone().into());
     // Small or path-limited comparisons are cheaper via the ordinary iterator.
@@ -262,17 +257,25 @@ fn full_status_items(
 
 /// Gitoxide's tree/index comparison needs leaf entries. Expand only the captured
 /// index in memory, using the staged directory IDs (which can differ from HEAD).
-fn expand_sparse(
+fn sparse_items(
     repo: &gix::Repository,
+    platform: gix::status::Platform<'_, gix::progress::Discard>,
     index: &gix::index::State,
-) -> gix::Result<gix::index::File> {
+    patterns: Vec<BString>,
+) -> gix::Result<StatusItems> {
     use gix::index::entry::{Flags, Stat};
+    let mut skipped = std::collections::HashSet::<BString>::new();
     let mut result = gix::index::State::new(repo.object_hash());
     result.set_timestamp(index.timestamp());
     for entry in index.entries() {
         let path = entry.path(index);
         if !entry.mode.is_sparse() {
-            result.dangerously_push_entry(entry.stat, entry.id, entry.flags, entry.mode, path);
+            let mut flags = entry.flags;
+            if flags.contains(Flags::SKIP_WORKTREE) {
+                skipped.insert(path.into());
+                flags.remove(Flags::SKIP_WORKTREE);
+            }
+            result.dangerously_push_entry(entry.stat, entry.id, flags, entry.mode, path);
             continue;
         }
         let subtree = repo.index_from_tree(&entry.id)?;
@@ -284,10 +287,11 @@ fn expand_sparse(
         for leaf in subtree.entries() {
             name.truncate(prefix);
             name.extend_from_slice(leaf.path(&subtree));
+            skipped.insert(name.as_bstr().into());
             result.dangerously_push_entry(
                 Stat::default(),
                 leaf.id,
-                Flags::SKIP_WORKTREE,
+                Flags::empty(),
                 leaf.mode,
                 name.as_bstr(),
             );
@@ -295,7 +299,13 @@ fn expand_sparse(
     }
     result.sort_entries();
     result.verify_entries().map_err(gix::Error::from_error)?;
-    Ok(gix::index::File::from_state(result, repo.index_path()))
+    let expanded = gix::index::File::from_state(result, repo.index_path());
+    // A user can materialize a file or an untracked directory outside the cone.
+    // Walk these paths normally; only an absent formerly skipped leaf is expected.
+    let iter = platform
+        .index(gix::worktree::IndexPersistedOrInMemory::InMemory(expanded))
+        .into_iter(patterns)?;
+    Ok(Box::new(iter.filter(move |item| !matches!(item,Ok(gix::status::Item::IndexWorktree(change)) if change.summary()==Some(gix::status::index_worktree::iter::Summary::Removed) && skipped.contains(change.rela_path())))))
 }
 
 fn compare_large_index(
