@@ -292,26 +292,60 @@ fn create_from_staged(
     staging: &Path,
 ) -> Result<(), EditError> {
     let temporary = io::path(staging, Path::new("publish.tmp"))?;
-    let result = (|| {
-        let mut input = fs::File::open(candidate).map_err(EditError::Io)?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(EditError::Io)?;
+    let mut input = fs::File::open(candidate).map_err(EditError::Io)?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(EditError::Io)?;
+    let result = (move || {
         std::io::copy(&mut input, &mut output).map_err(EditError::Io)?;
         output
             .set_permissions(input.metadata().map_err(EditError::Io)?.permissions())
             .map_err(EditError::Io)?;
         output.sync_all().map_err(EditError::Io)?;
-        drop(output);
-        // Hard-link creation is atomic and refuses to replace a concurrent external file.
-        fs::hard_link(&temporary, destination).map_err(publication_error)
-    })();
-    if temporary.try_exists().map_err(EditError::Io)? {
-        fs::remove_file(&temporary).map_err(EditError::Io)?;
+        Ok(())
+    })()
+    .and_then(|()| publish_new(&temporary, destination).map_err(publication_error));
+    #[cfg(windows)]
+    if result.is_ok() {
+        // The move consumed only publish.tmp. The independent journal blob is still durable.
+        return Ok(());
     }
+    fs::remove_file(&temporary).map_err(EditError::Io)?;
     result
+}
+
+#[cfg(not(windows))]
+fn publish_new(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::hard_link(temporary, destination)
+}
+
+#[cfg(windows)]
+fn publish_new(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::{io, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let mut name: Vec<_> = path.as_os_str().encode_wide().collect();
+        if name.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "NUL in file path",
+            ));
+        }
+        name.push(0);
+        Ok(name)
+    }
+
+    let from = wide(temporary)?;
+    let to = wide(destination)?;
+    // SAFETY: Both buffers are NUL-terminated and live through the call.
+    // No flags: refuse an occupied destination and never copy across volumes.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn publication_error(error: std::io::Error) -> EditError {

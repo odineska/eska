@@ -876,6 +876,7 @@ dependencies = [
  "unicode-general-category",
  "url",
  "winapi-util",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
