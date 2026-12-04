@@ -233,13 +233,17 @@ fn full_status_items(
     paths: &mut BTreeMap<BString, PathStatus>,
 ) -> gix::Result<StatusItems> {
     let index = repo.index_or_empty()?;
+    if index.is_sparse() {
+        let expanded = expand_sparse(repo, &index)?;
+        return Ok(Box::new(
+            platform
+                .index(gix::worktree::IndexPersistedOrInMemory::InMemory(expanded))
+                .into_iter(patterns)?,
+        ));
+    }
     let platform = platform.index(index.clone().into());
     // Small or path-limited comparisons are cheaper via the ordinary iterator.
-    if !patterns.is_empty()
-        || index.entries().len() < 4096
-        || index.is_sparse()
-        || index.link().is_some()
-    {
+    if !patterns.is_empty() || index.entries().len() < 4096 || index.link().is_some() {
         return Ok(Box::new(platform.into_iter(patterns)?));
     }
     let workers = parallel_walk::workers(index.entries().len());
@@ -254,6 +258,44 @@ fn full_status_items(
         });
     }
     compare_large_index(repo, platform, &index, paths)
+}
+
+/// Gitoxide's tree/index comparison needs leaf entries. Expand only the captured
+/// index in memory, using the staged directory IDs (which can differ from HEAD).
+fn expand_sparse(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+) -> gix::Result<gix::index::File> {
+    use gix::index::entry::{Flags, Stat};
+    let mut result = gix::index::State::new(repo.object_hash());
+    result.set_timestamp(index.timestamp());
+    for entry in index.entries() {
+        let path = entry.path(index);
+        if !entry.mode.is_sparse() {
+            result.dangerously_push_entry(entry.stat, entry.id, entry.flags, entry.mode, path);
+            continue;
+        }
+        let subtree = repo.index_from_tree(&entry.id)?;
+        let mut name = path.to_vec();
+        if !name.ends_with(b"/") {
+            name.push(b'/');
+        }
+        let prefix = name.len();
+        for leaf in subtree.entries() {
+            name.truncate(prefix);
+            name.extend_from_slice(leaf.path(&subtree));
+            result.dangerously_push_entry(
+                Stat::default(),
+                leaf.id,
+                Flags::SKIP_WORKTREE,
+                leaf.mode,
+                name.as_bstr(),
+            );
+        }
+    }
+    result.sort_entries();
+    result.verify_entries().map_err(gix::Error::from_error)?;
+    Ok(gix::index::File::from_state(result, repo.index_path()))
 }
 
 fn compare_large_index(

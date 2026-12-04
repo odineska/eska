@@ -2259,3 +2259,47 @@ fn delayed_unstage_rejects_mode_path_and_new_commit_before_replacing_the_index()
     );
     reject();
 }
+
+#[test]
+fn sparse_status_preserves_index_and_reports_visible_and_staged_changes() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    for dir in ["visible", "hidden/deep"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join("a"), b"base").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    git(
+        root,
+        &["sparse-checkout", "init", "--cone", "--sparse-index"],
+    );
+    git(root, &["sparse-checkout", "set", "visible"]);
+    let repo = gix::open(root).unwrap();
+    assert!(repo.open_index().unwrap().is_sparse());
+    let original = fs::read(repo.index_path()).unwrap();
+    let snap = || bridge(root, "en", &["scm-status"], None, true)["data"]["changes"].clone();
+    assert_eq!(snap(), json!([]));
+    assert_eq!(fs::read(repo.index_path()).unwrap(), original);
+    fs::write(root.join("visible/a"), b"staged").unwrap();
+    git(root, &["add", "visible/a"]);
+    fs::write(root.join("visible/a"), b"working").unwrap();
+    fs::write(root.join("visible/new"), b"untracked").unwrap();
+    let original = fs::read(repo.index_path()).unwrap();
+    let entries = snap();
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        (
+            &entries[0]["path"],
+            &entries[0]["index"],
+            &entries[0]["worktree"]
+        ),
+        (&json!("visible/a"), &json!("modified"), &json!("modified"))
+    );
+    assert_eq!(entries[1]["path"], "visible/new");
+    assert_eq!(entries[1]["worktree"], "untracked");
+    assert_eq!(fs::read(repo.index_path()).unwrap(), original);
+    assert!(!root.join("hidden").exists());
+}
