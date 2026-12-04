@@ -18,6 +18,13 @@ pub(in crate::project::metadata_workspace) struct RuleCache {
 }
 
 impl RuleCache {
+    /// Move content-addressed parses between readers without moving their event baselines.
+    pub(in crate::project::metadata_workspace) fn swap_parsed(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.hash, &mut other.hash);
+        std::mem::swap(&mut self.policy, &mut other.policy);
+        std::mem::swap(&mut self.diagnostics, &mut other.diagnostics);
+    }
+
     /// An unchanged rules-only filesystem event must not invalidate the tree or ownership map.
     pub(in crate::project::metadata_workspace) fn unchanged(&mut self, root: &Path) -> bool {
         let current = read_input(root)

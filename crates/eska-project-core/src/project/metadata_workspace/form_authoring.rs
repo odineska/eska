@@ -31,8 +31,12 @@ impl ProjectSession {
     pub fn form_edit_schema(&mut self, form: &ObjectId) -> Result<FormEditSchema, FormEditError> {
         let mut current = self.form_authoring_current()?;
         let (path, input) = current.form_authoring_source(form)?;
-        let writable = current.form_authoring_writable(form, &path)?;
-        metadata_form_edit::inspect(form, path, &input, writable)
+        // The isolated reader must resolve current ownership, paths and policy. Its
+        // descriptor and supplier parses can survive it: both verify live file bytes.
+        current.swap_support_parses(self);
+        let writable = current.form_authoring_writable(form, &path);
+        current.swap_support_parses(self);
+        metadata_form_edit::inspect(form, path, &input, writable?)
     }
 
     /// Export selected elements and the bindings to review before a cross-form paste.
@@ -273,6 +277,14 @@ impl ProjectSession {
         edit.publish(self.project().source(), path)?;
         self.changed_paths(std::slice::from_ref(path))
             .map_err(|error| FormEditError::Committed(Box::new(error)))
+    }
+
+    fn swap_support_parses(&mut self, other: &mut Self) {
+        std::mem::swap(
+            &mut self.support_descriptors,
+            &mut other.support_descriptors,
+        );
+        self.support_rules.swap_parsed(&mut other.support_rules);
     }
 
     fn form_authoring_current(&self) -> Result<Self, FormEditError> {

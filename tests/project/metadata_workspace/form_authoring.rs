@@ -55,6 +55,44 @@ fn add_request(snapshot: String) -> FormEditRequest {
 }
 
 #[test]
+fn repeated_form_schema_rechecks_live_supplier_rules_declarations_and_xml() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    let path = source.join(PATH);
+    let rules = source.join("Ext/ParentConfigurations.bin");
+    let root_path = source.join("Configuration.xml");
+    let descriptor = fs::read_to_string(&root_path).unwrap();
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let first = project.form_edit_schema(&form_id()).unwrap();
+    assert!(first.writable);
+    fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    fs::write(&rules, b"invalid supplier rules").unwrap();
+    assert!(!project.form_edit_schema(&form_id()).unwrap().writable);
+    // Reading the schema must not acknowledge an undelivered supplier-rules event.
+    let generation = project.generation();
+    let event = project
+        .changed_paths(&["Ext/ParentConfigurations.bin".into()])
+        .unwrap();
+    assert!(event.generation > generation);
+    fs::remove_file(rules).unwrap();
+    let mut xml = fs::read_to_string(&path).unwrap();
+    xml.push(' ');
+    fs::write(path, &xml).unwrap();
+    let next = project.form_edit_schema(&form_id()).unwrap();
+    assert!(next.writable);
+    assert_eq!(next.snapshot, snapshot(&xml));
+    assert_ne!(next.snapshot, first.snapshot);
+    let removed = descriptor.replace("<Catalog>Контрагенты</Catalog>", "");
+    assert_ne!(removed, descriptor);
+    fs::write(&root_path, removed).unwrap();
+    assert!(project.form_edit_schema(&form_id()).is_err());
+    fs::write(root_path, descriptor).unwrap();
+    assert!(project.form_edit_schema(&form_id()).unwrap().writable);
+}
+
+#[test]
 fn form_preview_is_read_only_and_apply_keeps_payload_identity_and_other_files() {
     let directory = TestDir::new();
     fixture(&directory.0, "configuration");
