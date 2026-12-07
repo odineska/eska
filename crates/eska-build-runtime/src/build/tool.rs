@@ -123,6 +123,7 @@ static SIGNAL_HANDLER: OnceLock<Result<(), String>> = OnceLock::new();
 
 #[derive(Clone, Debug, Default)]
 pub struct ToolOptions {
+    #[cfg(unix)]
     inventory_deadline: Option<std::time::Instant>,
     #[cfg(unix)]
     cancellation: Option<eska_tool_runtime::Operation>,
@@ -152,6 +153,7 @@ impl ToolOptions {
     ) -> Self {
         Self {
             ibcmd_in_container: ibcmd.is_some() && distrobox.is_some(),
+            #[cfg(unix)]
             inventory_deadline: None,
             #[cfg(unix)]
             cancellation: None,
@@ -167,6 +169,7 @@ impl ToolOptions {
     #[must_use]
     pub fn inventory_source(&self, container: Option<String>) -> Self {
         Self {
+            #[cfg(unix)]
             inventory_deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(5)),
             ibcmd: None,
             ibcmd_in_container: false,
