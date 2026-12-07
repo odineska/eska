@@ -228,17 +228,18 @@ fn decode_index(repo: &Repository, raw: &[u8]) -> Result<gix::index::State, Valu
     .map(|(state, _)| state)
     .map_err(|_| json!("index"))
 }
+#[cfg(unix)]
 fn new_mode(repo: &gix::Repository, path: &Path) -> Mode {
-    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    if repo.config_snapshot().boolean(Core::FILE_MODE) != Some(false)
+        && fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o100 != 0)
     {
-        use std::os::unix::fs::PermissionsExt;
-        if repo.config_snapshot().boolean(Core::FILE_MODE) != Some(false)
-            && fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o100 != 0)
-        {
-            return Mode::FILE_EXECUTABLE;
-        }
+        return Mode::FILE_EXECUTABLE;
     }
-    let _ = (repo, path);
+    Mode::FILE
+}
+#[cfg(not(unix))]
+const fn new_mode(_: &gix::Repository, _: &Path) -> Mode {
     Mode::FILE
 }
 fn text(bytes: &[u8]) -> Result<(), Value> {
