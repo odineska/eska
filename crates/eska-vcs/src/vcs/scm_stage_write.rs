@@ -208,12 +208,68 @@ fn ambiguous_index_path(selected: &[u8], other: &[u8]) -> bool {
     let mut other = other.split(|b| *b == b'/');
     loop {
         match (selected.next(), other.next()) {
-            (Some(a), Some(b)) if a == b => continue,
+            (Some(a), Some(b)) if a == b => {}
             (Some(a), Some(b)) => return ambiguous_component(a, b),
             (None, None) => return false,
             _ => return true, // File/directory conflict.
         }
     }
+}
+
+fn ordinary_unstage_index(index: &gix::index::State) -> bool {
+    !index.is_sparse()
+        && index.link().is_none()
+        && index
+            .entries()
+            .iter()
+            .all(|e| e.stage() == Stage::Unconflicted)
+}
+
+fn unique_index_spelling(index: &gix::index::State, key: &[u8]) -> Result<bool, serde_json::Value> {
+    if key.split(|b| *b == b'/').any(uncertain_component) {
+        return Ok(false);
+    }
+    let mut exact = 0;
+    for entry in index.entries() {
+        let name = entry.path(index).as_bytes();
+        if name == key {
+            exact += 1;
+        } else if ambiguous_index_path(key, name) {
+            return Ok(false);
+        }
+    }
+    if exact != 1 {
+        return Err(serde_json::json!("stale_status"));
+    }
+    Ok(true)
+}
+
+fn head_blob_for_unstage(
+    repo: &Repository,
+    expected_head: gix::ObjectId,
+    path: &Path,
+    key: &[u8],
+    folding: bool,
+) -> Result<Option<(Mode, gix::ObjectId)>, serde_json::Value> {
+    use serde_json::json;
+    let tree = repo
+        .inner
+        .find_commit(expected_head)
+        .and_then(|commit| commit.tree())
+        .map_err(|_| json!("head"))?;
+    if folding && ambiguous_head_path(tree.clone(), key)? {
+        return Ok(None);
+    }
+    let old = tree
+        .lookup_entry_by_path(path)
+        .map_err(|_| json!("head"))?
+        .ok_or_else(|| json!("stale_status"))?;
+    let mode = match old.mode().value() {
+        0o100_644 => Mode::FILE,
+        0o100_755 => Mode::FILE_EXECUTABLE,
+        _ => return Ok(None),
+    };
+    Ok(Some((mode, old.object_id())))
 }
 
 fn ambiguous_head_path(mut tree: gix::Tree<'_>, key: &[u8]) -> Result<bool, serde_json::Value> {
@@ -277,34 +333,13 @@ pub(super) fn unstage_modified(
     let Ok(worktree_stat) = file_stat(&worktree) else {
         return Ok(false);
     };
-    if index.is_sparse()
-        || index.link().is_some()
-        || index
-            .entries()
-            .iter()
-            .any(|e| e.stage() != Stage::Unconflicted)
-    {
+    if !ordinary_unstage_index(&index) {
         return Ok(false);
     }
     let key = gix::path::into_bstr(path).map_err(|_| json!("path"))?;
     let key = gix::path::to_unix_separators_on_windows(key);
-    if folding {
-        let key: &[u8] = key.as_ref();
-        if key.split(|b| *b == b'/').any(uncertain_component) {
-            return Ok(false);
-        }
-        let mut exact = 0;
-        for entry in index.entries() {
-            let name = entry.path(&index).as_bytes();
-            if name == key {
-                exact += 1;
-            } else if ambiguous_index_path(key, name) {
-                return Ok(false);
-            }
-        }
-        if exact != 1 {
-            return Err(json!("stale_status"));
-        }
+    if folding && !unique_index_spelling(&index, key.as_ref())? {
+        return Ok(false);
     }
     let entry = index
         .entry_by_path(key.as_ref())
@@ -323,24 +358,12 @@ pub(super) fn unstage_modified(
     {
         return Err(json!("stale_status"));
     }
-    let tree = repo
-        .inner
-        .find_commit(expected_head)
-        .and_then(|commit| commit.tree())
-        .map_err(|_| json!("head"))?;
-    if folding && ambiguous_head_path(tree.clone(), key.as_ref())? {
+    let Some((mode, original)) =
+        head_blob_for_unstage(repo, expected_head, path, key.as_ref(), folding)?
+    else {
         return Ok(false);
-    }
-    let old = tree
-        .lookup_entry_by_path(path)
-        .map_err(|_| json!("head"))?
-        .ok_or_else(|| json!("stale_status"))?;
-    let mode = match old.mode().value() {
-        0o100_644 => Mode::FILE,
-        0o100_755 => Mode::FILE_EXECUTABLE,
-        _ => return Ok(false),
     };
-    if old.object_id() == entry.id && mode == entry.mode {
+    if original == entry.id && mode == entry.mode {
         return Err(json!("stale_status"));
     }
     let error = |_| json!("index");
@@ -360,7 +383,7 @@ pub(super) fn unstage_modified(
         Update {
             stat: Stat::default(),
             mode,
-            id: old.object_id(),
+            id: original,
         },
     )]);
     if let Err(err) = rewrite(

@@ -2350,10 +2350,7 @@ exec "$TRIAL_GIT" "$@"
     }
 }
 
-#[test]
-fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
-    let fixture = support::TestDir::new();
-    let root = &fixture.0;
+fn stage_folded_file_and_neighbor(root: &Path) {
     git(root, &["init"]);
     git(root, &["config", "core.ignoreCase", "true"]);
     fs::write(root.join("file"), b"original\n").unwrap();
@@ -2362,6 +2359,33 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
     fs::write(root.join("file"), b"staged\n").unwrap();
     fs::write(root.join("neighbor"), b"keep\n").unwrap();
     git(root, &["add", "file", "neighbor"]);
+}
+
+fn guarded_unstage_reply(root: &Path, args: &[&str], success: bool) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+        .args(["--project-dir"])
+        .arg(root)
+        .arg("__bridge")
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.success(), success, "{output:?}");
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()
+}
+
+#[test]
+fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    stage_folded_file_and_neighbor(root);
     let snap = bridge(root, "en", &["scm-status"], None, true);
     let head = snap["data"]["repository"]["commit"].as_str().unwrap();
     let position = snap["data"]["changes"]
@@ -2393,25 +2417,7 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
         "--",
         "file",
     ];
-    let guarded = |success: bool| {
-        let output = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
-            .args(["--project-dir"])
-            .arg(root)
-            .arg("__bridge")
-            .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .env_remove("GIT_CONFIG_COUNT")
-            .env_remove("GIT_CONFIG_PARAMETERS")
-            .env_remove("GIT_CONFIG_SYSTEM")
-            .output()
-            .unwrap();
-        assert_eq!(output.status.success(), success, "{output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
-    };
+    let guarded = |success| guarded_unstage_reply(root, &args, success);
     fs::write(root.join("file"), b"working\n").unwrap();
     let index = root.join(".git/index");
     let before = fs::read(&index).unwrap();
