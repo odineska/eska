@@ -6,6 +6,67 @@
 версии соответствуют [семантическому версионированию](https://semver.org/lang/ru/).
 
 
+## [0.47.0](https://github.com/odineska/eska/compare/v0.46.2...v0.47.0) - 2026-12-07
+
+### Добавлено
+
+- *(vcs)* report the verified commit after a clean switch
+- *(forms)* Добавлено чтение изолированного снимка формы из XML
+
+### Исправлено
+
+- *(metadata)* keep temporary file creation fallible across platforms
+- *(metadata)* publish new Windows XML with a no-replace move
+- *(project)* Повторена атомарная замена XML при временном отказе Windows
+- *(analyzer)* сохранять регистр имени XML в снимке формы
+- *(vcs)* закрывать индекс до его атомарной замены
+- *(vcs)* keep materialized files outside sparse cone visible
+- *(vcs)* expand sparse directory entries in memory for status
+- *(vcs)* проверять ссылку HEAD при снятии выбранного файла из индекса
+- *(vcs)* Монитор объединяет накопившиеся события перед пересчётом
+- *(scm)* Track edited managed form renames in the index
+- *(build)* Исправлен индикатор этапов импорта исходников
+- *(forms)* Уточнено сравнение неотображаемых частей XML формы
+- *(project)* Сохранён перенос закрывающего тега при вставке реквизита
+- *(project)* Сохранены отступы и переносы строк при добавлении реквизита
+
+### Производительность
+
+- *(ide)* confirm unchanged form type catalogs by content
+- *(forms)* reuse content-verified support parses for schema reads
+- *(vcs)* read bounded index blobs from one verified snapshot
+- *(vcs)* Ускорено снятие изменённого файла из индекса с проверкой выбранного blob
+- *(vcs)* Ускорен обход больших рабочих деревьев на многоядерных машинах
+- *(vcs)* Чтение версии коммита без открытия индекса
+- *(vcs)* Ускорен полный статус при смене ветки
+- *(vcs)* Ускорена проверка чистого индекса при смене ветки
+- *(vcs)* Ускорено снятие изменённого файла с индекса
+- *(vcs)* Буферизована запись индекса при частичном добавлении
+- *(vcs)* Устранён повторный расчёт полки при смене ветки
+- *(forms)* Устранено повторное копирование модели снимка формы
+
+### Прочее
+
+- Name the no-share-delete handle in the Windows recovery test
+- Keep the inventory probe deadline with its Unix consumer
+- Use a constant new-file mode on non-Unix targets
+- *(scm)* keep exact-path unstage checks under the index lock
+- Merge verified Windows fixes into the Linux candidate
+- Exercise concurrent source edits inside the active export fixture
+- Guard exact-path unstage on case-folding worktrees
+- *(project)* передавать Git относительный путь эталонного индекса
+- *(build)* проверять выбор установки на Windows
+- *(vcs)* применить rustfmt к чтению индекса
+- Reject incomplete checkout scans and report Git errors after HEAD moves
+- Require a clean worktree for branch switches and leave shelves untouched
+- *(vcs)* Исправлены Git-пути и HTTP-фикстура на Windows
+- *(vcs)* Исправлена подготовка связанных рабочих деревьев и времени файлов на Windows
+- *(release)* Закреплена проверка рабочих веток после публикации
+- *(vcs)* Проверены снимки формы при частичной индексации
+- *(project)* Устранены замечания Clippy к вставке XML
+
+
+
 ## [0.46.2](https://github.com/odineska/eska/compare/v0.46.1...v0.46.2) - 2026-12-02
 
 ### Добавлено
