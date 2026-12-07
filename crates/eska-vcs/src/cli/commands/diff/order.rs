@@ -12,7 +12,9 @@ use crate::{
         diff::{DisplayTarget, ProjectDiff, RevisionComparison, RevisionProjectDiff},
         metadata,
         metadata_model::MetadataKind,
-        metadata_parser::{MAX_DESCRIPTOR_BYTES, PropertiesMode, parse},
+        metadata_parser::{
+            MAX_DESCRIPTOR_BYTES, PropertiesMode, configuration_collection_summary, parse,
+        },
         semantic::{SemanticDiff, SemanticEvent, metadata_path_id},
     },
     vcs::repository::Repository,
@@ -75,7 +77,7 @@ impl TreeOrder {
     ) -> Self {
         let mut order = Self::default();
         let kind = project.configuration().project_type();
-        let owners = competing_owners(ids);
+        let (owners, root_collections) = competing_owners(ids);
         if owners.is_empty() {
             return order;
         }
@@ -104,7 +106,7 @@ impl TreeOrder {
                     .as_ref()
                     .and_then(|root| read_working_descriptor(root, &path));
                 if let Some(bytes) = &contents {
-                    order.record(kind, &owner, 0, bytes);
+                    order.record(kind, &owner, 0, bytes, &root_collections);
                 }
                 reader.regular_blob_ids(&relative)
             } else {
@@ -119,7 +121,7 @@ impl TreeOrder {
                     if let Ok(bytes) = repo.bounded_blob(blob, MAX_DESCRIPTOR_BYTES as u64)
                         && contents.as_ref() != Some(&bytes)
                     {
-                        order.record(kind, &owner, side, &bytes);
+                        order.record(kind, &owner, side, &bytes, &root_collections);
                         contents = Some(bytes);
                     }
                 }
@@ -129,11 +131,22 @@ impl TreeOrder {
     }
 
     /// The tree groups children by schema and preserves `ParsedObject::children` inside a collection.
-    fn record(&mut self, kind: ProjectType, owner: &str, side: u8, bytes: &[u8]) {
-        let Some(parsed) = std::str::from_utf8(bytes)
+    fn record(
+        &mut self,
+        kind: ProjectType,
+        owner: &str,
+        side: u8,
+        bytes: &[u8],
+        root_collections: &BTreeSet<String>,
+    ) {
+        let Some(parsed) = std::str::from_utf8(bytes).ok().and_then(|s| {
+            if owner == "configuration" {
+                configuration_collection_summary(s, |kind| root_collections.contains(kind.as_str()))
+            } else {
+                parse(s, None, PropertiesMode::Summary)
+            }
             .ok()
-            .and_then(|s| parse(s, None, PropertiesMode::Summary).ok())
-        else {
+        }) else {
             return;
         };
         let Some(root) = parsed.objects.first() else {
@@ -212,7 +225,9 @@ fn display_id(target: &DisplayTarget) -> Option<String> {
 }
 
 /// Locate branching logical paths; a single chain needs no descriptor IO.
-fn competing_owners(ids: impl Iterator<Item = impl AsRef<str>>) -> BTreeSet<String> {
+fn competing_owners(
+    ids: impl Iterator<Item = impl AsRef<str>>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut owners = BTreeSet::new();
     let mut first = BTreeMap::new();
     for id in ids {
@@ -245,7 +260,11 @@ fn competing_owners(ids: impl Iterator<Item = impl AsRef<str>>) -> BTreeSet<Stri
         .collect();
     owners.extend(ancestors);
 
-    owners
+    let root_collections = first
+        .into_keys()
+        .filter_map(|(parent, collection)| parent.is_empty().then_some(collection))
+        .collect();
+    (owners, root_collections)
 }
 
 /// Resolve only ancestors represented by changed paths; a root-only request is a single lookup.

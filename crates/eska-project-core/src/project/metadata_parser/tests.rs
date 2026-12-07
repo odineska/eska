@@ -262,3 +262,34 @@ fn all_metadata_kinds_share_the_descriptor_identity_contract() {
         );
     }
 }
+
+/// A projected root keeps declaration order and the same validated identities as the full parser.
+#[test]
+fn configuration_collection_summary_preserves_selected_references() {
+    let children = format!(
+        "<m:Catalog>Other</m:Catalog><m:Document>Z<!--split--><![CDATA[ulu]]></m:Document>\
+         <m:Document>Zulu</m:Document><m:Document xmlns:m='urn:other'>Foreign</m:Document>\
+         {}<m:Document>A&amp;B</m:Document>",
+        object("Catalog", "Inline", "<m:Form>Editor</m:Form>"),
+    );
+    let xml = descriptor(&object("Configuration", "Root", &children));
+    let all = parse(&xml, None, PropertiesMode::Summary).unwrap();
+    let selected =
+        configuration_collection_summary(&xml, |kind| kind == MetadataKind::Document).unwrap();
+    let wanted: Vec<_> = all
+        .references
+        .iter()
+        .filter(|r| r.kind != MetadataKind::Catalog)
+        .cloned()
+        .collect();
+    assert_eq!(selected.references, wanted);
+    assert_eq!(selected.objects[1..], all.objects[1..]);
+    assert_eq!(selected.diagnostics, all.diagnostics);
+    let ids: Vec<_> = selected.objects[0]
+        .children
+        .iter()
+        .map(ObjectId::as_str)
+        .collect();
+    assert_eq!(ids, ["document:Zulu", "catalog:Inline", "document:A&B"]);
+    assert!(configuration_collection_summary(&xml[..xml.len() - 1], |_| false).is_err());
+}
