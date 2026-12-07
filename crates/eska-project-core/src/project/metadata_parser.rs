@@ -15,7 +15,8 @@ use super::{
 
 pub(super) const MD_NAMESPACE: &str = "http://v8.1c.ru/8.3/MDClasses";
 pub(super) const MAX_DESCRIPTOR_NODES: u32 = 1_000_000;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum accepted size of a Designer XML descriptor, including in Git snapshots.
+pub const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 
 /// Summaries suffice for tree/search; complete property values are opt-in.
@@ -206,7 +207,7 @@ pub(super) fn parse_descriptor(
 /// Bound nesting before entering roxmltree's recursive tokenizer, including debug builds.
 pub(super) fn check_envelope(input: &str) -> Result<(), ParseError> {
     use quick_xml::events::Event;
-    if input.len() > MAX_BYTES {
+    if input.len() > MAX_DESCRIPTOR_BYTES {
         return Err(ParseError::TooLarge);
     }
     let mut reader = quick_xml::Reader::from_str(input);

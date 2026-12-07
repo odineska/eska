@@ -11,7 +11,7 @@ use crate::project::{
 #[derive(Clone, Debug)]
 pub struct ConfiguratorSchema {
     project_type: ProjectType,
-    root: ObjectId,
+    root: Option<ObjectId>,
 }
 
 /// Catalogs and characteristic/calculation type plans share this ordered child layout.
@@ -46,10 +46,16 @@ impl ConfiguratorSchema {
     /// Select the schema from a checked manifest, never from the source directory's name.
     #[must_use]
     pub fn for_source(source: &DesignerSource) -> Self {
-        Self {
-            project_type: source.project().configuration().project_type(),
-            root: source.root().id().clone(),
-        }
+        Self::for_root(
+            source.project().configuration().project_type(),
+            Some(source.root().id().clone()),
+        )
+    }
+
+    /// Select a snapshot schema; standalone child descriptors omit the project root.
+    #[must_use]
+    pub const fn for_root(project_type: ProjectType, root: Option<ObjectId>) -> Self {
+        Self { project_type, root }
     }
 
     /// Expose the checked project type to consumers without inferring it from metadata aliases.
@@ -61,7 +67,7 @@ impl ConfiguratorSchema {
     /// Configuration and extension roots have sections; external roots are ordinary owners.
     #[must_use]
     pub fn has_root_sections(&self, id: &ObjectId) -> bool {
-        &self.root == id
+        self.root.as_ref() == Some(id)
             && matches!(
                 self.project_type,
                 ProjectType::Configuration | ProjectType::Extension
@@ -71,7 +77,7 @@ impl ConfiguratorSchema {
     /// Only the actual external-object root bypasses the module group, never a nested descriptor root.
     #[must_use]
     pub(super) fn has_direct_modules(&self, owner: &ObjectId) -> bool {
-        &self.root == owner
+        self.root.as_ref() == Some(owner)
             && matches!(
                 self.project_type,
                 ProjectType::Report | ProjectType::Processing
@@ -108,7 +114,7 @@ impl ConfiguratorSchema {
         owner: &ObjectId,
         kind: MetadataKind,
     ) -> &'static [MetadataKind] {
-        if &self.root == owner && self.project_type == ProjectType::Processing {
+        if self.root.as_ref() == Some(owner) && self.project_type == ProjectType::Processing {
             return &[
                 MetadataKind::Attribute,
                 MetadataKind::TabularSection,

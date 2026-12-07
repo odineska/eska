@@ -51,11 +51,16 @@ impl Repository {
     }
     /// Check the object type and size before loading its bytes for the SCM bridge.
     pub(super) fn bounded_scm_blob(&self, id: gix::ObjectId) -> Result<Vec<u8>, Error> {
+        self.bounded_blob(id, 32 * 1024 * 1024)
+    }
+
+    /// Check the stored object size before allocating bytes for a bounded reader.
+    pub(crate) fn bounded_blob(&self, id: gix::ObjectId, limit: u64) -> Result<Vec<u8>, Error> {
         let header = self
             .inner
             .find_header(id)
             .map_err(|source| Error::operation(Operation::Status, source))?;
-        if header.size() > 32 * 1024 * 1024 || header.kind() != gix::objs::Kind::Blob {
+        if header.size() > limit || header.kind() != gix::objs::Kind::Blob {
             return Err(Error::operation(
                 Operation::Status,
                 io::Error::other("SCM blob limit or type"),
@@ -70,6 +75,24 @@ impl Repository {
 }
 
 impl FileVersionReader<'_> {
+    /// Point lookups preserve index and HEAD declaration order for missing workspace nodes.
+    pub(crate) fn regular_blob_ids(&self, path: &std::path::Path) -> [Option<gix::ObjectId>; 2] {
+        let index = gix::path::into_bstr(path).ok().and_then(|p| {
+            let p = gix::path::to_unix_separators_on_windows(p);
+            let entry = self.index.entry_by_path(p.as_ref())?;
+            matches!(
+                entry.mode,
+                gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE
+            )
+            .then_some(entry.id)
+        });
+        let head = self.head.as_ref().and_then(|tree| {
+            let entry = tree.lookup_entry_by_path(path).ok()??;
+            entry.mode().is_blob().then(|| entry.object_id())
+        });
+        [index, head]
+    }
+
     /// Read one file using the retained Git snapshots and its current worktree contents.
     pub(crate) fn read(&self, path: &BStr) -> Result<FileVersions, Error> {
         let head = self.head_blob(path)?;

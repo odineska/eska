@@ -219,7 +219,11 @@ fn rejects_excessive_depth_size_nodes_and_dtd() {
         Err(ParseError::TooDeep)
     ));
     assert!(matches!(
-        parse(&" ".repeat(MAX_BYTES + 1), None, PropertiesMode::Summary),
+        parse(
+            &" ".repeat(MAX_DESCRIPTOR_BYTES + 1),
+            None,
+            PropertiesMode::Summary
+        ),
         Err(ParseError::TooLarge)
     ));
     let xml = format!("<n>{}</n>", "<n/>".repeat(1_000_001));

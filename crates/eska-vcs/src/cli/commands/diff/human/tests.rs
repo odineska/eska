@@ -137,13 +137,13 @@ fn human_output_groups_logical_metadata() {
         ),
     ] {
         let localizer = Localizer::try_new(locale).unwrap();
-        let output = render_human(&diff, &localizer, false);
+        let output = render_human(&diff, &super::TreeOrder::default(), &localizer, false);
         assert!(output.contains(logical), "{output}");
         assert!(output.find(logical).unwrap() < output.find(other).unwrap());
         assert!(output.contains(&format!("    ✎ {logical}")), "{output}");
         assert!(!output.contains("\x1b["), "{output:?}");
 
-        let styled = render_human(&diff, &localizer, true);
+        let styled = render_human(&diff, &super::TreeOrder::default(), &localizer, true);
         assert!(styled.contains("\x1b[1;36m"), "{styled:?}");
         assert!(styled.contains("\x1b[1;33m✎\x1b[0m"), "{styled:?}");
         assert!(styled.contains(logical), "{styled}");
@@ -178,7 +178,13 @@ fn semantic_groups_match_file_diff_presentation() {
         },
     ];
     let mut plain = Vec::new();
-    append_semantic_event_groups(&mut plain, changes, &localizer, false);
+    append_semantic_event_groups(
+        &mut plain,
+        changes,
+        &super::TreeOrder::default(),
+        &localizer,
+        false,
+    );
     let plain = plain.join("\n");
     assert!(
         plain.contains(
@@ -202,6 +208,7 @@ fn semantic_groups_match_file_diff_presentation() {
             kind: SemanticEventKind::MethodChanged,
             stage: SemanticHumanStage::Worktree,
         }],
+        &super::TreeOrder::default(),
         &localizer,
         true,
     );

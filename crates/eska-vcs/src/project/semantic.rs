@@ -413,8 +413,17 @@ fn record_fallback(
 fn semantic_object_from_path(path: &MetadataPath) -> Option<SemanticObject> {
     let last = path.parts.last()?;
     let name = last.name.clone().unwrap_or_else(|| last.kind.to_owned());
-    let id = path
-        .parts
+    let id = metadata_path_id(path);
+    Some(SemanticObject {
+        id,
+        metadata_type: last.kind,
+        name,
+    })
+}
+
+/// Encode a logical display path in the same hierarchy as semantic and tree identities.
+pub(crate) fn metadata_path_id(path: &MetadataPath) -> String {
+    path.parts
         .iter()
         .map(|part| {
             part.name.as_ref().map_or_else(
@@ -423,12 +432,7 @@ fn semantic_object_from_path(path: &MetadataPath) -> Option<SemanticObject> {
             )
         })
         .collect::<Vec<_>>()
-        .join("/");
-    Some(SemanticObject {
-        id,
-        metadata_type: last.kind,
-        name,
-    })
+        .join("/")
 }
 
 /// Escape stable identity separators in Designer names.

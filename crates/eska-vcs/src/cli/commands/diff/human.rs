@@ -1,6 +1,6 @@
 //! Localized grouping, semantic labels and optional terminal styling.
 
-use super::{WorkspaceFileDiff, analysis::NamedSemanticDiff, raw::raw_code};
+use super::{WorkspaceFileDiff, analysis::NamedSemanticDiff, order::TreeOrder, raw::raw_code};
 use crate::{
     cli::{
         changes::{
@@ -23,17 +23,19 @@ use std::io::{self, IsTerminal};
 /// Separate member sections from workspace-owned files in human output.
 pub(super) fn render_workspace_human(
     changes: &WorkspaceDiff,
+    orders: &[TreeOrder],
     localizer: &Localizer,
     styled: bool,
 ) -> String {
     let mut sections = changes
         .projects
         .iter()
-        .map(|project| {
+        .zip(orders)
+        .map(|(project, order)| {
             format!(
                 "{}\n{}",
                 workspace_project_heading(project.name.as_str(), localizer, styled),
-                render_human(&project.diff, localizer, styled)
+                render_human(&project.diff, order, localizer, styled)
             )
         })
         .collect::<Vec<_>>();
@@ -41,7 +43,7 @@ pub(super) fn render_workspace_human(
         sections.push(format!(
             "{}\n{}",
             style_header(&localizer.text("diff-workspace-files"), styled),
-            render_human(files, localizer, styled)
+            render_human(files, &TreeOrder::default(), localizer, styled)
         ));
     }
     sections.join("\n\n")
@@ -50,17 +52,19 @@ pub(super) fn render_workspace_human(
 /// Retain revision context in each selected member section.
 pub(super) fn render_workspace_revision_human(
     changes: &WorkspaceRevisionDiff,
+    orders: &[TreeOrder],
     localizer: &Localizer,
     styled: bool,
 ) -> String {
     let mut sections = changes
         .projects
         .iter()
-        .map(|project| {
+        .zip(orders)
+        .map(|(project, order)| {
             format!(
                 "{}\n{}",
                 workspace_project_heading(project.name.as_str(), localizer, styled),
-                render_revision_human(&project.diff, localizer, styled)
+                render_revision_human(&project.diff, order, localizer, styled)
             )
         })
         .collect::<Vec<_>>();
@@ -68,7 +72,7 @@ pub(super) fn render_workspace_revision_human(
         sections.push(format!(
             "{}\n{}",
             style_header(&localizer.text("diff-workspace-files"), styled),
-            render_revision_human(files, localizer, styled)
+            render_revision_human(files, &TreeOrder::default(), localizer, styled)
         ));
     }
     sections.join("\n\n")
@@ -88,24 +92,30 @@ fn workspace_project_heading(name: &str, localizer: &Localizer, styled: bool) ->
 /// Render semantic member sections with an optional file-only root section.
 pub(super) fn render_workspace_semantic_human(
     semantic: &[NamedSemanticDiff],
+    orders: &[TreeOrder],
     workspace_files: Option<WorkspaceFileDiff<'_>>,
     localizer: &Localizer,
     styled: bool,
 ) -> String {
     let mut sections = semantic
         .iter()
-        .map(|project| {
+        .zip(orders)
+        .map(|(project, order)| {
             format!(
                 "{}\n{}",
                 workspace_project_heading(project.name.as_str(), localizer, styled),
-                render_semantic_human(&project.diff, localizer, styled)
+                render_semantic_human(&project.diff, order, localizer, styled)
             )
         })
         .collect::<Vec<_>>();
     if let Some(files) = workspace_files {
         let rendered = match files {
-            WorkspaceFileDiff::Current(files) => render_human(files, localizer, styled),
-            WorkspaceFileDiff::Revisions(files) => render_revision_human(files, localizer, styled),
+            WorkspaceFileDiff::Current(files) => {
+                render_human(files, &TreeOrder::default(), localizer, styled)
+            }
+            WorkspaceFileDiff::Revisions(files) => {
+                render_revision_human(files, &TreeOrder::default(), localizer, styled)
+            }
         };
         sections.push(format!(
             "{}\n{rendered}",
@@ -116,13 +126,19 @@ pub(super) fn render_workspace_semantic_human(
 }
 
 /// Render readable one-line descriptions while retaining index/worktree distinctions.
-pub(super) fn render_human(diff: &ProjectDiff, localizer: &Localizer, styled: bool) -> String {
+pub(super) fn render_human(
+    diff: &ProjectDiff,
+    order: &TreeOrder,
+    localizer: &Localizer,
+    styled: bool,
+) -> String {
     if diff.display.is_empty() {
         return localizer.text("diff-clean");
     }
     let header = localizer.text("diff-files");
     render_grouped(
         &header,
+        order,
         diff.display.iter().filter_map(|change| {
             HumanState::workspace(change.index, change.worktree)
                 .map(|state| (&change.target, state))
@@ -135,6 +151,7 @@ pub(super) fn render_human(diff: &ProjectDiff, localizer: &Localizer, styled: bo
 /// Render one committed comparison with explicit resolved endpoints.
 pub(super) fn render_revision_human(
     diff: &RevisionProjectDiff,
+    order: &TreeOrder,
     localizer: &Localizer,
     styled: bool,
 ) -> String {
@@ -163,6 +180,7 @@ pub(super) fn render_revision_human(
     };
     render_grouped(
         &header,
+        order,
         diff.display
             .iter()
             .map(|change| (&change.target, HumanState::Revision(change.change))),
@@ -191,32 +209,44 @@ impl HumanState {
     }
 }
 
-/// Group logical changes first by metadata type and then by their exact state.
+/// Render metadata in tree order and keep unrelated Git files in a final section.
 fn render_grouped<'a>(
     header: &str,
+    order: &TreeOrder,
     changes: impl IntoIterator<Item = (&'a DisplayTarget, HumanState)>,
     localizer: &Localizer,
     styled: bool,
 ) -> String {
     let mut lines = vec![style_header(header, styled)];
-    let mut groups: std::collections::BTreeMap<String, Vec<(String, HumanState)>> =
-        std::collections::BTreeMap::new();
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
     let mut other_files = Vec::new();
     for (target, state) in changes {
         match target {
             DisplayTarget::Metadata(path) => groups
-                .entry(metadata_kind(path.group, localizer))
+                .entry((metadata_group_rank(path.group), path.group))
                 .or_default()
-                .push((render_metadata_path(path, localizer), state)),
+                .push((
+                    semantic::metadata_path_id(path),
+                    render_metadata_path(path, localizer),
+                    state,
+                )),
             DisplayTarget::File(path) => {
                 other_files.push((display_path(path.as_bstr()), state));
             }
         }
     }
-    for (group, changes) in groups {
+    for ((_, group), mut changes) in groups {
         lines.push(String::new());
-        lines.push(style_metadata_group(&format!("{group}:"), styled));
-        append_state_groups(&mut lines, changes, localizer, styled);
+        lines.push(style_metadata_group(
+            &format!("{}:", metadata_kind(group, localizer)),
+            styled,
+        ));
+        changes.sort_by_cached_key(|row| order.key(&row.0));
+        let rows: Vec<_> = changes
+            .into_iter()
+            .map(|(_, label, state)| (label, state))
+            .collect();
+        append_state_groups(&mut lines, &rows, localizer, styled);
     }
     if !other_files.is_empty() {
         lines.push(String::new());
@@ -224,23 +254,23 @@ fn render_grouped<'a>(
             &format!("{}:", localizer.text("diff-other-files")),
             styled,
         ));
-        append_state_groups(&mut lines, other_files, localizer, styled);
+        other_files.sort_by(|left, right| {
+            state_sort_key(left.1)
+                .cmp(&state_sort_key(right.1))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        append_state_groups(&mut lines, &other_files, localizer, styled);
     }
     lines.join("\n")
 }
 
-/// Append deterministic state subgroups with a compact marker column.
+/// Label consecutive equal states without reordering their targets.
 fn append_state_groups(
     lines: &mut Vec<String>,
-    mut changes: Vec<(String, HumanState)>,
+    changes: &[(String, HumanState)],
     localizer: &Localizer,
     styled: bool,
 ) {
-    changes.sort_by(|left, right| {
-        state_sort_key(left.1)
-            .cmp(&state_sort_key(right.1))
-            .then_with(|| left.0.cmp(&right.0))
-    });
     let mut start = 0;
     while start < changes.len() {
         let state = changes[start].1;
@@ -422,6 +452,7 @@ const fn change_group_key(change: Change) -> &'static str {
 /// Render localized semantic event labels while retaining stable object identities.
 pub(super) fn render_semantic_human(
     diff: &SemanticDiff,
+    order: &TreeOrder,
     localizer: &Localizer,
     styled: bool,
 ) -> String {
@@ -434,7 +465,13 @@ pub(super) fn render_semantic_human(
         let object = render_semantic_object(event.object().id(), localizer);
         let target = semantic_event_target(event, &object, localizer);
         aggregated
-            .entry((group, object, target, event.kind(), event.location()))
+            .entry((
+                group,
+                event.object().id(),
+                target,
+                event.kind(),
+                event.location(),
+            ))
             .and_modify(|stage: &mut SemanticHumanStage| stage.merge(event.stage()))
             .or_insert_with(|| SemanticHumanStage::from(event.stage()));
     }
@@ -442,7 +479,7 @@ pub(super) fn render_semantic_human(
         std::collections::BTreeMap::new();
     for ((group, object, target, kind, location), stage) in aggregated {
         groups.entry(group).or_default().push(SemanticHumanChange {
-            object,
+            object: object.to_owned(),
             target,
             location,
             kind,
@@ -465,7 +502,7 @@ pub(super) fn render_semantic_human(
             &format!("{}:", metadata_kind(&group, localizer)),
             styled,
         ));
-        append_semantic_event_groups(&mut lines, changes, localizer, styled);
+        append_semantic_event_groups(&mut lines, changes, order, localizer, styled);
     }
     lines.join("\n")
 }
@@ -541,19 +578,20 @@ impl From<semantic::ChangeStage> for SemanticHumanStage {
 fn append_semantic_event_groups(
     lines: &mut Vec<String>,
     mut changes: Vec<SemanticHumanChange>,
+    order: &TreeOrder,
     localizer: &Localizer,
     styled: bool,
 ) {
     changes.sort_by(|left, right| {
         semantic_event_sort_key(left)
             .cmp(&semantic_event_sort_key(right))
-            .then_with(|| left.object.cmp(&right.object))
             .then_with(|| location_sort_key(left.location).cmp(&location_sort_key(right.location)))
             .then_with(|| {
                 semantic_declaration_rank(left.kind).cmp(&semantic_declaration_rank(right.kind))
             })
             .then_with(|| left.target.cmp(&right.target))
     });
+    changes.sort_by_cached_key(|change| order.key(&change.object));
     let mut start = 0;
     while start < changes.len() {
         let kind = semantic_event_group_kind(changes[start].kind);

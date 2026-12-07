@@ -6,6 +6,8 @@ pub use eska_presentation::arguments::vcs::diff::{DiffArgs, localize};
 mod analysis;
 mod human;
 mod json;
+mod order;
+use order::TreeOrder;
 mod raw;
 
 use crate::vcs::repository::Repository;
@@ -67,6 +69,14 @@ impl DiffHandler<'_> {
         }
     }
 
+    fn for_human(&self, order: impl FnOnce() -> TreeOrder) -> TreeOrder {
+        if !self.args.raw && matches!(self.args.format, OutputFormat::Human) {
+            order()
+        } else {
+            TreeOrder::default()
+        }
+    }
+
     fn run_repository(&self, repository: &Repository, localizer: &Localizer) -> ExitCode {
         if self.args.semantic
             || !self.args.selectors.project.is_empty()
@@ -77,14 +87,14 @@ impl DiffHandler<'_> {
         }
         if self.args.revisions.is_empty() {
             return match diff::inspect_repository(repository) {
-                Ok(changes) => self.render_workspace(&changes, localizer),
+                Ok(changes) => self.render_workspace(&changes, &TreeOrder::default(), localizer),
                 Err(error) => report_error(&error, localizer),
             };
         }
         let from = &self.args.revisions[0];
         let to = self.args.revisions.get(1).map_or("HEAD", String::as_str);
         match diff::compare_repository(repository, from, to, self.args.since_branch_point) {
-            Ok(changes) => self.render_revisions(&changes, localizer),
+            Ok(changes) => self.render_revisions(&changes, &TreeOrder::default(), localizer),
             Err(error) => report_error(&error, localizer),
         }
     }
@@ -149,7 +159,7 @@ impl DiffHandler<'_> {
                 Ok(changes) => changes,
                 Err(error) => return report_error(&error, localizer),
             };
-            self.render_workspace_group(&changes, &selected, localizer)
+            self.render_workspace_group(&changes, &selected, &repository, localizer)
         } else {
             let from = &self.args.revisions[0];
             let to = self.args.revisions.get(1).map_or("HEAD", String::as_str);
@@ -165,7 +175,7 @@ impl DiffHandler<'_> {
                 Ok(changes) => changes,
                 Err(error) => return report_error(&error, localizer),
             };
-            self.render_workspace_revisions(&changes, &selected, localizer)
+            self.render_workspace_revisions(&changes, &selected, &repository, localizer)
         }
     }
 
@@ -186,9 +196,12 @@ impl DiffHandler<'_> {
                     Ok(changes) => changes,
                     Err(error) => return self.report_semantic_error(&error, "semantic", localizer),
                 };
-                return self.render_semantic(&changes, None, localizer);
+                let order =
+                    self.for_human(|| TreeOrder::semantic(project, repository, None, &changes));
+                return self.render_semantic(&changes, None, &order, localizer);
             }
-            self.render_workspace(&changes, localizer)
+            let order = self.for_human(|| TreeOrder::workspace(project, repository, &changes));
+            self.render_workspace(&changes, &order, localizer)
         } else {
             let from = &self.args.revisions[0];
             let to = self.args.revisions.get(1).map_or("HEAD", String::as_str);
@@ -207,21 +220,33 @@ impl DiffHandler<'_> {
                     Ok(changes) => changes,
                     Err(error) => return self.report_semantic_error(&error, "semantic", localizer),
                 };
-                return self.render_semantic(&semantic, Some(&changes), localizer);
+                let order = self.for_human(|| {
+                    TreeOrder::semantic(project, repository, Some(&changes.comparison), &semantic)
+                });
+                return self.render_semantic(&semantic, Some(&changes), &order, localizer);
             }
-            self.render_revisions(&changes, localizer)
+            let order = self.for_human(|| TreeOrder::revisions(project, repository, &changes));
+            self.render_revisions(&changes, &order, localizer)
         }
     }
 
     /// Render the unchanged workspace comparison contract.
-    fn render_workspace(&self, changes: &ProjectDiff, localizer: &Localizer) -> ExitCode {
+    fn render_workspace(
+        &self,
+        changes: &ProjectDiff,
+        order: &TreeOrder,
+        localizer: &Localizer,
+    ) -> ExitCode {
         if self.args.raw {
             print!("{}", render_raw(changes));
             return ExitCode::SUCCESS;
         }
         match self.args.format {
             OutputFormat::Human => {
-                println!("{}", render_human(changes, localizer, styling_enabled()));
+                println!(
+                    "{}",
+                    render_human(changes, order, localizer, styling_enabled())
+                );
                 ExitCode::SUCCESS
             }
             OutputFormat::Json => serialize_json(&DiffDocument::from(changes), localizer),
@@ -229,7 +254,12 @@ impl DiffHandler<'_> {
     }
 
     /// Render a committed revision comparison without workspace-stage terminology.
-    fn render_revisions(&self, changes: &RevisionProjectDiff, localizer: &Localizer) -> ExitCode {
+    fn render_revisions(
+        &self,
+        changes: &RevisionProjectDiff,
+        order: &TreeOrder,
+        localizer: &Localizer,
+    ) -> ExitCode {
         if self.args.raw {
             print!("{}", render_revision_raw(changes));
             return ExitCode::SUCCESS;
@@ -238,7 +268,7 @@ impl DiffHandler<'_> {
             OutputFormat::Human => {
                 println!(
                     "{}",
-                    render_revision_human(changes, localizer, styling_enabled())
+                    render_revision_human(changes, order, localizer, styling_enabled())
                 );
                 ExitCode::SUCCESS
             }
@@ -251,6 +281,7 @@ impl DiffHandler<'_> {
         &self,
         changes: &SemanticDiff,
         revisions: Option<&RevisionProjectDiff>,
+        order: &TreeOrder,
         localizer: &Localizer,
     ) -> ExitCode {
         if self.args.raw {
@@ -261,7 +292,7 @@ impl DiffHandler<'_> {
             OutputFormat::Human => {
                 println!(
                     "{}",
-                    render_semantic_human(changes, localizer, styling_enabled())
+                    render_semantic_human(changes, order, localizer, styling_enabled())
                 );
                 ExitCode::SUCCESS
             }
@@ -276,6 +307,7 @@ impl DiffHandler<'_> {
         &self,
         changes: &WorkspaceDiff,
         selected: &[&WorkspaceMember],
+        repository: &Repository,
         localizer: &Localizer,
     ) -> ExitCode {
         if self.args.semantic {
@@ -285,9 +317,19 @@ impl DiffHandler<'_> {
                     return self.report_semantic_error(&error, "semantic_workspace", localizer);
                 }
             };
+            let orders: Vec<_> = selected
+                .iter()
+                .zip(&semantic)
+                .map(|(member, group)| {
+                    self.for_human(|| {
+                        TreeOrder::semantic(member.project(), repository, None, &group.diff)
+                    })
+                })
+                .collect();
             return render_workspace_semantic(
                 self.args,
                 &semantic,
+                &orders,
                 changes
                     .workspace_files
                     .as_ref()
@@ -302,9 +344,18 @@ impl DiffHandler<'_> {
         }
         match self.args.format {
             OutputFormat::Human => {
+                let orders: Vec<_> = selected
+                    .iter()
+                    .zip(&changes.projects)
+                    .map(|(member, changes)| {
+                        self.for_human(|| {
+                            TreeOrder::workspace(member.project(), repository, &changes.diff)
+                        })
+                    })
+                    .collect();
                 println!(
                     "{}",
-                    render_workspace_human(changes, localizer, styling_enabled())
+                    render_workspace_human(changes, &orders, localizer, styling_enabled())
                 );
                 ExitCode::SUCCESS
             }
@@ -317,6 +368,7 @@ impl DiffHandler<'_> {
         &self,
         changes: &WorkspaceRevisionDiff,
         selected: &[&WorkspaceMember],
+        repository: &Repository,
         localizer: &Localizer,
     ) -> ExitCode {
         if self.args.semantic {
@@ -326,9 +378,24 @@ impl DiffHandler<'_> {
                     return self.report_semantic_error(&error, "semantic_workspace", localizer);
                 }
             };
+            let orders: Vec<_> = selected
+                .iter()
+                .zip(&semantic)
+                .map(|(member, group)| {
+                    self.for_human(|| {
+                        TreeOrder::semantic(
+                            member.project(),
+                            repository,
+                            Some(&changes.comparison),
+                            &group.diff,
+                        )
+                    })
+                })
+                .collect();
             return render_workspace_semantic(
                 self.args,
                 &semantic,
+                &orders,
                 changes
                     .workspace_files
                     .as_ref()
@@ -343,9 +410,18 @@ impl DiffHandler<'_> {
         }
         match self.args.format {
             OutputFormat::Human => {
+                let orders: Vec<_> = selected
+                    .iter()
+                    .zip(&changes.projects)
+                    .map(|(member, changes)| {
+                        self.for_human(|| {
+                            TreeOrder::revisions(member.project(), repository, &changes.diff)
+                        })
+                    })
+                    .collect();
                 println!(
                     "{}",
-                    render_workspace_revision_human(changes, localizer, styling_enabled())
+                    render_workspace_revision_human(changes, &orders, localizer, styling_enabled())
                 );
                 ExitCode::SUCCESS
             }
@@ -390,6 +466,7 @@ enum WorkspaceFileDiff<'a> {
 fn render_workspace_semantic(
     arguments: &DiffArgs,
     semantic: &[NamedSemanticDiff],
+    orders: &[TreeOrder],
     workspace_files: Option<WorkspaceFileDiff<'_>>,
     comparison: Option<&diff::RevisionComparison>,
     localizer: &Localizer,
@@ -406,6 +483,7 @@ fn render_workspace_semantic(
             "{}",
             render_workspace_semantic_human(
                 semantic,
+                orders,
                 workspace_files,
                 localizer,
                 styling_enabled(),
