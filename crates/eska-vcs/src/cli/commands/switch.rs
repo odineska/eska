@@ -46,9 +46,6 @@ impl SwitchHandler<'_> {
         let result = match execution {
             Ok(result) => result,
             Err(error) => {
-                if let switch::SwitchError::Shelf(error) = &error {
-                    return shelves::write_error(self.args.format, error, localizer);
-                }
                 return shelves::fail(
                     self.args.format,
                     error_code(&error),
@@ -61,17 +58,12 @@ impl SwitchHandler<'_> {
                 &serde_json::json!({
                     "schema_version": 1, "operation": "switch", "dry_run": result.dry_run,
                     "task": null, "branch": result.branch,
+                    "verified_commit": result.verified_commit.map(|id| id.to_string()),
                     "saved": result.saved.as_ref().map(ShelfDocument::from),
                     "restored": result.restored.as_ref().map(ShelfDocument::from),
                 }),
                 localizer,
             );
-        }
-        if let Some(saved) = &result.saved {
-            shelves::write_human(saved, false, self.args.dry_run, localizer);
-        }
-        if let Some(restored) = &result.restored {
-            shelves::write_human(restored, true, self.args.dry_run, localizer);
         }
         let key = if self.args.dry_run {
             "switch-preview"
@@ -91,12 +83,18 @@ impl SwitchHandler<'_> {
 /// Translate domain failures at the presentation boundary.
 fn present_error(error: &switch::SwitchError, localizer: &Localizer) -> String {
     match error {
+        switch::SwitchError::Dirty => localizer.text("switch-dirty"),
+        switch::SwitchError::SourceChanged => localizer.text("switch-source-changed"),
+        switch::SwitchError::NeedsReview => localizer.text("switch-needs-review"),
         switch::SwitchError::InvalidBranch => localizer.text("switch-branch-invalid"),
         switch::SwitchError::WorkflowNotConfigured => localizer.text("switch-workflow-missing"),
         switch::SwitchError::Policy(_) => localizer.text("switch-policy-error"),
         switch::SwitchError::Repository(_) => localizer.text("switch-repository-error"),
         switch::SwitchError::ProjectOutsideRepository { .. } => {
             localizer.text("switch-project-outside-repository")
+        }
+        switch::SwitchError::Shelf(crate::vcs::shelves::Error::UnsupportedIndex) => {
+            localizer.text("switch-unsupported-index")
         }
         switch::SwitchError::Shelf(error) => {
             localizer.text(&format!("shelf-error-{}", shelves::error_code(error)))
@@ -113,6 +111,26 @@ fn present_error(error: &switch::SwitchError, localizer: &Localizer) -> String {
             "switch-base-branch-missing",
             &[("branch", LocalizationValue::Text(branch))],
         ),
+        switch::SwitchError::CommandAfterSwitch { head, error } => {
+            use crate::vcs::repository::Head;
+            let current = match head {
+                Head::Attached { reference, .. } | Head::Unborn { reference } => {
+                    String::from_utf8_lossy(
+                        reference.strip_prefix(b"refs/heads/").unwrap_or(reference),
+                    )
+                    .into_owned()
+                }
+                Head::Detached { id } => id.to_string(),
+            };
+            let detail = error.to_string();
+            localizer.format(
+                "switch-command-after-switch",
+                &[
+                    ("head", LocalizationValue::Text(&current)),
+                    ("detail", LocalizationValue::Text(&detail)),
+                ],
+            )
+        }
         switch::SwitchError::Command(_) => localizer.text("switch-command-error"),
     }
 }
@@ -120,6 +138,9 @@ fn present_error(error: &switch::SwitchError, localizer: &Localizer) -> String {
 /// Preserve locale-independent switch failure codes.
 const fn error_code(error: &switch::SwitchError) -> &'static str {
     match error {
+        switch::SwitchError::Dirty => "dirty",
+        switch::SwitchError::SourceChanged => "source-changed",
+        switch::SwitchError::NeedsReview => "switch-needs-review",
         switch::SwitchError::InvalidBranch => "branch-invalid",
         switch::SwitchError::WorkflowNotConfigured => "workflow-missing",
         switch::SwitchError::Policy(_) => "policy",
@@ -130,6 +151,7 @@ const fn error_code(error: &switch::SwitchError) -> &'static str {
         switch::SwitchError::TargetCheckedOut { .. } => "target-checked-out",
         switch::SwitchError::Shelf(error) => shelves::error_code(error),
         switch::SwitchError::Command(_) => "command",
+        switch::SwitchError::CommandAfterSwitch { .. } => "command-after-switch",
     }
 }
 

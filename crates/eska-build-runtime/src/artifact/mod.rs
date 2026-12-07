@@ -12,7 +12,7 @@ use eska_project_core::project::ProjectType;
 
 pub use identity::{Identity, inspect_identity};
 pub use replace::{ImportPlan, ImportResult, SourceChanges};
-pub use unpack::{PreparedArtifact, new_destination};
+pub use unpack::{PreparedArtifact, UnpackEvent, UnpackStage, new_destination};
 
 /// Publication keeps cancellation distinct from native filesystem errors after rollback completes.
 #[derive(Debug)]

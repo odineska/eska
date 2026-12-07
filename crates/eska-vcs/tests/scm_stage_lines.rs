@@ -490,3 +490,43 @@ fn symlink_content_is_never_staged_as_lines() {
         Some("unsupported_text"),
     );
 }
+
+#[test]
+fn designer_form_blob_pairs_follow_partial_staging() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let fixture = fixture(b"unrelated\n");
+    let root = &fixture.0;
+    let file = "Forms/Main/Ext/Form.xml";
+    let path = root.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let head = "\u{feff}<Form>\r\n  <First/>\r\n  <Second/>\r\n</Form>\r\n";
+    let work = head
+        .replace("First", "FirstChanged")
+        .replace("Second", "SecondChanged");
+    fs::write(&path, head).unwrap();
+    git(root, &["add", "--", file]);
+    git(root, &["commit", "-m", "form"]);
+    fs::write(&path, &work).unwrap();
+    stage(
+        root,
+        file,
+        &request(root, file, "worktree", &[(1, 2)]),
+        None,
+    );
+    for (side, xml) in [
+        ("head", head.to_owned()),
+        ("index", head.replace("First", "FirstChanged")),
+    ] {
+        let blob = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+            .arg("--project-dir")
+            .arg(root)
+            .args(["__bridge", "scm-blob", "--revision", side, "--", file])
+            .output()
+            .unwrap();
+        assert!(blob.status.success());
+        let reply: Value = serde_json::from_slice(&blob.stdout).unwrap();
+        assert_eq!(reply["data"]["content"], STANDARD.encode(xml));
+    }
+    assert_eq!(fs::read(path).unwrap(), work.as_bytes());
+}

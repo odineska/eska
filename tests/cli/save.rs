@@ -8,6 +8,7 @@ use std::{
 use std::os::unix::fs::PermissionsExt;
 
 use crate::support::TestDir;
+use eska_vcs::vcs::git::native_path;
 
 fn eska(current_dir: &Path, locale: &str, args: &[&str]) -> Output {
     Command::new(crate::vcs_cli())
@@ -554,7 +555,7 @@ fn staged_tree_commit_matches_native_identity_message_and_reflogs() {
         let native = TestDir::new();
         git_ok(
             &root,
-            &["clone", "--local", ".", native.0.to_str().unwrap()],
+            &["clone", "--local", ".", native_path(&native.0).to_str().unwrap()],
         );
         for path in [&root, &native.0] {
             fs::write(path.join("src/module.bsl"), "selected\n").unwrap();
@@ -593,7 +594,7 @@ fn staged_tree_commit_matches_native_identity_message_and_reflogs() {
         identities(&mut common);
         let actual = common
             .current_dir(&root)
-            .env("GIT_TRACE2_EVENT", &trace)
+            .env("GIT_TRACE2_EVENT", native_path(&trace).as_os_str())
             .args(["--lang", locale, "save", "--staged", "-m", message])
             .output()
             .unwrap();
@@ -658,7 +659,7 @@ fn staged_tree_commit_rejects_same_oid_head_switch_without_retrying() {
         .env("ESKA_TEST_REAL_GIT", text(&real_git.stdout).trim())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", root.join("absent-global-config"))
-        .env("GIT_TRACE2_EVENT", &trace)
+        .env("GIT_TRACE2_EVENT", native_path(&trace).as_os_str())
         .args(["--lang", "en", "save", "--staged", "-m", "selected"])
         .output()
         .unwrap();
@@ -709,7 +710,7 @@ fn staged_tree_commit_falls_back_for_cleanup_and_encoding_configuration() {
                 .current_dir(&root)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", root.join("absent-global-config"))
-                .env("GIT_TRACE2_EVENT", &trace)
+                .env("GIT_TRACE2_EVENT", native_path(&trace).as_os_str())
                 .args(["--lang", locale, "save", "--staged", "-m", message])
                 .output()
                 .unwrap();

@@ -36,6 +36,7 @@ struct Timeline {
 }
 
 struct Output {
+    artifact: bool,
     progress: Option<ProgressLine>,
     json: bool,
     info_prefix: String,
@@ -49,9 +50,38 @@ struct Output {
 }
 
 impl Output {
+    fn live_artifact(&self) -> Option<&ProgressLine> {
+        self.progress.as_ref().filter(|_| self.artifact)
+    }
+
+    fn stage_summary(&self, state: &Timeline, now: Instant) -> String {
+        let elapsed = clock(now.duration_since(state.phase_started));
+        let mut message = format!("{} · {} {elapsed}", state.label, self.phase_time);
+        if state.last_native.is_some() {
+            use std::fmt::Write as _;
+            let _ = write!(message, " · {} {}", self.lines, state.native_lines);
+        }
+        message
+    }
+
+    fn finish_stage(&self, state: &Timeline, now: Instant) {
+        if state.announced
+            && let Some(line) = self.live_artifact()
+        {
+            let summary = format!("{}{}", self.info_prefix, self.stage_summary(state, now));
+            let _ = process_output::write_diagnostic(summary.as_bytes(), false, Some(line));
+        }
+    }
+
     fn report(&self, state: &Timeline, event: &str, now: Instant) {
         let elapsed = now.duration_since(state.started);
         let phase_elapsed = now.duration_since(state.phase_started);
+        if let Some(line) = self.live_artifact() {
+            let _ = line.set_message(self.stage_summary(state, now));
+            if event == "heartbeat" {
+                return;
+            }
+        }
         let quiet = state.last_native.map(|last| now.duration_since(last));
         let db_age = state.db_changed.map(|last| now.duration_since(last));
         let mut stderr = Vec::new();
@@ -105,7 +135,7 @@ impl Output {
                         self.quiet,
                         clock(quiet)
                     );
-                } else {
+                } else if !self.artifact {
                     let _ = write!(stderr, " · {}", self.waiting);
                 }
             }
@@ -114,7 +144,9 @@ impl Output {
             }
             let _ = writeln!(stderr);
         }
-        if let Some(progress) = &self.progress {
+        if !self.artifact
+            && let Some(progress) = &self.progress
+        {
             let label = state.step.as_ref().map_or_else(
                 || state.label.clone(),
                 |(_, step)| format!("{} · {step}", state.label),
@@ -168,6 +200,7 @@ impl<'a> Reporter<'a> {
         let structured = setting.as_deref().is_some_and(|value| value == "1");
         let enabled = structured || (!json && setting.as_deref().is_none_or(|value| value != "0"));
         let output = Arc::new(Output {
+            artifact: matches!(phase, "unpack" | "import"),
             progress: (enabled && !json && !structured && io::stderr().is_terminal()).then(|| {
                 ProgressLine::start(
                     localizer.text(&format!("op-{}", phase.replace('_', "-"))),
@@ -191,7 +224,12 @@ impl<'a> Reporter<'a> {
             thread::Builder::new()
                 .name("eska-progress".into())
                 .spawn(move || {
-                    let mut next = INTERVAL;
+                    let interval = if sink.artifact && sink.progress.is_some() {
+                        Duration::from_secs(1)
+                    } else {
+                        INTERVAL
+                    };
+                    let mut next = interval;
                     while matches!(
                         wake.recv_timeout(next),
                         Err(mpsc::RecvTimeoutError::Timeout)
@@ -204,8 +242,11 @@ impl<'a> Reporter<'a> {
                             sink.report(&state, "heartbeat", now);
                             state.last_report = now;
                             state.pending_object = false;
+                        } else if let Some(line) = sink.live_artifact() {
+                            let _ = line.set_message(sink.stage_summary(&state, now));
                         }
-                        next = INTERVAL.saturating_sub(now.duration_since(state.last_report));
+                        next = interval
+                            .min(INTERVAL.saturating_sub(now.duration_since(state.last_report)));
                     }
                 })
                 .ok()
@@ -221,6 +262,10 @@ impl<'a> Reporter<'a> {
             stop,
             worker,
         }
+    }
+
+    pub(super) fn human_progress(&self) -> bool {
+        self.enabled && !self.result_json && !self.output.json
     }
 
     pub(super) fn apply(&self, update: Progress, legacy_kind: &str) {
@@ -357,6 +402,7 @@ impl<'a> Reporter<'a> {
     ) {
         if !state.announced || state.phase != phase || state.component.as_deref() != component {
             self.flush_object(state, now);
+            self.output.finish_stage(state, now);
             state.announced = true;
             state.phase = phase;
             state.phase_started = now;
@@ -420,7 +466,9 @@ impl Drop for Reporter<'_> {
             let _ = worker.join();
         }
         if let Ok(mut state) = self.state.lock() {
-            self.flush_object(&mut state, Instant::now());
+            let now = Instant::now();
+            self.flush_object(&mut state, now);
+            self.output.finish_stage(&state, now);
         }
     }
 }

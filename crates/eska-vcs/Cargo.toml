@@ -30,6 +30,7 @@ sha2 = "0.11.1"
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "std"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization"] }
 # curl's ssl feature uses Schannel and the Windows certificate store on this target.
 gix = { version = "0.91.0", default-features = false, features = ["blocking-http-transport-curl-openssl"] }
 

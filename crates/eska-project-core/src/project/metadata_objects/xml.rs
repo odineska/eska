@@ -216,14 +216,106 @@ pub fn add_reference(
             .ok_or(EditError::InvalidXml)?
     };
     let fragment = format!("<{prefix}{tag}>{}</{prefix}{tag}>", escape_xml(name)?);
-    insert_child(input, parent_range, "ChildObjects", &fragment)
+    insert_child(input, parent_range, Fragment::Verbatim(&fragment))
+}
+
+#[derive(Clone, Copy)]
+pub enum Fragment<'a, 'input> {
+    Generated(Node<'a, 'input>),
+    Verbatim(&'a str),
+}
+
+/// Keep scalar text and the lexical spelling of generated tags intact.
+fn render_generated(
+    input: &str,
+    node: Node<'_, '_>,
+    separator: &str,
+    unit: &str,
+    out: &mut String,
+) {
+    let range = node.range();
+    if !node.has_children() || !node.children().all(|child| child.is_element()) {
+        out.push_str(&input[range]);
+        return;
+    }
+    let child_separator = format!("{separator}{unit}");
+    let mut cursor = range.start;
+    for child in node.children() {
+        let bounds = child.range();
+        out.push_str(&input[cursor..bounds.start]);
+        out.push_str(&child_separator);
+        render_generated(input, child, &child_separator, unit, out);
+        cursor = bounds.end;
+    }
+    out.push_str(separator);
+    out.push_str(&input[cursor..range.end]);
+}
+
+struct ChildLayout<'a> {
+    base: String,
+    child_indent: String,
+    unit: &'a str,
+    eol: &'a str,
+}
+
+fn child_layout<'a>(
+    input: &'a str,
+    container: Node<'_, '_>,
+    tag: Option<roxmltree::ExpandedName<'_, '_>>,
+) -> ChildLayout<'a> {
+    let indent = |node: Node<'_, '_>| indentation(input, node.range().start);
+    let peers = container
+        .children()
+        .rev()
+        .filter(Node::is_element)
+        .filter(|node| indent(*node).is_some());
+    let peer = peers
+        .clone()
+        .find(|node| Some(node.tag_name()) == tag)
+        .or_else(|| peers.into_iter().next());
+    let step = |node: Node<'_, '_>| {
+        let parent_indent = indent(node.parent_element()?)?;
+        indent(node)?
+            .strip_prefix(parent_indent)
+            .filter(|s| !s.is_empty())
+    };
+    let unit = peer
+        .and_then(|node| node.children().filter(Node::is_element).find_map(step))
+        .or_else(|| peer.and_then(step))
+        .or_else(|| container.ancestors().find_map(step))
+        .unwrap_or("\t");
+    let base = container
+        .ancestors()
+        .filter(Node::is_element)
+        .enumerate()
+        .find_map(|(depth, node)| indent(node).map(|s| format!("{s}{}", unit.repeat(depth))))
+        .unwrap_or_default();
+    let anchor = peer.unwrap_or(container).range().start;
+    let eol = input[..anchor].rfind(['\r', '\n']).map_or_else(
+        || newline(input),
+        |pos| {
+            if input[..=pos].ends_with("\r\n") {
+                "\r\n"
+            } else {
+                &input[pos..=pos]
+            }
+        },
+    );
+    let child_indent = peer
+        .and_then(indent)
+        .map_or_else(|| format!("{base}{unit}"), str::to_owned);
+    ChildLayout {
+        base,
+        child_indent,
+        unit,
+        eol,
+    }
 }
 
 pub fn insert_child(
     input: &str,
     parent_range: Range<usize>,
-    group: &str,
-    fragment: &str,
+    fragment: Fragment<'_, '_>,
 ) -> Result<String, ObjectError> {
     let parsed = document(input)?;
     let parent = parsed
@@ -232,7 +324,7 @@ pub fn insert_child(
         .ok_or(EditError::Conflict)?;
     let children = parent
         .children()
-        .find(|node| node.has_tag_name((MD, group)));
+        .find(|node| node.has_tag_name((MD, "ChildObjects")));
     let prefix = if parent.default_namespace() == Some(MD) {
         String::new()
     } else {
@@ -241,45 +333,67 @@ pub fn insert_child(
             .map(|prefix| format!("{prefix}:"))
             .ok_or(EditError::InvalidXml)?
     };
-    let (range, text) = if let Some(children) = children {
-        let source = &input[children.range()];
-        let qualified = source
-            .strip_prefix('<')
-            .and_then(|source| source.split([' ', '\t', '\n', '\r', '/', '>']).next())
-            .ok_or(EditError::InvalidXml)?;
-        let indent = indentation(input, children.range().start);
-        if source.trim_end().ends_with("/>") {
-            let offset = source.rfind("/>").ok_or(EditError::InvalidXml)?;
-            let middle = indent.map_or_else(
-                || fragment.to_owned(),
-                |indent| {
-                    format!(
-                        "{}{}\t{fragment}{}{}",
-                        newline(input),
-                        indent,
-                        newline(input),
-                        indent
-                    )
-                },
-            );
-            (
-                children.range(),
-                format!("{}>{middle}</{qualified}>", &source[..offset]),
-            )
-        } else {
-            let offset =
-                children.range().start + source.rfind("</").ok_or(EditError::InvalidXml)?;
-            insert_before_close(input, offset, fragment, indent)
-        }
+    let container = children.unwrap_or(parent);
+    let tag = match fragment {
+        Fragment::Generated(root) => Some(root.tag_name()),
+        Fragment::Verbatim(_) => None,
+    };
+    let ChildLayout {
+        base,
+        child_indent,
+        unit,
+        eol,
+    } = child_layout(input, container, tag);
+    let separator = format!("{eol}{child_indent}");
+    let inner_separator = if children.is_none() {
+        format!("{separator}{unit}")
     } else {
-        let source = &input[parent.range()];
-        let offset = parent.range().start + source.rfind("</").ok_or(EditError::InvalidXml)?;
-        let group = format!("<{prefix}{group}>{fragment}</{prefix}{group}>");
-        insert_before_close(
-            input,
-            offset,
-            &group,
-            indentation(input, parent.range().start),
+        separator.clone()
+    };
+    let mut text = match fragment {
+        Fragment::Generated(root) => {
+            let mut text = String::new();
+            render_generated(
+                root.document().input_text(),
+                root,
+                &inner_separator,
+                unit,
+                &mut text,
+            );
+            text
+        }
+        Fragment::Verbatim(raw) => raw.to_owned(),
+    };
+    if children.is_none() {
+        text = format!(
+            "<{prefix}ChildObjects>{inner_separator}{text}{separator}</{prefix}ChildObjects>"
+        );
+    }
+    let bounds = container.range();
+    let source = &input[bounds.clone()];
+    let (range, text) = if let Some(open) = source.strip_suffix("/>") {
+        let qualified = open[1..]
+            .split_ascii_whitespace()
+            .next()
+            .ok_or(EditError::InvalidXml)?;
+        (
+            bounds.end - 2..bounds.end,
+            format!(">{separator}{text}{eol}{base}</{qualified}>"),
+        )
+    } else {
+        let close = bounds.start + source.rfind("</").ok_or(EditError::InvalidXml)?;
+        indentation(input, close).map_or_else(
+            || (close..close, format!("{separator}{text}{eol}{base}")),
+            |trailing| {
+                // Keep the closing tag's original EOL and indent together, even in a mixed-EOL file.
+                let line_start = close - trailing.len();
+                let before = &input[..line_start];
+                let at = before
+                    .strip_suffix("\r\n")
+                    .or_else(|| before.strip_suffix(['\r', '\n']))
+                    .map_or(line_start, str::len);
+                (at..at, format!("{separator}{text}"))
+            },
         )
     };
     let output = EditPlan::from_replacements(input, vec![Replacement { range, text }])?
@@ -287,27 +401,6 @@ pub fn insert_child(
         .to_owned();
     document(&output)?;
     Ok(output)
-}
-
-fn insert_before_close(
-    input: &str,
-    offset: usize,
-    fragment: &str,
-    indent: Option<&str>,
-) -> (Range<usize>, String) {
-    if let Some(indent) = indent {
-        let start = input[..offset].rfind('\n').map_or(0, |index| index + 1);
-        if input[start..offset]
-            .chars()
-            .all(|character| matches!(character, ' ' | '\t'))
-        {
-            return (
-                start..offset,
-                format!("{indent}\t{fragment}{}{indent}", newline(input)),
-            );
-        }
-    }
-    (offset..offset, fragment.to_owned())
 }
 
 pub fn remove(input: &str, range: Range<usize>) -> Result<String, ObjectError> {

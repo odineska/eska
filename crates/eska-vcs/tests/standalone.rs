@@ -390,22 +390,31 @@ fn task_switch_and_shelves_preserve_both_stages_without_other_components() {
         fs::write(root.join("src/module.bsl"), b"unstaged\r\n").unwrap();
         fs::write(root.join("untracked кириллица"), b"untracked\r\n").unwrap();
         let index = fs::read(root.join(".git/index")).unwrap();
-        let switched = json(&tool(
-            &root,
-            bin.as_os_str(),
-            locale,
-            &["switch", "--base", "--format", "json"],
-        ));
-        let shelf = switched["saved"]["id"].as_str().unwrap();
+        let vcs = |args: &[&str]| tool(&root, bin.as_os_str(), locale, args);
+        let denied = vcs(&["switch", "--base", "--format", "json"]);
+        assert_eq!(denied.status.code(), Some(1));
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        let saved = json(&vcs(&["shelve", "--format", "json"]));
+        let shelf = saved["shelf"]["id"].as_str().unwrap();
+        let switched = json(&vcs(&["switch", "--base", "--format", "json"]));
+        assert_eq!(
+            switched["verified_commit"].as_str().unwrap().as_bytes(),
+            git(&root, &["rev-parse", "HEAD"]).trim_ascii()
+        );
+        let preview = json(&vcs(&["switch", "--base", "--dry-run", "--format", "json"]));
+        assert!(preview["verified_commit"].is_null());
+        assert_eq!(switched["saved"], serde_json::Value::Null);
+        assert_eq!(switched["restored"], serde_json::Value::Null);
         let protected_tree = git(&root, &["rev-parse", &format!("refs/eska/shelves/{shelf}")]);
         assert_eq!(fs::read(root.join("src/module.bsl")).unwrap(), b"base\r\n");
         assert!(!root.join("untracked кириллица").exists());
-        json(&tool(
-            &root,
-            bin.as_os_str(),
-            locale,
-            &["switch", &format!("task/{id}"), "--format", "json"],
-        ));
+        json(&vcs(&["switch", &format!("task/{id}"), "--format", "json"]));
+        assert_eq!(
+            git(&root, &["rev-parse", &format!("refs/eska/shelves/{shelf}")]),
+            protected_tree
+        );
+        assert!(!root.join("untracked кириллица").exists());
+        json(&vcs(&["unshelve", "--format", "json"]));
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         assert_eq!(
             fs::read(root.join("src/module.bsl")).unwrap(),
@@ -463,7 +472,7 @@ fn untracked_shelf_in_linked_worktree_needs_no_system_git() {
             "add",
             "-b",
             "task/linked",
-            linked.to_str().unwrap(),
+            eska_vcs::vcs::git::native_path(&linked).to_str().unwrap(),
         ],
     );
     let empty_path = fixture.0.join("empty-path");

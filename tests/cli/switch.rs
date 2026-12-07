@@ -185,41 +185,26 @@ fn dirty_switch_preview_and_same_branch_are_read_only() {
         "en",
         &["switch", "task/FI-34", "--dry-run", "--format", "json"],
     );
-    assert!(ru.status.success(), "{ru:?}");
+    assert_eq!(ru.status.code(), Some(1));
     assert_eq!(ru.stdout, en.stdout);
-    let document: serde_json::Value = serde_json::from_slice(&ru.stdout).unwrap();
-    assert_eq!(document["dry_run"], true);
-    assert_eq!(document["saved"]["files"][0]["path"], "pending");
-    assert!(document["saved"]["id"].is_null());
+    for output in [
+        ru,
+        eska(&root, "en", &["switch", "--base", "--format", "json"]),
+        eska(&root, "ru", &["switch", "task/FI-34", "--format", "json"]),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(document["error"]["code"], "dirty");
+    }
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), original);
+    assert_eq!(fs::read(root.join("pending")).unwrap(), b"source");
     assert!(!root.join(".git/eska-shelves").exists());
-    assert!(!root.join(".git/eska-shelves.lock").exists());
     assert_eq!(current_branch(&root), b"main");
-    let same = eska(&root, "en", &["switch", "--base", "--format", "json"]);
-    assert!(same.status.success(), "{same:?}");
-    assert_eq!(fs::read(root.join("pending")).unwrap(), b"source");
-    let task = eska(&root, "en", &["switch", "task/FI-34", "--format", "json"]);
-    assert!(task.status.success(), "{task:?}");
-    let document: serde_json::Value = serde_json::from_slice(&task.stdout).unwrap();
-    assert!(document["saved"]["id"].is_string());
-    let preview = eska(
-        &root,
-        "ru",
-        &["switch", "--base", "--dry-run", "--format", "json"],
-    );
-    assert!(preview.status.success(), "{preview:?}");
-    let document: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
-    assert_eq!(document["restored"]["files"][0]["path"], "pending");
-    assert_eq!(current_branch(&root), b"task/FI-34");
-    let base = eska(&root, "ru", &["switch", "--base", "--format", "json"]);
-    assert!(base.status.success(), "{base:?}");
-    assert_eq!(fs::read(root.join("pending")).unwrap(), b"source");
-    assert_eq!(fs::read(root.join(".git/index")).unwrap(), original);
 }
 
-/// Switching from a workspace member captures sibling members and files outside the workspace.
+/// The switch checks sibling members and files outside the workspace.
 #[test]
-fn workspace_switch_restores_all_repository_paths() {
+fn workspace_switch_refuses_pending_changes_across_repository() {
     let fixture = TestDir::new();
     let root = fixture.0.join("tools");
     let report = root.join("src/report");
@@ -248,11 +233,8 @@ fn workspace_switch_restores_all_repository_paths() {
     fs::write(fixture.0.join("outside"), b"outside workspace").unwrap();
     let index = fs::read(fixture.0.join(".git/index")).unwrap();
     let result = eska(&report, "en", &["switch", "task/A"]);
-    assert!(result.status.success(), "{result:?}");
-    assert_eq!(fs::read(processing.join("source.xml")).unwrap(), b"base");
-    assert!(!fixture.0.join("outside").exists());
-    let result = eska(&root, "ru", &["switch", "--base"]);
-    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(current_branch(&root), b"main");
     assert_eq!(fs::read(fixture.0.join(".git/index")).unwrap(), index);
     assert_eq!(
         fs::read(report.join("source.xml")).unwrap(),
@@ -285,16 +267,27 @@ fn exact_branch_switch_without_manifest_and_detached_return() {
         fs::write(root.join("file"), b"unstaged\r\n").unwrap();
         fs::write(root.join("new"), b"untracked").unwrap();
         let index = fs::read(root.join(".git/index")).unwrap();
+        let refused = eska(root, locale, &["switch", "develop", "--format", "json"]);
+        assert_eq!(refused.status.code(), Some(1));
+        let error: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(error["error"]["code"], "dirty");
+        assert_eq!(current_branch(root), b"main");
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        assert_eq!(git(root, &["show", ":file"]).stdout, b"staged\r\n");
+        assert_eq!(fs::read(root.join("file")).unwrap(), b"unstaged\r\n");
+        git_ok(root, &["add", "."]);
+        git_ok(root, &["commit", "-m", "user saves changes"]);
         let output = eska(root, locale, &["switch", "develop", "--format", "json"]);
         assert!(output.status.success(), "{output:?}");
         let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(document["branch"], "develop");
         assert!(document["task"].is_null());
         assert_eq!(current_branch(root), b"develop");
+        assert_eq!(fs::read(root.join("file")).unwrap(), b"base");
         git_ok(root, &["checkout", "--detach"]);
         let output = eska(root, locale, &["switch", "main", "--format", "json"]);
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        assert_eq!(current_branch(root), b"main");
         assert_eq!(fs::read(root.join("file")).unwrap(), b"unstaged\r\n");
         assert_eq!(fs::read(root.join("new")).unwrap(), b"untracked");
     }
@@ -324,7 +317,7 @@ fn literal_validation_and_dirty_detached_fail_without_changes() {
         let output = eska(&root, locale, &["switch", "main", "--format", "json"]);
         assert_eq!(output.status.code(), Some(1));
         let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(document["error"]["code"], "detached");
+        assert_eq!(document["error"]["code"], "dirty");
         assert_eq!(fs::read(root.join("pending")).unwrap(), b"keep");
     }
 }

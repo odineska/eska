@@ -9,13 +9,43 @@ use std::{
 
 use super::{EditError, EditPlan};
 
+#[cfg(windows)]
+mod windows;
+
 /// A temporary file belongs to this write alone, including on every failure path.
-struct Temporary(PathBuf);
+struct Temporary {
+    path: PathBuf,
+    #[cfg(windows)]
+    id: windows::FileId,
+}
+
+impl Temporary {
+    fn from_open(
+        path: PathBuf,
+        opened: std::io::Result<fs::File>,
+    ) -> Result<(Self, fs::File), EditError> {
+        let file = opened.map_err(EditError::Io)?;
+        let guard = Self {
+            path,
+            #[cfg(windows)]
+            id: windows::file_id(&file).map_err(EditError::Io)?,
+        };
+        Ok((guard, file))
+    }
+}
 
 impl Drop for Temporary {
     /// Never remove the destination or another operation's temporary file.
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        #[cfg(windows)]
+        if fs::File::open(&self.path)
+            .and_then(|file| windows::file_id(&file))
+            .ok()
+            != Some(self.id)
+        {
+            return;
+        }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -97,19 +127,18 @@ fn publish_bytes(
     if permissions.readonly() {
         return Err(EditError::ReadOnly);
     }
-    compare(&path, original)?;
+    let original_file = fs::File::open(&path).map_err(EditError::Io)?;
+    #[cfg(windows)]
+    let target_id = windows::file_id(&original_file).map_err(EditError::Io)?;
+    compare(original_file, original)?;
     if original == updated {
         return Ok(());
     }
     let parent = path.parent().ok_or(EditError::UnsafePath)?;
     let (temporary, mut file) = if let Some(path) = staging {
         let path = path.to_owned();
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(EditError::Io)?;
-        (Temporary(path), file)
+        let opened = OpenOptions::new().write(true).create_new(true).open(&path);
+        Temporary::from_open(path, opened)?
     } else {
         temporary(parent)?
     };
@@ -118,14 +147,30 @@ fn publish_bytes(
         .map_err(EditError::Io)?;
     file.sync_all().map_err(EditError::Io)?;
     drop(file);
-    if checked_path(root, relative)? != path {
-        return Err(EditError::Conflict);
+    #[cfg(windows)]
+    return windows::replace(
+        &temporary,
+        &windows::Expected {
+            path: &path,
+            id: target_id,
+            bytes: original,
+            permissions: &permissions,
+        },
+        updated,
+        || checked_path(root, relative),
+        std::thread::sleep,
+    );
+    #[cfg(not(windows))]
+    {
+        if checked_path(root, relative)? != path {
+            return Err(EditError::Conflict);
+        }
+        compare(fs::File::open(&path).map_err(EditError::Io)?, original)?;
+        if fs::metadata(&path).map_err(EditError::Io)?.permissions() != permissions {
+            return Err(EditError::Conflict);
+        }
+        fs::rename(&temporary.path, &path).map_err(EditError::Io)
     }
-    compare(&path, original)?;
-    if fs::metadata(&path).map_err(EditError::Io)?.permissions() != permissions {
-        return Err(EditError::Conflict);
-    }
-    fs::rename(&temporary.0, &path).map_err(EditError::Io)
 }
 
 /// Reject aliases so an edit cannot replace a symlink or traverse outside the configured source.
@@ -158,11 +203,9 @@ fn checked_path(root: &Path, relative: &Path) -> Result<PathBuf, EditError> {
 }
 
 /// Bound rereads even if an external process grows the file between metadata and open.
-fn compare(path: &Path, expected: &[u8]) -> Result<(), EditError> {
+fn compare(file: fs::File, expected: &[u8]) -> Result<(), EditError> {
     let mut actual = Vec::new();
-    fs::File::open(path)
-        .map_err(EditError::Io)?
-        .take(expected.len() as u64 + 1)
+    file.take(expected.len() as u64 + 1)
         .read_to_end(&mut actual)
         .map_err(EditError::Io)?;
     if actual != expected {
@@ -183,9 +226,8 @@ fn temporary(parent: &Path) -> Result<(Temporary, fs::File), EditError> {
             std::process::id()
         ));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((Temporary(path), file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(EditError::Io(error)),
+            opened => return Temporary::from_open(path, opened),
         }
     }
     Err(EditError::Io(std::io::Error::from(

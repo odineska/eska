@@ -1,5 +1,6 @@
 //! Autonomous SCM process contract and targeted mutation safety.
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::{
     fs,
     io::Write,
@@ -108,6 +109,109 @@ fn unborn_crud_exact_rename_binary_and_locale_independence() {
     assert_eq!(fs::read(root.join("a")).unwrap(), b"\0\xffabc");
     bridge(root, "en", &["scm-files", "discard", "--", "b"], None, true);
     assert!(!root.join("b").exists());
+}
+#[test]
+fn tree_blobs_read_the_selected_commit_without_a_usable_index() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    let read = |revision: &str, path: &str, success| {
+        bridge(
+            root,
+            "en",
+            &["scm-blob", "--revision", revision, "--", path],
+            None,
+            success,
+        )
+    };
+    assert!(read("head", "a", true)["data"]["content"].is_null());
+    fs::write(root.join("a"), "old").unwrap();
+    git(root, &["add", "a"]);
+    git(root, &["commit", "-qm", "old"]);
+    git(root, &["tag", "-a", "old", "-m", "old"]);
+    let oid = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(oid.status.success());
+    let oid = String::from_utf8(oid.stdout).unwrap();
+    git(
+        root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},module", oid.trim()),
+        ],
+    );
+    fs::write(root.join("a"), "new").unwrap();
+    git(root, &["add", "a"]);
+    git(root, &["commit", "-qm", "new"]);
+    fs::write(root.join("a"), "draft").unwrap();
+    fs::write(root.join(".git/index"), b"broken index").unwrap();
+    for revision in ["head", "HEAD"] {
+        assert_eq!(read(revision, "a", true)["data"]["content"], "bmV3");
+    }
+    for revision in ["refs/tags/old", oid.trim()] {
+        assert_eq!(read(revision, "a", true)["data"]["content"], "b2xk");
+        assert!(read(revision, "missing", true)["data"]["content"].is_null());
+        assert_eq!(read(revision, "../a", false)["error"], "path");
+        assert_eq!(read(revision, ".git/HEAD", false)["error"], "path");
+    }
+    assert_eq!(read("head", "module", false)["error"], "path");
+    assert!(read("head", "module/file", true)["data"]["content"].is_null());
+    assert_eq!(read("refs/tags/absent", "a", false)["error"], "revision");
+    for revision in ["index", "base", "ours", "theirs"] {
+        assert_eq!(read(revision, "a", false)["error"], "index");
+    }
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), b"broken index");
+    assert_eq!(fs::read(root.join("a")).unwrap(), b"draft");
+}
+
+#[test]
+fn edited_form_rename_uses_index_content_even_with_an_unstaged_replacement() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    let old = "Form[1]/Ext/Form.xml";
+    let new = "New form/Ext/Form.xml";
+    git(root, &["init"]);
+    fs::create_dir_all(root.join("Form[1]/Ext")).unwrap();
+    fs::create_dir_all(root.join("New form/Ext")).unwrap();
+    let mut text = String::new();
+    for i in 1..=100 {
+        writeln!(&mut text, "<Field id=\"{i}\"/>").unwrap();
+    }
+    fs::write(root.join(old), &text).unwrap();
+    fs::write(root.join("other.bsl"), b"base").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["mv", old, new]);
+    fs::write(root.join(new), text.replacen("Field", "RenamedField", 1)).unwrap();
+    git(root, &["add", "--", new]);
+    fs::write(root.join(new), b"<different/>").unwrap();
+    fs::write(root.join("other.bsl"), b"staged").unwrap();
+    git(root, &["add", "--", "other.bsl"]);
+    fs::write(root.join("other.bsl"), b"pending").unwrap();
+    bridge(
+        root,
+        "en",
+        &["scm-files", "unstage", "--", "other.bsl"],
+        None,
+        true,
+    );
+    git(root, &["diff", "--cached", "--quiet", "--", "other.bsl"]);
+    assert_eq!(fs::read(root.join("other.bsl")).unwrap(), b"pending");
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let status = bridge(root, "en", &["scm-status"], None, true);
+    assert_eq!(
+        status["data"]["renames"],
+        json!([{ "from": old, "from_encoding": "utf-8", "to": new, "to_encoding": "utf-8", "stage": "index" }])
+    );
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    bridge(root, "en", &["scm-files", "unstage", "--", new], None, true);
+    git(root, &["diff", "--cached", "--quiet"]);
+    assert_eq!(fs::read(root.join(new)).unwrap(), b"<different/>");
 }
 #[test]
 fn batch_stage_and_discard_keep_literal_paths_and_unselected_changes() {
@@ -599,7 +703,14 @@ fn branch_checkout_preserves_conflicting_tracked_staged_untracked_and_ignored_fi
             }
             let head = fs::read(root.join(".git/HEAD")).unwrap();
             let rejected = bridge(root, locale, &["scm-checkout", "--", "target"], None, false);
-            assert_eq!(rejected["error"], "checkout_failed");
+            assert_eq!(
+                rejected["error"],
+                if path == "ignored" {
+                    "checkout_failed"
+                } else {
+                    "dirty"
+                }
+            );
             assert_eq!(
                 fs::read_to_string(root.join(path)).unwrap(),
                 "keep my work\n"
@@ -636,10 +747,7 @@ fn branch_checkout_preserves_conflicting_tracked_staged_untracked_and_ignored_fi
             }
         }
         let foreign = root.join("other-worktree");
-        git(
-            root,
-            &["worktree", "add", foreign.to_str().unwrap(), "target"],
-        );
+        git(root, &["worktree", "add", "other-worktree", "target"]);
         let rejected = bridge(root, locale, &["scm-checkout", "--", "target"], None, false);
         assert_eq!(rejected["error"], "checkout_failed");
         assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "base\n");
@@ -679,6 +787,7 @@ fn branches_capability_is_false_without_git_and_reads_remain_available() {
             let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
             if operation == "scm-root" {
                 assert_eq!(reply["data"]["safe_switch_available"], true);
+                assert_eq!(reply["data"]["clean_switch_available"], true);
                 assert_eq!(reply["data"]["history_available"], true);
                 assert_eq!(reply["data"]["branches_available"], false);
                 assert_eq!(reply["data"]["mutations_available"], false);
@@ -884,11 +993,7 @@ fn branch_picker_supports_unborn_and_rejects_missing_refs_and_occupied_branches(
             false,
         );
     }
-    let worktree = root.join("linked");
-    git(
-        root,
-        &["worktree", "add", worktree.to_str().unwrap(), "from-commit"],
-    );
+    git(root, &["worktree", "add", "linked", "from-commit"]);
     bridge(
         root,
         "ru",
@@ -941,9 +1046,9 @@ fn branch_picker_commit_prefix_does_not_resolve_hexadecimal_refs() {
     );
 }
 
-/// Every actual branch-picker checkout shelves source bytes before changing HEAD.
+/// Every picker action rejects a dirty source before changing HEAD or shelves.
 #[test]
-fn branch_picker_shelves_create_remote_tag_and_detached_transitions() {
+fn branch_picker_refuses_dirty_create_remote_tag_and_detached_transitions() {
     for selection in [
         vec!["--kind", "head", "--branch", "created", "--", "HEAD"],
         vec!["--kind", "remote", "--", "origin/remote-topic"],
@@ -978,19 +1083,10 @@ fn branch_picker_shelves_create_remote_tag_and_detached_transitions() {
         let index = fs::read(root.join(".git/index")).unwrap();
         let mut args = vec!["scm-switch"];
         args.extend(selection);
-        let result = bridge(root, "ru", &args, None, true);
-        assert_eq!(result["data"]["saved"], true);
-        assert_eq!(result["data"]["restored"], false);
-        assert_eq!(fs::read(root.join("file")).unwrap(), b"base");
-        assert!(!root.join("new").exists());
-        let result = bridge(
-            root,
-            "en",
-            &["scm-switch", "--kind", "local", "--", "main"],
-            None,
-            true,
-        );
-        assert_eq!(result["data"]["restored"], true);
+        let head = fs::read(root.join(".git/HEAD")).unwrap();
+        assert_eq!(bridge(root, "ru", &args, None, false)["error"], "dirty");
+        assert_eq!(fs::read(root.join(".git/HEAD")).unwrap(), head);
+        assert!(!root.join(".git/eska-shelves").exists());
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         assert_eq!(fs::read(root.join("file")).unwrap(), b"unstaged\r\n");
         assert_eq!(fs::read(root.join("new")).unwrap(), b"untracked");
@@ -1384,7 +1480,9 @@ fn tracked_stream_stage_preserves_stats_and_cached_sibling_trees() {
     for directory in ["selected", "sibling"] {
         fs::create_dir(root.join(directory)).unwrap();
         fs::write(root.join(directory).join("file"), "base\n").unwrap();
-        fs::File::open(root.join(directory).join("file"))
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(directory).join("file"))
             .unwrap()
             .set_times(
                 fs::FileTimes::new().set_modified(
@@ -1753,4 +1851,797 @@ fn stage_keeps_exact_ancestors_when_lexical_neighbors_intervene() {
             .unwrap();
         assert!(tree.status.success(), "{tree:?}");
     }
+}
+
+#[test]
+fn large_status_checks_the_actual_index_and_preserves_nested_drafts() {
+    use eska_vcs::vcs::{repository::Repository, status::Change};
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    for n in 0..8192 {
+        fs::write(nested.join(format!("row-{n:04}")), b"base").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let status = || Repository::discover(root).unwrap().status().unwrap();
+    assert_eq!(status().entries.len(), 0);
+    let repo = gix::open(root).unwrap();
+    let mut index = repo.open_index().unwrap();
+    let head = repo.head_tree_id().unwrap();
+    assert_eq!(index.tree().unwrap().id, head.detach());
+    index.entries_mut()[0].id = repo.write_blob(b"staged").unwrap().detach();
+    let mut bytes = Vec::new();
+    // Model a writer that kept the old TREE extension and updated the checksum.
+    index
+        .write_to(
+            &mut bytes,
+            gix::index::write::Options {
+                extensions: gix::index::write::Extensions::AllUnconditionally,
+                ..gix::index::write::Options::default()
+            },
+        )
+        .unwrap();
+    fs::write(repo.index_path(), &bytes).unwrap();
+    fs::write(nested.join("row-0000"), b"unstaged working copy").unwrap();
+    fs::write(nested.join("new"), b"untracked").unwrap();
+    let result = status();
+    assert_eq!(result.entries.len(), 2);
+    assert_eq!(result.entries[0].path.as_slice(), b"nested/new");
+    assert_eq!(result.entries[0].worktree, Some(Change::Untracked));
+    assert_eq!(result.entries[1].path.as_slice(), b"nested/row-0000");
+    assert_eq!(result.entries[1].index, Some(Change::Modified));
+    assert_eq!(result.entries[1].worktree, Some(Change::Modified));
+    assert_eq!(fs::read(repo.index_path()).unwrap(), bytes);
+    assert_eq!(
+        fs::read(nested.join("row-0000")).unwrap(),
+        b"unstaged working copy"
+    );
+}
+
+fn large_index_fixture() -> (support::TestDir, String) {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    // Populate a large index without creating thousands of files on disk.
+    fs::write(root.join("seed"), b"seed").unwrap();
+    fs::write(root.join(".gitignore"), b"ignored-dir/\n*.ignore\n").unwrap();
+    git(root, &["add", "."]);
+    let oid = Command::new("git")
+        .args(["rev-parse", ":seed"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(oid.status.success());
+    let oid = std::str::from_utf8(&oid.stdout).unwrap().trim();
+    let mut command = Command::new("git")
+        .args(["update-index", "--index-info"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut input = command.stdin.take().unwrap();
+        for n in 0..8192 {
+            writeln!(input, "100644 {oid}\tparts/row-{n:04}/file").unwrap();
+        }
+    }
+    assert!(command.wait().unwrap().success());
+    (fixture, oid.to_owned())
+}
+
+#[test]
+fn large_worktree_walk_reports_untracked_across_index_boundaries() {
+    use eska_vcs::vcs::{repository::Repository, status::Change};
+    let (fixture, _) = large_index_fixture();
+    let root = &fixture.0;
+    for name in [
+        "0/new",
+        "parts/row-0001/extra",
+        "parts/row-4096/new/nested",
+        "parts.extra/file",
+        "parts0/file",
+        "zzz/file",
+        "ignored-dir/nested",
+        "parts/row-4000/x.ignore",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"local").unwrap();
+    }
+    #[cfg(unix)]
+    rustix::fs::mkfifoat(rustix::fs::CWD, root.join("ipc"), rustix::fs::Mode::RUSR).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("zzz", root.join("link")).unwrap();
+    let before = fs::read(root.join(".git/index")).unwrap();
+    let status = Repository::discover(root).unwrap().status().unwrap();
+    assert_eq!(
+        status
+            .entries
+            .iter()
+            .filter(|entry| entry.index == Some(Change::Added))
+            .count(),
+        8194
+    );
+    let mut expected = vec![
+        "0/new",
+        "parts.extra/file",
+        "parts/row-0001/extra",
+        "parts/row-4096/new/nested",
+        "parts0/file",
+        "zzz/file",
+    ];
+    if cfg!(unix) {
+        expected.push("link");
+    }
+    expected.sort_unstable();
+    let actual: Vec<_> = status
+        .entries
+        .iter()
+        .filter(|e| e.worktree == Some(Change::Untracked))
+        .map(|e| std::str::from_utf8(e.path.as_slice()).unwrap())
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        status
+            .entries
+            .iter()
+            .filter(|e| e.worktree == Some(Change::Deleted))
+            .count(),
+        8192
+    );
+    assert_eq!(before, fs::read(root.join(".git/index")).unwrap());
+}
+
+#[test]
+fn large_staged_tree_matches_git_without_writing_objects() {
+    use eska_vcs::vcs::{repository::Repository, status::Change};
+    let (fixture, oid) = large_index_fixture();
+    let root = &fixture.0;
+    git(root, &["commit", "-qm", "large index"]);
+    // Both directions of file/directory replacement, a staged symlink and an
+    // executable bit change must retain native staged classifications.
+    git(
+        root,
+        &["rm", "--cached", "--", "seed", "parts/row-0000/file"],
+    );
+    for (mode, name) in [
+        ("100644", "seed/child"),
+        ("100644", "parts/row-0000"),
+        ("120000", "parts/row-1000/file"),
+        ("100755", "parts/row-5000/file"),
+    ] {
+        git(
+            root,
+            &["update-index", "--add", "--cacheinfo", mode, &oid, name],
+        );
+    }
+    let read_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    let native = read_git(&[
+        "diff-index",
+        "--cached",
+        "--no-renames",
+        "--name-status",
+        "-z",
+        "HEAD",
+        "--",
+    ]);
+    let fields: Vec<_> = native
+        .strip_suffix(&[0])
+        .unwrap()
+        .split(|&b| b == 0)
+        .collect();
+    let expected: Vec<_> = fields
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let change = match pair[0] {
+                b"A" => Change::Added,
+                b"D" => Change::Deleted,
+                b"M" => Change::Modified,
+                b"T" => Change::TypeChanged,
+                other => panic!("unexpected Git status {other:?}"),
+            };
+            (pair[1], change)
+        })
+        .collect();
+    assert_eq!(expected.len(), 6);
+    let before = fs::read(root.join(".git/index")).unwrap();
+    let objects = read_git(&["count-objects", "-v"]);
+    let status = Repository::discover(root).unwrap().status().unwrap();
+    let staged: Vec<_> = status
+        .entries
+        .iter()
+        .filter_map(|e| e.index.map(|change| (e.path.as_slice(), change)))
+        .collect();
+    assert_eq!(staged, expected);
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+    assert_eq!(read_git(&["count-objects", "-v"]), objects);
+}
+
+#[test]
+fn switch_preserves_untracked_drafts_when_git_display_hides_them() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "source"]);
+    fs::write(root.join("seed"), b"tracked").unwrap();
+    git(root, &["add", "seed"]);
+    git(root, &["commit", "-qm", "source"]);
+    git(root, &["branch", "target"]);
+    git(root, &["config", "status.showUntrackedFiles", "no"]);
+    fs::create_dir(root.join("nested")).unwrap();
+    let draft = root.join("nested/draft");
+    fs::write(&draft, b"draft bytes").unwrap();
+    let switch = |target: &str, preview: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_eska-vcs"));
+        cmd.arg("--project-dir")
+            .arg(root)
+            .args(["switch", "--format", "json"]);
+        if preview {
+            cmd.arg("--dry-run");
+        }
+        let out = cmd.args(["--", target]).current_dir(root).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let before = fs::read(root.join(".git/index")).unwrap();
+    for preview in [true, false] {
+        assert_eq!(switch("target", preview)["error"]["code"], "dirty");
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+        assert_eq!(fs::read(&draft).unwrap(), b"draft bytes");
+        assert!(!root.join(".git/eska-shelves").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn switch_rejects_incomplete_directory_scans_for_small_and_large_indexes() {
+    use std::os::unix::fs::PermissionsExt;
+    for size in [1, 4100] {
+        let fixture = support::TestDir::new();
+        let root = &fixture.0;
+        git(root, &["init", "-b", "source"]);
+        let tracked = root.join("tracked");
+        fs::create_dir(&tracked).unwrap();
+        for n in 0..size {
+            fs::write(tracked.join(n.to_string()), b"base").unwrap();
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-m", "base"]);
+        git(root, &["branch", "target"]);
+        git(root, &["config", "status.showUntrackedFiles", "no"]);
+        let index = fs::read(root.join(".git/index")).unwrap();
+        for dir in [root.join("new"), tracked] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("draft"), b"keep").unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+            let readable = fs::read_dir(&dir).is_ok();
+            let result = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+                .current_dir(root)
+                .args(["switch", "--format", "json", "target"])
+                .output()
+                .unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(result.status.code(), Some(1), "{result:?}");
+            let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+            // A privileged runner can enumerate the directory and sees the actual draft.
+            assert_eq!(
+                error["error"]["code"],
+                if readable { "dirty" } else { "repository" }
+            );
+            assert_eq!(
+                fs::read(root.join(".git/HEAD")).unwrap(),
+                b"ref: refs/heads/source\n"
+            );
+            assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+            assert_eq!(fs::read(dir.join("draft")).unwrap(), b"keep");
+            fs::remove_file(dir.join("draft")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn switch_refuses_held_manual_session_without_touching_source_or_shelf() {
+    use eska_vcs::vcs::{repository::Repository, shelves::Session};
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "source"]);
+    fs::write(root.join("file"), b"committed").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "source"]);
+    git(root, &["branch", "target"]);
+    fs::write(root.join("draft"), b"archived").unwrap();
+    let repo = Repository::discover(root).unwrap();
+    let session = Session::acquire(&repo).unwrap();
+    let saved = session.capture().unwrap();
+    let shelf_dir = root.join(".git/eska-shelves").join(&saved.id);
+    let image = || {
+        let files: std::collections::BTreeMap<_, _> = fs::read_dir(&shelf_dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        (
+            files,
+            [
+                ".git/HEAD",
+                ".git/index",
+                "file",
+                &format!(".git/refs/eska/shelves/{}", saved.id),
+            ]
+            .map(|path| fs::read(root.join(path)).unwrap()),
+        )
+    };
+    let before = image();
+    assert_eq!(
+        bridge(root, "en", &["scm-checkout", "--", "target"], None, false)["error"],
+        "locked"
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+        .current_dir(root)
+        .args(["--lang", "en", "switch", "target", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["error"]["code"],
+        "locked"
+    );
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("Another operation")
+    );
+    assert_eq!(image(), before);
+    assert!(!root.join("draft").exists());
+    drop(session);
+    bridge(root, "en", &["scm-checkout", "--", "target"], None, true);
+    assert!(shelf_dir.join("ready").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn failing_post_checkout_hook_keeps_destination_and_reports_git_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "source"]);
+    fs::write(root.join("form"), b"A").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "source"]);
+    git(root, &["switch", "-c", "target"]);
+    fs::write(root.join("form"), b"B").unwrap();
+    git(root, &["commit", "-am", "target"]);
+    git(root, &["switch", "source"]);
+    git(root, &["config", "core.hooksPath", ".git/hooks"]);
+    let hooks = root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(
+        &hook,
+        r#"#!/bin/sh
+"$TRIAL_VCS" shelve --format json > .git/hook-lock.json
+echo 'post-checkout fixture failed' >&2
+exit 23
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+        .current_dir(root)
+        .env("TRIAL_VCS", env!("CARGO_BIN_EXE_eska-vcs"))
+        .args(["--lang", "en", "switch", "target", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["error"]["code"],
+        "command-after-switch"
+    );
+    let diagnostic = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        diagnostic.contains("target") && diagnostic.contains("post-checkout fixture failed"),
+        "{diagnostic}"
+    );
+    let lock: Value =
+        serde_json::from_slice(&fs::read(root.join(".git/hook-lock.json")).unwrap()).unwrap();
+    assert_eq!(lock["error"]["code"], "locked");
+    assert_eq!(
+        fs::read(root.join(".git/HEAD")).unwrap(),
+        b"ref: refs/heads/target\n"
+    );
+    assert_eq!(fs::read(root.join("form")).unwrap(), b"B");
+    assert!(!root.join(".git/eska-shelves").exists());
+}
+
+// Place the writer exactly after ESKA's preflight, at entry to its Git child.
+// Only the synthetic child's PATH is changed.
+#[cfg(unix)]
+#[test]
+fn switch_reports_late_writes_without_rollback_or_shelf_mutation() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = support::TestDir::new();
+    let root = fixture.0.join("repository");
+    let bin = fixture.0.join("bin");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&bin).unwrap();
+    git(&root, &["init", "-b", "source"]);
+    fs::write(root.join("affected"), b"old").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "source"]);
+    git(&root, &["switch", "-c", "target"]);
+    fs::write(root.join("affected"), b"new").unwrap();
+    git(&root, &["commit", "-am", "target"]);
+    git(&root, &["switch", "source"]);
+    let driver = bin.join("git");
+    fs::write(
+        &driver,
+        r#"#!/bin/sh
+if [ "$1" = switch ]; then
+    printf 'late' > "$TRIAL_PATH"
+    if [ "$TRIAL_STAGE" = yes ]; then "$TRIAL_GIT" add -- "$TRIAL_PATH" || exit 1; fi
+fi
+exec "$TRIAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&driver, fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let git_bin = std::env::split_paths(&paths)
+        .map(|p| p.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&paths))).unwrap();
+    for (file, stage, code, branch) in [
+        ("affected", "no", "command", "source"),
+        ("loose", "no", "switch-needs-review", "target"),
+        ("loose", "yes", "switch-needs-review", "target"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("TRIAL_GIT", &git_bin)
+            .env("TRIAL_PATH", file)
+            .env("TRIAL_STAGE", stage)
+            .args(["switch", "--format", "json", "--", "target"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["error"]["code"], code, "{output:?}");
+        assert_eq!(fs::read(root.join(file)).unwrap(), b"late");
+        assert_eq!(
+            fs::read_to_string(root.join(".git/HEAD")).unwrap().trim(),
+            format!("ref: refs/heads/{branch}")
+        );
+        assert!(!root.join(".git/eska-shelves").exists());
+        if stage == "yes" {
+            assert_eq!(
+                Command::new(&git_bin)
+                    .current_dir(&root)
+                    .args(["show", ":loose"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+                b"late"
+            );
+            git(&root, &["restore", "--staged", "loose"]);
+        }
+        if file == "affected" {
+            git(&root, &["restore", "affected"]);
+        } else {
+            fs::remove_file(root.join(file)).unwrap();
+        }
+        git(&root, &["switch", "source"]);
+    }
+}
+
+fn stage_folded_file_and_neighbor(root: &Path) {
+    git(root, &["init"]);
+    git(root, &["config", "core.ignoreCase", "true"]);
+    fs::write(root.join("file"), b"original\n").unwrap();
+    git(root, &["add", "file"]);
+    git(root, &["commit", "-qm", "base"]);
+    fs::write(root.join("file"), b"staged\n").unwrap();
+    fs::write(root.join("neighbor"), b"keep\n").unwrap();
+    git(root, &["add", "file", "neighbor"]);
+}
+
+fn guarded_unstage_reply(root: &Path, args: &[&str], success: bool) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_eska-vcs"))
+        .args(["--project-dir"])
+        .arg(root)
+        .arg("__bridge")
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.success(), success, "{output:?}");
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()
+}
+
+#[test]
+fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    stage_folded_file_and_neighbor(root);
+    let snap = bridge(root, "en", &["scm-status"], None, true);
+    let head = snap["data"]["repository"]["commit"].as_str().unwrap();
+    let position = snap["data"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|v| v["path"] == "file")
+        .unwrap();
+    let row = snap["data"]["index_entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["change_index"] == position)
+        .unwrap();
+    let id = row["id"].as_str().unwrap();
+    let mode = row["mode"].to_string();
+    let head_ref = snap["data"]["index_head_ref"].as_str().unwrap();
+    let args = [
+        "scm-unstage-modified",
+        "--exact-path",
+        "--head",
+        head,
+        "--head-ref",
+        head_ref,
+        "--blob",
+        id,
+        "--mode",
+        &mode,
+        "--",
+        "file",
+    ];
+    let guarded = |success| guarded_unstage_reply(root, &args, success);
+    fs::write(root.join("file"), b"working\n").unwrap();
+    let index = root.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    git(root, &["branch", "same-object", head]);
+    git(root, &["symbolic-ref", "HEAD", "refs/heads/same-object"]);
+    assert_eq!(guarded(false)["error"], "stale_status");
+    assert_eq!(fs::read(&index).unwrap(), before);
+    git(root, &["update-ref", "--no-deref", "HEAD", head]);
+    assert_eq!(guarded(false)["error"], "stale_status");
+    assert_eq!(fs::read(&index).unwrap(), before);
+    git(root, &["symbolic-ref", "HEAD", head_ref]);
+    git(root, &["config", "core.sparseCheckout", "true"]);
+    assert_eq!(guarded(true)["data"]["applied"], false);
+    assert_eq!(fs::read(&index).unwrap(), before);
+    git(root, &["config", "--unset", "core.sparseCheckout"]);
+    git(
+        root,
+        &[
+            "-c",
+            "core.ignoreCase=false",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{id},FILE"),
+        ],
+    );
+    let collision = fs::read(&index).unwrap();
+    assert_eq!(guarded(true)["data"]["applied"], false);
+    assert_eq!(fs::read(&index).unwrap(), collision);
+    git(
+        root,
+        &[
+            "-c",
+            "core.ignoreCase=false",
+            "update-index",
+            "--force-remove",
+            "--",
+            "FILE",
+        ],
+    );
+    let lock = root.join(".git/index.lock");
+    fs::write(&lock, b"occupied").unwrap();
+    assert_eq!(guarded(false)["error"], "index_locked");
+    fs::remove_file(lock).unwrap();
+    git(root, &["add", "file"]);
+    let newer = fs::read(&index).unwrap();
+    assert_eq!(guarded(false)["error"], "stale_status");
+    assert_eq!(fs::read(&index).unwrap(), newer);
+    fs::write(root.join("file"), b"staged\n").unwrap();
+    git(root, &["add", "file"]);
+    fs::write(root.join("file"), b"draft\n").unwrap();
+    assert_eq!(guarded(true)["data"]["applied"], true);
+    git(root, &["diff", "--cached", "--quiet", "HEAD", "--", "file"]);
+    let neighbor = Command::new("git")
+        .current_dir(root)
+        .args(["show", ":neighbor"])
+        .output()
+        .unwrap();
+    assert!(neighbor.status.success());
+    assert_eq!(neighbor.stdout, b"keep\n");
+    assert_eq!(fs::read(root.join("file")).unwrap(), b"draft\n");
+}
+
+#[test]
+fn delayed_unstage_rejects_mode_path_and_new_commit_before_replacing_the_index() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init", "-b", "source"]);
+    git(root, &["config", "core.ignoreCase", "false"]);
+    let path = root.join("file");
+    fs::write(&path, b"base").unwrap();
+    git(root, &["add", "--", "file"]);
+    git(root, &["commit", "-qm", "base"]);
+    fs::write(&path, b"stage").unwrap();
+    git(root, &["add", "--", "file"]);
+    fs::write(&path, b"draft").unwrap();
+    let snap = bridge(root, "en", &["scm-status"], None, true);
+    let data = &snap["data"];
+    let row = &data["index_entries"][0];
+    let mode = row["mode"].to_string();
+    let args = [
+        "scm-unstage-modified",
+        "--head",
+        data["repository"]["commit"].as_str().unwrap(),
+        "--head-ref",
+        data["index_head_ref"].as_str().unwrap(),
+        "--blob",
+        row["id"].as_str().unwrap(),
+        "--mode",
+        &mode,
+        "--",
+        "file",
+    ];
+    let reject = || {
+        let index = root.join(".git/index");
+        let before = fs::read(&index).unwrap();
+        assert_eq!(
+            bridge(root, "en", &args, None, false)["error"],
+            "stale_status"
+        );
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), b"draft");
+    };
+    git(root, &["update-index", "--chmod=+x", "--", "file"]);
+    reject();
+    git(root, &["update-index", "--chmod=-x", "--", "file"]);
+    git(root, &["mv", "--", "file", "moved"]);
+    fs::write(&path, b"draft").unwrap();
+    reject();
+    fs::remove_file(&path).unwrap();
+    git(root, &["mv", "--", "moved", "file"]);
+    git(
+        root,
+        &["commit", "--allow-empty", "--only", "-qm", "new HEAD"],
+    );
+    reject();
+}
+
+#[test]
+fn sparse_status_preserves_index_and_reports_visible_and_staged_changes() {
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    for dir in ["visible", "hidden/deep"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join("a"), b"base").unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    git(
+        root,
+        &["sparse-checkout", "init", "--cone", "--sparse-index"],
+    );
+    git(root, &["sparse-checkout", "set", "visible"]);
+    let repo = gix::open(root).unwrap();
+    assert!(repo.open_index().unwrap().is_sparse());
+    let original = fs::read(repo.index_path()).unwrap();
+    let snap = || bridge(root, "en", &["scm-status"], None, true)["data"]["changes"].clone();
+    assert_eq!(snap(), json!([]));
+    assert_eq!(fs::read(repo.index_path()).unwrap(), original);
+    fs::write(root.join("visible/a"), b"staged").unwrap();
+    git(root, &["add", "visible/a"]);
+    fs::write(root.join("visible/a"), b"working").unwrap();
+    fs::write(root.join("visible/new"), b"untracked").unwrap();
+    let original = fs::read(repo.index_path()).unwrap();
+    let entries = snap();
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        (
+            &entries[0]["path"],
+            &entries[0]["index"],
+            &entries[0]["worktree"]
+        ),
+        (&json!("visible/a"), &json!("modified"), &json!("modified"))
+    );
+    assert_eq!(entries[1]["path"], "visible/new");
+    assert_eq!(entries[1]["worktree"], "untracked");
+    assert_eq!(fs::read(repo.index_path()).unwrap(), original);
+    assert!(!root.join("hidden").exists());
+    fs::create_dir_all(root.join("hidden/deep")).unwrap();
+    fs::write(root.join("hidden/deep/draft"), b"draft").unwrap();
+    assert_eq!(snap()[0]["path"], "hidden/deep/draft");
+    fs::write(root.join("hidden/deep/a"), b"materialized").unwrap();
+    let live = snap();
+    assert_eq!(live[0]["path"], "hidden/deep/a");
+    assert_eq!(live[0]["worktree"], "modified");
+    assert_eq!(fs::read(repo.index_path()).unwrap(), original);
+}
+#[test]
+fn bulk_index_blobs_bind_version_mode_path_and_binary_content() {
+    use sha2::{Digest, Sha256};
+    let fixture = support::TestDir::new();
+    let root = &fixture.0;
+    git(root, &["init"]);
+    fs::write(root.join("a"), b"base").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    fs::write(root.join("a"), [0, 255]).unwrap();
+    fs::write(root.join("big"), vec![7; 65537]).unwrap();
+    git(root, &["add", "."]);
+    let raw = fs::read(root.join(".git/index")).unwrap();
+    let read = || {
+        bridge(
+            root,
+            "en",
+            &["scm-index-blobs"],
+            Some(json!(["a", "big", "absent"])),
+            true,
+        )["data"]
+            .clone()
+    };
+    let packet = read();
+    assert_eq!(packet["handled"], true);
+    let digest = Sha256::digest(&raw).to_vec();
+    let signature = packet["version"].as_str().unwrap();
+    let got = (0..signature.len())
+        .step_by(2)
+        .map(|n| u8::from_str_radix(&signature[n..n + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(got, digest);
+    let row = &packet["rows"][0];
+    assert_eq!(row["path"], "a");
+    assert_eq!(row["mode"], 0o100_644);
+    assert_eq!(row["content"], "AP8=");
+    let oid = Command::new("git")
+        .args(["rev-parse", ":a"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(row["oid"], std::str::from_utf8(&oid.stdout).unwrap().trim());
+    assert!(packet["rows"][1].is_null() && packet["rows"][2].is_null());
+    assert_eq!(raw, fs::read(root.join(".git/index")).unwrap());
+    fs::write(root.join("a"), b"new").unwrap();
+    git(root, &["add", "a"]);
+    assert_ne!(read()["version"], packet["version"]);
+    assert_eq!(
+        bridge(
+            root,
+            "en",
+            &["scm-index-blobs"],
+            Some(json!(["../a"])),
+            false
+        )["error"],
+        "path"
+    );
 }

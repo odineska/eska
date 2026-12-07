@@ -983,9 +983,14 @@ fn concurrent_source_edit_aborts_even_with_force() {
     git(&root, &["add", "."]);
     git(&root, &["commit", "-qm", "fixture"]);
     let ignore = fs::read(root.join(".gitignore")).unwrap();
-    let ready = fixture.0.join("ready");
-    let proceed = fixture.0.join("continue");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_eska"))
+    let descriptor = root.join("src/Configuration.xml");
+    let original = fs::read_to_string(&descriptor).unwrap();
+    let changed = original.replace("Current", "Changed");
+    assert_ne!(original, changed);
+    let observation = fixture.0.join("during-export");
+    fs::create_dir(&observation).unwrap();
+    fs::write(observation.join("replacement.xml"), &changed).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_eska"))
         .current_dir(&root)
         .args([
             "--lang",
@@ -998,45 +1003,22 @@ fn concurrent_source_edit_aborts_even_with_force() {
             "--ibcmd",
         ])
         .arg(super::build::fake_ibcmd(&fixture))
-        .env("FAKE_IBCMD_IMPORT_READY", &ready)
-        .env("FAKE_IBCMD_IMPORT_CONTINUE", &proceed)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !ready.exists() {
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "import exited before readiness"
-        );
-        if std::time::Instant::now() >= deadline {
-            child.kill().unwrap();
-            panic!("platform fixture readiness timeout");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let status = Command::new("git")
-        .current_dir(&root)
-        .args(["status", "--porcelain", "--untracked-files=all"])
+        .env("FAKE_IBCMD_EDIT_PROJECT", &root)
+        .env("FAKE_IBCMD_EDIT_OBSERVATION", &observation)
         .output()
         .unwrap();
-    assert!(status.status.success());
-    assert!(status.stdout.is_empty(), "{status:?}");
-    assert_eq!(fs::read(root.join(".gitignore")).unwrap(), ignore);
-    assert!(fs::read_dir(root.join(".eska/import")).unwrap().count() > 1);
-    let descriptor = root.join("src/Configuration.xml");
-    let changed = fs::read_to_string(&descriptor)
-        .unwrap()
-        .replace("Current", "Changed");
-    fs::write(&descriptor, &changed).unwrap();
-    fs::write(&proceed, "").unwrap();
-    let output = child.wait_with_output().unwrap();
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"]["code"],
-        "source-changed"
+        "source-changed",
+        "{output:?}"
     );
+    // These observations were taken by the independent exporter before the edit,
+    // while ESKA still owned its temporary import directory.
+    assert_eq!(fs::read(observation.join("git-status")).unwrap(), b"");
+    assert_eq!(fs::read(observation.join("gitignore")).unwrap(), ignore);
+    let entries = fs::read_to_string(observation.join("import-entries")).unwrap();
+    assert!(entries.parse::<usize>().unwrap() > 1);
     assert_eq!(fs::read_to_string(descriptor).unwrap(), changed);
 }
 

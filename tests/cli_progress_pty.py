@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real build CLI's transient line in a native PTY (no 1C license).
 
-Build eska-build and tests/fixtures/ibcmd first. ESKA_TEST_ROOT must point to
+Build eska, eska-build and tests/fixtures/ibcmd first. ESKA_TEST_ROOT must point to
 our sibling playground; only this script's unique directory is removed.
 """
 import argparse
@@ -111,12 +111,16 @@ def main():
         lab = Path(directory)
         wrapper = lab / 'ibcmd'
         wrapper.write_text(f'''#!{sys.executable}
-import subprocess, sys, time
+import os, subprocess, sys, time
 if sys.argv[1:] != ['--version']:
     print('[INFO] PTY-first-diagnostic', flush=True)
     time.sleep(0.36)
     print('[WARN] PTY-second-diagnostic', flush=True)
     time.sleep(0.36)
+if sys.argv[1:4] == ['infobase', 'config', 'export'] and 'PTY_EXPORT_DELAY' in os.environ:
+    print('[INFO] repeat-export-info', flush=True)
+    time.sleep(float(os.environ['PTY_EXPORT_DELAY']))
+    print('[INFO] repeat-export-info', flush=True)
 sys.exit(subprocess.call([{str(native)!r}, *sys.argv[1:]]))
 ''')
         wrapper.chmod(0o700)
@@ -155,21 +159,71 @@ sys.exit(subprocess.call([{str(native)!r}, *sys.argv[1:]]))
             vcs = lab / f'vcs-{locale}'
             counter = lab / f'vcs-count-{locale}'
             vcs.write_text(f'''#!{sys.executable}
-import json, pathlib, time
+import json, os, pathlib, time
 counter=pathlib.Path({str(counter)!r})
 count=int(counter.read_text())+1 if counter.exists() else 1
 counter.write_text(str(count))
-if count > 1: time.sleep(0.7)
+if count > 1: time.sleep(float(os.environ.get('PTY_SOURCE_DELAY', '0.7')))
 print(json.dumps({{"schema_version":1,"operation":"source_changes","data":{{"local_changes":1}},"error":None}}))
 ''')
             vcs.chmod(0o700)
-            args = [str(binary), '--lang', locale, '--project-dir', str(project), '--vcs-binary', str(vcs), 'import', str(artifact), '--platform-version', '8.3.27.2325', '--ibcmd', str(wrapper)]
+            (project / 'eska.toml').write_text(f"[project]\nname='{project.name}'\ntype='configuration'\n")
+            (lab / 'eska.toml').write_text(f"[workspace.members.demo]\nconfiguration='{project.name}'\n")
+            args = [str(binary.with_name('eska')), '--lang', locale, 'import', '-p', project.name,
+                    str(artifact), '--platform-version', '8.3.27.2325', '--ibcmd', str(wrapper)]
+            import_env = dict(env, ESKA_VCS_BINARY=str(vcs), PTY_EXPORT_DELAY='16.2' if locale == 'en' else '1.2')
             prompt = 'Перезаписать текущие исходники?' if locale == 'ru' else 'Overwrite the current sources?'
-            code, text = run(args, env, lab, 120, answer=(prompt, b'y'))
+            code, text = run(args, import_env, lab, 160, answer=(prompt, b'y'))
             assert code == 0, (code, text)
+            rows = [row.rstrip() for row in screen(text, 160)]
+            phases = (['Создание информационной базы', 'Загрузка конфигурации', 'Экспорт конфигурации в XML', 'Импорт исходников']
+                      if locale == 'ru' else ['Creating the infobase', 'Loading the configuration', 'Exporting configuration to XML', 'Importing source files'])
+            stage_time = 'на этапе' if locale == 'ru' else 'in this stage'
+            summaries = []
+            for label in phases:
+                matches = [row for row in rows if row.startswith(f'[INFO] {label} · {stage_time} ')]
+                assert len(matches) == 1, (label, rows)
+                summaries.append(matches[0])
+            assert [rows.index(row) for row in summaries] == sorted(rows.index(row) for row in summaries)
+            print(*summaries, sep="\n")
+            assert rows.count('[INFO] repeat-export-info') == 2, rows
+            assert rows.count('[WARN] PTY-second-diagnostic') == 3, rows
             assert len(FRAMES.intersection(text.split(prompt)[-1])) >= 3, text
-            assert not any(FRAMES.intersection(row) for row in screen(text, 120)), text
-            print(f'PASS import {locale}: clear prompt, animated final apply, cleanup')
+            assert not any(FRAMES.intersection(row) for row in rows), rows
+            if locale == 'en':
+                assert re.search(r'in this stage 0:00:(1[6-9]|[2-5]\d)', summaries[2]), summaries
+                assert 'platform messages' in summaries[2] and 'platform messages' not in summaries[3]
+                assert 'Exporting configuration to XML · in this stage 0:00:15' in text
+                counter.write_text('0')
+                piped = subprocess.run([*args, '--force'], env=dict(env, ESKA_VCS_BINARY=str(vcs), PTY_SOURCE_DELAY='15.5'),
+                                       cwd=lab, capture_output=True, check=True)
+                log = piped.stderr.decode()
+                assert '\x1b' not in log and not FRAMES.intersection(log)
+                local = log[log.index('[INFO] Importing source files'):]
+                assert 'in this stage 0:00:15' in local and 'platform' not in local, local
+                assert all(label in log for label in phases)
+                machine = subprocess.run([*args, '--dry-run', '--format', 'json'], cwd=lab,
+                                         env=dict(env, ESKA_VCS_BINARY=str(vcs), ESKA_OPERATION_PROGRESS='1'),
+                                         capture_output=True, check=True)
+                assert json.loads(machine.stdout)['applied'] is False and b'\x1b' not in machine.stderr
+                records = [json.loads(row) for row in machine.stderr.splitlines() if row.startswith(b'{')]
+                assert records and all(row['phase'] == 'unpack' for row in records)
+            sentinel = project / 'src/keep-on-failure.txt'
+            sentinel.write_text('original')
+            if locale == 'en':
+                code, failed = run([*args, '--force'], dict(env, ESKA_VCS_BINARY=str(vcs),
+                                       FAKE_IBCMD_FAIL_LOAD='1'), lab, 160)
+                failed_rows = screen(failed, 160)
+                assert code != 0 and '[ERROR] fake load failure' in failed
+                assert any(row.startswith('[INFO] Loading the configuration · in this stage') for row in failed_rows)
+                assert not any(FRAMES.intersection(row) for row in failed_rows)
+                assert phases[2] not in failed and sentinel.read_text() == 'original'
+            code, refused = run(args, dict(env, ESKA_VCS_BINARY=str(vcs)), lab, 160, answer=(prompt, b'\x1b'))
+            assert code != 0 and prompt in refused and phases[-1] not in refused
+            assert not any(FRAMES.intersection(row) for row in screen(refused, 160))
+            assert sentinel.read_text() == 'original'
+            (lab / 'eska.toml').unlink()
+            print(f'PASS eska import {locale}: final stage times, retained diagnostics, confirmation and refusal')
             apply_project = lab / f'apply-{locale}'
             for folder in ['src', '.eska', 'test-base']:
                 (apply_project / folder).mkdir(parents=True)

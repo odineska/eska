@@ -291,8 +291,7 @@ impl Copier<'_> {
         xml::insert_child(
             &owner.input,
             owner.range.clone(),
-            "ChildObjects",
-            &output[node.range()],
+            xml::Fragment::Verbatim(&output[node.range()]),
         )
     }
 }

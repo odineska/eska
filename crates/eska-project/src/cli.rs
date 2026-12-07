@@ -36,6 +36,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    #[command(name = "__form-snapshot", hide = true)]
+    FormSnapshot,
     #[command(disable_help_flag = true)]
     Add(crate::add::AddArgs),
     #[command(disable_help_flag = true)]
@@ -179,6 +181,7 @@ pub fn run() -> ExitCode {
             crate::onboarding::init::run(args, &cli.project_dir, &localizer)
         }
         Some(Commands::ShellValidate) => shell_validate(&cli.project_dir, &localizer),
+        Some(Commands::FormSnapshot) => crate::ide::form_snapshot(),
         Some(Commands::Serve(args)) => {
             if args.stdio {
                 if args.legacy_identity {

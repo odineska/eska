@@ -1563,3 +1563,6 @@ fn external_modules_preserve_direct_and_wrapped_layouts() {
         assert!(stand.source().join(&plan.files[0].path).is_file());
     }
 }
+
+#[cfg(windows)]
+mod windows;

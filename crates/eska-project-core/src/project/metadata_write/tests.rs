@@ -337,3 +337,6 @@ fn local_candidate_symlink_is_never_followed_or_removed() {
             .is_symlink()
     );
 }
+
+#[cfg(windows)]
+mod windows;

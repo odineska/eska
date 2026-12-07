@@ -393,11 +393,9 @@ pub(super) fn line_range(input: &str, range: std::ops::Range<usize>) -> std::ops
 /// Detect indentation without converting tabs, spaces or mixed line endings elsewhere.
 pub fn indentation(input: &str, start: usize) -> Option<&str> {
     let prefix = &input[..start];
-    let indent = &prefix[prefix.rfind(['\n', '\r']).map_or(0, |index| index + 1)..];
-    indent
-        .chars()
-        .all(|character| matches!(character, ' ' | '\t'))
-        .then_some(indent)
+    // Inline siblings can share a very long line. Only inspect their immediate whitespace.
+    let before = prefix.trim_end_matches([' ', '\t']);
+    (before.is_empty() || before.ends_with(['\n', '\r'])).then(|| &prefix[before.len()..])
 }
 
 /// Newly inserted lines follow the first observed source line ending.

@@ -31,6 +31,21 @@ pub struct BridgeArgs {
 enum ScmOperation {
     #[command(name = "scm-root")]
     Root,
+    #[command(name = "scm-unstage-modified")]
+    UnstageModified {
+        /// Require this backend to support exact, collision-checked index names.
+        #[arg(long, requires = "head_ref")]
+        exact_path: bool,
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        head_ref: Option<String>,
+        #[arg(long)]
+        blob: String,
+        #[arg(long)]
+        mode: u32,
+        file: PathBuf,
+    },
     #[command(name = "scm-stage-lines")]
     StageLines { file: PathBuf },
     #[command(name = "scm-history")]
@@ -60,9 +75,11 @@ enum ScmOperation {
     },
     #[command(name = "scm-checkout")]
     Checkout { branch: String },
+    #[command(name = "scm-index-blobs")]
+    IndexBlobs,
     #[command(name = "scm-blob")]
     Blob {
-        #[arg(long, value_enum)]
+        #[arg(long)]
         revision: scm::Revision,
         file: PathBuf,
     },
@@ -185,6 +202,17 @@ pub fn source_changes(
 impl ScmOperation {
     fn run(&self, root: &Path) -> (&'static str, Result<Value, Value>) {
         match self {
+            Self::UnstageModified {
+                exact_path: _,
+                head,
+                head_ref,
+                blob,
+                mode,
+                file,
+            } => (
+                "scm_unstage_modified",
+                scm::unstage_modified(root, file, head, head_ref.as_deref(), blob, *mode),
+            ),
             Self::StageLines { file } => ("scm_stage_lines", scm::stage_lines_input(root, file)),
             Self::History { limit, cursor } => {
                 ("scm_history", scm::history(root, *limit, cursor.as_deref()))
@@ -204,7 +232,8 @@ impl ScmOperation {
                 crate::vcs::scm_branches::change(root, *kind, target, branch.as_deref(), *detached),
             ),
             Self::Checkout { branch } => ("scm_checkout", scm::checkout(root, branch)),
-            Self::Blob { revision, file } => ("scm_blob", scm::blob(root, *revision, file)),
+            Self::IndexBlobs => ("scm_index_blobs", scm::index_blobs(root)),
+            Self::Blob { revision, file } => ("scm_blob", scm::blob(root, revision, file)),
             Self::Files {
                 action,
                 files,

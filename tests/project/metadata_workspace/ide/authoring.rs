@@ -346,6 +346,71 @@ fn conditional_appearance_requires_minor_51_and_discovery_negotiates_editor() {
 }
 
 #[test]
+fn form_type_catalog_is_sent_again_only_when_its_contents_change() {
+    let directory = source();
+    let mut client = Client::new("ru-RU");
+    initialize(&mut client, 52, true);
+    let mut opened = client.open(&directory.0);
+    let form = "catalog:Контрагенты/form:ФормаЭлемента";
+    let schema = client.ok(
+        "metadata/formEditSchema",
+        context(&opened, json!({"form":form,"includeTypes":true})),
+    );
+    let catalog = |client: &mut Client, known: Value| {
+        client.ok(
+            "metadata/formEditSchema",
+            context(
+                &opened,
+                json!({"form":form,"includeTypes":true,"ifTypeOptionsHash":known}),
+            ),
+        )
+    };
+    let initial = catalog(&mut client, Value::Null);
+    assert_eq!(schema["typeOptions"], initial["typeOptions"]);
+    assert!(schema.get("typeOptionsHash").is_none());
+    let hash = initial["typeOptionsHash"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    let unchanged = catalog(&mut client, json!(hash));
+    assert!(unchanged.get("typeOptions").is_none());
+    assert_eq!(unchanged["typeOptionsHash"], hash);
+    assert_eq!(unchanged["nodes"], initial["nodes"]);
+    assert_eq!(
+        catalog(&mut client, json!("outdated"))["typeOptions"],
+        initial["typeOptions"]
+    );
+    let new_catalog = client.ok(
+        "metadata/previewObject",
+        context(
+            &opened,
+            json!({"request":{"operation":"create","kind":"Catalog","name":"CatalogProbe"}}),
+        ),
+    );
+    let created_catalog = client.ok(
+        "metadata/applyObject",
+        context(&opened, json!({"prepared":new_catalog["prepared"]})),
+    );
+    opened["projects"][0]["generation"] = created_catalog["generation"].clone();
+    let changed = client.ok(
+        "metadata/formEditSchema",
+        context(
+            &opened,
+            json!({"form":form,"includeTypes":true,"ifTypeOptionsHash":hash}),
+        ),
+    );
+    assert_ne!(changed["typeOptionsHash"], hash);
+    assert!(
+        changed["typeOptions"]["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["key"]["name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(".CatalogProbe")))
+    );
+    client.finish();
+}
+
+#[test]
 fn saved_form_edits_replay_exact_bytes_and_respect_new_references() {
     let directory = source();
     let mut client = Client::new("ru-RU");

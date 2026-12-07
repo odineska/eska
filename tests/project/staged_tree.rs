@@ -42,15 +42,19 @@ fn staged_tree_matches_git_across_directory_replacements_and_shared_prefixes() {
     let real_index = root.join(".git/index");
     let before = fs::read(&real_index).unwrap();
     // write-tree populates TREE. Keep the real index in its post-add state.
-    let oracle = root.join(".git/oracle-index");
-    fs::write(&oracle, &before).unwrap();
+    let oracle = ".git/oracle-index";
+    fs::write(root.join(oracle), &before).unwrap();
     let expected = Command::new("git")
         .current_dir(root)
         .env("GIT_INDEX_FILE", oracle)
         .arg("write-tree")
         .output()
         .unwrap();
-    assert!(expected.status.success());
+    assert!(
+        expected.status.success(),
+        "git write-tree: {}",
+        String::from_utf8_lossy(&expected.stderr)
+    );
     let changes = git(
         root,
         &["diff", "--cached", "--no-renames", "--name-only", "-z"],

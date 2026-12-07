@@ -14,6 +14,8 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+const QUEUE_CAPACITY: usize = 8;
+
 pub(super) fn run(args: &MonitorArgs, root: &Path, localizer: &Localizer) -> ExitCode {
     use std::{sync::mpsc, time::Duration};
     let mut output = io::stdout().lock();
@@ -29,7 +31,7 @@ pub(super) fn run(args: &MonitorArgs, root: &Path, localizer: &Localizer) -> Exi
             Err(error) => return fail(&mut output, args.format, &error, localizer),
         };
     // Backpressure bounds memory without dropping invalidations. The reader owns no watches.
-    let (sender, receiver) = mpsc::sync_channel(8);
+    let (sender, receiver) = mpsc::sync_channel(QUEUE_CAPACITY);
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         loop {
@@ -68,7 +70,7 @@ pub(super) fn run(args: &MonitorArgs, root: &Path, localizer: &Localizer) -> Exi
             } else {
                 false
             };
-            let changes = if metadata_changed {
+            let mut changes = if metadata_changed {
                 gix::notify::Changes {
                     worktree: Some(gix::notify::Scope::All),
                     ..Default::default()
@@ -88,12 +90,36 @@ pub(super) fn run(args: &MonitorArgs, root: &Path, localizer: &Localizer) -> Exi
                     Err(mpsc::RecvTimeoutError::Disconnected) => return ExitCode::SUCCESS,
                 }
             };
+            // Queued records invalidate the current state, so reconcile their union once.
+            // Bound each drain to let the metadata probe run even during continuous input.
+            for next in receiver.try_iter().take(QUEUE_CAPACITY) {
+                match next {
+                    Ok(next) => merge_worktree_events(&mut changes, next),
+                    Err(source) => {
+                        return fail(
+                            &mut output,
+                            args.format,
+                            &Error::operation(crate::vcs::repository::Operation::Status, source),
+                            localizer,
+                        );
+                    }
+                }
+            }
             match snapshot.reconcile(&changes) {
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(error) => return fail(&mut output, args.format, &error, localizer),
             }
         }
+    }
+}
+
+// Only parse_event and the metadata probe produce these worktree-only invalidations.
+fn merge_worktree_events(current: &mut gix::notify::Changes, next: gix::notify::Changes) {
+    use gix::notify::Scope;
+    match (&mut current.worktree, next.worktree) {
+        (Some(Scope::Paths(paths)), Some(Scope::Paths(mut more))) => paths.append(&mut more),
+        _ => current.worktree = Some(Scope::All),
     }
 }
 
@@ -219,12 +245,23 @@ fn parse_event(line: &[u8]) -> gix::notify::Changes {
 
 #[cfg(test)]
 mod event_tests {
-    use super::{parse_event, read_event};
+    use super::{merge_worktree_events, parse_event, read_event};
     use gix::notify::Scope;
     #[test]
     fn paths_and_rename_endpoints_are_literal() {
         let changes = parse_event(br#"{"schema_version":1,"paths":["old/file","new/file"]}"#);
         assert!(matches!(changes.worktree, Some(Scope::Paths(paths)) if paths.len() == 2));
+    }
+    #[test]
+    fn queued_events_preserve_each_path_and_a_full_refresh_in_either_order() {
+        let path = |p| parse_event(format!(r#"{{"schema_version":1,"paths":["{p}"]}}"#).as_bytes());
+        let mut changes = path("before");
+        merge_worktree_events(&mut changes, path("after"));
+        assert!(matches!(&changes.worktree, Some(Scope::Paths(paths))
+            if paths.len() == 2 && paths[0].path == "before" && paths[1].path == "after"));
+        merge_worktree_events(&mut changes, parse_event(b"{}"));
+        merge_worktree_events(&mut changes, path("another"));
+        assert!(matches!(changes.worktree, Some(Scope::All)));
     }
     #[test]
     fn ambiguous_and_metadata_events_refresh_everything() {

@@ -105,7 +105,11 @@ impl ProjectSession {
                 xml::XR,
                 &fragment[end..]
             );
-            xml::insert_child(&owner.input, owner.range, "ChildObjects", &fragment)?
+            xml::insert_child(
+                &owner.input,
+                owner.range,
+                xml::Fragment::Generated(xml::document(&fragment)?.root_element()),
+            )?
         };
         plan.files.push(FileChange {
             path: owner.path,

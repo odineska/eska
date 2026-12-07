@@ -1,9 +1,9 @@
-//! Repository-wide literal branch switching with branch-bound capture and restoration.
+//! Repository-wide literal branch switching with a live clean-worktree check.
 
 use super::{Project, discovery::DiscoveryContext};
 use crate::vcs::{
     command::{Error as CommandError, Executor},
-    repository::{Error as RepositoryError, ReferenceTarget, Repository},
+    repository::{Error as RepositoryError, Head, ReferenceTarget, Repository},
     shelves::{self, Session, Shelf},
     workflow::{PolicyError, WorkflowSettings},
 };
@@ -19,6 +19,8 @@ pub enum SwitchTarget<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchResult {
     pub branch: String,
+    /// Commit observed on the requested branch after the live clean-worktree check.
+    pub verified_commit: Option<gix::ObjectId>,
     pub saved: Option<Shelf>,
     pub restored: Option<Shelf>,
     pub dry_run: bool,
@@ -44,13 +46,20 @@ pub enum SwitchError {
         branch: String,
     },
     Shelf(shelves::Error),
+    Dirty,
+    SourceChanged,
+    NeedsReview,
     Command(CommandError),
+    CommandAfterSwitch {
+        head: Head,
+        error: CommandError,
+    },
 }
 
-/// Activate an existing local/base branch while preserving both branches' pending changes.
+/// Activate an existing local/base branch from a clean working tree.
 ///
 /// # Errors
-/// Rejects invalid policy, conflicting shelves and unsafe Git states before switching.
+/// Rejects invalid policy, dirty or unsupported worktrees before switching.
 pub fn execute(project: &Project, target: SwitchTarget<'_>) -> Result<SwitchResult, SwitchError> {
     execute_scope(
         project.root(),
@@ -63,7 +72,7 @@ pub fn execute(project: &Project, target: SwitchTarget<'_>) -> Result<SwitchResu
 /// Execute or preview a repository-wide switch using the validated workspace policy.
 ///
 /// # Errors
-/// Returns structured policy, shelf and repository errors without locale-dependent text.
+/// Returns structured policy, preflight and repository errors without locale-dependent text.
 pub fn execute_context(
     context: &DiscoveryContext,
     target: SwitchTarget<'_>,
@@ -83,7 +92,7 @@ pub fn execute_context(
 /// Switch to an exact existing local branch without requiring a project manifest.
 ///
 /// # Errors
-/// Rejects invalid local references and unsafe repository or shelf states.
+/// Rejects invalid local references and unsafe repository states.
 pub fn execute_branch(
     root: &Path,
     branch: &str,
@@ -92,7 +101,7 @@ pub fn execute_branch(
     execute_scope(root, None, SwitchTarget::Branch(branch), dry_run)
 }
 
-/// Resolve the requested branch before acquiring a mutation lock or creating a shelf.
+/// Resolve the requested branch before acquiring a mutation lock.
 fn execute_scope(
     root: &Path,
     settings: Option<&WorkflowSettings>,
@@ -125,159 +134,146 @@ fn execute_scope(
             repository: repository.work_dir().to_owned(),
         });
     }
-    let session = if dry_run {
-        None
-    } else {
-        Some(Session::acquire(&repository).map_err(SwitchError::Shelf)?)
-    };
-    let mut result = prepare(
-        &repository,
-        branch,
-        matches!(target, SwitchTarget::Base),
-        dry_run,
-    )?;
-    if let Some(session) = session {
-        apply(&repository, &session, &mut result)?;
-    }
-    Ok(result)
-}
-
-/// Preview the complete branch transition, including the current and target shelves.
-fn prepare(
-    repository: &Repository,
-    branch: String,
-    base: bool,
-    dry_run: bool,
-) -> Result<SwitchResult, SwitchError> {
-    let (current, _) = shelves::switch_preflight(repository).map_err(SwitchError::Shelf)?;
     let target_ref = format!("refs/heads/{branch}");
-    let target_id = repository
+    let exists = repository
         .references()
         .map_err(SwitchError::Repository)?
         .into_iter()
-        .find_map(|candidate| {
-            if candidate.name.as_bstr() == target_ref.as_bytes()
-                && let ReferenceTarget::Object(id) = candidate.target
-            {
-                return Some(id);
-            }
-            None
-        })
-        .ok_or_else(|| {
-            if base {
-                SwitchError::BaseBranchMissing {
-                    branch: branch.clone(),
-                }
-            } else {
-                SwitchError::BranchMissing {
-                    branch: branch.clone(),
-                }
-            }
-        })?;
-    let same_branch = current == target_ref.as_bytes();
-    if !same_branch
+        .any(|r| {
+            r.name.as_bstr() == target_ref.as_bytes()
+                && matches!(r.target, ReferenceTarget::Object(_))
+        });
+    if !exists {
+        return Err(if matches!(target, SwitchTarget::Base) {
+            SwitchError::BaseBranchMissing { branch }
+        } else {
+            SwitchError::BranchMissing { branch }
+        });
+    }
+    let current = repository.head().map_err(SwitchError::Repository)?;
+    let same = matches!(&current, Head::Attached {reference,..} if reference.as_bstr() == target_ref.as_bytes());
+    if !same
         && repository
             .reference_is_checked_out(&target_ref)
             .map_err(SwitchError::Repository)?
     {
         return Err(SwitchError::TargetCheckedOut { branch });
     }
-    let restored = shelves::list(repository)
-        .map_err(SwitchError::Shelf)?
-        .into_iter()
-        .find(|saved| saved.branch == target_ref.as_bytes());
-    if let Some(saved) = &restored {
-        if saved.base != target_id {
-            return Err(SwitchError::Shelf(shelves::Error::MovedBranch));
-        }
-        shelves::validate_saved(repository, &saved.id).map_err(SwitchError::Shelf)?;
-        if same_branch {
-            shelves::restore_plan(repository, Some(&saved.id)).map_err(SwitchError::Shelf)?;
-        }
-    }
-    let saved = if !same_branch
-        && repository
-            .status()
-            .map_err(SwitchError::Repository)?
-            .is_dirty()
-    {
-        Some(shelves::plan(repository).map_err(SwitchError::Shelf)?)
-    } else {
-        None
-    };
+    let verified_commit = checked_switch(
+        &repository,
+        &current,
+        &target_ref,
+        Some(&target_ref),
+        dry_run || same,
+        || Executor::new(repository.work_dir()).switch_existing_branch(&branch),
+    )?;
     Ok(SwitchResult {
         branch,
-        saved,
-        restored,
+        verified_commit,
+        saved: None,
+        restored: None,
         dry_run,
     })
 }
 
-/// Capture before switching, then restore only the target branch's matching shelf.
-fn apply(
-    repository: &Repository,
-    session: &Session<'_>,
-    result: &mut SwitchResult,
-) -> Result<(), SwitchError> {
-    if result.saved.is_some() {
-        result.saved = Some(session.capture().map_err(SwitchError::Shelf)?);
+/// Guard both the public literal branch command and every SCM selection.
+fn checked_switch(
+    repo: &Repository,
+    source: &Head,
+    target: &str,
+    expected_ref: Option<&str>,
+    preview: bool,
+    switch: impl FnOnce() -> Result<(), CommandError>,
+) -> Result<Option<gix::ObjectId>, SwitchError> {
+    // Coordinate with explicit shelve/unshelve and finish without reading or changing a shelf.
+    let _session = if preview {
+        None
+    } else {
+        Some(Session::acquire(repo).map_err(SwitchError::Shelf)?)
+    };
+    let check_state = || {
+        if repo.has_in_progress_operation() {
+            return Err(SwitchError::Shelf(shelves::Error::InProgress));
+        }
+        if repo.index_path().with_extension("lock").exists() {
+            return Err(SwitchError::Shelf(shelves::Error::Locked));
+        }
+        Ok(())
+    };
+    check_state()?;
+    let resolve = || {
+        if target == "HEAD" {
+            Ok(repo.head().map_err(SwitchError::Repository)?.id())
+        } else {
+            repo.resolve_commit(target)
+                .map(|c| Some(c.id))
+                .map_err(SwitchError::Repository)
+        }
+    };
+    let id = resolve()?;
+    let index = shelves::switch_index_digest(repo, true).map_err(SwitchError::Shelf)?;
+    if repo
+        .switch_status()
+        .map_err(SwitchError::Repository)?
+        .is_dirty()
+    {
+        return Err(SwitchError::Dirty);
     }
-    let (current, _) = shelves::switch_preflight(repository).map_err(SwitchError::Shelf)?;
-    if current != format!("refs/heads/{}", result.branch).as_bytes() {
-        checkout_with_rollback(session, result.saved.as_ref(), || {
-            Executor::new(repository.work_dir()).switch_existing_branch(&result.branch)
-        })?;
+    check_state()?;
+    if repo.head().map_err(SwitchError::Repository)? != *source
+        || resolve()? != id
+        || shelves::switch_index_digest(repo, false).map_err(SwitchError::Shelf)? != index
+    {
+        return Err(SwitchError::SourceChanged);
     }
-    if let Some(saved) = &result.restored {
-        result.restored = Some(
-            session
-                .restore(Some(&saved.id))
-                .map_err(SwitchError::Shelf)?,
-        );
+    if preview {
+        return Ok(None);
     }
-    Ok(())
+    let outcome = switch();
+    let live = Repository::discover(repo.work_dir()).map_err(|_| SwitchError::NeedsReview)?;
+    let head = live.head().map_err(|_| SwitchError::NeedsReview)?;
+    if let Err(error) = outcome {
+        return Err(if head == *source {
+            SwitchError::Command(error)
+        } else {
+            SwitchError::CommandAfterSwitch { head, error }
+        });
+    }
+    let reference = match &head {
+        Head::Attached { reference, .. } | Head::Unborn { reference } => Some(reference.as_slice()),
+        Head::Detached { .. } => None,
+    };
+    if head.id() != id
+        || reference != expected_ref.map(str::as_bytes)
+        || live
+            .switch_status()
+            .map_err(|_| SwitchError::NeedsReview)?
+            .is_dirty()
+        || live.head().map_err(|_| SwitchError::NeedsReview)? != head
+    {
+        return Err(SwitchError::NeedsReview);
+    }
+    Ok(head.id())
 }
 
-/// Capture and switch a validated SCM selection which is not an existing attached local branch.
-/// The adapter validates reference kind, target and branch collisions before calling this.
 pub(crate) fn execute_selection(
-    repository: &Repository,
+    repo: &Repository,
     kind: crate::vcs::scm_branches::Kind,
     name: &str,
     target: &str,
     branch: Option<&str>,
     detached: bool,
-) -> Result<bool, SwitchError> {
-    let session = Session::acquire(repository).map_err(SwitchError::Shelf)?;
-    shelves::switch_preflight(repository).map_err(SwitchError::Shelf)?;
-    let saved = if repository
-        .status()
-        .map_err(SwitchError::Repository)?
-        .is_dirty()
-    {
-        Some(session.capture().map_err(SwitchError::Shelf)?)
-    } else {
-        None
-    };
-    checkout_with_rollback(&session, saved.as_ref(), || {
-        Executor::new(repository.work_dir()).scm_switch(kind, name, target, branch, detached)
-    })?;
-    Ok(saved.is_some())
-}
-
-/// Retain the durable source shelf if checkout or guarded restoration fails.
-fn checkout_with_rollback(
-    session: &Session<'_>,
-    saved: Option<&Shelf>,
-    checkout: impl FnOnce() -> Result<(), CommandError>,
 ) -> Result<(), SwitchError> {
-    if let Err(error) = checkout() {
-        // Restore validates branch/base and collisions, including a hook changing HEAD.
-        // A failed rollback keeps the complete shelf for explicit recovery.
-        if let Some(saved) = saved {
-            let _ = session.restore(Some(&saved.id));
-        }
-        return Err(SwitchError::Command(error));
-    }
-    Ok(())
+    use crate::vcs::scm_branches::Kind;
+    let source = repo.head().map_err(SwitchError::Repository)?;
+    let attached = match (branch, detached, kind) {
+        (Some(name), _, _) => Some(name),
+        (None, false, Kind::Remote) => name.split_once('/').map(|(_, local)| local),
+        _ => None,
+    };
+    let expected = attached.map(|s| format!("refs/heads/{s}"));
+    checked_switch(repo, &source, target, expected.as_deref(), false, || {
+        Executor::new(repo.work_dir()).scm_switch(kind, name, target, branch, detached)
+    })
+    .map(|_| ())
 }

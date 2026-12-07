@@ -7,6 +7,10 @@ use gix::{
     config::{file::includes, tree::Core},
 };
 
+mod index_tree;
+mod parallel_walk;
+use index_tree::index_tree;
+
 use super::repository::{Error, Operation, Repository};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +72,11 @@ impl Repository {
         self.status_paths(&[], &self.status_config()?)
     }
 
+    /// Whole-root status for checkout: a partial directory listing cannot authorize a mutation.
+    pub(crate) fn switch_status(&self) -> Result<Status, Error> {
+        self.status_paths_inner(&[], &self.status_config()?, None, None, true)
+    }
+
     pub(super) fn status_config(&self) -> Result<gix::config::File, Error> {
         effective_git_config(&self.inner)
             .map_err(|source| Error::operation(Operation::Status, source))
@@ -78,7 +87,7 @@ impl Repository {
         paths: &[BString],
         effective: &gix::config::File,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, None, None)
+        self.status_paths_inner(paths, effective, None, None, false)
     }
 
     /// Check selected worktree paths without materializing the entire HEAD tree.
@@ -88,7 +97,7 @@ impl Repository {
         effective: &gix::config::File,
         tracked_only: bool,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, Some(tracked_only), None)
+        self.status_paths_inner(paths, effective, Some(tracked_only), None, false)
     }
 
     pub(super) fn selected_worktree_status_paths(
@@ -97,7 +106,7 @@ impl Repository {
         effective: &gix::config::File,
         index: gix::index::File,
     ) -> Result<Status, Error> {
-        self.status_paths_inner(paths, effective, Some(true), Some(index))
+        self.status_paths_inner(paths, effective, Some(true), Some(index), false)
     }
 
     fn status_paths_inner(
@@ -106,6 +115,7 @@ impl Repository {
         effective: &gix::config::File,
         worktree_tracked_only: Option<bool>,
         selected_index: Option<gix::index::File>,
+        strict_walk: bool,
     ) -> Result<Status, Error> {
         self.check_index_size()?;
         let patterns = literal_patterns(paths);
@@ -162,7 +172,16 @@ impl Repository {
         } else {
             None
         };
-        let platform = selected_status_platform(repository, worktree_tracked_only)?;
+        let walk = if worktree_tracked_only == Some(true) {
+            None
+        } else {
+            Some(
+                untracked_options(repository, strict_walk)
+                    .map_err(|error| Error::operation(Operation::Status, error))?,
+            )
+        };
+        let platform = selected_status_platform(repository, walk)?;
+        let mut result = BTreeMap::new();
         let iter: Box<dyn Iterator<Item = gix::Result<gix::status::Item>> + '_> =
             if let Some(index) = selected_index {
                 Box::new(
@@ -179,16 +198,12 @@ impl Repository {
                         .map(|item| item.map(gix::status::Item::IndexWorktree)),
                 )
             } else {
-                Box::new(
-                    platform
-                        .into_iter(patterns)
-                        .map_err(|source| Error::operation(Operation::Status, source))?,
-                )
+                full_status_items(repository, platform, patterns, &mut result, walk)
+                    .map_err(|source| Error::operation(Operation::Status, source))?
             };
-        let mut paths = BTreeMap::new();
         for item in iter {
             match item.map_err(|source| Error::operation(Operation::Status, source))? {
-                gix::status::Item::TreeIndex(change) => record_index(&mut paths, &change),
+                gix::status::Item::TreeIndex(change) => record_index(&mut result, &change),
                 gix::status::Item::IndexWorktree(change) => {
                     if let Some(attributes) = lfs_attributes.as_mut()
                         && super::lfs::is_materialized(repository, attributes, &change)
@@ -196,11 +211,11 @@ impl Repository {
                     {
                         continue;
                     }
-                    record_worktree(&mut paths, &change);
+                    record_worktree(&mut result, &change);
                 }
             }
         }
-        checked_status(paths)
+        checked_status(result)
     }
 
     pub(super) fn check_index_size(&self) -> Result<(), Error> {
@@ -221,6 +236,159 @@ impl Repository {
     }
 }
 
+type StatusItems = Box<dyn Iterator<Item = gix::Result<gix::status::Item>>>;
+
+/// For a large unfiltered status, avoid expanding HEAD into a second complete index
+/// when its tree can be proved identical from the current index entries.
+fn full_status_items(
+    repo: &gix::Repository,
+    platform: gix::status::Platform<'_, gix::progress::Discard>,
+    patterns: Vec<BString>,
+    paths: &mut BTreeMap<BString, PathStatus>,
+    walk: Option<gix::dirwalk::Options>,
+) -> gix::Result<StatusItems> {
+    let index = repo.index_or_empty()?;
+    if index.is_sparse() {
+        return sparse_items(repo, platform, &index, patterns);
+    }
+    let platform = platform.index(index.clone().into());
+    // Small or path-limited comparisons are cheaper via the ordinary iterator.
+    if !patterns.is_empty() || index.entries().len() < 4096 || index.link().is_some() {
+        return Ok(Box::new(platform.into_iter(patterns)?));
+    }
+    let workers = parallel_walk::workers(index.entries().len());
+    if let Some(options) = walk.filter(|_| workers > 1) {
+        return parallel_walk::with_untracked(repo, &index, workers, options, || {
+            compare_large_index(
+                repo,
+                platform.untracked_files(gix::status::UntrackedFiles::None),
+                &index,
+                paths,
+            )
+        });
+    }
+    compare_large_index(repo, platform, &index, paths)
+}
+
+/// Gitoxide's tree/index comparison needs leaf entries. Expand only the captured
+/// index in memory, using the staged directory IDs (which can differ from HEAD).
+fn sparse_items(
+    repo: &gix::Repository,
+    platform: gix::status::Platform<'_, gix::progress::Discard>,
+    index: &gix::index::State,
+    patterns: Vec<BString>,
+) -> gix::Result<StatusItems> {
+    use gix::index::entry::{Flags, Stat};
+    let mut skipped = std::collections::HashSet::<BString>::new();
+    let mut result = gix::index::State::new(repo.object_hash());
+    result.set_timestamp(index.timestamp());
+    for entry in index.entries() {
+        let path = entry.path(index);
+        if !entry.mode.is_sparse() {
+            let mut flags = entry.flags;
+            if flags.contains(Flags::SKIP_WORKTREE) {
+                skipped.insert(path.into());
+                flags.remove(Flags::SKIP_WORKTREE);
+            }
+            result.dangerously_push_entry(entry.stat, entry.id, flags, entry.mode, path);
+            continue;
+        }
+        let subtree = repo.index_from_tree(&entry.id)?;
+        let mut name = path.to_vec();
+        if !name.ends_with(b"/") {
+            name.push(b'/');
+        }
+        let prefix = name.len();
+        for leaf in subtree.entries() {
+            name.truncate(prefix);
+            name.extend_from_slice(leaf.path(&subtree));
+            skipped.insert(name.as_bstr().into());
+            result.dangerously_push_entry(
+                Stat::default(),
+                leaf.id,
+                Flags::empty(),
+                leaf.mode,
+                name.as_bstr(),
+            );
+        }
+    }
+    result.sort_entries();
+    result.verify_entries().map_err(gix::Error::from_error)?;
+    let expanded = gix::index::File::from_state(result, repo.index_path());
+    // A user can materialize a file or an untracked directory outside the cone.
+    // Walk these paths normally; only an absent formerly skipped leaf is expected.
+    let iter = platform
+        .index(gix::worktree::IndexPersistedOrInMemory::InMemory(expanded))
+        .into_iter(patterns)?;
+    Ok(Box::new(iter.filter(move |item| !matches!(item,Ok(gix::status::Item::IndexWorktree(change)) if change.summary()==Some(gix::status::index_worktree::iter::Summary::Removed) && skipped.contains(change.rela_path())))))
+}
+
+fn compare_large_index(
+    repo: &gix::Repository,
+    platform: gix::status::Platform<'_, gix::progress::Discard>,
+    index: &gix::index::State,
+    paths: &mut BTreeMap<BString, PathStatus>,
+) -> gix::Result<StatusItems> {
+    let head = repo.head_tree_id_or_empty()?.detach();
+    // The same captured index is used throughout. The TREE extension may be
+    // stale even when its root ID matches HEAD.
+    let kind = repo.object_hash();
+    let Some((derived, memory)) = index_tree(index, kind) else {
+        return Ok(Box::new(
+            platform.head_tree(head).into_iter(Vec::<BString>::new())?,
+        ));
+    };
+    let worktree = platform
+        .into_index_worktree_iter(Vec::<BString>::new())?
+        .map(|item| item.map(gix::status::Item::IndexWorktree));
+    if derived != head {
+        // The overlay is private to this call. Only trees on differing paths
+        // are read by the diff; neither tree nor blob objects are written.
+        let mut overlay = repo.clone();
+        overlay.objects.set_object_memory(memory);
+        let old = overlay.find_tree(head)?;
+        let new = overlay.find_tree(derived)?;
+        let mut recorder = gix::diff::tree::Recorder::default();
+        gix::diff::tree(
+            gix::objs::TreeRefIter::from_bytes(&old.data, kind),
+            gix::objs::TreeRefIter::from_bytes(&new.data, kind),
+            gix::diff::tree::State::default(),
+            &overlay.objects,
+            &mut recorder,
+        )
+        .map_err(gix::Error::from_error)?;
+        for record in recorder.records {
+            use gix::diff::tree::recorder::Change as TreeChange;
+            let (path, change) = match record {
+                TreeChange::Addition {
+                    path, entry_mode, ..
+                } if !entry_mode.is_tree() => (path, Change::Added),
+                TreeChange::Deletion {
+                    path, entry_mode, ..
+                } if !entry_mode.is_tree() => (path, Change::Deleted),
+                TreeChange::Modification {
+                    path,
+                    previous_entry_mode,
+                    entry_mode,
+                    ..
+                } if !entry_mode.is_tree() && !previous_entry_mode.is_tree() => {
+                    let kind = if entry_mode == previous_entry_mode
+                        || (entry_mode.is_blob() && previous_entry_mode.is_blob())
+                    {
+                        Change::Modified
+                    } else {
+                        Change::TypeChanged
+                    };
+                    (path, kind)
+                }
+                _ => continue,
+            };
+            entry(paths, path.as_bstr()).index = Some(change);
+        }
+    }
+    Ok(Box::new(worktree))
+}
+
 fn checked_status(paths: BTreeMap<BString, PathStatus>) -> Result<Status, Error> {
     for entry in paths.values() {
         gix::path::from_bstr(entry.path.as_bstr())
@@ -233,23 +401,30 @@ fn checked_status(paths: BTreeMap<BString, PathStatus>) -> Result<Status, Error>
 
 fn selected_status_platform(
     repository: &gix::Repository,
-    tracked_only: Option<bool>,
+    walk: Option<gix::dirwalk::Options>,
 ) -> Result<gix::status::Platform<'_, gix::progress::Discard>, Error> {
     let platform = repository
         .status(gix::progress::Discard)
         .map_err(|source| Error::operation(Operation::Status, source))?
-        .untracked_files(if tracked_only == Some(true) {
-            gix::status::UntrackedFiles::None
-        } else {
-            gix::status::UntrackedFiles::Files
-        })
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .index_worktree_rewrites(None)
-        .dirwalk_options(|options| options.empty_patterns_match_prefix(false));
+        .index_worktree_options_mut(|options| options.dirwalk_options = walk);
     Ok(platform)
 }
 
-fn literal_patterns(paths: &[BString]) -> Vec<BString> {
+fn untracked_options(repo: &gix::Repository, strict: bool) -> gix::Result<gix::dirwalk::Options> {
+    // This only configures a read-only walk. The default inventory counts and skips
+    // read_dir errors; checkout requires it to return the error to the caller.
+    let mode = strict
+        .then_some(gix::dir::walk::ForDeletionMode::IgnoredDirectoriesCanHideNestedRepositories);
+    Ok(repo
+        .dirwalk_options()?
+        .for_deletion(mode)
+        .emit_untracked(gix::dir::walk::EmissionMode::Matching)
+        .empty_patterns_match_prefix(false))
+}
+
+pub(super) fn literal_patterns(paths: &[BString]) -> Vec<BString> {
     paths
         .iter()
         .map(|path| {

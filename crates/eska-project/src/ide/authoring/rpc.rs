@@ -50,7 +50,18 @@ pub(in crate::ide) fn query(
                 .map(|schema| {
                     let mut result = super::form_schema(labels, &schema);
                     if include_types {
-                        result["typeOptions"] = super::form_type_options(labels, project);
+                        let options = super::form_type_options(labels, project);
+                        if let Some(known) = args.get("ifTypeOptionsHash") {
+                            let hash = eska_project_core::project::metadata_edit::snapshot(
+                                &options.to_string(),
+                            );
+                            if known.as_str() != Some(hash.as_str()) {
+                                result["typeOptions"] = options;
+                            }
+                            result["typeOptionsHash"] = json!(hash);
+                        } else {
+                            result["typeOptions"] = options;
+                        }
                     }
                     result
                 })

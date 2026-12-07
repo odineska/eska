@@ -875,6 +875,8 @@ dependencies = [
  "toml_edit",
  "unicode-general-category",
  "url",
+ "winapi-util",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -912,6 +914,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

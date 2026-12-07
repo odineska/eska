@@ -364,6 +364,7 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
     };
     result.remove("dynamicListAppearance");
     result.remove("typeOptions");
+    result.remove("typeOptionsHash");
     if minor < 51 {
         for key in [
             "conditionalAppearance",

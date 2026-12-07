@@ -1,4 +1,5 @@
 //! Snapshot-checked line staging without changing worktree bytes.
+use super::sha256_hex;
 use super::{repository::Repository, scm_bridge};
 use gix::{
     config::{AsKey, tree::Core},
@@ -7,10 +8,9 @@ use gix::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
     time::SystemTime,
 };
@@ -66,14 +66,6 @@ fn hash_valid(hash: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
-fn hash(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut result = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        let _ = write!(result, "{byte:02x}");
-    }
-    result
-}
 fn raw_index(repo: &Repository) -> Result<Vec<u8>, Value> {
     match fs::read(repo.index_path()) {
         Ok(bytes) => Ok(bytes),
@@ -110,7 +102,7 @@ fn stage(start: &Path, path: &Path, request: &Request) -> Reply {
     repo.check_index_size().map_err(|_| json!("index"))?;
     let raw = raw_index(&repo)?;
     let current = worktree(&repo, path)?;
-    if hash(current.as_deref().unwrap_or_default()) != request.worktree_sha256 {
+    if sha256_hex(current.as_deref().unwrap_or_default()) != request.worktree_sha256 {
         return Err(json!("stale_status"));
     }
     let mut index = decode_index(&repo, &raw)?;
@@ -171,7 +163,7 @@ fn stage(start: &Path, path: &Path, request: &Request) -> Reply {
         }
         _ => Vec::new(),
     };
-    if hash(&old) != request.index_sha256 {
+    if sha256_hex(&old) != request.index_sha256 {
         return Err(json!("stale_status"));
     }
     text(&old)?;
@@ -197,10 +189,14 @@ fn stage(start: &Path, path: &Path, request: &Request) -> Reply {
         index.dangerously_push_entry(Stat::default(), id, Flags::empty(), mode, key.as_ref());
         index.sort_entries();
     }
-    gix::index::File::from_state(index, repo.index_path())
-        .write_to(&mut lock, gix::index::write::Options::default())
-        .map_err(|_| json!("mutation"))?;
-    lock.flush().map_err(|_| json!("mutation"))?;
+    {
+        // The index encoder writes individual fields. Buffer them before publishing the lock.
+        let mut writer = BufWriter::with_capacity(64 * 1024, &mut lock);
+        gix::index::File::from_state(index, repo.index_path())
+            .write_to(&mut writer, gix::index::write::Options::default())
+            .map_err(|_| json!("mutation"))?;
+        writer.flush().map_err(|_| json!("mutation"))?;
+    }
     lock.commit().map_err(|_| json!("mutation"))?;
     Ok(json!({}))
 }
@@ -232,17 +228,18 @@ fn decode_index(repo: &Repository, raw: &[u8]) -> Result<gix::index::State, Valu
     .map(|(state, _)| state)
     .map_err(|_| json!("index"))
 }
+#[cfg(unix)]
 fn new_mode(repo: &gix::Repository, path: &Path) -> Mode {
-    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    if repo.config_snapshot().boolean(Core::FILE_MODE) != Some(false)
+        && fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o100 != 0)
     {
-        use std::os::unix::fs::PermissionsExt;
-        if repo.config_snapshot().boolean(Core::FILE_MODE) != Some(false)
-            && fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o100 != 0)
-        {
-            return Mode::FILE_EXECUTABLE;
-        }
+        return Mode::FILE_EXECUTABLE;
     }
-    let _ = (repo, path);
+    Mode::FILE
+}
+#[cfg(not(unix))]
+const fn new_mode(_: &gix::Repository, _: &Path) -> Mode {
     Mode::FILE
 }
 fn text(bytes: &[u8]) -> Result<(), Value> {

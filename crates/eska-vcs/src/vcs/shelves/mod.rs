@@ -393,23 +393,11 @@ impl<'a> Session<'a> {
 
 /// Reject states whose complete contents cannot be captured by this backend.
 pub(crate) fn preflight(repository: &Repository) -> Result<(Vec<u8>, String), Error> {
-    preflight_head(repository, false)
-}
-
-/// Switching from detached HEAD is safe only when there is nothing to shelve.
-pub(crate) fn switch_preflight(repository: &Repository) -> Result<(Vec<u8>, String), Error> {
-    preflight_head(repository, true)
-}
-
-fn preflight_head(repository: &Repository, for_switch: bool) -> Result<(Vec<u8>, String), Error> {
     if repository.has_in_progress_operation() {
         return Err(Error::InProgress);
     }
     let (reference, id) = match repository.head()? {
         Head::Attached { reference, id } => (reference, id),
-        Head::Detached { id } if for_switch && !repository.status()?.is_dirty() => {
-            (Vec::new().into(), id)
-        }
         Head::Detached { .. } => return Err(Error::Detached),
         Head::Unborn { .. } => return Err(Error::Unborn),
     };
@@ -417,9 +405,6 @@ fn preflight_head(repository: &Repository, for_switch: bool) -> Result<(Vec<u8>,
         return Err(Error::Locked);
     }
     if !repository.index_path().is_file() {
-        if for_switch && !repository.status()?.is_dirty() {
-            return Ok((reference.to_vec(), id.to_string()));
-        }
         return Err(Error::UnsupportedIndex);
     }
     shelf_index(repository, &repository.index_path())?;
@@ -427,10 +412,33 @@ fn preflight_head(repository: &Repository, for_switch: bool) -> Result<(Vec<u8>,
 }
 
 fn shelf_index(repository: &Repository, path: &Path) -> Result<gix::index::State, Error> {
+    decode_index(repository, &fs::read(path)?)
+}
+
+/// Read the exact index generation, validating supported entry flags on first observation.
+pub(crate) fn switch_index_digest(
+    repository: &Repository,
+    validate: bool,
+) -> Result<Option<[u8; 32]>, Error> {
+    use sha2::{Digest, Sha256};
+    repository.check_index_size()?;
+    match fs::read(repository.index_path()) {
+        Ok(raw) => {
+            if validate {
+                decode_index(repository, &raw)?;
+            }
+            Ok(Some(Sha256::digest(raw).into()))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn decode_index(repository: &Repository, raw: &[u8]) -> Result<gix::index::State, Error> {
     // Decode without resolving the link extension: gix's repository index accessor
     // dissolves split indexes and hides the dependency on sharedindex files.
     let (index, _) = gix::index::State::from_bytes(
-        &fs::read(path)?,
+        raw,
         SystemTime::now().into(),
         repository.inner.object_hash(),
         gix::index::decode::Options::default(),
@@ -660,16 +668,6 @@ fn matches_snapshot(repository: &Repository, stored: &Stored) -> Result<bool, Er
         }
     }
     Ok(true)
-}
-
-/// Verify a target shelf before a switch captures the current branch's state.
-pub(crate) fn validate_saved(repository: &Repository, id: &str) -> Result<(), Error> {
-    let stored = load(repository, id)?;
-    let directory = shelf_directory(repository, id)?;
-    if !directory.join("ready").is_file() {
-        return Err(Error::Incomplete);
-    }
-    validate_payloads(&stored, &directory)
 }
 
 #[cfg(test)]

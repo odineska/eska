@@ -3,7 +3,7 @@
 use super::{
     command::Executor,
     index_stream::{Reader, Record},
-    repository::Repository,
+    repository::{Head, Repository},
 };
 use gix::{
     bstr::{BString, ByteSlice},
@@ -36,25 +36,15 @@ pub(super) fn try_stage(
     let mut lock = repo
         .lock_index()
         .map_err(|_| io::Error::other("index locked"))?;
-    let Some(mut reader) = Reader::open(&repo.index_path(), repo.inner.object_hash())? else {
+    let Some(reader) = Reader::open(&repo.index_path(), repo.inner.object_hash())? else {
         return Ok(false);
     };
     if reader.checksum() != checksum {
         return Err(io::Error::other("index changed during preflight"));
     }
-    let mut record = Record::default();
-    while reader.next_entry(&mut record)? {}
-    let mut extensions = Vec::new();
-    while let Some((signature, size)) = reader.next_extension_header()? {
-        if !matches!(&signature, b"TREE" | b"IEOT" | b"EOIE") || size > 8 * 1024 * 1024 {
-            return Ok(false);
-        }
-        let data = reader.extension_bytes(size)?;
-        if signature == *b"IEOT" && ieot_blocks(&data).is_err() {
-            return Ok(false);
-        }
-        extensions.push((signature, data));
-    }
+    let Some(extensions) = read_extensions(reader)? else {
+        return Ok(false);
+    };
     let before = paths
         .iter()
         .map(|path| file_stat(&repo.work_dir().join(path)))
@@ -108,6 +98,330 @@ pub(super) fn try_stage(
     Ok(true)
 }
 
+type Extensions = Vec<([u8; 4], Vec<u8>)>;
+
+// Consume the preflight reader so Windows can replace the index when the lock commits.
+fn read_extensions(mut reader: Reader) -> io::Result<Option<Extensions>> {
+    let mut record = Record::default();
+    while reader.next_entry(&mut record)? {}
+    let mut extensions = Vec::new();
+    while let Some((signature, size)) = reader.next_extension_header()? {
+        if !matches!(&signature, b"TREE" | b"IEOT" | b"EOIE") || size > 8 * 1024 * 1024 {
+            return Ok(None);
+        }
+        let data = reader.extension_bytes(size)?;
+        if signature == *b"IEOT" && ieot_blocks(&data).is_err() {
+            return Ok(None);
+        }
+        extensions.push((signature, data));
+    }
+    Ok(Some(extensions))
+}
+
+fn unstage_config_supported(
+    repo: &Repository,
+    config: &gix::config::File,
+) -> Result<bool, serde_json::Value> {
+    use serde_json::json;
+    let ordinary_index = [
+        "core.sparseCheckout",
+        "core.precomposeUnicode",
+        "index.skipHash",
+        "index.sparse",
+    ]
+    .iter()
+    .all(|key| {
+        config
+            .boolean(*key)
+            .is_ok_and(|setting| setting != Some(true))
+    }) && [
+        "index.version",
+        "index.threads",
+        "core.sharedRepository",
+        "core.fsyncMethod",
+    ]
+    .iter()
+    .all(|key| config.string(*key).is_none())
+        && [
+            "GIT_INDEX_FILE",
+            "GIT_INDEX_VERSION",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+        ]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none());
+    Ok(ordinary_index
+        && configuration_allows_streaming(config, true)
+        && hooks_allow_streaming(repo, config).map_err(|_| json!("index"))?)
+}
+
+// Win32 short names, alternate streams and normalized suffixes depend on the volume.
+fn uncertain_component(name: &[u8]) -> bool {
+    name.contains(&b'~')
+        || name.contains(&b':')
+        || name.contains(&b'\\')
+        || name.ends_with(b".")
+        || name.ends_with(b" ")
+}
+
+// Git index and tree names are byte-exact. On a folding worktree also rule out
+// a differently spelled file or directory at every component of the selection.
+fn ambiguous_component(selected: &[u8], other: &[u8]) -> bool {
+    if selected == other {
+        return false;
+    }
+    if uncertain_component(selected) || uncertain_component(other) {
+        return true;
+    }
+    if selected.is_ascii() && other.is_ascii() {
+        return selected.eq_ignore_ascii_case(other);
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{
+            CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
+        };
+        let (Ok(left), Ok(right)) = (std::str::from_utf8(selected), std::str::from_utf8(other))
+        else {
+            return true;
+        };
+        let left: Vec<_> = left.encode_utf16().collect();
+        let right: Vec<_> = right.encode_utf16().collect();
+        let (Ok(left_len), Ok(right_len)) = (i32::try_from(left.len()), i32::try_from(right.len()))
+        else {
+            return true;
+        };
+        // Both buffer lengths are exact and they live for the synchronous call.
+        let order =
+            unsafe { CompareStringOrdinal(left.as_ptr(), left_len, right.as_ptr(), right_len, 1) };
+        !matches!(order, CSTR_LESS_THAN | CSTR_GREATER_THAN)
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    } // Unknown filesystem folding rules.
+}
+
+fn ambiguous_index_path(selected: &[u8], other: &[u8]) -> bool {
+    let mut selected = selected.split(|b| *b == b'/');
+    let mut other = other.split(|b| *b == b'/');
+    loop {
+        match (selected.next(), other.next()) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(a), Some(b)) => return ambiguous_component(a, b),
+            (None, None) => return false,
+            _ => return true, // File/directory conflict.
+        }
+    }
+}
+
+fn ordinary_unstage_index(index: &gix::index::State) -> bool {
+    !index.is_sparse()
+        && index.link().is_none()
+        && index
+            .entries()
+            .iter()
+            .all(|e| e.stage() == Stage::Unconflicted)
+}
+
+fn unique_index_spelling(index: &gix::index::State, key: &[u8]) -> Result<bool, serde_json::Value> {
+    if key.split(|b| *b == b'/').any(uncertain_component) {
+        return Ok(false);
+    }
+    let mut exact = 0;
+    for entry in index.entries() {
+        let name = entry.path(index).as_bytes();
+        if name == key {
+            exact += 1;
+        } else if ambiguous_index_path(key, name) {
+            return Ok(false);
+        }
+    }
+    if exact != 1 {
+        return Err(serde_json::json!("stale_status"));
+    }
+    Ok(true)
+}
+
+fn head_blob_for_unstage(
+    repo: &Repository,
+    expected_head: gix::ObjectId,
+    path: &Path,
+    key: &[u8],
+    folding: bool,
+) -> Result<Option<(Mode, gix::ObjectId)>, serde_json::Value> {
+    use serde_json::json;
+    let tree = repo
+        .inner
+        .find_commit(expected_head)
+        .and_then(|commit| commit.tree())
+        .map_err(|_| json!("head"))?;
+    if folding && ambiguous_head_path(tree.clone(), key)? {
+        return Ok(None);
+    }
+    let old = tree
+        .lookup_entry_by_path(path)
+        .map_err(|_| json!("head"))?
+        .ok_or_else(|| json!("stale_status"))?;
+    let mode = match old.mode().value() {
+        0o100_644 => Mode::FILE,
+        0o100_755 => Mode::FILE_EXECUTABLE,
+        _ => return Ok(None),
+    };
+    Ok(Some((mode, old.object_id())))
+}
+
+fn ambiguous_head_path(mut tree: gix::Tree<'_>, key: &[u8]) -> Result<bool, serde_json::Value> {
+    use serde_json::json;
+    let mut components = key.split(|b| *b == b'/').peekable();
+    while let Some(component) = components.next() {
+        let mut exact = None;
+        for entry in tree.iter() {
+            let entry = entry.map_err(|_| json!("head"))?;
+            let name = entry.filename().as_bytes();
+            if ambiguous_component(component, name) {
+                return Ok(true);
+            }
+            if component == name {
+                if exact.is_some() {
+                    return Ok(true);
+                }
+                exact = Some(entry.id());
+            }
+        }
+        let id = exact.ok_or_else(|| json!("stale_status"))?;
+        if components.peek().is_some() {
+            tree = id
+                .object()
+                .map_err(|_| json!("head"))?
+                .try_into_tree()
+                .map_err(|_| json!("head"))?;
+        }
+    }
+    Ok(false)
+}
+
+/// Compare the clicked HEAD and stage-zero entry while holding the real index lock.
+/// Retain every other record; resetting stat avoids claiming that HEAD matches the working file.
+pub(super) fn unstage_modified(
+    repo: &Repository,
+    path: &Path,
+    expected_head: gix::ObjectId,
+    expected_ref: Option<&str>,
+    expected_blob: gix::ObjectId,
+    expected_mode: u32,
+) -> Result<bool, serde_json::Value> {
+    use serde_json::json;
+    let config = repo.status_config().map_err(|_| json!("status"))?;
+    if !unstage_config_supported(repo, &config)? {
+        return Ok(false);
+    }
+    let mut lock = repo.lock_index().map_err(|_| json!("index_locked"))?;
+    repo.check_index_size().map_err(|_| json!("index"))?;
+    let folding = config
+        .boolean("core.ignoreCase")
+        .map_err(|_| json!("status"))?
+        .unwrap_or(false)
+        || cfg!(windows);
+    if folding && expected_ref.is_none() {
+        return Ok(false);
+    }
+    let worktree = repo.work_dir().join(path);
+    let index = repo.inner.index_or_empty().map_err(|_| json!("index"))?;
+    super::scm_bridge::validate_path(repo, Some(&index), path)?;
+    let Ok(worktree_stat) = file_stat(&worktree) else {
+        return Ok(false);
+    };
+    if !ordinary_unstage_index(&index) {
+        return Ok(false);
+    }
+    let key = gix::path::into_bstr(path).map_err(|_| json!("path"))?;
+    let key = gix::path::to_unix_separators_on_windows(key);
+    if folding && !unique_index_spelling(&index, key.as_ref())? {
+        return Ok(false);
+    }
+    let entry = index
+        .entry_by_path(key.as_ref())
+        .ok_or_else(|| json!("stale_status"))?;
+    if entry
+        .flags
+        .intersects(Flags::INTENT_TO_ADD | Flags::SKIP_WORKTREE | Flags::ASSUME_VALID)
+    {
+        return Ok(false);
+    }
+    let head = repo.head().map_err(|_| json!("head"))?;
+    if !selected_head_matches(&head, expected_head, expected_ref)
+        || !matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+        || entry.id != expected_blob
+        || entry.mode.bits() != expected_mode
+    {
+        return Err(json!("stale_status"));
+    }
+    let Some((mode, original)) =
+        head_blob_for_unstage(repo, expected_head, path, key.as_ref(), folding)?
+    else {
+        return Ok(false);
+    };
+    if original == entry.id && mode == entry.mode {
+        return Err(json!("stale_status"));
+    }
+    let error = |_| json!("index");
+    let Some(reader) = Reader::open(&repo.index_path(), repo.inner.object_hash()).map_err(error)?
+    else {
+        return Ok(false);
+    };
+    let checksum = reader.checksum();
+    if index.checksum() != Some(checksum) {
+        return Err(json!("stale_status"));
+    }
+    let Some(extensions) = read_extensions(reader).map_err(error)? else {
+        return Ok(false);
+    };
+    let updates = BTreeMap::from([(
+        key.into_owned(),
+        Update {
+            stat: Stat::default(),
+            mode,
+            id: original,
+        },
+    )]);
+    if let Err(err) = rewrite(
+        repo,
+        &mut lock,
+        checksum,
+        &updates,
+        &std::collections::BTreeSet::default(),
+        extensions,
+    ) {
+        if err.kind() == io::ErrorKind::Unsupported {
+            return Ok(false);
+        }
+        return Err(json!("index"));
+    }
+    if repo.head().map_err(|_| json!("head"))? != head {
+        return Err(json!("stale_status"));
+    }
+    if file_stat(&worktree).ok() != Some(worktree_stat) {
+        return Err(json!("stale_status"));
+    }
+    lock.flush().map_err(error)?;
+    lock.commit().map_err(|_| json!("mutation"))?;
+    Ok(true)
+}
+fn selected_head_matches(
+    head: &Head,
+    expected_id: gix::ObjectId,
+    expected_ref: Option<&str>,
+) -> bool {
+    let target: &[u8] = match head {
+        Head::Attached { reference, .. } => reference.as_slice(),
+        Head::Detached { .. } => b"HEAD",
+        Head::Unborn { .. } => return false,
+    };
+    head.id() == Some(expected_id) && expected_ref.is_none_or(|name| name.as_bytes() == target)
+}
+
 fn supported(
     repo: &Repository,
     index: &gix::index::State,
@@ -115,7 +429,7 @@ fn supported(
     keys: &[BString],
     config: &gix::config::File,
 ) -> io::Result<bool> {
-    if !configuration_allows_streaming(config) || !hooks_allow_streaming(repo, config)? {
+    if !configuration_allows_streaming(config, false) || !hooks_allow_streaming(repo, config)? {
         return Ok(false);
     }
     if paths.len() > 512
@@ -189,10 +503,10 @@ fn supported(
     Ok(true)
 }
 
-fn configuration_allows_streaming(config: &gix::config::File) -> bool {
+fn configuration_allows_streaming(config: &gix::config::File, allow_empty_global: bool) -> bool {
     // Native Git owns durability, monitor and automatic index-format policies.
     // Environment-only configuration is intentionally not interpreted by gix.
-    if !environment_allows_streaming() {
+    if !environment_allows_streaming(allow_empty_global) {
         return false;
     }
     if config
@@ -209,14 +523,16 @@ fn configuration_allows_streaming(config: &gix::config::File) -> bool {
         })
 }
 
-fn environment_allows_streaming() -> bool {
-    if [
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-    ]
-    .iter()
-    .any(|name| std::env::var_os(name).is_some())
+fn environment_allows_streaming(allow_empty_global: bool) -> bool {
+    if std::env::var_os("GIT_CONFIG_GLOBAL").is_some_and(|path| {
+        !(allow_empty_global
+            && ((cfg!(unix) && path == "/dev/null") || (cfg!(windows) && path == "NUL")))
+    }) {
+        return false;
+    }
+    if ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
     {
         return false;
     }
