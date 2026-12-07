@@ -1,6 +1,14 @@
 use super::*;
 use std::{cell::RefCell, fs::OpenOptions, os::windows::fs::OpenOptionsExt, rc::Rc};
 
+fn open_without_share_delete(path: &Path) -> fs::File {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(path)
+        .unwrap()
+}
+
 fn apply_with_blocked_owner(edit_first: bool) {
     let stand = Stand::new();
     let root = stand.source();
@@ -29,13 +37,7 @@ fn apply_with_blocked_owner(edit_first: bool) {
     let edited = sibling.clone();
     crate::project::metadata_write::AFTER_FIRST_FILE.set(Some(Box::new(move || {
         assert_eq!(fs::read(&first_path).unwrap(), expected_first);
-        *blocker.borrow_mut() = Some(
-            OpenOptions::new()
-                .read(true)
-                .share_mode(3)
-                .open(locked_path)
-                .unwrap(),
-        );
+        *blocker.borrow_mut() = Some(open_without_share_delete(&locked_path));
         if edit_first {
             fs::write(first_path, b"external version of published descriptor").unwrap();
         }
