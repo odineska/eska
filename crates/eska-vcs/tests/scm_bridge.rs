@@ -2355,7 +2355,7 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
     let fixture = support::TestDir::new();
     let root = &fixture.0;
     git(root, &["init"]);
-    git(root, &["config", "core.ignoreCase", "false"]);
+    git(root, &["config", "core.ignoreCase", "true"]);
     fs::write(root.join("file"), b"original\n").unwrap();
     git(root, &["add", "file"]);
     git(root, &["commit", "-qm", "base"]);
@@ -2381,6 +2381,7 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
     let head_ref = snap["data"]["index_head_ref"].as_str().unwrap();
     let args = [
         "scm-unstage-modified",
+        "--exact-path",
         "--head",
         head,
         "--head-ref",
@@ -2426,6 +2427,31 @@ fn guarded_unstage_compares_the_clicked_blob_and_preserves_other_paths() {
     assert_eq!(guarded(true)["data"]["applied"], false);
     assert_eq!(fs::read(&index).unwrap(), before);
     git(root, &["config", "--unset", "core.sparseCheckout"]);
+    git(
+        root,
+        &[
+            "-c",
+            "core.ignoreCase=false",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{id},FILE"),
+        ],
+    );
+    let collision = fs::read(&index).unwrap();
+    assert_eq!(guarded(true)["data"]["applied"], false);
+    assert_eq!(fs::read(&index).unwrap(), collision);
+    git(
+        root,
+        &[
+            "-c",
+            "core.ignoreCase=false",
+            "update-index",
+            "--force-remove",
+            "--",
+            "FILE",
+        ],
+    );
     let lock = root.join(".git/index.lock");
     fs::write(&lock, b"occupied").unwrap();
     assert_eq!(guarded(false)["error"], "index_locked");

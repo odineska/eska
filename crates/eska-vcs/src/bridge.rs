@@ -33,6 +33,9 @@ enum ScmOperation {
     Root,
     #[command(name = "scm-unstage-modified")]
     UnstageModified {
+        /// Require this backend to support exact, collision-checked index names.
+        #[arg(long, requires = "head_ref")]
+        exact_path: bool,
         #[arg(long)]
         head: String,
         #[arg(long)]
@@ -200,6 +203,7 @@ impl ScmOperation {
     fn run(&self, root: &Path) -> (&'static str, Result<Value, Value>) {
         match self {
             Self::UnstageModified {
+                exact_path: _,
                 head,
                 head_ref,
                 blob,
