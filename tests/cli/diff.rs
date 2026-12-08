@@ -968,9 +968,93 @@ fn semantic_groups_follow_configurator_order_in_both_locales() {
             ],
         ),
     ] {
-        let output = eska(&root, locale, &["diff", "--semantic"]);
-        let text = String::from_utf8(output.stdout).expect("semantic human output");
-        let positions = groups.map(|group| text.find(group).unwrap_or_else(|| panic!("{text}")));
+        for args in [vec!["diff"], vec!["diff", "--semantic"]] {
+            let output = eska(&root, locale, &args);
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).expect("human output");
+            let positions =
+                groups.map(|group| text.find(group).unwrap_or_else(|| panic!("{text}")));
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+        }
+    }
+}
+
+/// A revision owns its sibling order even when the working descriptor has since changed.
+#[test]
+fn diff_keeps_declared_objects_across_mixed_statuses() {
+    let (_fixture, root) = project();
+    let directory = root.join("src/Documents");
+    fs::create_dir(&directory).expect("document directory");
+    let configuration = |names: &[&str]| {
+        let children = format!(
+            "<Document>{}</Document>",
+            names.join("</Document><Document>")
+        );
+        let xml = semantic_object_descriptor("Configuration", "Demo", "root").replace(
+            "</Properties>",
+            &format!(
+                "<Comment>{}</Comment></Properties><ChildObjects>{children}</ChildObjects>",
+                names.join(" ")
+            ),
+        );
+        fs::write(root.join("src/Configuration.xml"), xml).expect("configuration descriptor");
+    };
+    let document = |name: &str, comment: &str| {
+        let mut xml = semantic_object_descriptor("Document", name, name)
+            .replace("</Name>", &format!("</Name><Comment>{comment}</Comment>"));
+        if name == "Zulu" {
+            let forms = directory.join("Zulu/Forms");
+            fs::create_dir_all(&forms).expect("forms directory");
+            xml = xml.replace(
+                "</Document>",
+                "<ChildObjects><Form>Second</Form><Form>First</Form></ChildObjects></Document>",
+            );
+            for form in ["First", "Second"] {
+                let descriptor = semantic_object_descriptor("Form", form, form)
+                    .replace("</Name>", &format!("</Name><Comment>{comment}</Comment>"));
+                fs::write(forms.join(format!("{form}.xml")), descriptor).expect("form descriptor");
+            }
+        }
+        fs::write(directory.join(format!("{name}.xml")), xml).expect("document");
+    };
+    configuration(&["Zulu", "OldZ", "OldA", "Alpha"]);
+    for name in ["Zulu", "OldZ", "OldA", "Alpha"] {
+        document(name, "base");
+    }
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "declared order"]);
+    git(&root, &["branch", "develop"]);
+    for name in ["OldZ", "OldA"] {
+        fs::remove_file(directory.join(format!("{name}.xml"))).expect("remove fixture");
+    }
+    configuration(&["Zulu", "New", "Alpha"]);
+    for name in ["Zulu", "Alpha", "New"] {
+        document(name, "target");
+    }
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "mixed changes"]);
+    configuration(&["Alpha", "Zulu", "New"]);
+    for args in [
+        vec!["diff", "develop"],
+        vec!["diff", "develop", "--semantic"],
+    ] {
+        let output = eska(&root, "en", &args);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).expect("human output");
+        let positions = [
+            "Configuration:",
+            "Document.Zulu",
+            "Document.Zulu.Form.Second",
+            "Document.Zulu.Form.First",
+            "Document.New",
+            "Document.Alpha",
+            "Document.OldZ",
+            "Document.OldA",
+        ]
+        .map(|label| {
+            text.find(label)
+                .unwrap_or_else(|| panic!("Missing {label} in {text}"))
+        });
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
     }
 }

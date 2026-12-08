@@ -28,6 +28,20 @@ pub struct TreeChange {
 }
 
 impl Repository {
+    /// Look up one regular file at a resolved endpoint without enumerating the tree.
+    pub(crate) fn regular_blob_at(
+        &self,
+        commit: ObjectId,
+        path: &std::path::Path,
+    ) -> Option<ObjectId> {
+        let tree = self.inner.find_commit(commit).ok()?.tree().ok()?;
+        let entry = tree.lookup_entry_by_path(path).ok()??;
+        if !entry.mode().is_blob() {
+            return None;
+        }
+        Some(entry.object_id())
+    }
+
     /// List committed entries without checking them out or invoking filters.
     ///
     /// # Errors

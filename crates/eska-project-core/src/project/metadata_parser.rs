@@ -15,7 +15,8 @@ use super::{
 
 pub(super) const MD_NAMESPACE: &str = "http://v8.1c.ru/8.3/MDClasses";
 pub(super) const MAX_DESCRIPTOR_NODES: u32 = 1_000_000;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum accepted size of a Designer XML descriptor, including in Git snapshots.
+pub const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 
 /// Summaries suffice for tree/search; complete property values are opt-in.
@@ -160,6 +161,19 @@ pub fn parse(
     parse_descriptor(&document, parent, mode)
 }
 
+/// Read a summary for the requested configuration collections. Other root references
+/// are omitted. Inline objects and the full XML envelope still receive normal validation.
+///
+/// # Errors
+/// Returns the same document and root validation failures as [`parse`].
+pub fn configuration_collection_summary(
+    input: &str,
+    include: impl Fn(MetadataKind) -> bool,
+) -> Result<ParsedDescriptor, ParseError> {
+    let document = parse_xml(input, MAX_DESCRIPTOR_NODES)?;
+    read_descriptor(&document, None, PropertiesMode::Summary, Some(&include))
+}
+
 pub(super) fn parse_xml(input: &str, nodes_limit: u32) -> Result<Document<'_>, ParseError> {
     check_envelope(input)?;
     Document::parse_with_options(
@@ -176,6 +190,15 @@ pub(super) fn parse_descriptor(
     document: &Document<'_>,
     parent: Option<ObjectId>,
     mode: PropertiesMode,
+) -> Result<ParsedDescriptor, ParseError> {
+    read_descriptor(document, parent, mode, None)
+}
+
+fn read_descriptor(
+    document: &Document<'_>,
+    parent: Option<ObjectId>,
+    mode: PropertiesMode,
+    configuration_collections: Option<&dyn Fn(MetadataKind) -> bool>,
 ) -> Result<ParsedDescriptor, ParseError> {
     let root = document.root_element();
     let mut children = root.children().filter(Node::is_element);
@@ -199,14 +222,16 @@ pub(super) fn parse_descriptor(
         identities: HashSet::new(),
         mode,
     };
-    parser.object(object, parent).map_err(ParseError::Invalid)?;
+    parser
+        .object(object, parent, configuration_collections)
+        .map_err(ParseError::Invalid)?;
     Ok(parser.result)
 }
 
 /// Bound nesting before entering roxmltree's recursive tokenizer, including debug builds.
 pub(super) fn check_envelope(input: &str) -> Result<(), ParseError> {
     use quick_xml::events::Event;
-    if input.len() > MAX_BYTES {
+    if input.len() > MAX_DESCRIPTOR_BYTES {
         return Err(ParseError::TooLarge);
     }
     let mut reader = quick_xml::Reader::from_str(input);
@@ -241,6 +266,7 @@ impl Parser {
         &mut self,
         node: Node<'_, '_>,
         parent: Option<ObjectId>,
+        configuration_collections: Option<&dyn Fn(MetadataKind) -> bool>,
     ) -> Result<ObjectId, Diagnostic> {
         let kind = kind(node)?;
         let mut property_nodes = node
@@ -311,8 +337,15 @@ impl Parser {
             // Configuration collections have historically unqualified top-level identities.
             let parent = (kind != MetadataKind::Configuration).then(|| id.clone());
             let result = if child.children().any(|node| node.is_element()) {
-                self.object(child, parent)
+                self.object(child, parent, None)
             } else {
+                if let Some(include) = configuration_collections
+                    && kind == MetadataKind::Configuration
+                    && let Ok(reference_kind) = self::kind(child)
+                    && !include(reference_kind)
+                {
+                    continue;
+                }
                 self.reference(child, &id, parent.as_ref())
             };
             match result {
