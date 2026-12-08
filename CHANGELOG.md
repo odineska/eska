@@ -6,6 +6,18 @@
 версии соответствуют [семантическому версионированию](https://semver.org/lang/ru/).
 
 
+## [0.47.1](https://github.com/odineska/eska/compare/v0.47.0...v0.47.1) - 2026-12-08
+
+### Исправлено
+
+- *(vcs)* выводить diff в порядке дерева метаданных
+
+### Производительность
+
+- *(vcs)* limit diff order summaries to displayed root collections
+
+
+
 ## [0.47.0](https://github.com/odineska/eska/compare/v0.46.2...v0.47.0) - 2026-12-07
 
 ### Добавлено
