@@ -5,55 +5,64 @@
 [![Open VSX](https://img.shields.io/open-vsx/v/1c-tooling/eska-explorer?label=Open%20VSX)](https://open-vsx.org/extension/1c-tooling/eska-explorer)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-ESKA помогает разрабатывать проекты 1С из выгрузки Designer XML. В VS Code и VSCodium можно найти документ по имени, изменить его форму и запрос, затем посмотреть изменения по объектам 1С. Из терминала тот же проект можно проверить, сравнить с предыдущей версией и собрать в CF, CFE, EPF или ERF.
+ESKA — инструменты для разработки на **1С:Предприятии** из исходников **Designer XML**: конфигураций, расширений, внешних обработок и отчётов. Используйте `eska` как общую команду в терминале, отдельные утилиты в CI и ESKA: 1C Explorer для работы в редакторе.
 
-Проект в активной разработке. [Установка](https://odineska.tech/eska/) · [Руководство по Explorer](https://odineska.tech/eska/docs/explorer/) · [Справочник CLI](https://odineska.tech/eska/docs/cli/)
+**ESKA — экспериментальный проект.** Команды и интерфейсы могут меняться. Перед применением к рабочим исходникам проверьте нужный сценарий на копии проекта.
 
-## Explorer в работе
+[Установка](https://odineska.tech/eska/) · [Готовые бинарники](https://github.com/odineska/eska/releases/latest) · [Руководство](docs/user-guide.md) · [Справочник CLI](https://odineska.tech/eska/docs/cli/)
 
-Каждый ролик снят на двух копиях «Демонстрационного приложения» 2.0.0.21 для платформы 8.5.4.2072. Сначала показан интерфейс «Такси», затем «Воздушный». Нажмите на изображение, чтобы открыть видео с паузой и перемоткой.
+## ESKA: 1C Explorer
 
-### Посмотреть тип стандартного реквизита
+Расширение для VS Code и VSCodium позволяет:
 
-В справочнике «Товары» раскройте стандартные реквизиты. В свойствах реквизита «Код» видны тип «Строка» и длина 9.
+- Просматривать дерево метаданных, искать объекты по имени и переходить от свойств к исходному XML и модулям.
+- Редактировать поддерживаемые свойства, управляемые формы и запросы, в том числе запросы внутри BSL. Предпросмотр формы статический: код BSL в нём не выполняется.
+- Смотреть Git-изменения по объектам 1С и визуально сравнивать версии управляемой формы.
+- Получать подсказки, переходы к определениям и диагностику BSL через отдельный [BSL Analyzer](https://github.com/itrous/bsl-analyzer).
+- Запускать и отлаживать 1С из редактора при настроенном профиле базы и доступной платформе.
 
-[![Посмотреть тип стандартного реквизита. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-standard-attributes.gif)](https://odineska.tech/eska/docs/#demo-standard-attributes)
+[Установить из Open VSX](https://open-vsx.org/extension/1c-tooling/eska-explorer) · [Репозиторий Explorer](https://github.com/odineska/eska-vscode-explorer) · [Руководство по Explorer](https://odineska.tech/eska/docs/explorer/) · [Explorer в OpenYellow](https://openyellow.org/grid?filter=top&repo=1375666861)
 
-### Перейти от свойства к его записи в XML
+## Команды `eska`
 
-В карточке справочника «Товары» перейдите от свойства «Имя» к его определению в XML.
+| Задача | Команды |
+| --- | --- |
+| Начать проект | `new` создаёт каркас, `init` подключает готовую выгрузку, `clone` клонирует Git-репозиторий. |
+| Работать с метаданными | `metadata` читает, создаёт и изменяет поддерживаемые объекты и формы. `add` подключает БСП к внешней обработке или отчёту. |
+| Проверять и форматировать | `check` проверяет структуру Designer XML и анализирует BSL; `fmt` форматирует BSL и запросы. |
+| Работать с Git | `status`, `diff`, `history`, `monitor` показывают состояние, изменения и историю. `start`, `finish`, `switch`, `save` работают с задачами, ветками и коммитами. `shelve`, `unshelve`, `shelves` управляют полками вручную. |
+| Собирать и импортировать | `build` собирает CF, CFE, EPF и ERF; `import` обновляет исходники проекта из файла поставки. `platform list` показывает найденные платформы, `clean` удаляет служебную базу сборки, `patch` собирает патч для поддерживаемых изменений общих модулей. |
+| Работать с тестовой базой | `run` запускает клиент 1С; `apply` показывает и применяет изменения к тестовой базе; `extension` управляет её расширениями. |
+| Настроить и обслуживать | `doctor` проверяет окружение, `config` управляет глобальными настройками, `version` читает или меняет версию проекта 1С, `update` обновляет установку ESKA. Версию самой утилиты показывает `eska --version`. |
 
-[![Перейти от свойства к его записи в XML. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-properties.gif)](https://odineska.tech/eska/docs/#demo-properties)
+Подробности: `eska --help` или `eska <команда> --help`.
 
-### Изменить заголовок поля на форме заказа
+## Отдельные утилиты
 
-Измените заголовок «Покупатель» на «Клиент» в редакторе формы. Посмотрите, как меняется предпросмотр, затем отмените правку.
+Для автоматизации можно установить только нужные компоненты из [GitHub Releases](https://github.com/odineska/eska/releases/latest), без общей команды `eska`.
 
-[![Изменить заголовок поля на форме заказа. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-form-edit.gif)](https://odineska.tech/eska/docs/#demo-form-edit)
-
-### Отредактировать запрос внутри модуля BSL
-
-Откройте запрос из общего модуля «Пользователи», добавьте сортировку по наименованию и сохраните её в исходном BSL.
-
-[![Отредактировать запрос внутри модуля BSL. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-query.gif)](https://odineska.tech/eska/docs/#demo-query)
-
-### Различить два изменённых файла ObjectModule.bsl
-
-В панели Git откройте изменения модулей справочников «Контрагенты» и «Товары».
-
-[![Различить два изменённых файла ObjectModule.bsl. Скринкаст без звука](https://raw.githubusercontent.com/odineska/odineska.github.io/main/assets/demos/2026-11-26/explorer-scm.gif)](https://odineska.tech/eska/docs/#demo-scm)
+| Утилита | Что делает |
+| --- | --- |
+| [`eska-project`](docs/project-cli.md) | Подключает и проверяет выгрузку, работает с метаданными и обслуживает дерево и редакторы Explorer. Пример: `eska-project validate --format json`. |
+| [`eska-check`](docs/check-cli.md) | Проверяет XML и BSL в CI, выдаёт отчёт. Для анализа нужен совместимый `bsl-analyzer-app`; платформа 1С не нужна. Пример: `eska-check --format json`. |
+| [`eska-fmt`](docs/formatting.md) | Форматирует BSL и язык запросов 1С (SDBL). Не требует платформы или анализатора. Пример: `eska-fmt Module.bsl --check`. |
+| [`eska-build`](docs/build-tool.md) | Собирает и распаковывает CF, CFE, EPF и ERF, находит платформу и обслуживает базу сборки. Для нативной сборки и распаковки нужна 1С с `ibcmd`. Пример: `eska-build build --dry-run`. |
+| [`eska-vcs`](docs/vcs-tool.md) | Работает с Git: состояние, история, ветки, коммиты и полки. Семантическое сравнение показывает изменения по объектам 1С. Пример: `eska-vcs diff --semantic`. |
+| [`eska-debug`](docs/eska-debug-standalone.md) | Адаптер отладки 1С по HTTP для Explorer и других DAP-клиентов: точки останова, стек вызовов и переменные. Самостоятельный вход для DAP-клиента: `eska-debug standalone`. |
 
 ## Подключить выгрузку
 
-Если файлы конфигурации уже лежат в `my-project/src`, установите ESKA и выполните команды из родительского каталога.
+Если исходники уже лежат в `my-project/src`, выполните из родительского каталога:
 
 ```sh
 eska-project init ./my-project --source src
 eska-project --project-dir ./my-project validate
 ```
 
-Откройте `my-project` в Explorer. Для дерева нужен `eska-project`, для форматирования нужен `eska-fmt`, для сборки файла поставки нужна платформа 1С с `ibcmd`. [Выбор компонентов](https://odineska.tech/eska/docs/#components) · [Проверки в CI](https://odineska.tech/eska/docs/#check) · [Пример разработки обработки с БСП](https://odineska.tech/eska/docs/#practice)
+Затем откройте `my-project` в Explorer или продолжите из терминала. Для проверки форматирования используйте `eska fmt --check`, а для проверки структуры и анализа BSL — `eska check`.
 
-Спасибо команде [bsl-analyzer](https://github.com/itrous/bsl-analyzer) за открытый анализатор BSL. Его языковой сервер даёт Explorer переходы к определениям, подсказки и диагностику. Тот же анализатор проверяет код при запуске `eska check`. [Выпуски bsl-analyzer](https://github.com/itrous/bsl-analyzer/releases)
+## Благодарности
 
-[Код Explorer](https://github.com/odineska/eska-vscode-explorer) · [Документация разработчика](docs/README.md) · [Сообщить об ошибке](https://github.com/odineska/eska/issues) · [Apache-2.0](LICENSE)
+Спасибо команде [BSL Analyzer](https://github.com/itrous/bsl-analyzer) за открытый анализатор BSL. Его языковой сервер даёт Explorer подсказки, навигацию и диагностику, а `eska check` использует анализатор для проверки кода в CI. [Выпуски BSL Analyzer](https://github.com/itrous/bsl-analyzer/releases).
+
+[Оглавление документации](docs/README.md) · [Сообщить об ошибке](https://github.com/odineska/eska/issues) · [Лицензия Apache-2.0](LICENSE)
