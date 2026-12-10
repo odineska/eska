@@ -2,7 +2,7 @@
 
 [![Release-plz](https://github.com/odineska/eska/actions/workflows/release-plz.yml/badge.svg)](https://github.com/odineska/eska/actions/workflows/release-plz.yml)
 [![Binaries](https://github.com/odineska/eska/actions/workflows/release.yml/badge.svg)](https://github.com/odineska/eska/actions/workflows/release.yml)
-[![Open VSX](https://img.shields.io/open-vsx/v/1c-tooling/eska-explorer?label=Open%20VSX)](https://open-vsx.org/extension/1c-tooling/eska-explorer)
+[![OpenYellow](https://openyellow.openintegrations.dev/data/badges/1086457908.svg)](https://openyellow.org/grid?filter=top&repo=1086457908)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 ESKA — инструменты для разработки на **1С:Предприятии** из исходников **Designer XML**: конфигураций, расширений, внешних обработок и отчётов. Используйте `eska` как общую команду в терминале, отдельные утилиты в CI и ESKA: 1C Explorer для работы в редакторе.
@@ -21,7 +21,7 @@ ESKA — инструменты для разработки на **1С:Пред�
 - Получать подсказки, переходы к определениям и диагностику BSL через отдельный [BSL Analyzer](https://github.com/itrous/bsl-analyzer).
 - Запускать и отлаживать 1С из редактора при настроенном профиле базы и доступной платформе.
 
-[Установить из Open VSX](https://open-vsx.org/extension/1c-tooling/eska-explorer) · [Репозиторий Explorer](https://github.com/odineska/eska-vscode-explorer) · [Руководство по Explorer](https://odineska.tech/eska/docs/explorer/) · [Explorer в OpenYellow](https://openyellow.org/grid?filter=top&repo=1375666861)
+[Установить из Open VSX](https://open-vsx.org/extension/1c-tooling/eska-explorer) · [Репозиторий Explorer](https://github.com/odineska/eska-vscode-explorer) · [Руководство по Explorer](https://odineska.tech/eska/docs/explorer/)
 
 ## Команды `eska`
 
