@@ -6,6 +6,22 @@
 версии соответствуют [семантическому версионированию](https://semver.org/lang/ru/).
 
 
+## [0.47.2](https://github.com/odineska/eska/compare/v0.47.1...v0.47.2) - 2026-12-11
+
+### Добавлено
+
+- *(project)* Compose pinned repository-owned workspace form snapshots
+- *(project)* Render contextual SCM form snapshots from supplied side files
+
+### Прочее
+
+- *(project)* Разделить подготовку фикстуры сравнения и проверки
+- *(project)* Keep contextual snapshot lint-clean
+- Добавить бейджи в README ([#407](https://github.com/odineska/eska/pull/407)) [skip ci]
+- Обновить обзор ESKA и отдельных утилит в README ([#406](https://github.com/odineska/eska/pull/406)) [skip ci]
+
+
+
 ## [0.47.1](https://github.com/odineska/eska/compare/v0.47.0...v0.47.1) - 2026-12-08
 
 ### Исправлено
