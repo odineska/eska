@@ -421,18 +421,27 @@ pub fn form_snapshot_context() -> std::process::ExitCode {
         })
         .ok()?;
         let preview = result.preview;
-        let document = preview.documents.first()?;
-        if document.diagnostics.iter().any(|d| {
-            matches!(
-                d.issue,
-                FormIssue::DuplicateIdentity | FormIssue::InvalidIdentity
-            )
-        }) {
+        if preview
+            .documents
+            .iter()
+            .flat_map(|document| &document.diagnostics)
+            .any(|d| {
+                matches!(
+                    d.issue,
+                    FormIssue::DuplicateIdentity | FormIssue::InvalidIdentity
+                )
+            })
+        {
             return None;
         }
+        let residual = preview
+            .documents
+            .iter()
+            .map(eska_project_core::project::forms::FormDocument::scm_unmapped_fingerprint)
+            .collect::<Vec<_>>();
         let labels = super::dto::Labels::new().ok()?;
         let mut model = dto::model_value(&labels, &preview, super::API_MINOR).ok()?;
-        model["unmapped"] = json!(document.scm_unmapped_fingerprint());
+        model["unmapped"] = json!(residual);
         let profile = resolved_profile(&preview, result.platform_854);
         serde_json::to_vec(&json!({"type":"result","model":model,"profile":profile,
             "limited":preview.limited_context}))

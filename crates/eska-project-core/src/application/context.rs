@@ -339,6 +339,30 @@ pub fn standalone_snapshot(project: &Project) -> Result<super::ContextSnapshot, 
     })
 }
 
+/// Resolve only a project-owned declaration from an already bounded snapshot.
+pub fn repository_snapshot(
+    discovery: DiscoveryContext,
+) -> Result<super::ContextSnapshot, ContextError> {
+    let DiscoveryContext::Workspace { workspace, .. } = &discovery else {
+        return Err(ContextError::EmptyWorkspace);
+    };
+    let applications = workspace.analysis_settings().applications();
+    // Never choose a different application from the user's open form. With multiple
+    // declared applications the SCM comparison has no explicit selection yet.
+    if applications.len() != 1
+        || applications.values().any(|application| {
+            application.configuration().is_none() || application.configuration_reference().is_some()
+        })
+    {
+        return Err(ContextError::EmptyWorkspace);
+    }
+    let context = resolve_discovered(discovery, None, None)?.ok_or(ContextError::EmptyWorkspace)?;
+    Ok(super::ContextSnapshot {
+        context,
+        fingerprint: String::new(),
+    })
+}
+
 fn single(
     root: &Path,
     member: Option<&ProjectName>,

@@ -269,9 +269,19 @@ fn load_document(
         return Ok(None);
     };
     let id = if scm_identity {
-        // This read-only snapshot currently has one form layer; temporary root
-        // paths and renames must not produce unrelated cross-side element identities.
-        "scm".into()
+        // Ignore the scratch path and XML filename, but keep layers distinct:
+        // base and adopted extension nodes can have colliding Designer IDs.
+        input.member().map_or_else(
+            || "scm".into(),
+            |member| {
+                let hash = Sha256::digest(member.as_str().as_bytes());
+                hash.iter()
+                    .fold(String::with_capacity(64), |mut output, byte| {
+                        let _ = write!(output, "{byte:02x}");
+                        output
+                    })
+            },
+        )
     } else {
         source_identity(context, input.project().source(), &path)
     };

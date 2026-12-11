@@ -8,10 +8,11 @@ use std::{
 
 use crate::{
     application,
-    config::{FILE_NAME, ManifestConfig},
+    config::{FILE_NAME, ManifestConfig, WorkspaceConfig},
     project::{
-        ProjectType, SourceFormat,
+        Project, ProjectType, SourceFormat,
         designer_source::{self, SnapshotFiles},
+        discovery::discover_context_within,
         metadata_model::{MetadataKind, NodeId, ObjectId, ProjectScope},
         metadata_workspace::ProjectSession,
     },
@@ -19,7 +20,7 @@ use crate::{
 
 use super::{FormPreview, FormPreviewInput, context::load_with_snapshot};
 
-/// A standalone configuration resolved from the provided immutable input set.
+/// A project-owned application resolved from the provided immutable input set.
 pub struct ScmFormSnapshot {
     pub preview: FormPreview,
     pub platform_854: bool,
@@ -27,16 +28,16 @@ pub struct ScmFormSnapshot {
 
 /// Reuse the normal form loader, fetching its point inputs from the selected repository side.
 ///
-/// A workspace, external configuration reference or non-Designer project needs more context
-/// than this transport can supply. In that case callers can display an explicit XML-only fallback.
+/// Only standalone configurations or unambiguous single-application workspaces with a
+/// repository-owned base are resolved. Other layouts use an explicit XML-only fallback.
 ///
 /// # Errors
-/// Returns an error when the side cannot supply a valid standalone configuration and exact managed form.
+/// Returns an error when the side cannot supply a valid repository-owned context and exact managed form.
 pub fn scm_snapshot(
     path: &Path,
     fetch: impl FnMut(&Path) -> io::Result<Option<Vec<u8>>> + Send + 'static,
 ) -> Result<ScmFormSnapshot, io::Error> {
-    let invalid = || io::Error::other("standalone form snapshot unavailable");
+    let invalid = || io::Error::other("form snapshot context unavailable");
     if path.file_name().and_then(|name| name.to_str()) != Some("Form.xml")
         || path
             .components()
@@ -47,53 +48,61 @@ pub fn scm_snapshot(
     let files = Arc::new(SnapshotFiles::new(fetch)?);
     let absolute = files.root().join(path);
     let mut selected = None;
+    let mut workspace = None;
     for root in path.parent().ok_or_else(invalid)?.ancestors() {
         let candidate = files.root().join(root).join(FILE_NAME);
-        files.hydrate(&candidate).map_err(|_| invalid())?;
-        let manifest = match fs::read_to_string(candidate) {
-            Ok(manifest) => manifest,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+        let Some(manifest) = manifest(&files, &candidate)? else {
+            continue;
         };
-        let manifest = ManifestConfig::from_toml(manifest.trim_start_matches('\u{feff}'))
-            .map_err(|_| invalid())?;
-        let ManifestConfig::Project(config) = manifest else {
-            return Err(invalid());
-        };
-        // A parent workspace changes normal IDE selection and effective options. Refuse even
-        // though the nearest member alone could be rendered from its bytes.
-        if selected.is_none() {
-            selected = Some(
-                config
-                    .into_project(files.root().join(root))
-                    .map_err(|_| invalid())?,
-            );
+        match manifest {
+            ManifestConfig::Project(config) if selected.is_none() && workspace.is_none() => {
+                selected = Some(
+                    config
+                        .into_project(files.root().join(root))
+                        .map_err(|_| invalid())?,
+                );
+            }
+            ManifestConfig::Workspace(config) if workspace.is_none() => {
+                workspace = Some((files.root().join(root), config));
+            }
+            ManifestConfig::Workspace(_) => return Err(invalid()),
+            ManifestConfig::Project(_) => {}
         }
     }
     let project = selected.ok_or_else(invalid)?;
-    if project.configuration().project_type() != ProjectType::Configuration
-        || project.configuration().source_format() != SourceFormat::DesignerXml
-    {
-        return Err(invalid());
-    }
     let relative = absolute
         .strip_prefix(project.source())
         .map_err(|_| invalid())?;
-    files
-        .hydrate(&project.source().join("Configuration.xml"))
-        .map_err(|_| invalid())?;
+    let context = if let Some((root, workspace)) = workspace {
+        prepare_workspace(&files, &root, &workspace)?;
+        let discovery = discover_context_within(project.root(), files.root())
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        application::repository_snapshot(discovery).map_err(|_| invalid())?
+    } else {
+        if project.configuration().project_type() != ProjectType::Configuration {
+            return Err(invalid());
+        }
+        prepare_project(&files, &project)?;
+        application::standalone_snapshot(&project).map_err(|_| invalid())?
+    };
+    let selected = context
+        .context
+        .sources()
+        .iter()
+        .find(|source| source.project().source() == project.source())
+        .ok_or_else(invalid)?;
+    let project = selected.project();
+    let scope = selected.member().map_or(ProjectScope::Standalone, |name| {
+        ProjectScope::Member(name.clone())
+    });
     let platform_854 = project
         .configuration()
         .build_settings()
         .platform_version()
         .is_some_and(|version| version.series_components() == [8, 5, 4]);
-    let context = application::standalone_snapshot(&project).map_err(|_| invalid())?;
-    let designer = designer_source::open_snapshot_project(
-        project.clone(),
-        ProjectScope::Standalone,
-        files.clone(),
-    )
-    .map_err(|_| invalid())?;
+    let designer = designer_source::open_snapshot_project(project.clone(), scope, files.clone())
+        .map_err(|_| invalid())?;
     let mut session = ProjectSession::open(designer).map_err(|_| invalid())?;
     let navigation = session
         .reveal_source(relative)
@@ -119,4 +128,55 @@ pub fn scm_snapshot(
         preview,
         platform_854,
     })
+}
+
+fn manifest(files: &SnapshotFiles, path: &Path) -> io::Result<Option<ManifestConfig>> {
+    files
+        .hydrate(path)
+        .map_err(|_| io::Error::other("manifest unavailable"))?;
+    let value = match fs::read_to_string(path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    ManifestConfig::from_toml(value.trim_start_matches('\u{feff}'))
+        .map(Some)
+        .map_err(|_| io::Error::other("invalid snapshot manifest"))
+}
+
+fn prepare_project(files: &SnapshotFiles, project: &Project) -> io::Result<()> {
+    if !matches!(
+        project.configuration().project_type(),
+        ProjectType::Configuration | ProjectType::Extension
+    ) || project.configuration().source_format() != SourceFormat::DesignerXml
+    {
+        return Err(io::Error::other("non-Designer configuration or extension"));
+    }
+    let descriptor = project.source().join("Configuration.xml");
+    files
+        .hydrate(&descriptor)
+        .map_err(|_| io::Error::other("root descriptor unavailable"))?;
+    if descriptor.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::other("root descriptor missing"))
+    }
+}
+
+fn prepare_workspace(
+    files: &SnapshotFiles,
+    root: &Path,
+    workspace: &WorkspaceConfig,
+) -> io::Result<()> {
+    for member in workspace.members() {
+        let root = root.join(member);
+        let Some(ManifestConfig::Project(config)) = manifest(files, &root.join(FILE_NAME))? else {
+            return Err(io::Error::other("member manifest unavailable"));
+        };
+        let project = config
+            .into_project(root)
+            .map_err(|_| io::Error::other("invalid snapshot member"))?;
+        prepare_project(files, &project)?;
+    }
+    Ok(())
 }
