@@ -10,13 +10,13 @@
 
 ### Добавлено
 
-- *(project)* Compose pinned repository-owned workspace form snapshots
-- *(project)* Render contextual SCM form snapshots from supplied side files
+- *(project)* Сравнивать заимствованные формы расширений в контексте каждой ревизии
+- *(project)* Восстанавливать контекст каждой ревизии при сравнении форм
 
 ### Прочее
 
 - *(project)* Разделить подготовку фикстуры сравнения и проверки
-- *(project)* Keep contextual snapshot lint-clean
+- *(project)* Устранить замечания статических проверок к снимкам форм
 - Добавить бейджи в README ([#407](https://github.com/odineska/eska/pull/407)) [skip ci]
 - Обновить обзор ESKA и отдельных утилит в README ([#406](https://github.com/odineska/eska/pull/406)) [skip ci]
 
