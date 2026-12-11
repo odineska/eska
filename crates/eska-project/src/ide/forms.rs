@@ -273,9 +273,7 @@ fn header(id: &str, entry: &Entry) -> Value {
     if entry.profiles {
         let compatibility = configuration_value(&entry.preview, "CompatibilityMode");
         let interface = configuration_value(&entry.preview, "InterfaceCompatibilityMode");
-        if entry.platform_854 && interface == Some("Version8_5") {
-            result["profile"] = json!("version-8.5");
-        }
+        result["profile"] = json!(resolved_profile(&entry.preview, entry.platform_854));
         result["compatibilityMode"] = json!(compatibility);
         result["interfaceCompatibilityMode"] = json!(interface);
     }
@@ -379,6 +377,84 @@ pub fn form_snapshot() -> std::process::ExitCode {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE
+    }
+}
+
+/// Private, sequential transport: the caller answers point reads from one Git side.
+pub fn form_snapshot_context() -> std::process::ExitCode {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use eska_project_core::project::forms::{FormIssue, scm_snapshot};
+    use std::{
+        io::{self, BufRead, Read, Write},
+        path::Path,
+    };
+
+    const MAX_REPLY: usize = 45 * 1024 * 1024;
+    fn line(reader: &mut impl BufRead, limit: usize) -> io::Result<String> {
+        let mut data = String::new();
+        let size = reader.take((limit + 1) as u64).read_line(&mut data)?;
+        if size == 0 || size > limit || !data.ends_with('\n') {
+            return Err(io::Error::other("invalid snapshot transport"));
+        }
+        Ok(data)
+    }
+    fn capture() -> Option<Vec<u8>> {
+        let mut reader = io::BufReader::new(io::stdin());
+        let path: String = serde_json::from_str(&line(&mut reader, 32 * 1024).ok()?).ok()?;
+        let result = scm_snapshot(Path::new(&path), move |path| {
+            let path = path
+                .components()
+                .map(|component| component.as_os_str().to_str())
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| io::Error::other("invalid snapshot path"))?
+                .join("/");
+            {
+                let mut output = io::stdout().lock();
+                serde_json::to_writer(&mut output, &json!({"type":"read","path":path}))?;
+                writeln!(output)?;
+                output.flush()?;
+            }
+            let response: Option<String> = serde_json::from_str(&line(&mut reader, MAX_REPLY)?)?;
+            response
+                .map(|value| STANDARD.decode(value).map_err(io::Error::other))
+                .transpose()
+        })
+        .ok()?;
+        let preview = result.preview;
+        let document = preview.documents.first()?;
+        if document.diagnostics.iter().any(|d| {
+            matches!(
+                d.issue,
+                FormIssue::DuplicateIdentity | FormIssue::InvalidIdentity
+            )
+        }) {
+            return None;
+        }
+        let labels = super::dto::Labels::new().ok()?;
+        let mut model = dto::model_value(&labels, &preview, super::API_MINOR).ok()?;
+        model["unmapped"] = json!(document.scm_unmapped_fingerprint());
+        let profile = resolved_profile(&preview, result.platform_854);
+        serde_json::to_vec(&json!({"type":"result","model":model,"profile":profile,
+            "limited":preview.limited_context}))
+        .ok()
+    }
+    if let Some(bytes) = capture()
+        && bytes.len() <= MAX_MODEL_BYTES
+        && std::io::stdout().lock().write_all(&bytes).is_ok()
+    {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    }
+}
+
+fn resolved_profile(preview: &FormPreview, platform_854: bool) -> &'static str {
+    if platform_854
+        && configuration_value(preview, "InterfaceCompatibilityMode") == Some("Version8_5")
+    {
+        "version-8.5"
+    } else {
+        "taxi-8.3.27"
     }
 }
 

@@ -9,6 +9,7 @@ mod settings;
 mod snapshot;
 
 pub use activity::{ActivityProjection, Consumer, ProjectActivity};
+pub(crate) use context::standalone_snapshot;
 pub use context::{
     AnalysisContext, ContextError, ContextSource, LibrarySelection, SourceRole, resolve,
     resolve_active, resolve_candidate,

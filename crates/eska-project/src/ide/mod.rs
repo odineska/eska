@@ -11,7 +11,7 @@ pub(crate) mod errors;
 mod events;
 mod formatting;
 mod forms;
-pub(crate) use forms::form_snapshot;
+pub(crate) use forms::{form_snapshot, form_snapshot_context};
 mod framing;
 mod metadata;
 mod params;

@@ -325,6 +325,22 @@ fn resolve_discovered(
 }
 
 /// Resolve a standalone project with its optional explicit reference configuration.
+pub(crate) fn standalone_snapshot(
+    project: &Project,
+) -> Result<super::ContextSnapshot, ContextError> {
+    let context = single(
+        project.root(),
+        None,
+        project,
+        project.configuration().analysis_settings(),
+    )?;
+    // The SCM snapshot caller verifies and fingerprints the source bytes supplied per side.
+    Ok(super::ContextSnapshot {
+        context,
+        fingerprint: String::new(),
+    })
+}
+
 fn single(
     root: &Path,
     member: Option<&ProjectName>,

@@ -54,7 +54,7 @@ pub struct ProjectSession {
 
 impl ProjectSession {
     /// Open one checked source without loading referenced child descriptors.
-    pub(super) fn open(source: DesignerSource) -> Result<Self, WorkspaceError> {
+    pub(crate) fn open(source: DesignerSource) -> Result<Self, WorkspaceError> {
         let schema = ConfiguratorSchema::for_source(&source);
         let root = NodeId::Object(source.root().id().clone());
         let mut session = Self {

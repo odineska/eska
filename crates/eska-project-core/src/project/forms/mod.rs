@@ -19,6 +19,7 @@ mod presentation;
 mod references;
 mod resources;
 mod root_commands;
+mod scm_snapshot;
 mod style_data;
 mod style_items;
 mod table_commands;
@@ -56,6 +57,7 @@ pub use presentation::{
 pub use references::{FormReference, ReferenceSlot};
 pub(crate) use references::{authored_namespace, metadata_type_id};
 pub use resources::FormResource;
+pub use scm_snapshot::{ScmFormSnapshot, scm_snapshot};
 pub use style_data::{FormStyleData, StyleValue};
 pub(crate) use style_items::style_items;
 pub use style_items::{FormStyleItem, FormStyleItemKind};
