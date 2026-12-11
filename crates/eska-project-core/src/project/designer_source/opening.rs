@@ -73,7 +73,7 @@ pub fn open_analysis_project(
     open_project_root(project, scope, false, true, None)
 }
 
-pub(crate) fn open_snapshot_project(
+pub fn open_snapshot_project(
     project: Project,
     scope: ProjectScope,
     files: Arc<SnapshotFiles>,

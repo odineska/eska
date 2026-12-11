@@ -15,7 +15,7 @@ const MAX_SNAPSHOT_BYTES: usize = 48 * 1024 * 1024;
 
 type Read = Box<dyn FnMut(&Path) -> io::Result<Option<Vec<u8>>> + Send>;
 
-pub(crate) struct SnapshotFiles {
+pub struct SnapshotFiles {
     _directory: tempfile::TempDir,
     root: PathBuf,
     reads: Mutex<Reads>,
@@ -105,6 +105,7 @@ impl SnapshotFiles {
             fs::write(target, bytes).map_err(failure)?;
         }
         reads.files.insert(relative.into());
+        drop(reads);
         Ok(())
     }
 }

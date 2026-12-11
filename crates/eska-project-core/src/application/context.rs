@@ -325,9 +325,7 @@ fn resolve_discovered(
 }
 
 /// Resolve a standalone project with its optional explicit reference configuration.
-pub(crate) fn standalone_snapshot(
-    project: &Project,
-) -> Result<super::ContextSnapshot, ContextError> {
+pub fn standalone_snapshot(project: &Project) -> Result<super::ContextSnapshot, ContextError> {
     let context = single(
         project.root(),
         None,
