@@ -4,6 +4,7 @@ use std::{
     borrow::Cow,
     fmt::Write,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::Serialize;
@@ -13,7 +14,7 @@ use super::{ComposedForm, FormDocument, FormInput, FormParseError, parse};
 use crate::{
     application::{ContextSnapshot, ContextSource, SourceRole},
     project::{
-        designer_source::{self, DesignerSource, LogicalLocation, SourceError},
+        designer_source::{self, DesignerSource, LogicalLocation, SnapshotFiles, SourceError},
         metadata_model::{ObjectId, ProjectScope},
     },
 };
@@ -147,6 +148,16 @@ pub fn load(
     owner: &ObjectId,
     input: FormPreviewInput<'_>,
 ) -> Result<FormPreview, FormContextError> {
+    load_with_snapshot(context, selected, owner, input, None)
+}
+
+pub(super) fn load_with_snapshot(
+    context: &ContextSnapshot,
+    selected: &Path,
+    owner: &ObjectId,
+    input: FormPreviewInput<'_>,
+    files: Option<Arc<SnapshotFiles>>,
+) -> Result<FormPreview, FormContextError> {
     let FormPreviewInput {
         overlays,
         previous,
@@ -157,7 +168,8 @@ pub fn load(
     if !overlays.is_empty() && !inputs.is_empty() {
         return Err(FormContextError::InvalidOverlay);
     }
-    let sources = FormSources::new(context, selected)?;
+    let mut sources = FormSources::new(context, selected)?;
+    sources.files = files;
     let (prepared, metadata) =
         super::preparation::resolve_inputs(context, &sources, owner, inputs)?;
     let overlays = if prepared.is_empty() {
@@ -171,9 +183,16 @@ pub fn load(
     let mut input_bytes = 0usize;
     let mut form_help_available = false;
     for input in sources.roots().filter(|input| sources.composes(input)) {
-        let source = open_designer(input)?;
-        let Some((document, dependency)) =
-            load_document(context, input, &source, owner, overlays, &mut input_bytes)?
+        let source = sources.open(input)?;
+        let Some((document, dependency)) = load_document(
+            context,
+            input,
+            &source,
+            owner,
+            overlays,
+            &mut input_bytes,
+            sources.files.is_some(),
+        )?
         else {
             continue;
         };
@@ -244,11 +263,28 @@ fn load_document(
     owner: &ObjectId,
     overlays: &[FormOverlay],
     input_bytes: &mut usize,
+    scm_identity: bool,
 ) -> Result<Option<(FormDocument, FormDependency)>, FormContextError> {
     let Some(path) = managed_payload(source, owner)? else {
         return Ok(None);
     };
-    let id = source_identity(context, input.project().source(), &path);
+    let id = if scm_identity {
+        // Ignore the scratch path and XML filename, but keep layers distinct:
+        // base and adopted extension nodes can have colliding Designer IDs.
+        input.member().map_or_else(
+            || "scm".into(),
+            |member| {
+                let hash = Sha256::digest(member.as_str().as_bytes());
+                hash.iter()
+                    .fold(String::with_capacity(64), |mut output, byte| {
+                        let _ = write!(output, "{byte:02x}");
+                        output
+                    })
+            },
+        )
+    } else {
+        source_identity(context, input.project().source(), &path)
+    };
     let overlay = overlays.iter().find(|overlay| overlay.source == id);
     let text = match overlay {
         Some(overlay) => overlay.text.clone(),
@@ -366,6 +402,7 @@ fn build_preview(
 pub(super) struct FormSources<'a> {
     sources: &'a [ContextSource],
     selected: &'a ContextSource,
+    files: Option<Arc<SnapshotFiles>>,
 }
 
 impl<'a> FormSources<'a> {
@@ -378,7 +415,26 @@ impl<'a> FormSources<'a> {
             .iter()
             .find(|source| source.project().source() == selected)
             .ok_or(FormContextError::MemberMismatch)?;
-        Ok(Self { sources, selected })
+        Ok(Self {
+            sources,
+            selected,
+            files: None,
+        })
+    }
+
+    pub(super) fn open(&self, input: &ContextSource) -> Result<DesignerSource, FormContextError> {
+        if let Some(files) = &self.files {
+            let scope = input.member().map_or(ProjectScope::Standalone, |member| {
+                ProjectScope::Member(member.clone())
+            });
+            return designer_source::open_snapshot_project(
+                input.project().clone(),
+                scope,
+                files.clone(),
+            )
+            .map_err(FormContextError::Source);
+        }
+        open_designer(input)
     }
 
     pub(super) fn roots(&self) -> impl Iterator<Item = &'a ContextSource> + '_ {

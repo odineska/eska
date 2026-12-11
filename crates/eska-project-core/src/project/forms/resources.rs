@@ -12,7 +12,7 @@ use roxmltree::{Document, Node};
 
 use super::{
     ComposedForm, FormContextError, FormReference, based_on, command_types, compose,
-    context::{FormDependency, FormOverlay, FormSources, open_designer, source_identity},
+    context::{FormDependency, FormOverlay, FormSources, source_identity},
     layer_order::LayerOrder,
     presentation, references,
 };
@@ -68,7 +68,7 @@ pub(super) fn load(
     }
     let mut readers = Vec::new();
     for input in sources.roots() {
-        let source = open_designer(input)?;
+        let source = sources.open(input)?;
         let root = source.root().id().clone();
         let mut reader = Reader {
             source,

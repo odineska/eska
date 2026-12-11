@@ -13,6 +13,7 @@ pub use context::{
     AnalysisContext, ContextError, ContextSource, LibrarySelection, SourceRole, resolve,
     resolve_active, resolve_candidate,
 };
+pub(crate) use context::{repository_snapshot, standalone_snapshot};
 pub(crate) use policy::RawTools;
 pub use policy::{AnalyzerPolicy, CheckPolicy, ToolSettings};
 pub use reference::{ReferenceError, project_application, resolve_project_reference};

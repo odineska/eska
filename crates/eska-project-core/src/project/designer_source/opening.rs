@@ -4,7 +4,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use super::{DesignerSource, SourceError, SourceIoStats};
+use super::{DesignerSource, SnapshotFiles, SourceError, SourceIoStats};
 use crate::project::metadata_disk_cache::DiskCache;
 use crate::project::{
     Project, ProjectType, designer_xml,
@@ -13,6 +13,7 @@ use crate::project::{
     selection::{SelectionIntent, select_projects},
 };
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 pub(super) const MD_NAMESPACE: &str = "http://v8.1c.ru/8.3/MDClasses";
 const MAX_DESCRIPTOR_BYTES: u64 = 64 * 1024 * 1024;
@@ -61,7 +62,7 @@ pub fn open_project(
     scope: ProjectScope,
     cached: bool,
 ) -> Result<DesignerSource, SourceError> {
-    open_project_root(project, scope, cached, false).map(|(source, _)| source)
+    open_project_root(project, scope, cached, false, None).map(|(source, _)| source)
 }
 
 /// Read analysis identity and compatibility from the same checked root snapshot without parsing its children again.
@@ -69,7 +70,15 @@ pub fn open_analysis_project(
     project: Project,
     scope: ProjectScope,
 ) -> Result<(DesignerSource, Option<String>), SourceError> {
-    open_project_root(project, scope, false, true)
+    open_project_root(project, scope, false, true, None)
+}
+
+pub fn open_snapshot_project(
+    project: Project,
+    scope: ProjectScope,
+    files: Arc<SnapshotFiles>,
+) -> Result<DesignerSource, SourceError> {
+    open_project_root(project, scope, false, true, Some(files)).map(|(source, _)| source)
 }
 
 /// Ordinary metadata callers keep their cache contract; analysis always validates its root without a cache.
@@ -78,6 +87,7 @@ fn open_project_root(
     scope: ProjectScope,
     cached: bool,
     analysis: bool,
+    files: Option<Arc<SnapshotFiles>>,
 ) -> Result<(DesignerSource, Option<String>), SourceError> {
     let disk_cache = cached.then(|| DiskCache::new(&project));
     let mut stats = SourceIoStats::default();
@@ -91,6 +101,7 @@ fn open_project_root(
             descriptor,
             disk_cache,
             io_stats: std::cell::Cell::new(stats),
+            files,
         },
         compatibility,
     ))

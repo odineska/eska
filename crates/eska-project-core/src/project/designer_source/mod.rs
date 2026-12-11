@@ -3,6 +3,7 @@
 mod mapping;
 mod opening;
 mod picture;
+mod snapshot;
 
 use super::metadata_disk_cache::DiskCache;
 use std::{cell::Cell, io, path::PathBuf};
@@ -18,11 +19,12 @@ use super::{
 pub(crate) use mapping::decode as identity_parts;
 pub use mapping::{LogicalLocation, SourceLocation, SourceRole};
 pub(crate) use opening::existing_file;
-pub(crate) use opening::open_analysis_project;
 pub(crate) use opening::open_project;
 pub use opening::open_projects;
 pub(crate) use opening::open_projects_cached;
+pub(crate) use opening::{open_analysis_project, open_snapshot_project};
 pub use picture::{Picture, PictureError, PictureInput, PicturePreview};
+pub(crate) use snapshot::SnapshotFiles;
 
 /// One manifest-backed project and its checked root descriptor, without a full object index.
 #[derive(Debug)]
@@ -33,6 +35,7 @@ pub struct DesignerSource {
     descriptor: PathBuf,
     pub(crate) disk_cache: Option<DiskCache>,
     io_stats: Cell<SourceIoStats>,
+    files: Option<std::sync::Arc<SnapshotFiles>>,
 }
 
 /// Source operations only; cache-file IO is reported separately.
@@ -60,6 +63,9 @@ impl DesignerSource {
         &self,
         relative: &std::path::Path,
     ) -> Result<Option<PathBuf>, SourceError> {
+        if let Some(files) = &self.files {
+            files.hydrate(&self.project.source().join(relative))?;
+        }
         let mut stats = self.io_stats.get();
         let result = opening::existing_file(self.project.source(), relative, &mut stats);
         self.io_stats.set(stats);
