@@ -86,23 +86,34 @@ fn workspace_snapshot(files: &SideFiles) -> Option<Value> {
     result
 }
 
-#[test]
-fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_resource() {
-    fn source(family: &str, file: &str) -> Vec<u8> {
-        std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/fixtures/forms")
-                .join(family)
-                .join(file),
-        )
-        .unwrap()
+const ICON_PATH: &str = "CommonPictures/ProbeIcon/Ext/Picture/Picture.svg";
+const WORKSPACE_MANIFEST: &str =
+    "[workspace.members.review]\nconfiguration='base'\nextensions=[{path='first'}]\n";
+
+fn source(family: &str, file: &str) -> Vec<u8> {
+    std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/forms")
+            .join(family)
+            .join(file),
+    )
+    .unwrap()
+}
+
+fn find<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
+    if node["name"] == name {
+        return Some(node);
     }
+    node["children"]
+        .as_array()?
+        .iter()
+        .find_map(|child| find(child, name))
+}
+
+fn borrowed_fixture() -> SideFiles {
     let compose = "native-extension-composition";
     let pictures = "native-picture-composition";
-    let image = "CommonPictures/ProbeIcon/Ext/Picture/Picture.svg";
-    let workspace_manifest =
-        "[workspace.members.review]\nconfiguration='base'\nextensions=[{path='first'}]\n";
-    let mut files = SideFiles::from([("eska.toml".into(), workspace_manifest.as_bytes().into())]);
+    let mut files = SideFiles::from([("eska.toml".into(), WORKSPACE_MANIFEST.as_bytes().into())]);
     for (name, kind, prefix) in [
         ("base", "configuration", "Base"),
         ("first", "extension", "First"),
@@ -139,7 +150,7 @@ fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_res
         for path in [
             "CommonPictures/ProbeIcon.xml",
             "CommonPictures/ProbeIcon/Ext/Picture.xml",
-            image,
+            ICON_PATH,
         ] {
             files.insert(
                 format!("{name}/src/{path}"),
@@ -151,6 +162,12 @@ fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_res
         "base/src/Languages/Русский.xml".into(),
         source(compose, "Language.xml"),
     );
+    files
+}
+
+#[test]
+fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_resource() {
+    let mut files = borrowed_fixture();
     let before = workspace_snapshot(&files).unwrap();
     let base_config = "base/src/Configuration.xml";
     let changed = String::from_utf8(files[base_config].clone())
@@ -163,26 +180,16 @@ fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_res
     files.insert(base_config.into(), changed.into_bytes());
     files.insert(
         "eska.toml".into(),
-        format!("[build]\nplatform_version='8.5.4.2072'\n{workspace_manifest}").into_bytes(),
+        format!("[build]\nplatform_version='8.5.4.2072'\n{WORKSPACE_MANIFEST}").into_bytes(),
     );
-    let picture = format!("first/src/{image}");
     let altered = b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='blue'/></svg>";
-    files.insert(picture.clone(), altered.to_vec());
+    files.insert(format!("first/src/{ICON_PATH}"), altered.to_vec());
     let after = workspace_snapshot(&files).unwrap();
 
     assert_eq!(before["profile"], "taxi-8.3.27");
     assert_eq!(after["profile"], "version-8.5");
     assert_eq!(before["limited"], false);
     assert_eq!(after["limited"], false);
-    fn find<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
-        if node["name"] == name {
-            return Some(node);
-        }
-        node["children"]
-            .as_array()?
-            .iter()
-            .find_map(|child| find(child, name))
-    }
     let old = find(&before["model"]["root"], "PictureFromExtension").unwrap();
     let next = find(&after["model"]["root"], "PictureFromExtension").unwrap();
     assert_eq!(
@@ -190,7 +197,11 @@ fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_res
         "same extension identity across sides"
     );
     for (snapshot, node, expected) in [
-        (&before, old, source(pictures, &format!("first/{image}"))),
+        (
+            &before,
+            old,
+            source("native-picture-composition", &format!("first/{ICON_PATH}")),
+        ),
         (&after, next, altered.to_vec()),
     ] {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -205,6 +216,6 @@ fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_res
     }
     // A configured alternative, even with a default, is not a substitute for
     // an explicit SCM choice: don't pick the wrong base compared with the editor.
-    files.insert("eska.toml".into(), format!("[analysis]\ndefault_application='review'\n{workspace_manifest}\n[workspace.members.other]\nconfiguration='base'\n").into_bytes());
+    files.insert("eska.toml".into(), format!("[analysis]\ndefault_application='review'\n{WORKSPACE_MANIFEST}\n[workspace.members.other]\nconfiguration='base'\n").into_bytes());
     assert!(workspace_snapshot(&files).is_none());
 }
