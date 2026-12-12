@@ -22,14 +22,29 @@ pub struct Rule {
     pub domain: TypeDomain,
 }
 
+/// Dimension tables have a separate type domain; do not expose generic reference types.
+pub(super) fn pending_dimension_field_type(id: &ObjectId, property: &str) -> bool {
+    property == "Type"
+        && id
+            .as_str()
+            .rsplit('/')
+            .take(2)
+            .map(|part| part.split_once(':').map_or("", |(kind, _)| kind))
+            .eq(["external-data-field", "external-dimension-table"])
+}
+
 /// The reviewed property catalog is also the source of missing optional type containers.
 pub fn rules(id: &ObjectId) -> impl Iterator<Item = Rule> {
     let owner = schema::object_class(id);
     let event_subscription = owner == "EventSubscription";
+    let pending_dimension_type = pending_dimension_field_type(id, "Type");
     catalog::fields(&owner)
         .iter()
         .filter(|field| field.namespace == schema::MD && field.property)
         .filter_map(move |field| {
+            if pending_dimension_type && field.name == "Type" {
+                return None;
+            }
             let domain = match field.model_type {
                 "TypeDescription" if event_subscription && field.name == "Source" => {
                     TypeDomain::EventSource

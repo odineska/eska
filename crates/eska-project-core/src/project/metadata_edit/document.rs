@@ -379,6 +379,8 @@ impl EditingDocument<'_> {
         fields: &mut Vec<EditableField>,
     ) {
         if path.len() > 64
+            || (path.len() == 1
+                && super::type_sets::pending_dimension_field_type(self.id, node.tag_name().name()))
             || (schema::protected(node.tag_name().name()) && !super::choice_links::is_name(node))
         {
             return;

@@ -85,6 +85,8 @@ tree-collection-web-socket-client = WebSocket-клиенты
 tree-collection-predefined-item = Предопределённые данные
 tree-collection-external-data-table = Таблицы
 tree-collection-external-data-field = Поля
+tree-collection-external-data-cube = Кубы
+tree-collection-external-dimension-table = Таблицы измерений
 
 ## Properties and structured fields
 

@@ -437,7 +437,14 @@ fn nested_descriptor_ancestry(
     while let (Some(collection), Some(item)) = (components.get(index), components.get(index + 1)) {
         if !matches!(
             *collection,
-            "Forms" | "Templates" | "Commands" | "Subsystems" | "Recalculations" | "Tables"
+            "Forms"
+                | "Templates"
+                | "Commands"
+                | "Subsystems"
+                | "Recalculations"
+                | "Tables"
+                | "Cubes"
+                | "DimensionTables"
         ) {
             break;
         }

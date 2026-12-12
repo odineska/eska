@@ -34,6 +34,17 @@ const CALCULATION_REGISTER_COLLECTIONS: &[MetadataKind] = &[
     MetadataKind::Template,
 ];
 
+const EXTERNAL_SOURCE_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::ExternalDataTable,
+    MetadataKind::ExternalDataCube,
+];
+const CUBE_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::ExternalDimensionTable,
+    MetadataKind::Form,
+    MetadataKind::Command,
+    MetadataKind::Template,
+];
+
 const EXTERNAL_TABLE_COLLECTIONS: &[MetadataKind] = &[
     MetadataKind::ExternalDataField,
     MetadataKind::Form,
@@ -195,10 +206,13 @@ impl ConfiguratorSchema {
             MetadataKind::URLTemplate => &[MetadataKind::Method],
             MetadataKind::WebService => &[MetadataKind::Operation],
             MetadataKind::Operation => &[MetadataKind::Parameter],
-            MetadataKind::ExternalDataSource => &[MetadataKind::ExternalDataTable],
-            MetadataKind::ExternalDataTable => EXTERNAL_TABLE_COLLECTIONS,
+            MetadataKind::ExternalDataSource => EXTERNAL_SOURCE_COLLECTIONS,
+            MetadataKind::ExternalDataCube => CUBE_COLLECTIONS,
+            MetadataKind::ExternalDataTable | MetadataKind::ExternalDimensionTable => {
+                EXTERNAL_TABLE_COLLECTIONS
+            }
             MetadataKind::IntegrationService => &[MetadataKind::IntegrationServiceChannel],
-            // Cubes and functions remain outside the editable vocabulary.
+            // Function descriptors require their own checked owner and type model.
             MetadataKind::Configuration
             | MetadataKind::ExternalDataField
             | MetadataKind::Bot
@@ -275,7 +289,10 @@ impl ConfiguratorSchema {
             MetadataKind::Enum
             | MetadataKind::DocumentJournal
             | MetadataKind::FilterCriterion
-            | MetadataKind::SettingsStorage => &[Manager],
+            | MetadataKind::SettingsStorage
+            | MetadataKind::ExternalDataTable
+            | MetadataKind::ExternalDataCube
+            | MetadataKind::ExternalDimensionTable => &[Manager],
             MetadataKind::CommonModule
             | MetadataKind::CommonForm
             | MetadataKind::Form

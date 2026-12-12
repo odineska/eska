@@ -129,10 +129,35 @@ pub fn is_object_descriptor(project_type: ProjectType, path: &BStr) -> bool {
             {
                 true
             }
-            ["ExternalDataSources", _owner, "Tables", file] if has_extension(file, "xml") => true,
-            ["ExternalDataSources", _owner, "Tables", _table, nested @ ..] => {
-                is_nested_descriptor(nested)
+            [
+                "ExternalDataSources",
+                _owner,
+                "Cubes",
+                _cube,
+                "DimensionTables",
+                file,
+            ] if has_extension(file, "xml") => true,
+            [
+                "ExternalDataSources",
+                _owner,
+                "Cubes",
+                _cube,
+                "DimensionTables",
+                _table,
+                nested @ ..,
+            ] => is_nested_descriptor(nested),
+            ["ExternalDataSources", _owner, "Tables" | "Cubes", file]
+                if has_extension(file, "xml") =>
+            {
+                true
             }
+            [
+                "ExternalDataSources",
+                _owner,
+                "Tables" | "Cubes",
+                _table,
+                nested @ ..,
+            ] => is_nested_descriptor(nested),
             [collection, _owner, nested @ ..] if top_level_kind(collection).is_some() => {
                 is_nested_descriptor(nested)
             }
@@ -286,6 +311,8 @@ fn nested_collection_kind(owner: &str, collection: &str) -> Option<&'static str>
         "Subsystems" if owner == "subsystem" => "subsystem",
         "Recalculations" if owner == "calculation-register" => "recalculation",
         "Tables" if owner == "external-data-source" => "external-data-table",
+        "Cubes" if owner == "external-data-source" => "external-data-cube",
+        "DimensionTables" if owner == "external-data-cube" => "external-dimension-table",
         _ => return None,
     })
 }

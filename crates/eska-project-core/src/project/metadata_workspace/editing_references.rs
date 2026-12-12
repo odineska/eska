@@ -67,7 +67,10 @@ impl ProjectSession {
                 owner = target;
             } else if !matches!(
                 owner.kind,
-                MetadataKind::Report | MetadataKind::DataProcessor
+                MetadataKind::Report
+                    | MetadataKind::DataProcessor
+                    | MetadataKind::ExternalDataCube
+                    | MetadataKind::ExternalDimensionTable
             ) {
                 return Err(EditError::UnsupportedValue.into());
             }
@@ -82,32 +85,20 @@ impl ProjectSession {
         } else {
             None
         };
+        let prefix = parent
+            .as_ref()
+            .map(|_| self.property_child_reference_prefix(&owner))
+            .transpose()?;
         let mut result = Vec::new();
         for candidate in self
             .objects
             .values()
             .filter(|object| object.kind == kind && object.parent == parent)
         {
-            let value = if parent.is_some() {
-                let owner_tag = if &owner.id == self.source.root().id() {
-                    match self.project().configuration().project_type() {
-                        crate::project::ProjectType::Processing => "ExternalDataProcessor",
-                        crate::project::ProjectType::Report => "ExternalReport",
-                        _ => owner.kind.designer_tag(),
-                    }
-                } else {
-                    owner.kind.designer_tag()
-                };
-                format!(
-                    "{}.{}.{}.{}",
-                    owner_tag,
-                    owner.name,
-                    kind.designer_tag(),
-                    candidate.name
-                )
-            } else {
-                format!("{}.{}", kind.designer_tag(), candidate.name)
-            };
+            let suffix = format!("{}.{}", kind.designer_tag(), candidate.name);
+            let value = prefix
+                .as_ref()
+                .map_or_else(|| suffix.clone(), |prefix| format!("{prefix}.{suffix}"));
             let duplicate = !matches!(field.schema, ScalarSchema::Reference { nullable: true, .. })
                 && editing.properties.fields.iter().any(|other| {
                     other.path != field.path
@@ -125,6 +116,27 @@ impl ProjectSession {
         }
         result.sort_by(|left, right| left.value.cmp(&right.value));
         Ok(result)
+    }
+
+    fn property_child_reference_prefix(
+        &self,
+        owner: &ObjectSummary,
+    ) -> Result<String, PropertyEditError> {
+        let parts = crate::project::designer_source::identity_parts(&owner.id)
+            .map_err(super::WorkspaceError::Source)?;
+        if &owner.id == self.source.root().id() {
+            let tag = match self.project().configuration().project_type() {
+                crate::project::ProjectType::Processing => "ExternalDataProcessor",
+                crate::project::ProjectType::Report => "ExternalReport",
+                _ => owner.kind.designer_tag(),
+            };
+            return Ok(format!("{tag}.{}", owner.name));
+        }
+        Ok(parts
+            .iter()
+            .flat_map(|part| [part.kind.designer_tag(), part.name.as_str()])
+            .collect::<Vec<_>>()
+            .join("."))
     }
 
     /// Follow the field's single generated reference type instead of offering unrelated forms.

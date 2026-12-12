@@ -21,7 +21,10 @@ pub const fn required_properties(kind: MetadataKind) -> &'static [&'static str] 
         K::Operation => &["ProcedureName"],
         K::Method => &["Handler"],
         K::Column => &["References"],
-        K::ExternalDataTable | K::ExternalDataField => &["NameInDataSource"],
+        K::ExternalDataTable
+        | K::ExternalDataField
+        | K::ExternalDataCube
+        | K::ExternalDimensionTable => &["NameInDataSource"],
         _ => &[],
     }
 }
@@ -47,12 +50,41 @@ const EXTERNAL_TABLE_CATEGORIES: &[&str] = &[
     "RecordManager",
 ];
 
-fn external_table_types() -> Vec<(String, &'static str)> {
-    EXTERNAL_TABLE_CATEGORIES
+fn cube_types() -> Vec<(String, &'static str)> {
+    let mut families = named_families(
+        "ExternalDataSourceCube",
+        &[
+            "Manager",
+            "List",
+            "RecordSet",
+            "Record",
+            "RecordKey",
+            "RecordManager",
+        ],
+    );
+    families.push((
+        "ExternalDataSourceCubeDimensionsTablesManager".to_owned(),
+        "DimensionTables",
+    ));
+    families
+}
+
+fn named_families(prefix: &str, categories: &[&'static str]) -> Vec<(String, &'static str)> {
+    categories
         .iter()
-        .map(|category| (format!("ExternalDataSourceTable{category}"), *category))
+        .map(|category| (format!("{prefix}{category}"), *category))
         .collect()
 }
+
+const INFORMATION_REGISTER_CATEGORIES: &[&str] = &[
+    "Record",
+    "Manager",
+    "Selection",
+    "List",
+    "RecordSet",
+    "RecordKey",
+    "RecordManager",
+];
 
 pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
     use MetadataKind as K;
@@ -90,15 +122,7 @@ pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
         K::Enum => &["Ref", "Manager", "List"],
         K::Constant => &["Manager", "ValueManager", "ValueKey"],
         K::DocumentJournal => &["Selection", "List", "Manager"],
-        K::InformationRegister => &[
-            "Record",
-            "Manager",
-            "Selection",
-            "List",
-            "RecordSet",
-            "RecordKey",
-            "RecordManager",
-        ],
+        K::InformationRegister => INFORMATION_REGISTER_CATEGORIES,
         K::AccumulationRegister | K::CalculationRegister => &[
             "Record",
             "Manager",
@@ -122,7 +146,16 @@ pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
         | K::IntegrationServiceChannel
         | K::SettingsStorage
         | K::WSReference => &["Manager"],
-        K::ExternalDataTable => return external_table_types(),
+        K::ExternalDataTable => {
+            return named_families("ExternalDataSourceTable", EXTERNAL_TABLE_CATEGORIES);
+        }
+        K::ExternalDataCube => return cube_types(),
+        K::ExternalDimensionTable => {
+            return named_families(
+                "ExternalDataSourceCubeDimensionTable",
+                &["Manager", "Object", "Ref", "List"],
+            );
+        }
         K::ExternalDataSource => &["Manager", "TablesManager", "CubesManager"],
         _ => &[],
     };
@@ -272,6 +305,8 @@ fn defaults(kind: MetadataKind, name: &str) -> String {
         K::Language => format!("<LanguageCode>{name}</LanguageCode>"),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
         K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
+        K::ExternalDataCube => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultRecordForm/><DefaultListForm/>"),
+        K::ExternalDimensionTable => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultObjectForm/><DefaultListForm/><DefaultChoiceForm/>"),
         K::ExternalDataField => format!("<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><NameInDataSource>{name}</NameInDataSource><ReadOnly>false</ReadOnly><AllowNull>false</AllowNull>"),
         K::Parameter => "<XDTOValueType>xs:string</XDTOValueType>".to_owned(),
         K::Constant | K::SessionParameter | K::DefinedType | K::CommonAttribute | K::Attribute | K::Dimension | K::Resource | K::AddressingAttribute | K::AccountingFlag | K::ExtDimensionAccountingFlag => "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),

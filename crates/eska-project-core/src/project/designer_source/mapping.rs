@@ -464,8 +464,16 @@ fn child_folder(
     use MetadataKind as K;
     Ok(match (owner, child) {
         (K::ExternalDataSource, K::ExternalDataTable) => Some("Tables"),
-        (K::ExternalDataTable, K::ExternalDataField) => None,
-        (_, K::ExternalDataTable | K::ExternalDataField) => {
+        (K::ExternalDataSource, K::ExternalDataCube) => Some("Cubes"),
+        (K::ExternalDataCube, K::ExternalDimensionTable) => Some("DimensionTables"),
+        (K::ExternalDataTable | K::ExternalDimensionTable, K::ExternalDataField) => None,
+        (
+            _,
+            K::ExternalDataTable
+            | K::ExternalDataField
+            | K::ExternalDataCube
+            | K::ExternalDimensionTable,
+        ) => {
             return Err(SourceError::UnsupportedLocation {
                 value: id.to_string(),
             });

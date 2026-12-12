@@ -2028,3 +2028,64 @@ fn external_data_tables_and_inline_fields_have_distinct_ownership() {
         Err(ObjectError::Unsupported(ExternalDataField))
     ));
 }
+
+#[test]
+fn external_cube_and_dimension_table_own_their_descriptors_and_managers() {
+    use crate::project::metadata_model::ModuleRole;
+    use MetadataKind::{
+        ExternalDataCube, ExternalDataField, ExternalDataSource, ExternalDimensionTable,
+    };
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let remote = create_with_properties(project, ExternalDataSource, "Remote", None, &[]);
+    let cube = create_with_properties(
+        project,
+        ExternalDataCube,
+        "Sales",
+        Some(&remote),
+        &[("NameInDataSource", "WarehouseCube")],
+    );
+    let dim = create_with_properties(
+        project,
+        ExternalDimensionTable,
+        "Markets",
+        Some(&cube),
+        &[("NameInDataSource", "market")],
+    );
+    create_with_properties(project, ExternalDataField, "Title", Some(&dim), &[]);
+    assert!(matches!(
+        project.preview_object(&create_request(
+            ExternalDimensionTable,
+            "Wrong",
+            Some(remote)
+        )),
+        Err(ObjectError::Unsupported(ExternalDimensionTable))
+    ));
+    let dir = stand.source().join("ExternalDataSources/Remote/Cubes");
+    let descriptor = fs::read_to_string(dir.join("Sales.xml")).unwrap();
+    assert!(descriptor.contains("<DimensionTable>Markets</DimensionTable>"));
+    assert!(descriptor.contains("ExternalDataSourceCubeDimensionsTablesManager.Remote.Sales"));
+    let descriptor = fs::read_to_string(dir.join("Sales/DimensionTables/Markets.xml")).unwrap();
+    assert!(descriptor.contains("ExternalDataSourceCubeDimensionTableRef.Remote.Sales.Markets"));
+    assert!(descriptor.contains("<Field uuid="));
+    for (item, path) in [(cube, "Sales"), (dim, "Sales/DimensionTables/Markets")] {
+        assert_eq!(
+            project.object_schema(Some(&item)).unwrap().module_roles,
+            [ModuleRole::Manager]
+        );
+        let plan = project
+            .preview_object(&ObjectRequest::CreateModule {
+                owner: item.clone(),
+                role: ModuleRole::Manager,
+            })
+            .unwrap();
+        project.apply_object(&plan.prepared).unwrap();
+        assert!(dir.join(path).join("Ext/ManagerModule.bsl").is_file());
+        assert_eq!(
+            project.object_schema(Some(&item)).unwrap().module_roles,
+            [] as [ModuleRole; 0]
+        );
+    }
+}

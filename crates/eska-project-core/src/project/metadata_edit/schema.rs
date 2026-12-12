@@ -270,7 +270,11 @@ fn text_domain(node: Node<'_, '_>, model_type: &str) -> Option<TextDomain> {
             .parent_element()
             .and_then(|properties| properties.parent_element())
             .is_some_and(|owner| {
-                owner.has_tag_name((MD, "Table")) || owner.has_tag_name((MD, "Field"))
+                owner.tag_name().namespace() == Some(MD)
+                    && matches!(
+                        owner.tag_name().name(),
+                        "Table" | "Field" | "Cube" | "DimensionTable"
+                    )
             }))
     .then_some(TextDomain::ExternalDataPhysicalName)
 }
