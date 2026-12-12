@@ -32,6 +32,11 @@ pub(super) fn retain_legacy_fields(schema: &mut Value, minor: u32) {
         fields.retain(|field| {
             let keep = (minor >= 10 || field["linked"] != true)
                 && (minor >= 11 || field["schema"]["kind"] != "unsignedInteger")
+                && (minor >= 60
+                    || !matches!(
+                        field["schema"]["domain"].as_str(),
+                        Some("cubeDimension" | "cubeMeasure" | "dimensionField")
+                    ))
                 && (minor >= 49
                     || !matches!(
                         field["schema"]["kind"].as_str(),
@@ -381,4 +386,27 @@ pub(super) fn type_choice(labels: &Labels, choice: &PropertyTypeChoice) -> Value
         },
     );
     json!({"key":choice.key,"caption":caption,"metadataKind":choice.object.as_ref().map(|object| object.kind.as_str())})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_clients_keep_other_properties_without_olap_type_domains() {
+        let schema = json!({
+            "fields": [
+                {"schema":{"kind":"types","domain":"cubeDimension"},"path":[{"key":{"name":"Type"}}]},
+                {"schema":{"kind":"text"},"path":[{"key":{"name":"Comment"}}]}
+            ],
+            "readOnlyProperties": []
+        });
+        let mut legacy = schema.clone();
+        retain_legacy_fields(&mut legacy, 59);
+        assert_eq!(legacy["fields"].as_array().unwrap().len(), 1);
+        assert_eq!(legacy["readOnlyProperties"][0]["key"]["name"], "Type");
+        let mut current = schema;
+        retain_legacy_fields(&mut current, 60);
+        assert_eq!(current["fields"].as_array().unwrap().len(), 2);
+    }
 }

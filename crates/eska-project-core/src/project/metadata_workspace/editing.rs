@@ -87,7 +87,7 @@ impl ProjectSession {
             .find(|field| field.path == path)
             .ok_or(EditError::UnsupportedValue)?;
         if let ScalarSchema::Types { domain, .. } = field.schema {
-            return self.type_set_choices(domain);
+            return self.type_set_choices(domain, id);
         }
         let (reference_only, parameter) = match field.schema {
             ScalarSchema::DataType { reference_only, .. } => (reference_only, false),
@@ -151,9 +151,13 @@ impl ProjectSession {
     pub(super) fn type_set_choices(
         &mut self,
         domain: crate::project::metadata_edit::TypeDomain,
+        owner: &ObjectId,
     ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
         use crate::project::metadata_edit::{TypeDomain, type_sets, types};
         use crate::project::metadata_model::PropertyKey;
+        if domain == TypeDomain::CubeDimension {
+            return self.cube_dimension_choices(owner);
+        }
         if domain == TypeDomain::EventSource {
             let owners: Vec<_> = self
                 .objects
@@ -172,7 +176,7 @@ impl ProjectSession {
         }
         let mut choices: Vec<_> = types::PRIMITIVES
             .iter()
-            .filter(|_| domain == TypeDomain::Value)
+            .filter(|(namespace, name)| type_sets::primitive(domain, namespace, name))
             .map(|(namespace, name)| PropertyTypeChoice {
                 key: PropertyKey {
                     namespace: Some((*namespace).to_owned()),
@@ -215,6 +219,33 @@ impl ProjectSession {
                     }),
             );
         }
+        Ok(choices)
+    }
+
+    fn cube_dimension_choices(
+        &mut self,
+        owner: &ObjectId,
+    ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
+        let cube = owner.parent().ok_or(EditError::UnsupportedValue)?;
+        self.children(
+            &super::NodeId::Object(cube.clone()),
+            crate::project::configurator::TreeOptions::default(),
+        )?;
+        let mut choices: Vec<_> = self
+            .objects
+            .values()
+            .filter(|object| {
+                object.parent.as_ref() == Some(&cube)
+                    && object.kind == MetadataKind::ExternalDimensionTable
+            })
+            .filter_map(|object| {
+                Some(PropertyTypeChoice {
+                    key: crate::project::metadata_edit::type_sets::dimension_key(&object.id)?,
+                    object: Some(object.clone()),
+                })
+            })
+            .collect();
+        choices.sort_by(|left, right| left.key.name.cmp(&right.key.name));
         Ok(choices)
     }
 
@@ -267,7 +298,12 @@ impl ProjectSession {
             crate::project::metadata_edit::type_sets::validate(domain, keys)?;
             for key in keys {
                 if let Some(parts) = crate::project::metadata_edit::type_sets::target(domain, key) {
-                    self.property_reference(&parts)?;
+                    let target = self.property_reference(&parts)?;
+                    if domain == crate::project::metadata_edit::TypeDomain::CubeDimension
+                        && target.parent != id.parent()
+                    {
+                        return Err(EditError::InvalidValue.into());
+                    }
                 }
             }
         }

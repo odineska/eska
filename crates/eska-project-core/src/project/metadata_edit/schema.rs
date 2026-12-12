@@ -163,7 +163,9 @@ pub(super) fn object_class(id: &ObjectId) -> String {
         .collect();
     let current = kinds.last().copied().unwrap_or_default();
     let parent = kinds.iter().rev().nth(1).copied().unwrap_or_default();
-    let prefix = if parent == "tabular-section" && current == "attribute" {
+    let prefix = if parent == "external-data-cube" && matches!(current, "dimension" | "resource") {
+        ""
+    } else if parent == "tabular-section" && current == "attribute" {
         "tabular-section"
     } else if matches!(
         current,

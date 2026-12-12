@@ -379,8 +379,6 @@ impl EditingDocument<'_> {
         fields: &mut Vec<EditableField>,
     ) {
         if path.len() > 64
-            || (path.len() == 1
-                && super::type_sets::pending_dimension_field_type(self.id, node.tag_name().name()))
             || (schema::protected(node.tag_name().name()) && !super::choice_links::is_name(node))
         {
             return;
@@ -392,12 +390,13 @@ impl EditingDocument<'_> {
         if matches!(model_type, Some("TypeItem" | "ReferenceTypeItem"))
             && node.has_tag_name((schema::CORE, "Type"))
         {
-            if let Some(key) = super::types::key(node)
-                .filter(super::types::supported)
-                .filter(|_| {
-                    node.parent()
-                        .is_some_and(|parent| super::types::validate_shape(parent).is_ok())
-                })
+            if super::type_sets::scoped_domain(self.id).is_none()
+                && let Some(key) = super::types::key(node)
+                    .filter(super::types::supported)
+                    .filter(|_| {
+                        node.parent()
+                            .is_some_and(|parent| super::types::validate_shape(parent).is_ok())
+                    })
             {
                 fields.push(EditableField {
                     path: path.clone(),

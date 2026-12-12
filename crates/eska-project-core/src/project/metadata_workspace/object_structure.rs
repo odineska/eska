@@ -83,7 +83,10 @@ impl ProjectSession {
                 .copied()
                 .filter_map(|kind| {
                     let required =
-                        crate::project::metadata_objects::templates::required_properties(kind);
+                        crate::project::metadata_objects::templates::required_properties_at(
+                            kind,
+                            &ObjectId::from_parts(parent.as_ref(), kind.as_str(), "Object"),
+                        );
                     (!required.is_empty()).then(|| {
                         (
                             kind.as_str().to_owned(),

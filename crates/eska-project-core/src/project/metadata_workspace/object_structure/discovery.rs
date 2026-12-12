@@ -56,7 +56,7 @@ impl ProjectSession {
         }
         let id = ObjectId::from_parts(parent, kind.as_str(), "Object");
         let mut result = Vec::new();
-        let mut properties = templates::required_properties(kind).to_vec();
+        let mut properties = templates::required_properties_at(kind, &id).to_vec();
         if let Some(property) = templates::unique_property(kind)
             && !properties.contains(&property)
         {
@@ -65,7 +65,8 @@ impl ProjectSession {
         for property in properties {
             let choices = if let Some(rule) = type_sets::rule(&id, property) {
                 ObjectInitialChoices::Types(
-                    self.type_set_choices(rule.domain).map_err(property_error)?,
+                    self.type_set_choices(rule.domain, &id)
+                        .map_err(property_error)?,
                 )
             } else if let Some(rule) = reference_lists::rule(kind.designer_tag(), property) {
                 ObjectInitialChoices::References {

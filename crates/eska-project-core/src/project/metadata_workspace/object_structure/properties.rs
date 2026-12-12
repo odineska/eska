@@ -95,7 +95,7 @@ impl ProjectSession {
             plan.prepared.request,
             ObjectRequest::Create { template: None, .. }
         ) {
-            validate_required(&input, object.metadata.kind(), object.range.clone())?;
+            validate_required(&input, object.metadata.kind(), id, object.range.clone())?;
         }
         self.unique_properties(
             id,
@@ -213,6 +213,11 @@ impl ProjectSession {
         for key in keys {
             if let Some(parts) = crate::project::metadata_edit::type_sets::target(domain, key) {
                 let object = self.property_reference(&parts)?;
+                if domain == crate::project::metadata_edit::TypeDomain::CubeDimension
+                    && object.parent != target.id.parent()
+                {
+                    return Err(EditError::InvalidValue.into());
+                }
                 if let Some(location) = self
                     .source
                     .object_descriptor(&object.id)
@@ -379,6 +384,7 @@ fn insert_scalar(
 fn validate_required(
     input: &str,
     kind: MetadataKind,
+    id: &ObjectId,
     range: std::ops::Range<usize>,
 ) -> Result<(), ObjectError> {
     let document = xml::document(input)?;
@@ -387,7 +393,7 @@ fn validate_required(
         .find(|node| node.is_element() && node.range() == range)
         .ok_or(EditError::InvalidXml)?;
     let properties = xml::properties(node)?;
-    for key in crate::project::metadata_objects::templates::required_properties(kind) {
+    for key in crate::project::metadata_objects::templates::required_properties_at(kind, id) {
         if !properties.children().any(|node| {
             node.has_tag_name((xml::MD, *key))
                 && (node.children().any(|node| node.is_element())

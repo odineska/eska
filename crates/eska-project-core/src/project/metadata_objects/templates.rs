@@ -29,6 +29,19 @@ pub const fn required_properties(kind: MetadataKind) -> &'static [&'static str] 
     }
 }
 
+pub fn required_properties_at(
+    kind: MetadataKind,
+    id: &crate::project::metadata_model::ObjectId,
+) -> &'static [&'static str] {
+    if crate::project::metadata_edit::type_sets::scoped_domain(id)
+        == Some(crate::project::metadata_edit::TypeDomain::CubeDimension)
+    {
+        &["Type"]
+    } else {
+        required_properties(kind)
+    }
+}
+
 pub const fn unique_property(kind: MetadataKind) -> Option<&'static str> {
     match kind {
         MetadataKind::HTTPService => Some("RootURL"),
@@ -279,7 +292,12 @@ pub fn descriptor(
     if !internal.is_empty() {
         internal = format!("<InternalInfo>{internal}</InternalInfo>");
     }
-    let properties = defaults(kind, &name);
+    let properties =
+        if kind == MetadataKind::Dimension && parent_kind == MetadataKind::ExternalDataCube {
+            "<Type/>".to_owned()
+        } else {
+            defaults(kind, &name)
+        };
     let children = if !crate::project::configurator::ConfiguratorSchema::collections(kind)
         .is_empty()
         || kind == MetadataKind::ExternalDataSource

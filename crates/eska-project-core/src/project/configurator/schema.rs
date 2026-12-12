@@ -40,6 +40,8 @@ const EXTERNAL_SOURCE_COLLECTIONS: &[MetadataKind] = &[
 ];
 const CUBE_COLLECTIONS: &[MetadataKind] = &[
     MetadataKind::ExternalDimensionTable,
+    MetadataKind::Dimension,
+    MetadataKind::Resource,
     MetadataKind::Form,
     MetadataKind::Command,
     MetadataKind::Template,

@@ -117,6 +117,22 @@ eska metadata create --kind external-data-field \
 полей при добавлении новых. Переключение режимов таблицы остаётся отдельной
 операцией в Конфигураторе.
 
+### Измерения и ресурсы куба
+
+После создания куба и таблицы измерения используйте эту таблицу как тип измерения:
+
+```bash
+eska metadata create --kind dimension --parent 'external-data-source:Remote/external-data-cube:Sales' \
+  --name Market --type 'Type=cfg:ExternalDataSourceCubeDimensionTableRef.Remote.Sales.Markets' --no-input
+eska metadata create --kind resource --parent 'external-data-source:Remote/external-data-cube:Sales' \
+  --name Amount --type Type=xs:decimal --no-input
+```
+
+Explorer получает варианты из ESKA: только таблицы выбранного куба.
+Ресурс поддерживает число или строку; составной тип поля таблицы измерения
+может включать строку, число, дату и булево. Подключение к OLAP-источнику в этих
+операциях не используется.
+
 ### Предопределённые данные
 
 ```bash

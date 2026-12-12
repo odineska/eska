@@ -14,6 +14,9 @@ pub enum TypeDomain {
     Value,
     Reference,
     EventSource,
+    CubeDimension,
+    CubeMeasure,
+    DimensionField,
 }
 
 #[derive(Clone, Copy)]
@@ -22,33 +25,64 @@ pub struct Rule {
     pub domain: TypeDomain,
 }
 
-/// Dimension tables have a separate type domain; do not expose generic reference types.
-pub(super) fn pending_dimension_field_type(id: &ObjectId, property: &str) -> bool {
-    property == "Type"
-        && id
-            .as_str()
-            .rsplit('/')
-            .take(2)
-            .map(|part| part.split_once(':').map_or("", |(kind, _)| kind))
-            .eq(["external-data-field", "external-dimension-table"])
+const DIMENSION_REFERENCE: &str = "ExternalDataSourceCubeDimensionTableRef";
+
+/// Native OLAP fields do not share the configuration-wide generic type domain.
+pub fn scoped_domain(id: &ObjectId) -> Option<TypeDomain> {
+    let mut ancestry = id
+        .as_str()
+        .rsplit('/')
+        .map(|part| part.split_once(':').map_or("", |(kind, _)| kind));
+    match (ancestry.next()?, ancestry.next()?) {
+        ("dimension", "external-data-cube") => Some(TypeDomain::CubeDimension),
+        ("resource", "external-data-cube") => Some(TypeDomain::CubeMeasure),
+        ("external-data-field", "external-dimension-table") => Some(TypeDomain::DimensionField),
+        _ => None,
+    }
+}
+
+pub fn primitive(domain: TypeDomain, namespace: &str, name: &str) -> bool {
+    match domain {
+        TypeDomain::Value => types::PRIMITIVES.contains(&(namespace, name)),
+        TypeDomain::CubeMeasure => namespace == schema::XS && matches!(name, "string" | "decimal"),
+        TypeDomain::DimensionField => {
+            namespace == schema::XS && matches!(name, "string" | "decimal" | "boolean" | "dateTime")
+        }
+        _ => false,
+    }
+}
+
+pub fn dimension_key(id: &ObjectId) -> Option<PropertyKey> {
+    let mut parts = id.as_str().split('/').map(|part| part.split_once(':'));
+    let ("external-data-source", source) = parts.next()?? else {
+        return None;
+    };
+    let ("external-data-cube", cube) = parts.next()?? else {
+        return None;
+    };
+    let ("external-dimension-table", table) = parts.next()?? else {
+        return None;
+    };
+    parts.next().is_none().then(|| PropertyKey {
+        namespace: Some(types::CFG.to_owned()),
+        name: format!("{DIMENSION_REFERENCE}.{source}.{cube}.{table}"),
+    })
 }
 
 /// The reviewed property catalog is also the source of missing optional type containers.
 pub fn rules(id: &ObjectId) -> impl Iterator<Item = Rule> {
     let owner = schema::object_class(id);
     let event_subscription = owner == "EventSubscription";
-    let pending_dimension_type = pending_dimension_field_type(id, "Type");
+    let scoped = scoped_domain(id);
     catalog::fields(&owner)
         .iter()
         .filter(|field| field.namespace == schema::MD && field.property)
         .filter_map(move |field| {
-            if pending_dimension_type && field.name == "Type" {
-                return None;
-            }
             let domain = match field.model_type {
                 "TypeDescription" if event_subscription && field.name == "Source" => {
                     TypeDomain::EventSource
                 }
+                "TypeDescription" if field.name == "Type" => scoped.unwrap_or(TypeDomain::Value),
                 "TypeDescription" => TypeDomain::Value,
                 "SourceReferenceTypeDescription" | "MdObjectReferenceTypeDescription" => {
                     TypeDomain::Reference
@@ -68,6 +102,12 @@ pub fn rule(id: &ObjectId, property: &str) -> Option<Rule> {
 
 /// Event sources expose native generated object/manager families, rather than arbitrary `QNames`.
 pub fn families(domain: TypeDomain) -> Vec<(String, MetadataKind)> {
+    if matches!(
+        domain,
+        TypeDomain::CubeDimension | TypeDomain::CubeMeasure | TypeDomain::DimensionField
+    ) {
+        return Vec::new();
+    }
     if domain != TypeDomain::EventSource {
         return types::REFERENCE_TYPES
             .iter()
@@ -134,6 +174,18 @@ pub fn target(domain: TypeDomain, key: &PropertyKey) -> Option<Vec<(MetadataKind
         return None;
     }
     let (family, name) = key.name.split_once('.')?;
+    if domain == TypeDomain::CubeDimension {
+        if family != DIMENSION_REFERENCE {
+            return None;
+        }
+        let mut parts = name.split('.');
+        let result = vec![
+            (MetadataKind::ExternalDataSource, parts.next()?),
+            (MetadataKind::ExternalDataCube, parts.next()?),
+            (MetadataKind::ExternalDimensionTable, parts.next()?),
+        ];
+        return parts.next().is_none().then_some(result);
+    }
     let kind = families(domain)
         .into_iter()
         .find_map(|(candidate, kind)| (candidate == family).then_some(kind))?;
@@ -150,6 +202,20 @@ pub fn target(domain: TypeDomain, key: &PropertyKey) -> Option<Vec<(MetadataKind
 
 fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
     if domain == TypeDomain::Value && types::supported(key) {
+        return true;
+    }
+    if domain == TypeDomain::CubeDimension {
+        return target(domain, key).is_some_and(|parts| {
+            parts
+                .iter()
+                .all(|(_, name)| crate::project::metadata_rename::validate_name(name).is_ok())
+        });
+    }
+    if key
+        .namespace
+        .as_deref()
+        .is_some_and(|namespace| primitive(domain, namespace, &key.name))
+    {
         return true;
     }
     if key.namespace.as_deref() != Some(types::CFG) {
@@ -184,7 +250,12 @@ fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
 }
 
 pub fn validate(domain: TypeDomain, keys: &[PropertyKey]) -> Result<(), EditError> {
-    if keys.len() > 64 || (domain == TypeDomain::EventSource && keys.is_empty()) {
+    if keys.len() > 64
+        || (matches!(domain, TypeDomain::EventSource | TypeDomain::DimensionField)
+            && keys.is_empty())
+        || (matches!(domain, TypeDomain::CubeDimension | TypeDomain::CubeMeasure)
+            && keys.len() != 1)
+    {
         return Err(EditError::InvalidValue);
     }
     let mut unique = BTreeSet::new();
