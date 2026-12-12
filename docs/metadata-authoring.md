@@ -133,6 +133,21 @@ Explorer получает варианты из ESKA: только таблиц�
 может включать строку, число, дату и булево. Подключение к OLAP-источнику в этих
 операциях не используется.
 
+### Функции и процедуры внешних источников
+
+```bash
+eska metadata create --kind external-data-function --parent 'external-data-source:Remote' \
+  --name Total --set 'ExpressionInDataSource=public.total(&1)' --type Type=xs:decimal --no-input
+eska metadata create --kind external-data-function --parent 'external-data-source:Remote' \
+  --name Sync --set 'ExpressionInDataSource=public.sync(&1)' --no-input
+```
+
+Без типа создаётся процедура. Изменение типа результата одновременно меняет
+признак возврата; отдельная запись этого признака запрещена. Выражение хранится
+как текст исходной СУБД. ESKA не выполняет его и не проверяет доступность функции
+или совместимость аргументов. Табличные функции требуют отдельной настройки
+таблицы-выражения и в этом сценарии не создаются.
+
 ### Предопределённые данные
 
 ```bash

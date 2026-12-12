@@ -21,6 +21,7 @@ pub const fn required_properties(kind: MetadataKind) -> &'static [&'static str] 
         K::Operation => &["ProcedureName"],
         K::Method => &["Handler"],
         K::Column => &["References"],
+        K::ExternalDataFunction => &["ExpressionInDataSource"],
         K::ExternalDataTable
         | K::ExternalDataField
         | K::ExternalDataCube
@@ -325,6 +326,7 @@ fn defaults(kind: MetadataKind, name: &str) -> String {
         K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
         K::ExternalDataCube => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultRecordForm/><DefaultListForm/>"),
         K::ExternalDimensionTable => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultObjectForm/><DefaultListForm/><DefaultChoiceForm/>"),
+        K::ExternalDataFunction => "<ReturnValue>false</ReturnValue><Type/><ExpressionInDataSource/>".to_owned(),
         K::ExternalDataField => format!("<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><NameInDataSource>{name}</NameInDataSource><ReadOnly>false</ReadOnly><AllowNull>false</AllowNull>"),
         K::Parameter => "<XDTOValueType>xs:string</XDTOValueType>".to_owned(),
         K::Constant | K::SessionParameter | K::DefinedType | K::CommonAttribute | K::Attribute | K::Dimension | K::Resource | K::AddressingAttribute | K::AccountingFlag | K::ExtDimensionAccountingFlag => "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),

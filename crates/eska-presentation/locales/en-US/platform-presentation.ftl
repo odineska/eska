@@ -64,6 +64,7 @@ platform-kind-predefined-item = Predefined Item
 platform-kind-external-data-table = External Data Table
 platform-kind-external-data-field = External Data Field
 platform-kind-external-data-cube = External Data Cube
+platform-kind-external-data-function = External Data Function
 platform-kind-external-dimension-table = Dimension Table
 platform-kind-recalculation = Recalculation
 platform-kind-column = Column

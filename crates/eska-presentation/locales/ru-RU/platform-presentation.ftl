@@ -64,6 +64,7 @@ platform-kind-predefined-item = Предопределённый элемент
 platform-kind-external-data-table = Таблица внешнего источника
 platform-kind-external-data-field = Поле таблицы
 platform-kind-external-data-cube = Куб внешнего источника
+platform-kind-external-data-function = Функция внешнего источника
 platform-kind-external-dimension-table = Таблица измерения
 platform-kind-recalculation = Перерасчет
 platform-kind-column = Графа

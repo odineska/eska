@@ -17,6 +17,7 @@ pub enum TypeDomain {
     CubeDimension,
     CubeMeasure,
     DimensionField,
+    FunctionReturn,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +35,7 @@ pub fn scoped_domain(id: &ObjectId) -> Option<TypeDomain> {
         .rsplit('/')
         .map(|part| part.split_once(':').map_or("", |(kind, _)| kind));
     match (ancestry.next()?, ancestry.next()?) {
+        ("external-data-function", "external-data-source") => Some(TypeDomain::FunctionReturn),
         ("dimension", "external-data-cube") => Some(TypeDomain::CubeDimension),
         ("resource", "external-data-cube") => Some(TypeDomain::CubeMeasure),
         ("external-data-field", "external-dimension-table") => Some(TypeDomain::DimensionField),
@@ -45,7 +47,7 @@ pub fn primitive(domain: TypeDomain, namespace: &str, name: &str) -> bool {
     match domain {
         TypeDomain::Value => types::PRIMITIVES.contains(&(namespace, name)),
         TypeDomain::CubeMeasure => namespace == schema::XS && matches!(name, "string" | "decimal"),
-        TypeDomain::DimensionField => {
+        TypeDomain::DimensionField | TypeDomain::FunctionReturn => {
             namespace == schema::XS && matches!(name, "string" | "decimal" | "boolean" | "dateTime")
         }
         _ => false,
@@ -104,7 +106,10 @@ pub fn rule(id: &ObjectId, property: &str) -> Option<Rule> {
 pub fn families(domain: TypeDomain) -> Vec<(String, MetadataKind)> {
     if matches!(
         domain,
-        TypeDomain::CubeDimension | TypeDomain::CubeMeasure | TypeDomain::DimensionField
+        TypeDomain::CubeDimension
+            | TypeDomain::CubeMeasure
+            | TypeDomain::DimensionField
+            | TypeDomain::FunctionReturn
     ) {
         return Vec::new();
     }
@@ -251,6 +256,7 @@ fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
 
 pub fn validate(domain: TypeDomain, keys: &[PropertyKey]) -> Result<(), EditError> {
     if keys.len() > 64
+        || (domain == TypeDomain::FunctionReturn && keys.len() > 1)
         || (matches!(domain, TypeDomain::EventSource | TypeDomain::DimensionField)
             && keys.is_empty())
         || (matches!(domain, TypeDomain::CubeDimension | TypeDomain::CubeMeasure)
@@ -324,8 +330,13 @@ pub fn replace(
     let ScalarSchema::Types { keys: current, .. } = schema(rule, Some(node))? else {
         return Err(EditError::UnsupportedValue);
     };
+    let flag = if domain == TypeDomain::FunctionReturn {
+        return_value_replacement(input, node, !current.is_empty(), !keys.is_empty())?
+    } else {
+        None
+    };
     if current == keys {
-        return EditPlan::from_replacements(input, Vec::new());
+        return patch::replacements_plan(input, flag.into_iter().collect());
     }
     let content = content(input, node, Some(node), domain, keys)?;
     let replacement = if let Some(first) = node.first_child() {
@@ -337,7 +348,45 @@ pub fn replace(
     } else {
         patch::empty_content(input, node, content)?
     };
-    patch::replacements_plan(input, vec![replacement])
+    patch::replacements_plan(input, std::iter::once(replacement).chain(flag).collect())
+}
+
+/// `ReturnValue` and `Type` are a coupled native representation; changing one alone is invalid.
+fn return_value_replacement(
+    input: &str,
+    typ: Node<'_, '_>,
+    existing_value: bool,
+    requested_value: bool,
+) -> Result<Option<Replacement>, EditError> {
+    let properties = typ.parent_element().ok_or(EditError::UnsupportedValue)?;
+    let owner = properties
+        .parent_element()
+        .ok_or(EditError::UnsupportedValue)?;
+    if !properties.has_tag_name((schema::MD, "Properties"))
+        || !owner.has_tag_name((schema::MD, "Function"))
+    {
+        return Err(EditError::UnsupportedValue);
+    }
+    let mut flags = properties
+        .children()
+        .filter(|node| node.has_tag_name((schema::MD, "ReturnValue")));
+    let flag = flags
+        .next()
+        .filter(|flag| flag.attributes().len() == 0 && flag.children().all(|node| node.is_text()))
+        .ok_or(EditError::UnsupportedValue)?;
+    let text = flag.text().map(str::trim);
+    if flags.next().is_some()
+        || !matches!(
+            (existing_value, text),
+            (true, Some("true" | "1")) | (false, Some("false" | "0"))
+        )
+    {
+        return Err(EditError::UnsupportedValue);
+    }
+    if existing_value == requested_value {
+        return Ok(None);
+    }
+    patch::text_replacement(input, flag, if requested_value { "true" } else { "false" })
 }
 
 pub fn insert(
@@ -347,6 +396,9 @@ pub fn insert(
     keys: &[PropertyKey],
 ) -> Result<EditPlan, EditError> {
     validate(rule.domain, keys)?;
+    if rule.domain == TypeDomain::FunctionReturn {
+        return Err(EditError::UnsupportedValue);
+    }
     if keys.is_empty() {
         return EditPlan::from_replacements(input, Vec::new());
     }

@@ -20,6 +20,7 @@ pub enum TextDomain {
     ChoiceParameterName,
     CommandGroup,
     ExternalDataPhysicalName,
+    ExternalFunctionExpression,
 }
 
 /// Broad parameter values fetch project-specific reference types only when a selector is opened.
@@ -102,6 +103,9 @@ impl ScalarSchema {
             Self::Text {
                 domain: Some(TextDomain::ExternalDataPhysicalName),
             } => !value.trim().is_empty() && !value.chars().any(char::is_control),
+            Self::Text {
+                domain: Some(TextDomain::ExternalFunctionExpression),
+            } => !value.trim().is_empty(),
             Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
             Self::Integer { min, max } => value
                 .parse::<i64>()
@@ -256,7 +260,7 @@ pub(super) fn protected(name: &str) -> bool {
             | "FormType"
             | "TableType"
             | "TableDataType"
-            | "ExpressionInDataSource"
+            | "ReturnValue"
             | "LanguageCode"
     )
 }
@@ -279,6 +283,17 @@ fn text_domain(node: Node<'_, '_>, model_type: &str) -> Option<TextDomain> {
                     )
             }))
     .then_some(TextDomain::ExternalDataPhysicalName)
+}
+
+fn function_expression(node: Node<'_, '_>) -> Option<ScalarSchema> {
+    let properties = node.parent_element()?;
+    (properties.has_tag_name((MD, "Properties"))
+        && properties
+            .parent_element()
+            .is_some_and(|owner| owner.has_tag_name((MD, "Function"))))
+    .then_some(ScalarSchema::Text {
+        domain: Some(TextDomain::ExternalFunctionExpression),
+    })
 }
 
 pub(super) fn scalar(
@@ -313,6 +328,9 @@ pub(super) fn scalar(
         return (node.attributes().len() == 0).then_some(ScalarSchema::Text {
             domain: Some(TextDomain::ChoiceParameterName),
         });
+    }
+    if node.has_tag_name((MD, "ExpressionInDataSource")) {
+        return function_expression(node);
     }
     if let Some(domain) = text_domain(node, model_type) {
         return Some(ScalarSchema::Text {

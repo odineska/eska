@@ -466,13 +466,15 @@ fn child_folder(
         (K::ExternalDataSource, K::ExternalDataTable) => Some("Tables"),
         (K::ExternalDataSource, K::ExternalDataCube) => Some("Cubes"),
         (K::ExternalDataCube, K::ExternalDimensionTable) => Some("DimensionTables"),
-        (K::ExternalDataTable | K::ExternalDimensionTable, K::ExternalDataField) => None,
+        (K::ExternalDataSource, K::ExternalDataFunction)
+        | (K::ExternalDataTable | K::ExternalDimensionTable, K::ExternalDataField) => None,
         (
             _,
             K::ExternalDataTable
             | K::ExternalDataField
             | K::ExternalDataCube
-            | K::ExternalDimensionTable,
+            | K::ExternalDimensionTable
+            | K::ExternalDataFunction,
         ) => {
             return Err(SourceError::UnsupportedLocation {
                 value: id.to_string(),

@@ -86,6 +86,7 @@ tree-collection-predefined-item = Predefined data
 tree-collection-external-data-table = Tables
 tree-collection-external-data-field = Fields
 tree-collection-external-data-cube = Cubes
+tree-collection-external-data-function = Functions
 tree-collection-external-dimension-table = Dimension Tables
 
 ## Properties and structured fields

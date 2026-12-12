@@ -515,6 +515,7 @@ fn child_kind(tag: &str) -> Option<&'static str> {
         "ExtDimensionAccountingFlag" => "ext-dimension-accounting-flag",
         "Recalculation" => "recalculation",
         "Field" => "external-data-field",
+        "Function" => "external-data-function",
         "Column" => "column",
         _ => return None,
     })

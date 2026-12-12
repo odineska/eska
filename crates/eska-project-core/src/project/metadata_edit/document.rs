@@ -310,7 +310,17 @@ impl EditingDocument<'_> {
             }
         };
         let after = self.parsed(plan.output())?;
-        if !plan.is_empty() {
+        // The function's only dependent field was already validated and placed in
+        // the plan. It precedes Type, so the latter moves when the flag changes.
+        if !plan.is_empty()
+            && !matches!(
+                field.schema,
+                ScalarSchema::Types {
+                    domain: super::TypeDomain::FunctionReturn,
+                    ..
+                }
+            )
+        {
             validate_dependencies(node, plan.output())?;
         }
         if parsed
@@ -427,6 +437,13 @@ impl EditingDocument<'_> {
                 .filter_map(|node| node.text())
                 .collect();
             if matches!(schema, ScalarSchema::Value { .. })
+                || (value.is_empty()
+                    && matches!(
+                        schema,
+                        ScalarSchema::Text {
+                            domain: Some(super::TextDomain::ExternalFunctionExpression)
+                        }
+                    ))
                 || super::choice_fields::is_path(node)
                 || schema.validate(&value).is_ok()
             {

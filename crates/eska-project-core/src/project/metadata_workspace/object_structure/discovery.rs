@@ -56,12 +56,7 @@ impl ProjectSession {
         }
         let id = ObjectId::from_parts(parent, kind.as_str(), "Object");
         let mut result = Vec::new();
-        let mut properties = templates::required_properties_at(kind, &id).to_vec();
-        if let Some(property) = templates::unique_property(kind)
-            && !properties.contains(&property)
-        {
-            properties.push(property);
-        }
+        let properties = initial_properties(kind, &id);
         for property in properties {
             let choices = if let Some(rule) = type_sets::rule(&id, property) {
                 ObjectInitialChoices::Types(
@@ -119,6 +114,19 @@ impl ProjectSession {
         }
         Ok(result)
     }
+}
+
+fn initial_properties(kind: MetadataKind, id: &ObjectId) -> Vec<&'static str> {
+    let mut properties = templates::required_properties_at(kind, id).to_vec();
+    if kind == MetadataKind::ExternalDataFunction {
+        properties.push("Type");
+    }
+    if let Some(property) = templates::unique_property(kind)
+        && !properties.contains(&property)
+    {
+        properties.push(property);
+    }
+    properties
 }
 
 fn property_error(error: PropertyEditError) -> ObjectError {

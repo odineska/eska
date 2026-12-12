@@ -37,6 +37,7 @@ const CALCULATION_REGISTER_COLLECTIONS: &[MetadataKind] = &[
 const EXTERNAL_SOURCE_COLLECTIONS: &[MetadataKind] = &[
     MetadataKind::ExternalDataTable,
     MetadataKind::ExternalDataCube,
+    MetadataKind::ExternalDataFunction,
 ];
 const CUBE_COLLECTIONS: &[MetadataKind] = &[
     MetadataKind::ExternalDimensionTable,
@@ -214,8 +215,8 @@ impl ConfiguratorSchema {
                 EXTERNAL_TABLE_COLLECTIONS
             }
             MetadataKind::IntegrationService => &[MetadataKind::IntegrationServiceChannel],
-            // Function descriptors require their own checked owner and type model.
             MetadataKind::Configuration
+            | MetadataKind::ExternalDataFunction
             | MetadataKind::ExternalDataField
             | MetadataKind::Bot
             | MetadataKind::CommandGroup

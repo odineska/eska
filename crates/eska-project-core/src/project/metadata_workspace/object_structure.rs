@@ -141,6 +141,12 @@ impl ProjectSession {
         parent: Option<&ObjectId>,
         kinds: &mut Vec<MetadataKind>,
     ) -> Result<BTreeMap<String, Vec<String>>, ObjectError> {
+        if kinds.contains(&MetadataKind::ExternalDataFunction) {
+            return Ok(BTreeMap::from([(
+                MetadataKind::ExternalDataFunction.as_str().to_owned(),
+                vec!["Type".to_owned()],
+            )]));
+        }
         if kinds.contains(&MetadataKind::PredefinedItem) {
             if let Some(parent) = parent
                 && let Some(fields) = self.predefined_creation_fields(parent)?
