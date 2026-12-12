@@ -4,6 +4,7 @@ mod activity;
 mod cache;
 mod creation;
 mod editing;
+mod editing_characteristic;
 mod editing_choice_fields;
 mod editing_dimensions;
 mod editing_history;

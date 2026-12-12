@@ -87,6 +87,9 @@ impl ProjectSession {
             .find(|field| field.path == path)
             .ok_or(EditError::UnsupportedValue)?;
         if let ScalarSchema::Types { domain, .. } = field.schema {
+            if domain == crate::project::metadata_edit::TypeDomain::PredefinedCharacteristic {
+                return self.characteristic_type_choices(id, path);
+            }
             return self.type_set_choices(domain, id);
         }
         let (reference_only, parameter) = match field.schema {
@@ -321,6 +324,15 @@ impl ProjectSession {
         if let PropertyChange::DataType { key } = change {
             self.validate_property_type(key)?;
         }
+        if super::editing_characteristic::path_is_characteristic_type(path)
+            && let PropertyChange::Types { keys } = change
+        {
+            if crate::project::metadata_edit::snapshot(&input) != expected {
+                return Err(EditError::Conflict.into());
+            }
+            let plan = self.plan_characteristic_types(id, &input, keys, context)?;
+            return Ok(Self::scalar_property_plan(id, location.path, plan));
+        }
         if super::editing_dimensions::path_is_dimensions(path)
             && let PropertyChange::References { values } = change
         {
@@ -423,6 +435,20 @@ impl ProjectSession {
                     .properties
                     .fields
                     .retain(|field| !super::editing_dimensions::path_is_dimensions(&field.path));
+            }
+        }
+        if state
+            .properties
+            .fields
+            .iter()
+            .any(|field| super::editing_characteristic::path_is_characteristic_type(&field.path))
+        {
+            if let Ok((_, _, token)) = self.characteristic_chart_source(id) {
+                state.context_snapshot = Some(token);
+            } else {
+                state.properties.fields.retain(|field| {
+                    !super::editing_characteristic::path_is_characteristic_type(&field.path)
+                });
             }
         }
         match self.property_context(id, kind) {
@@ -797,6 +823,8 @@ impl ProjectSession {
         let constraints = predefined_owner_fields(kind, &descriptor)?;
         if kind == OwnerKind::Accounts {
             self.validate_account_dimension_replay(id, plan)?;
+        } else if kind == OwnerKind::Characteristics {
+            self.validate_characteristic_replay(id, plan)?;
         }
         let read = |input| {
             let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)

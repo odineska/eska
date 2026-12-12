@@ -19,6 +19,7 @@ pub enum TypeDomain {
     DimensionField,
     FunctionReturn,
     ExternalTableColumn,
+    PredefinedCharacteristic,
 }
 
 #[derive(Clone, Copy)]
@@ -244,7 +245,11 @@ pub fn target(domain: TypeDomain, key: &PropertyKey) -> Option<Vec<(MetadataKind
 }
 
 fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
-    if domain == TypeDomain::Value && types::supported(key) {
+    if matches!(
+        domain,
+        TypeDomain::Value | TypeDomain::PredefinedCharacteristic
+    ) && types::supported(key)
+    {
         return true;
     }
     if domain == TypeDomain::CubeDimension {
@@ -311,8 +316,12 @@ pub fn validate(domain: TypeDomain, keys: &[PropertyKey]) -> Result<(), EditErro
                             &key.name,
                         )
                     }))))
-        || (matches!(domain, TypeDomain::EventSource | TypeDomain::DimensionField)
-            && keys.is_empty())
+        || (matches!(
+            domain,
+            TypeDomain::EventSource
+                | TypeDomain::DimensionField
+                | TypeDomain::PredefinedCharacteristic
+        ) && keys.is_empty())
         || (matches!(domain, TypeDomain::CubeDimension | TypeDomain::CubeMeasure)
             && keys.len() != 1)
     {

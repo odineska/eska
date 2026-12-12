@@ -2555,3 +2555,146 @@ fn subkonto_fixture() -> (Stand, String) {
     stand.write("ChartsOfAccounts/Ledger/Ext/Predefined.xml", &account);
     (stand, account)
 }
+
+#[test]
+fn predefined_characteristic_types_respect_owner_qualifiers_and_restore_exact_bytes() {
+    use crate::project::metadata_edit::{EditError, PropertyChange, ScalarSchema, TypeDomain};
+    use crate::project::metadata_workspace::PropertyEditError;
+    let (stand, owner, payload) = characteristic_type_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let chart = id(MetadataKind::ChartOfCharacteristicTypes, "Analytics", None);
+    let item = id(MetadataKind::PredefinedItem, "Mixed", Some(&chart));
+    let folder = id(MetadataKind::PredefinedItem, "Group", Some(&chart));
+    let type_key = |name: &str| crate::project::metadata_model::PropertyKey {
+        namespace: Some("http://www.w3.org/2001/XMLSchema".into()),
+        name: name.into(),
+    };
+    let (number, string, other) = (type_key("decimal"), type_key("string"), type_key("boolean"));
+    let editing = project.property_editing(&item).unwrap();
+    let field = editing
+        .properties
+        .fields
+        .iter()
+        .find(|field| {
+            matches!(
+                field.schema,
+                ScalarSchema::Types {
+                    domain: TypeDomain::PredefinedCharacteristic,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let scope = editing.context_snapshot.as_deref();
+    assert!(
+        project
+            .property_editing(&folder)
+            .unwrap()
+            .properties
+            .fields
+            .iter()
+            .all(|field| field.path[0].key.name != "Type")
+    );
+    assert_eq!(
+        project
+            .property_type_choices(&item, &field.path)
+            .unwrap()
+            .into_iter()
+            .map(|choice| choice.key)
+            .collect::<Vec<_>>(),
+        [string.clone(), number.clone()]
+    );
+    let change = |keys| PropertyChange::Types { keys };
+    for bad in [vec![], vec![other], vec![number.clone(), number.clone()]] {
+        assert!(matches!(
+            project.preview_property(
+                &item,
+                &editing.properties.snapshot,
+                scope,
+                &field.path,
+                &change(bad)
+            ),
+            Err(PropertyEditError::Edit(EditError::InvalidValue))
+        ));
+    }
+    stand.write(
+        "ChartsOfCharacteristicTypes/Analytics.xml",
+        &format!("{owner}<!-- changed -->"),
+    );
+    assert!(matches!(
+        project.preview_property(
+            &item,
+            &editing.properties.snapshot,
+            scope,
+            &field.path,
+            &change(vec![number.clone()])
+        ),
+        Err(PropertyEditError::Edit(EditError::Conflict))
+    ));
+    stand.write("ChartsOfCharacteristicTypes/Analytics.xml", &owner);
+    let edit = |project: &mut ProjectSession, keys| {
+        let now = project.property_editing(&item).unwrap();
+        project
+            .update_property(
+                &item,
+                &now.properties.snapshot,
+                now.context_snapshot.as_deref(),
+                &field.path,
+                &change(keys),
+            )
+            .unwrap();
+    };
+    let file = stand
+        .source()
+        .join("ChartsOfCharacteristicTypes/Analytics/Ext/Predefined.xml");
+    edit(project, vec![number.clone()]);
+    let narrowed = fs::read_to_string(&file).unwrap();
+    assert_eq!(narrowed, payload.replace("<c:Type>v:string</c:Type>", "").replace("<c:StringQualifiers><c:Length>12</c:Length><c:AllowedLength>Variable</c:AllowedLength></c:StringQualifiers>",""));
+    edit(project, vec![number, string]);
+    let expanded = fs::read_to_string(&file).unwrap();
+    assert!(expanded.contains("<eskaCore:Length>60</eskaCore:Length>"));
+    assert!(expanded.contains("<c:Digits>8</c:Digits>"));
+    verify_characteristic_undo(project, &item, &file, [narrowed.as_str(), &payload]);
+}
+
+fn verify_characteristic_undo(
+    project: &mut ProjectSession,
+    item: &ObjectId,
+    file: &Path,
+    versions: [&str; 2],
+) {
+    for expected in versions {
+        let now = project.property_editing(item).unwrap();
+        project
+            .undo_property(item, &now.properties.snapshot, None, true)
+            .unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), expected);
+    }
+}
+
+fn characteristic_type_fixture() -> (Stand, String, String) {
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor(
+            "Configuration",
+            "Demo",
+            1,
+            "",
+            "<ChartOfCharacteristicTypes>Analytics</ChartOfCharacteristicTypes>",
+        ),
+    );
+    let rule = "<Type xmlns:xs='http://www.w3.org/2001/XMLSchema'><v8:Type>xs:string</v8:Type><v8:Type>xs:decimal</v8:Type><v8:StringQualifiers><v8:Length>60</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers><v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>";
+    let owner = descriptor("ChartOfCharacteristicTypes", "Analytics", 8, rule, "");
+    stand.write("ChartsOfCharacteristicTypes/Analytics.xml", &owner);
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let payload = format!(
+        "\u{feff}<PredefinedData xmlns='{ns}' xmlns:c='http://v8.1c.ru/8.1/data/core' xmlns:v='http://www.w3.org/2001/XMLSchema' xmlns:eskaValue='urn:shadowed' version='2.22'>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Mixed</Name><Type><c:Type>v:string</c:Type><c:Type>v:decimal</c:Type><c:StringQualifiers><c:Length>12</c:Length><c:AllowedLength>Variable</c:AllowedLength></c:StringQualifiers><c:NumberQualifiers><c:Digits>8</c:Digits><c:FractionDigits>2</c:FractionDigits><c:AllowedSign>Any</c:AllowedSign></c:NumberQualifiers></Type><IsFolder>false</IsFolder></Item>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Group</Name><Type/><IsFolder>true</IsFolder></Item>\r\n</PredefinedData>"
+    );
+    stand.write(
+        "ChartsOfCharacteristicTypes/Analytics/Ext/Predefined.xml",
+        &payload,
+    );
+    (stand, owner, payload)
+}

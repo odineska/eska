@@ -226,6 +226,18 @@ impl EditingDocument<'_> {
                 });
             }
         }
+        if owner == Some(OwnerKind::Characteristics)
+            && let Ok(schema) = super::predefined_characteristic::schema(node)
+        {
+            let key = super::predefined_characteristic::key();
+            read_only_properties.retain(|property| property.key != key);
+            fields.push(EditableField {
+                path: vec![FieldStep { key, occurrence: 0 }],
+                value: String::new(),
+                schema,
+                language: None,
+            });
+        }
         if owner == Some(OwnerKind::Accounts)
             && let Ok(schema) = super::predefined_dimensions::schema(node)
         {

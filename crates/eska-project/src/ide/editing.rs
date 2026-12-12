@@ -32,6 +32,7 @@ pub(super) fn retain_legacy_fields(schema: &mut Value, minor: u32) {
         fields.retain(|field| {
             let keep = (minor >= 10 || field["linked"] != true)
                 && (minor >= 11 || field["schema"]["kind"] != "unsignedInteger")
+                && (minor >= 64 || field["schema"]["domain"] != "predefinedCharacteristic")
                 && (minor >= 63 || field["schema"]["domain"] != "PredefinedAccountDimensions")
                 && (minor >= 62 || field["schema"]["domain"] != "externalTableColumn")
                 && (minor >= 61 || field["schema"]["domain"] != "functionReturn")
@@ -235,15 +236,39 @@ pub fn preview(project: &mut ProjectSession, request: &ChangeRequest) -> Result<
     let changes = |replacements: &[eska_project_core::project::metadata_edit::Replacement]| {
         replacements.iter().map(|replacement| json!({"range":{"start":replacement.range.start,"end":replacement.range.end},"replacement":replacement.text})).collect::<Vec<_>>()
     };
-    Ok(
-        json!({"valid":true,"changed":!plan.is_empty(),"snapshot":request.snapshot,
+    let mut result = json!({"valid":true,"changed":!plan.is_empty(),"snapshot":request.snapshot,
         "changes":changes(plan.replacements()),
         "files":plan.files().filter(|file| !file.plan.is_empty()).map(|file| json!({
             "objectId":file.object_id,"source":dto::path(&file.path),
             "snapshot":eska_project_core::project::metadata_edit::snapshot(file.plan.original()),
             "changes":changes(file.plan.replacements())
-        })).collect::<Vec<_>>() }),
-    )
+        })).collect::<Vec<_>>() });
+    if let Some(impact) = characteristic_impact(&plan, request)? {
+        result["impact"] = impact;
+    }
+    Ok(result)
+}
+
+/// Machine callers see the same dropped members as the visual preview, without implying a data scan.
+fn characteristic_impact(
+    plan: &eska_project_core::project::metadata_workspace::PropertyEditPlan,
+    request: &ChangeRequest,
+) -> Result<Option<Value>, Value> {
+    if !matches!(request.change, PropertyChange::Types { .. })
+        || !matches!(request.path.as_slice(), [step] if step.key.namespace.as_deref() == Some("http://v8.1c.ru/8.3/xcf/predef") && step.key.name == "Type")
+    {
+        return Ok(None);
+    }
+    let Some([before, after]) = plan
+        .characteristic_membership()
+        .map_err(|error| failure(error.into()))?
+    else {
+        return Ok(None);
+    };
+    let removed: Vec<_> = before.iter().filter(|key| !after.contains(key)).collect();
+    Ok(Some(
+        json!({"kind":"characteristicTypeMembership","before":before,"after":after,"removed":removed,"existingValuesChecked":false}),
+    ))
 }
 
 /// Dispatch read-only editing queries through the same domain methods used by mutation.
