@@ -12,6 +12,7 @@ pub(crate) mod lengths;
 pub(crate) mod numbering;
 mod patch;
 pub(crate) mod predefined;
+pub(crate) mod predefined_dimensions;
 pub(crate) use patch::{
     escape as escape_xml, escape_attribute, replacements_plan as xml_replacements, text_plan,
     text_replacement,

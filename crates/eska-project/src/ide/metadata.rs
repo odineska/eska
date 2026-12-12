@@ -461,7 +461,7 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
                 schema.remove(key);
             }
         }
-        if minor < 49 {
+        if minor < super::API_MINOR {
             super::editing::retain_legacy_fields(schema, minor);
         }
     }

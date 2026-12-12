@@ -5,6 +5,7 @@ mod cache;
 mod creation;
 mod editing;
 mod editing_choice_fields;
+mod editing_dimensions;
 mod editing_history;
 mod editing_linked;
 mod editing_references;

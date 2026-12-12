@@ -34,11 +34,8 @@ impl ProjectSession {
             .iter()
             .find(|field| field.path == path)
             .ok_or(EditError::UnsupportedValue)?;
-        if let ScalarSchema::References { domain, .. } = &field.schema {
-            if domain == reference_lists::EXTERNAL_TABLE_FIELDS {
-                return self.external_table_field_choices(id);
-            }
-            return self.reference_list_choices(domain);
+        if let ScalarSchema::References { domain, values } = &field.schema {
+            return self.scoped_list_choices(id, domain, values);
         }
         let ScalarSchema::Reference {
             domain,
@@ -167,6 +164,21 @@ impl ProjectSession {
             .ok_or(EditError::UnsupportedValue)?;
         let kind = MetadataKind::from_xml_tag(tag).map_err(|_| EditError::UnsupportedValue)?;
         Ok(Some(self.property_reference(&[(kind, name)])?))
+    }
+
+    fn scoped_list_choices(
+        &mut self,
+        id: &ObjectId,
+        domain: &str,
+        values: &[String],
+    ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
+        match domain {
+            crate::project::metadata_edit::predefined_dimensions::DOMAIN => {
+                self.account_dimension_choices(id, values)
+            }
+            reference_lists::EXTERNAL_TABLE_FIELDS => self.external_table_field_choices(id),
+            _ => self.reference_list_choices(domain),
+        }
     }
 
     /// Both CLI and IDE writes must select an existing object of the exact permitted class and scope.

@@ -2381,3 +2381,177 @@ fn verify_external_table_creation_rejects_mixed_bindings(
         assert_eq!(fs::read_to_string(owner).unwrap(), owner_before);
     }
 }
+
+#[test]
+fn predefined_account_dimension_membership_checks_dependencies_and_replays() {
+    use crate::project::metadata_edit::{
+        EditError, PropertyChange, ScalarSchema, predefined_dimensions::DOMAIN,
+    };
+    use crate::project::metadata_workspace::PropertyEditError;
+    let (stand, original) = subkonto_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let ledger = id(MetadataKind::ChartOfAccounts, "Ledger", None);
+    let account = id(MetadataKind::PredefinedItem, "Stock", Some(&ledger));
+    let editing = project.property_editing(&account).unwrap();
+    let field = editing
+        .properties
+        .fields
+        .iter()
+        .find(|field| {
+            matches!(&field.schema,
+                ScalarSchema::References { domain, .. } if domain == DOMAIN
+            )
+        })
+        .unwrap();
+    let path = &field.path;
+    let scope = editing.context_snapshot.as_deref();
+    let material = "ChartOfCharacteristicTypes.Analytics.Material";
+    let warehouse = "ChartOfCharacteristicTypes.Analytics.Warehouse";
+    let group = "ChartOfCharacteristicTypes.Analytics.Folder";
+    let foreign = "ChartOfCharacteristicTypes.Other.Warehouse";
+    let choices = project.property_reference_choices(&account, path).unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        [material, warehouse]
+    );
+    let change = |items: &[&str]| PropertyChange::References {
+        values: items.iter().map(|item| (*item).to_owned()).collect(),
+    };
+    let preview = |project: &mut ProjectSession, items: &[&str], scope| {
+        project.preview_property(
+            &account,
+            &editing.properties.snapshot,
+            scope,
+            path,
+            &change(items),
+        )
+    };
+    for values in [
+        vec![group],
+        vec![foreign],
+        vec![material, material],
+        vec![material, warehouse, group],
+    ] {
+        assert!(matches!(
+            preview(project, &values, scope),
+            Err(PropertyEditError::Edit(EditError::InvalidValue))
+        ));
+    }
+    assert!(matches!(
+        preview(project, &[warehouse], None),
+        Err(PropertyEditError::Edit(EditError::ContextRequired))
+    ));
+    verify_subkonto_stale_scope(&stand, || {
+        assert!(matches!(
+            preview(project, &[warehouse], scope),
+            Err(PropertyEditError::Edit(EditError::Conflict))
+        ));
+    });
+    let target = stand
+        .source()
+        .join("ChartsOfAccounts/Ledger/Ext/Predefined.xml");
+    let proposed = preview(project, &[warehouse, material], scope).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    assert!(
+        proposed
+            .output()
+            .contains("ExtDimensionAccountingFlag.Quantity\">false")
+    );
+    assert!(proposed.output().contains(&format!(
+        "<ExtDimensionType name='{material}'><Turnover>1</Turnover>"
+    )));
+    project
+        .update_property(
+            &account,
+            &editing.properties.snapshot,
+            scope,
+            path,
+            &change(&[warehouse, material]),
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), proposed.output());
+    verify_subkonto_removal_and_undo(
+        project,
+        &account,
+        path,
+        &target,
+        &original,
+        proposed.output(),
+    );
+}
+
+fn verify_subkonto_removal_and_undo(
+    project: &mut ProjectSession,
+    account: &ObjectId,
+    path: &[crate::project::metadata_edit::FieldStep],
+    target: &Path,
+    original: &str,
+    proposed: &str,
+) {
+    use crate::project::metadata_edit::PropertyChange;
+    let current = project.property_editing(account).unwrap();
+    project
+        .update_property(
+            account,
+            &current.properties.snapshot,
+            current.context_snapshot.as_deref(),
+            path,
+            &PropertyChange::References {
+                values: vec!["ChartOfCharacteristicTypes.Analytics.Material".to_owned()],
+            },
+        )
+        .unwrap();
+    let removed = project.property_editing(account).unwrap();
+    project
+        .undo_property(account, &removed.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(target).unwrap(), proposed);
+    let added = project.property_editing(account).unwrap();
+    project
+        .undo_property(account, &added.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(target).unwrap(), original);
+}
+
+fn verify_subkonto_stale_scope(stand: &Stand, verify: impl FnOnce()) {
+    let changed_chart = stand
+        .source()
+        .join("ChartsOfCharacteristicTypes/Analytics.xml");
+    let chart_bytes = fs::read(&changed_chart).unwrap();
+    let mut bytes = chart_bytes.clone();
+    bytes.extend_from_slice(b"<!-- descriptor changed -->");
+    fs::write(&changed_chart, bytes).unwrap();
+    verify();
+    fs::write(changed_chart, chart_bytes).unwrap();
+}
+
+fn subkonto_fixture() -> (Stand, String) {
+    let stand = Stand::new();
+    stand.write("Configuration.xml", &descriptor("Configuration", "Demo", 1, "",
+        "<ChartOfAccounts>Ledger</ChartOfAccounts><ChartOfCharacteristicTypes>Analytics</ChartOfCharacteristicTypes>"));
+    stand.write("ChartsOfAccounts/Ledger.xml", &descriptor("ChartOfAccounts", "Ledger", 11,
+        "<ExtDimensionTypes>ChartOfCharacteristicTypes.Analytics</ExtDimensionTypes><MaxExtDimensionCount>2</MaxExtDimensionCount>",
+        "<ExtDimensionAccountingFlag uuid='10000000-0000-4000-8000-000000000001'><Properties><Name>Quantity</Name></Properties></ExtDimensionAccountingFlag>"));
+    stand.write(
+        "ChartsOfCharacteristicTypes/Analytics.xml",
+        &descriptor(
+            "ChartOfCharacteristicTypes",
+            "Analytics",
+            12,
+            "<Hierarchical>true</Hierarchical>",
+            "",
+        ),
+    );
+    let ns = crate::project::metadata_edit::predefined::NS;
+    stand.write("ChartsOfCharacteristicTypes/Analytics/Ext/Predefined.xml", &format!(
+        "<PredefinedData xmlns='{ns}' version='2.22'><Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Material</Name><IsFolder>false</IsFolder></Item><Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Folder</Name><IsFolder>true</IsFolder><ChildItems><Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Warehouse</Name><IsFolder>false</IsFolder></Item></ChildItems></Item></PredefinedData>"));
+    let account = format!(
+        "\u{feff}<PredefinedData xmlns='{ns}' version='2.22'>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000004'><Name>Stock</Name><ExtDimensionTypes><ExtDimensionType name='ChartOfCharacteristicTypes.Analytics.Material'><Turnover>1</Turnover><AccountingFlags><Flag ref='ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Quantity'>true</Flag></AccountingFlags></ExtDimensionType></ExtDimensionTypes></Item><Item id='aaaaaaaa-0000-4000-8000-000000000005'><Name>Other</Name><ExtDimensionTypes/></Item>\r\n</PredefinedData>"
+    );
+    stand.write("ChartsOfAccounts/Ledger/Ext/Predefined.xml", &account);
+    (stand, account)
+}

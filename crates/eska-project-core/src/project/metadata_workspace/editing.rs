@@ -321,6 +321,15 @@ impl ProjectSession {
         if let PropertyChange::DataType { key } = change {
             self.validate_property_type(key)?;
         }
+        if super::editing_dimensions::path_is_dimensions(path)
+            && let PropertyChange::References { values } = change
+        {
+            if crate::project::metadata_edit::snapshot(&input) != expected {
+                return Err(EditError::Conflict.into());
+            }
+            let plan = self.plan_account_dimensions(id, &input, values, context)?;
+            return Ok(Self::scalar_property_plan(id, location.path, plan));
+        }
         self.validate_property_reference(id, path, change)?;
         self.validate_property_value(id, path, change)?;
         let document = self.editing_document(id, &location, &input)?;
@@ -401,6 +410,21 @@ impl ProjectSession {
     ) -> Result<EditingSnapshot, PropertyEditError> {
         let mut state = self.property_fields(id)?;
         let kind = self.object(id)?.kind;
+        if state
+            .properties
+            .fields
+            .iter()
+            .any(|field| super::editing_dimensions::path_is_dimensions(&field.path))
+        {
+            if let Ok(scope) = self.account_dimension_scope(id) {
+                state.context_snapshot = Some(scope.token().to_owned());
+            } else {
+                state
+                    .properties
+                    .fields
+                    .retain(|field| !super::editing_dimensions::path_is_dimensions(&field.path));
+            }
+        }
         match self.property_context(id, kind) {
             Ok(Some((snapshot, count))) => {
                 state.context_snapshot = Some(snapshot);
@@ -771,6 +795,9 @@ impl ProjectSession {
         let descriptor =
             roxmltree::Document::parse(&definition).map_err(|_| EditError::InvalidXml)?;
         let constraints = predefined_owner_fields(kind, &descriptor)?;
+        if kind == OwnerKind::Accounts {
+            self.validate_account_dimension_replay(id, plan)?;
+        }
         let read = |input| {
             let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
                 .map_err(|_| EditError::InvalidXml)?;
