@@ -2984,3 +2984,88 @@ fn predefined_delete_reports_native_subkonto_as_a_confirmed_reference() {
         Err(ObjectError::ReviewRequired(_))
     ));
 }
+
+#[test]
+fn calculation_rename_updates_relations_and_delete_refuses_links_in_other_plans() {
+    let stand = predefined_chart_stand();
+    let config = fs::read_to_string(stand.source().join("Configuration.xml")).unwrap();
+    stand.write(
+        "Configuration.xml",
+        &config.replace(
+            "</ChildObjects>",
+            "<ChartOfCalculationTypes>Bonus</ChartOfCalculationTypes></ChildObjects>",
+        ),
+    );
+    stand.write(
+        "ChartsOfCalculationTypes/Bonus.xml",
+        &descriptor("ChartOfCalculationTypes", "Bonus", 30, "", ""),
+    );
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let header = format!(
+        "<PredefinedData xmlns='{ns}' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='CalculationTypePredefinedItems' version='2.20'>"
+    );
+    let linked = "<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Salary</Name></Item>";
+    let spare = "<Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Spare</Name></Item>";
+    let rate_path = "ChartsOfCalculationTypes/Rates/Ext/Predefined.xml";
+    let bonus_path = "ChartsOfCalculationTypes/Bonus/Ext/Predefined.xml";
+    let before = format!("{header}\r\n{linked}{spare}</PredefinedData>");
+    let list = "<CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType>";
+    let bonus = format!(
+        "{header}<Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Annual</Name><Base>{list}</Base><Leading>{list}</Leading></Item></PredefinedData>"
+    );
+    stand.write(rate_path, &before);
+    stand.write(bonus_path, &bonus);
+    stand.write("Ext/ParentConfigurations.bin", "{6,0,0,0,0,0}");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let kind = MetadataKind::PredefinedItem;
+    let delete = |name| ObjectRequest::Delete {
+        object: id(kind, name, Some(&owner)),
+        force: false,
+    };
+    let blocked = project.preview_object(&delete("Salary")).unwrap();
+    assert_eq!(blocked.references.len(), 2);
+    assert!(
+        blocked
+            .references
+            .iter()
+            .all(|item| item.confirmed && item.path == Path::new(bonus_path))
+    );
+    assert!(matches!(
+        project.apply_object(&blocked.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(stand.source().join(rate_path)).unwrap(),
+        before
+    );
+    let salary = id(kind, "Salary", Some(&owner));
+    let rename = project.preview_rename(&salary, "Monthly").unwrap();
+    project
+        .apply_rename(&salary, "Monthly", &rename.snapshot, false)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(bonus_path)).unwrap(),
+        bonus.replace(".Salary", ".Monthly")
+    );
+    assert_eq!(
+        project
+            .preview_object(&delete("Monthly"))
+            .unwrap()
+            .references
+            .len(),
+        2
+    );
+    let free = project.preview_object(&delete("Spare")).unwrap();
+    assert!(free.references.is_empty(), "{:?}", free.references);
+    project.apply_object(&free.prepared).unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(rate_path)).unwrap(),
+        before.replace(spare, "").replace(">Salary<", ">Monthly<")
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Ext/ParentConfigurations.bin")).unwrap(),
+        "{6,0,0,0,0,0}"
+    );
+}

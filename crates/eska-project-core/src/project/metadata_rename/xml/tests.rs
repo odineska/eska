@@ -401,3 +401,38 @@ fn predefined_characteristic_references_require_the_exact_named_account_dimensio
         );
     }
 }
+
+#[test]
+fn predefined_calculation_links_require_native_list_container_and_resolved_namespaces() {
+    use crate::project::metadata_edit::predefined::NS;
+    let rename = ReferenceRename::new(
+        &[
+            ("ChartOfCalculationTypes".into(), "Time".into()),
+            ("PredefinedItem".into(), "Salary".into()),
+        ],
+        "Monthly",
+        &[],
+    )
+    .unwrap();
+    let value = "ChartOfCalculationTypes.Time.Salary";
+    for padding in [String::new(), " ".repeat(600_000)] {
+        let input = format!(
+            "<PredefinedData xmlns='{NS}' xmlns:xsi='{XSI}' xsi:type='CalculationTypePredefinedItems'><Item><Base><CalculationType>{value}</CalculationType></Base><Leading><CalculationType>{value}</CalculationType></Leading><Displaced><CalculationType>{value}</CalculationType></Displaced><Note><Leading><CalculationType>{value}</CalculationType></Leading></Note><Leading xmlns='urn:unknown'><CalculationType>{value}</CalculationType></Leading></Item>{padding}</PredefinedData>"
+        );
+        let report = rename.analyze_xml(&input, &[]).unwrap();
+        assert_eq!(report.replacements.len(), 3);
+        assert_eq!(report.uncertain.len(), 2);
+        assert_eq!(
+            apply(&input, &report),
+            input.replacen(value, "ChartOfCalculationTypes.Time.Monthly", 3)
+        );
+        let untyped = rename
+            .analyze_xml(
+                &input.replace("xsi:type='CalculationTypePredefinedItems'", ""),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(untyped.replacements.len(), 0);
+        assert_eq!(untyped.uncertain.len(), 5);
+    }
+}

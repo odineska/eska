@@ -252,6 +252,13 @@ impl ReferenceRename {
         if node.has_tag_name((CORE, "Type")) || node.has_tag_name((CORE, "TypeSet")) {
             return self.generated_qname(node, value);
         }
+        if predefined_calculation_link(node, value) {
+            return if self.predefined {
+                self.predefined_reference(value)
+            } else {
+                self.path_reference(value)
+            };
+        }
         if let Some(annotation) = node.attribute((XSI, "type")) {
             let (prefix, local) = annotation
                 .split_once(':')
@@ -365,6 +372,34 @@ fn predefined_dimension_name(node: Node<'_, '_>) -> bool {
         }
     }
     false
+}
+
+/// Native calculation predefinitions store exact runtime identifiers in three relation lists.
+fn predefined_calculation_link(node: Node<'_, '_>, value: &str) -> bool {
+    use crate::project::metadata_edit::predefined::{NS, OwnerKind};
+    let Some((owner, item)) = value
+        .strip_prefix("ChartOfCalculationTypes.")
+        .and_then(|path| path.split_once('.'))
+    else {
+        return false;
+    };
+    let root = node.document().root_element();
+    validate_name(owner).is_ok()
+        && validate_name(item).is_ok()
+        && node.has_tag_name((NS, "CalculationType"))
+        && node.attributes().len() == 0
+        && root.has_tag_name((NS, "PredefinedData"))
+        && root.attribute((XSI, "type")).is_some()
+        && OwnerKind::CalculationTypes
+            .validate_payload_type(root)
+            .is_ok()
+        && node.parent_element().is_some_and(|group| {
+            group.tag_name().namespace() == Some(NS)
+                && matches!(group.tag_name().name(), "Base" | "Leading" | "Displaced")
+                && group.parent_element().is_some_and(|item| {
+                    item.has_tag_name((NS, "Item")) && item.parent_element() == Some(root)
+                })
+        })
 }
 
 /// A declaration names its own metadata object; equal local names do not imply a cross-owner link.

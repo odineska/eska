@@ -9,7 +9,7 @@ use crate::project::{
         predefined::{NS, OwnerKind},
         snapshot,
     },
-    metadata_model::{MetadataKind, ObjectId},
+    metadata_model::ObjectId,
     metadata_objects::{
         ObjectError, ObjectPlan, ObjectReference, ObjectRequest, invalid,
         inventory::{Inputs, io, text},
@@ -120,10 +120,6 @@ impl ProjectSession {
             return Err(invalid("force", "predefined_force_not_allowed"));
         }
         let (kind, owner_id) = OwnerKind::from_id(id).ok_or(EditError::UnsupportedValue)?;
-        // Calculation-type dependency lists need their own validated native representation.
-        if kind == OwnerKind::CalculationTypes {
-            return Err(ObjectError::Unsupported(MetadataKind::PredefinedItem));
-        }
         let owner = self.object_context(&owner_id, inputs)?;
         let root = self.project().source();
         let config_path = self.source.descriptor();
@@ -329,11 +325,16 @@ impl Incoming<'_> {
         let is_bsl = path.extension().is_some_and(|extension| extension == "bsl");
         if !is_xml && !is_bsl {
             let hash = file_hash(&root.join(path)).map_err(|error| io(path, error))?;
-            inputs.observed.insert(
-                path.to_path_buf(),
-                crate::project::metadata_edit::snapshot_digest(&hash),
-            );
-            if self.predefined && path.extension().is_some_and(|extension| extension == "bin") {
+            let snapshot = crate::project::metadata_edit::snapshot_digest(&hash);
+            // Empty supplier settings are emitted in ordinary Designer dumps. Nothing else
+            // under this name can be ignored based solely on its path.
+            let empty_support = path == Path::new("Ext/ParentConfigurations.bin")
+                && snapshot == crate::project::metadata_edit::snapshot_bytes(b"{6,0,0,0,0,0}");
+            inputs.observed.insert(path.to_path_buf(), snapshot);
+            if self.predefined
+                && !empty_support
+                && path.extension().is_some_and(|extension| extension == "bin")
+            {
                 plan.references.push(ObjectReference {
                     path: path.to_path_buf(),
                     range: 0..0,
