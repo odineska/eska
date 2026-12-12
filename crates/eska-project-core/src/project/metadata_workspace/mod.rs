@@ -44,7 +44,7 @@ pub use query::{
     QueryRevision, QuerySession, QuerySessionError, QuerySessionRestore,
 };
 pub use refresh::RefreshReport;
-pub use renaming::RenameError;
+pub use renaming::{PredefinedMovePlan, PredefinedMoveTarget, RenameError};
 pub use source_navigation::SourceNavigation;
 pub use source_protection::SourceRestrictionInfo;
 pub use source_view::{

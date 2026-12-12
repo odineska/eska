@@ -131,5 +131,6 @@ pub fn reversed(
             })
             .collect(),
         issues: Vec::new(),
+        scope: plan.scope.clone(),
     })
 }

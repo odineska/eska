@@ -70,6 +70,12 @@ pub enum MetadataCommand {
     RenameApply(InputArgs),
     #[command(disable_help_flag = true)]
     RenameRecovery(InputArgs),
+    #[command(disable_help_flag = true)]
+    PredefinedMoveTargets(InputArgs),
+    #[command(disable_help_flag = true)]
+    PredefinedMovePreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    PredefinedMoveApply(InputArgs),
 }
 
 #[derive(Debug, Args)]
@@ -108,6 +114,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "rename-preview",
         "rename-apply",
         "rename-recovery",
+        "predefined-move-targets",
+        "predefined-move-preview",
+        "predefined-move-apply",
         "recover",
     ] {
         command = command.mut_subcommand(name, |command| {

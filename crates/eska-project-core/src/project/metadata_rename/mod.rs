@@ -74,6 +74,8 @@ pub struct RenamePlan {
     pub files: Vec<RenameFile>,
     pub moves: Vec<RenameMove>,
     pub issues: Vec<RenameIssue>,
+    #[serde(skip)]
+    pub(crate) scope: Option<Vec<PathBuf>>,
 }
 
 /// Case-insensitive identifier comparison does not normalize or merge multiple characters.

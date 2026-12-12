@@ -90,6 +90,7 @@ pub fn read_text(path: &Path, max_bytes: u64) -> io::Result<String> {
 }
 
 /// Recheck the full preview snapshot after staging without reparsing every source file.
+#[cfg(test)]
 pub fn snapshot(root: &Path, excluded: &[PathBuf], id: &str, name: &str) -> io::Result<String> {
     let inventory = Inventory::read(root, excluded)?;
     let files = inventory
@@ -107,17 +108,12 @@ pub fn transition(
     plan: &super::RenamePlan,
     staged: &BTreeMap<PathBuf, [u8; 32]>,
 ) -> io::Result<(String, String)> {
-    let inventory = Inventory::read(root, excluded)?;
-    let files: BTreeMap<_, _> = inventory
-        .files
-        .into_iter()
-        .map(|path| Ok((path.clone(), file_hash(&root.join(path))?)))
-        .collect::<io::Result<_>>()?;
+    let (files, directories) = plan_inventory(root, excluded, plan)?;
     let before = fingerprint(
         plan.object_id.as_str(),
         &plan.new_name,
         &files,
-        &inventory.directories,
+        &directories,
     );
     let after_files = files
         .iter()
@@ -128,8 +124,7 @@ pub fn transition(
             )
         })
         .collect();
-    let after_directories = inventory
-        .directories
+    let after_directories = directories
         .iter()
         .map(|path| super::history::moved_path(path, &plan.moves))
         .collect();
@@ -144,8 +139,78 @@ pub fn transition(
     ))
 }
 
+/// Renames check the whole source tree; inline identity moves check only their declared dependencies.
+pub fn snapshot_for_plan(
+    root: &Path,
+    excluded: &[PathBuf],
+    plan: &super::RenamePlan,
+) -> io::Result<String> {
+    let (files, directories) = plan_inventory(root, excluded, plan)?;
+    Ok(fingerprint(
+        plan.object_id.as_str(),
+        &plan.new_name,
+        &files,
+        &directories,
+    ))
+}
+
+type HashedInventory = (BTreeMap<PathBuf, [u8; 32]>, BTreeSet<PathBuf>);
+
+fn plan_inventory(
+    root: &Path,
+    excluded: &[PathBuf],
+    plan: &super::RenamePlan,
+) -> io::Result<HashedInventory> {
+    let inventory = if let Some(paths) = &plan.scope {
+        for path in paths {
+            check_scoped_path(root, path)?;
+        }
+        Inventory {
+            files: paths.clone(),
+            directories: BTreeSet::new(),
+        }
+    } else {
+        Inventory::read(root, excluded)?
+    };
+    let files = inventory
+        .files
+        .into_iter()
+        .map(|path| {
+            let hash = file_hash(&root.join(&path))?;
+            Ok((path, hash))
+        })
+        .collect::<io::Result<_>>()?;
+    Ok((files, inventory.directories))
+}
+
+fn check_scoped_path(root: &Path, path: &Path) -> io::Result<()> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "unsupported_source_path");
+    let mut full = root.to_path_buf();
+    for component in path.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(invalid());
+        };
+        full.push(name);
+        if fs::symlink_metadata(&full)?.file_type().is_symlink() {
+            return Err(invalid());
+        }
+    }
+    if path.as_os_str().is_empty() || !fs::metadata(full)?.is_file() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub fn snapshot_scoped_inputs(id: &str, name: &str, inputs: &[(&Path, &str)]) -> String {
+    let files = inputs
+        .iter()
+        .map(|(path, input)| (path.to_path_buf(), Sha256::digest(input.as_bytes()).into()))
+        .collect();
+    fingerprint(id, name, &files, &BTreeSet::new())
+}
+
 /// Identical fingerprint framing is used for current sources and projected undo snapshots.
-fn fingerprint(
+pub(super) fn fingerprint(
     id: &str,
     name: &str,
     files: &BTreeMap<PathBuf, [u8; 32]>,

@@ -2698,3 +2698,130 @@ fn characteristic_type_fixture() -> (Stand, String, String) {
     );
     (stand, owner, payload)
 }
+
+#[test]
+fn predefined_move_preserves_subtree_bytes_and_binds_the_destination() {
+    use crate::project::{metadata_edit::EditError, metadata_workspace::RenameError};
+    let (stand, owner, payload, subtree) = movable_predefined_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let catalog = id(MetadataKind::Catalog, "Goods", None);
+    let predefined = MetadataKind::PredefinedItem;
+    let old_group = id(predefined, "Old", Some(&catalog));
+    let source = id(predefined, "Nested", Some(&old_group));
+    let child = id(predefined, "Leaf", Some(&source));
+    let target = id(predefined, "New", Some(&catalog));
+    let wrong = id(predefined, "Scoped", Some(&catalog));
+    let new_id = id(predefined, "Nested", Some(&target));
+    let file = stand.source().join("Catalogs/Goods/Ext/Predefined.xml");
+
+    let targets = project.predefined_move_targets(&source).unwrap();
+    assert_eq!(
+        targets
+            .into_iter()
+            .map(|target| target.id)
+            .collect::<Vec<_>>(),
+        [catalog.clone(), target.clone()]
+    );
+    assert!(matches!(
+        project.preview_predefined_move(&source, &child),
+        Err(RenameError::Edit(EditError::InvalidValue))
+    ));
+    assert!(matches!(
+        project.preview_predefined_move(&source, &wrong),
+        Err(RenameError::Edit(EditError::UnsupportedValue))
+    ));
+    let preview = project.preview_predefined_move(&source, &target).unwrap();
+    assert!(preview.plan.moves.is_empty() && preview.plan.issues.is_empty());
+    assert_eq!(preview.plan.new_object_id, new_id);
+    assert_eq!(preview.plan.uuid, "aaaaaaaa-0000-4000-8000-000000000002");
+    assert_eq!(fs::read_to_string(&file).unwrap(), payload);
+    assert!(matches!(
+        project.apply_predefined_move(&source, &catalog, &preview.token),
+        Err(RenameError::Edit(EditError::Conflict))
+    ));
+    stand.write(
+        "Catalogs/Goods.xml",
+        &format!("{owner}<!-- changed after preview -->"),
+    );
+    assert!(matches!(
+        project.apply_predefined_move(&source, &target, &preview.token),
+        Err(RenameError::Edit(EditError::Conflict))
+    ));
+    stand.write("Catalogs/Goods.xml", &owner);
+    // Unrelated project changes no longer force a scan or invalidate this local move's replay.
+    stand.write(
+        "Ext/ManagedApplicationModule.bsl",
+        "Result = Catalogs.Goods.Nested;",
+    );
+    project
+        .apply_predefined_move(&source, &target, &preview.token)
+        .unwrap();
+    let moved = payload.replacen(&subtree, "", 1).replace(
+        "<ChildItems />",
+        &format!("<ChildItems >{subtree}</ChildItems>"),
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), moved);
+    assert_eq!(
+        project
+            .reveal_declared_object(&id(predefined, "Leaf", Some(&new_id)))
+            .unwrap()
+            .uuid
+            .as_deref(),
+        Some("aaaaaaaa-0000-4000-8000-000000000003")
+    );
+    assert!(project.reveal_declared_object(&child).is_err());
+    verify_predefined_move_replay(project, &stand, &source, &new_id, [&payload, &moved]);
+}
+
+fn verify_predefined_move_replay(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    source: &ObjectId,
+    new_id: &ObjectId,
+    bytes: [&str; 2],
+) {
+    let path = stand.source().join("Catalogs/Goods/Ext/Predefined.xml");
+    let new = project.property_editing(new_id).unwrap();
+    stand.write(
+        "Ext/ManagedApplicationModule.bsl",
+        "Result = Catalogs.Goods.Leaf;",
+    );
+    let replay = project
+        .undo_property(new_id, &new.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(&replay.object_id, source);
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes[0]);
+    let old = project.property_editing(source).unwrap();
+    project
+        .undo_property(source, &old.properties.snapshot, None, false)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes[1]);
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Ext/ManagedApplicationModule.bsl")).unwrap(),
+        "Result = Catalogs.Goods.Leaf;"
+    );
+}
+
+fn movable_predefined_fixture() -> (Stand, String, String, String) {
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor("Configuration", "Demo", 1, "", "<Catalog>Goods</Catalog>"),
+    );
+    let owner = descriptor(
+        "Catalog",
+        "Goods",
+        5,
+        "<Hierarchical>true</Hierarchical>",
+        "",
+    );
+    stand.write("Catalogs/Goods.xml", &owner);
+    let subtree = "<Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Nested</Name><IsFolder>true</IsFolder><ChildItems><Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Leaf</Name><Code>01</Code><IsFolder>false</IsFolder></Item></ChildItems></Item>".to_owned();
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let payload = format!(
+        "\u{feff}<PredefinedData xmlns='{ns}' version='2.22'>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Old</Name><IsFolder>true</IsFolder><ChildItems>{subtree}</ChildItems></Item>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000004'><Name>New</Name><IsFolder>true</IsFolder><ChildItems /></Item>\r\n<Item xmlns:alias='urn:other' id='aaaaaaaa-0000-4000-8000-000000000005'><Name>Scoped</Name><IsFolder>true</IsFolder></Item>\r\n</PredefinedData>"
+    );
+    stand.write("Catalogs/Goods/Ext/Predefined.xml", &payload);
+    (stand, owner, payload, subtree)
+}

@@ -3,6 +3,8 @@
 pub(super) mod bsl;
 pub(super) mod context;
 mod history;
+mod predefined_move;
+pub use predefined_move::{PredefinedMovePlan, PredefinedMoveTarget};
 
 use std::{collections::BTreeMap, fmt::Write, path::PathBuf};
 
@@ -78,6 +80,15 @@ impl ProjectSession {
         if plan.snapshot != expected {
             return Err(EditError::Conflict.into());
         }
+        self.publish_identity_change(&guard, plan, reviewed)
+    }
+
+    fn publish_identity_change(
+        &mut self,
+        guard: &crate::project::metadata_rename::transaction::Guard,
+        plan: RenamePlan,
+        reviewed: bool,
+    ) -> Result<RenamePlan, RenameError> {
         if !plan.issues.is_empty() {
             return Err(RenameError::Blocked(plan.issues));
         }
@@ -269,6 +280,7 @@ fn scan_sources(
         files: Vec::new(),
         moves: context.moves(&inventory)?,
         issues: Vec::new(),
+        scope: None,
     };
     let mut digest = Sha256::new();
     digest.update(id.as_str());

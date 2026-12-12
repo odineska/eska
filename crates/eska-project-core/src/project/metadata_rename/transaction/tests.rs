@@ -59,6 +59,7 @@ fn fixture() -> (TestDir, PathBuf, RenamePlan) {
             },
         ],
         issues: Vec::new(),
+        scope: None,
     };
     (directory, source, plan)
 }

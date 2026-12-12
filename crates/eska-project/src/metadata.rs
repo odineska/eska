@@ -57,23 +57,20 @@ impl MetadataHandler<'_> {
             .map_err(|error| editing::failure(error.into()))?;
         let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
         match &self.args.command {
+            MetadataCommand::PredefinedMoveTargets(args) => {
+                renaming::move_input(project, &args.input, "targets")
+            }
+            MetadataCommand::PredefinedMovePreview(args) => {
+                renaming::move_input(project, &args.input, "preview")
+            }
+            MetadataCommand::PredefinedMoveApply(args) => {
+                renaming::move_input(project, &args.input, "apply")
+            }
             MetadataCommand::RenamePreview(args) => {
                 let request = read_input(&args.input, &["schemaVersion", "objectId", "newName"])?;
                 renaming::preview(project, &request)
             }
-            MetadataCommand::RenameApply(args) => {
-                let request = read_input(
-                    &args.input,
-                    &[
-                        "schemaVersion",
-                        "objectId",
-                        "newName",
-                        "snapshot",
-                        "reviewedUncertain",
-                    ],
-                )?;
-                renaming::apply(project, &request)
-            }
+            MetadataCommand::RenameApply(args) => renaming::apply_input(project, &args.input),
             MetadataCommand::RenameRecovery(args) => {
                 let request = read_input(&args.input, &["schemaVersion", "action", "snapshot"])?;
                 renaming::recovery(project, &request)

@@ -24,6 +24,7 @@ pub(super) fn writes(method: &str) -> bool {
         "metadata/updateProperty"
             | "metadata/undoProperty"
             | "metadata/renameApply"
+            | "metadata/predefinedMoveApply"
             | "metadata/create"
             | "metadata/applyObject"
             | "metadata/applyFormEdit"
@@ -44,7 +45,10 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/updateProperty"
             | "metadata/undoProperty"
             | "metadata/renamePreview"
+            | "metadata/predefinedMoveTargets"
+            | "metadata/predefinedMovePreview"
             | "metadata/renameApply"
+            | "metadata/predefinedMoveApply"
             | "metadata/creationSchema"
             | "metadata/previewCreate"
             | "metadata/create"
@@ -200,6 +204,9 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         "metadata/sourceLabels" => 54,
         "metadata/supportObjects" => 25,
         "metadata/renamePreview" | "metadata/renameApply" => 9,
+        "metadata/predefinedMoveTargets"
+        | "metadata/predefinedMovePreview"
+        | "metadata/predefinedMoveApply" => 65,
         "metadata/propertyReferenceChoices" => 7,
         "metadata/propertyValueChoices" => 8,
         _ => 0,
@@ -461,6 +468,11 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
                 schema.remove(key);
             }
         }
+        if minor < 65
+            && let Some(schema) = schema.as_object_mut()
+        {
+            schema.remove("predefinedMoveAvailable");
+        }
         if minor < super::API_MINOR {
             super::editing::retain_legacy_fields(schema, minor);
         }
@@ -488,8 +500,11 @@ fn metadata_request(
             update_property(labels, session, state, project, method, args, events)
         }
         "metadata/renamePreview" => super::renaming::preview(project, args),
-        "metadata/renameApply" => {
-            super::renaming::apply(labels, session, state, project, args, events)
+        "metadata/predefinedMoveTargets" | "metadata/predefinedMovePreview" => {
+            super::renaming::move_query(project, method, args)
+        }
+        "metadata/renameApply" | "metadata/predefinedMoveApply" => {
+            super::renaming::apply(labels, session, state, project, method, args, events)
         }
         "metadata/creationSchema" | "metadata/previewCreate" => {
             super::creation::query(labels, project, method, args)
