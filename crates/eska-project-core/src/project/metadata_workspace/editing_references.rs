@@ -35,6 +35,9 @@ impl ProjectSession {
             .find(|field| field.path == path)
             .ok_or(EditError::UnsupportedValue)?;
         if let ScalarSchema::References { domain, .. } = &field.schema {
+            if domain == reference_lists::EXTERNAL_TABLE_FIELDS {
+                return self.external_table_field_choices(id);
+            }
             return self.reference_list_choices(domain);
         }
         let ScalarSchema::Reference {
@@ -165,7 +168,12 @@ impl ProjectSession {
             reference_lists::validate(domain, values)?;
             for value in values {
                 let parts = references::parts(value).ok_or(EditError::InvalidValue)?;
-                self.property_reference(&parts)?;
+                let target = self.property_reference(&parts)?;
+                if domain == reference_lists::EXTERNAL_TABLE_FIELDS
+                    && target.parent.as_ref() != Some(id)
+                {
+                    return Err(EditError::InvalidValue.into());
+                }
             }
             return Ok(());
         }
@@ -220,6 +228,36 @@ impl ProjectSession {
             self.property_reference(&parts)?;
         }
         Ok(())
+    }
+
+    fn external_table_field_choices(
+        &mut self,
+        id: &ObjectId,
+    ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
+        if self.reveal_declared_object(id)?.kind != MetadataKind::ExternalDataTable {
+            return Err(EditError::UnsupportedValue.into());
+        }
+        self.children(&NodeId::Object(id.clone()), TreeOptions::default())?;
+        let prefix = crate::project::designer_source::identity_parts(id)
+            .map_err(super::WorkspaceError::Source)?
+            .iter()
+            .flat_map(|part| [part.kind.designer_tag(), part.name.as_str()])
+            .collect::<Vec<_>>()
+            .join(".");
+        let mut choices: Vec<_> = self
+            .objects
+            .values()
+            .filter(|object| {
+                object.kind == MetadataKind::ExternalDataField && object.parent.as_ref() == Some(id)
+            })
+            .map(|object| PropertyReferenceChoice {
+                value: format!("{prefix}.Field.{}", object.name),
+                object: object.clone(),
+                standard_attribute: None,
+            })
+            .collect();
+        choices.sort_by(|left, right| left.value.cmp(&right.value));
+        Ok(choices)
     }
 
     pub(super) fn reference_list_choices(

@@ -161,6 +161,11 @@ impl ProjectSession {
         let ScalarSchema::References { domain, .. } = &field.schema else {
             return Err(invalid("propertyReferences", "unsupported_property"));
         };
+        // Key fields can only target a field in the current table. A new table
+        // does not yet have any fields; a copy rewrites its existing field links.
+        if domain == crate::project::metadata_edit::reference_lists::EXTERNAL_TABLE_FIELDS {
+            return Err(invalid("propertyReferences", "unsupported_property"));
+        }
         crate::project::metadata_edit::reference_lists::validate(domain, values)?;
         for value in values {
             self.override_reference(value, inputs)?;

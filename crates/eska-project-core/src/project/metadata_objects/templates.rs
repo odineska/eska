@@ -21,6 +21,7 @@ pub const fn required_properties(kind: MetadataKind) -> &'static [&'static str] 
         K::Operation => &["ProcedureName"],
         K::Method => &["Handler"],
         K::Column => &["References"],
+        K::ExternalDataTable | K::ExternalDataField => &["NameInDataSource"],
         _ => &[],
     }
 }
@@ -33,6 +34,24 @@ pub const fn unique_property(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Method => Some("HTTPMethod"),
         _ => None,
     }
+}
+
+const EXTERNAL_TABLE_CATEGORIES: &[&str] = &[
+    "Manager",
+    "Object",
+    "Ref",
+    "List",
+    "Record",
+    "RecordSet",
+    "RecordKey",
+    "RecordManager",
+];
+
+fn external_table_types() -> Vec<(String, &'static str)> {
+    EXTERNAL_TABLE_CATEGORIES
+        .iter()
+        .map(|category| (format!("ExternalDataSourceTable{category}"), *category))
+        .collect()
 }
 
 pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
@@ -103,6 +122,7 @@ pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
         | K::IntegrationServiceChannel
         | K::SettingsStorage
         | K::WSReference => &["Manager"],
+        K::ExternalDataTable => return external_table_types(),
         K::ExternalDataSource => &["Manager", "TablesManager", "CubesManager"],
         _ => &[],
     };
@@ -251,6 +271,8 @@ fn defaults(kind: MetadataKind, name: &str) -> String {
         K::WebService => format!("<Namespace>urn:eska:{name}</Namespace><DescriptorFileName>{name}.1cws</DescriptorFileName>"),
         K::Language => format!("<LanguageCode>{name}</LanguageCode>"),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
+        K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
+        K::ExternalDataField => format!("<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><NameInDataSource>{name}</NameInDataSource><ReadOnly>false</ReadOnly><AllowNull>false</AllowNull>"),
         K::Parameter => "<XDTOValueType>xs:string</XDTOValueType>".to_owned(),
         K::Constant | K::SessionParameter | K::DefinedType | K::CommonAttribute | K::Attribute | K::Dimension | K::Resource | K::AddressingAttribute | K::AccountingFlag | K::ExtDimensionAccountingFlag => "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),
         _ => String::new(),

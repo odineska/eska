@@ -38,6 +38,14 @@ pub fn accepts(domain: &str, parts: &[(MetadataKind, &str)]) -> bool {
                 ),
             ],
         )
+        | (
+            super::reference_lists::EXTERNAL_TABLE_FIELDS,
+            [
+                (K::ExternalDataSource, _),
+                (K::ExternalDataTable, _),
+                (K::ExternalDataField, _),
+            ],
+        )
         | ("Document", [(K::Document, _)])
         | ("DocumentAttribute", [(K::Document, _), (K::Attribute, _)])
         | (

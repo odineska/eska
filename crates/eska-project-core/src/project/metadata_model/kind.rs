@@ -114,6 +114,8 @@ metadata_kinds! {
     EnumValue => ("enum-value", ["EnumValue"], ""),
     AccountingFlag => ("accounting-flag", ["AccountingFlag"], ""),
     ExtDimensionAccountingFlag => ("ext-dimension-accounting-flag", ["ExtDimensionAccountingFlag"], ""),
+    ExternalDataTable => ("external-data-table", ["Table"], ""),
+    ExternalDataField => ("external-data-field", ["Field"], ""),
     PredefinedItem => ("predefined-item", ["PredefinedItem"], ""),
     Recalculation => ("recalculation", ["Recalculation"], ""),
     Column => ("column", ["Column"], ""),

@@ -83,6 +83,8 @@ tree-module-external-connection = Модуль внешнего соединен
 tree-module-command = Модуль команды
 tree-collection-web-socket-client = WebSocket-клиенты
 tree-collection-predefined-item = Предопределённые данные
+tree-collection-external-data-table = Таблицы
+tree-collection-external-data-field = Поля
 
 ## Properties and structured fields
 

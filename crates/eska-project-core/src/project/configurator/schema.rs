@@ -24,6 +24,23 @@ const CATALOG_COLLECTIONS: &[MetadataKind] = &[
     MetadataKind::Template,
 ];
 
+const CALCULATION_REGISTER_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::Dimension,
+    MetadataKind::Resource,
+    MetadataKind::Attribute,
+    MetadataKind::Recalculation,
+    MetadataKind::Form,
+    MetadataKind::Command,
+    MetadataKind::Template,
+];
+
+const EXTERNAL_TABLE_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::ExternalDataField,
+    MetadataKind::Form,
+    MetadataKind::Command,
+    MetadataKind::Template,
+];
+
 impl ConfiguratorSchema {
     /// Single-kind structural subtrees are displayed directly, without an extra virtual level.
     #[must_use]
@@ -166,15 +183,7 @@ impl ConfiguratorSchema {
             | MetadataKind::AccountingRegister => {
                 &[Dimension, Resource, Attribute, Form, Command, Template]
             }
-            MetadataKind::CalculationRegister => &[
-                Dimension,
-                Resource,
-                Attribute,
-                MetadataKind::Recalculation,
-                Form,
-                Command,
-                Template,
-            ],
+            MetadataKind::CalculationRegister => CALCULATION_REGISTER_COLLECTIONS,
             MetadataKind::Enum => &[MetadataKind::EnumValue, Form, Command, Template],
             MetadataKind::DocumentJournal => &[MetadataKind::Column, Form, Command, Template],
             MetadataKind::FilterCriterion => &[Form, Command],
@@ -186,11 +195,12 @@ impl ConfiguratorSchema {
             MetadataKind::URLTemplate => &[MetadataKind::Method],
             MetadataKind::WebService => &[MetadataKind::Operation],
             MetadataKind::Operation => &[MetadataKind::Parameter],
+            MetadataKind::ExternalDataSource => &[MetadataKind::ExternalDataTable],
+            MetadataKind::ExternalDataTable => EXTERNAL_TABLE_COLLECTIONS,
             MetadataKind::IntegrationService => &[MetadataKind::IntegrationServiceChannel],
-            // External-source table/cube/function tags are outside the current vocabulary;
-            // their parser diagnostics remain visible in the unsupported-fragments branch.
+            // Cubes and functions remain outside the editable vocabulary.
             MetadataKind::Configuration
-            | MetadataKind::ExternalDataSource
+            | MetadataKind::ExternalDataField
             | MetadataKind::Bot
             | MetadataKind::CommandGroup
             | MetadataKind::CommonAttribute

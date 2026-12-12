@@ -98,6 +98,10 @@ impl ProjectSession {
                 .filter_map(|kind| {
                     let keys: Vec<_> =
                         crate::project::metadata_edit::reference_lists::rules(kind.designer_tag())
+                            .filter(|rule| {
+                                rule.domain
+                            != crate::project::metadata_edit::reference_lists::EXTERNAL_TABLE_FIELDS
+                            })
                             .map(|rule| rule.property.to_owned())
                             .collect();
                     (!keys.is_empty()).then(|| (kind.as_str().to_owned(), keys))

@@ -19,6 +19,7 @@ pub(super) const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 pub enum TextDomain {
     ChoiceParameterName,
     CommandGroup,
+    ExternalDataPhysicalName,
 }
 
 /// Broad parameter values fetch project-specific reference types only when a selector is opened.
@@ -98,6 +99,9 @@ impl ScalarSchema {
             Self::Text {
                 domain: Some(TextDomain::CommandGroup),
             } => super::references::command_group(value),
+            Self::Text {
+                domain: Some(TextDomain::ExternalDataPhysicalName),
+            } => !value.trim().is_empty() && !value.chars().any(char::is_control),
             Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
             Self::Integer { min, max } => value
                 .parse::<i64>()
@@ -248,11 +252,29 @@ pub(super) fn protected(name: &str) -> bool {
             | "ConfigurationExtensionPurpose"
             | "TemplateType"
             | "FormType"
+            | "TableType"
+            | "TableDataType"
+            | "ExpressionInDataSource"
             | "LanguageCode"
     )
 }
 
 /// Use semantic annotations only from their actual namespace binding.
+fn text_domain(node: Node<'_, '_>, model_type: &str) -> Option<TextDomain> {
+    if model_type == "CommandGroup" && node.has_tag_name((MD, "Group")) {
+        return Some(TextDomain::CommandGroup);
+    }
+    (model_type == "EString"
+        && node.has_tag_name((MD, "NameInDataSource"))
+        && node
+            .parent_element()
+            .and_then(|properties| properties.parent_element())
+            .is_some_and(|owner| {
+                owner.has_tag_name((MD, "Table")) || owner.has_tag_name((MD, "Field"))
+            }))
+    .then_some(TextDomain::ExternalDataPhysicalName)
+}
+
 pub(super) fn scalar(
     node: Node<'_, '_>,
     model_type: Option<&str>,
@@ -286,9 +308,9 @@ pub(super) fn scalar(
             domain: Some(TextDomain::ChoiceParameterName),
         });
     }
-    if model_type == "CommandGroup" && node.has_tag_name((MD, "Group")) {
+    if let Some(domain) = text_domain(node, model_type) {
         return Some(ScalarSchema::Text {
-            domain: Some(TextDomain::CommandGroup),
+            domain: Some(domain),
         });
     }
     if model_type == "MdObject"

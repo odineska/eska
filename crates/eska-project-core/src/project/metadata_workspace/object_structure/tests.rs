@@ -1974,3 +1974,57 @@ fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
         }
     }
 }
+
+#[test]
+fn external_data_tables_and_inline_fields_have_distinct_ownership() {
+    use MetadataKind::{ExternalDataField, ExternalDataSource, ExternalDataTable};
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let source = create_with_properties(project, ExternalDataSource, "Remote", None, &[]);
+    let table = create_with_properties(
+        project,
+        ExternalDataTable,
+        "Orders",
+        Some(&source),
+        &[("NameInDataSource", "public.orders")],
+    );
+    let table_path = stand
+        .source()
+        .join("ExternalDataSources/Remote/Tables/Orders.xml");
+    let descriptor = fs::read_to_string(&table_path).unwrap();
+    assert!(descriptor.contains("ExternalDataSourceTableObject.Remote.Orders"));
+    assert!(descriptor.contains("<NameInDataSource>public.orders</NameInDataSource>"));
+    let source_path = stand.source().join("ExternalDataSources/Remote.xml");
+    let owner = fs::read(&source_path).unwrap();
+    assert!(
+        str::from_utf8(&owner)
+            .unwrap()
+            .contains("<Table>Orders</Table>")
+    );
+
+    let field = create_with_properties(
+        project,
+        ExternalDataField,
+        "Title",
+        Some(&table),
+        &[("NameInDataSource", "display_name"), ("AllowNull", "true")],
+    );
+    assert_eq!(
+        field.as_str(),
+        "external-data-source:Remote/external-data-table:Orders/external-data-field:Title"
+    );
+    let xml = fs::read_to_string(table_path).unwrap();
+    assert!(xml.contains("<NameInDataSource>display_name</NameInDataSource>"));
+    assert!(xml.contains("<AllowNull>true</AllowNull>"));
+    assert_eq!(fs::read(source_path).unwrap(), owner);
+    assert!(matches!(
+        project.preview_object(&create_request(ExternalDataField, "title", Some(table))),
+        Err(ObjectError::Collision(_))
+    ));
+    assert!(matches!(
+        project.preview_object(&create_request(ExternalDataField, "Other", Some(source))),
+        Err(ObjectError::Unsupported(ExternalDataField))
+    ));
+}

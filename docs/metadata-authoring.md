@@ -99,6 +99,24 @@ eska metadata create --kind form --parent 'document:Order' --name Main --no-inpu
 Подробности типов, квалификаторов и составных типов — в
 [руководстве по реквизитам](metadata-creation.md).
 
+### Таблицы внешнего источника
+
+```bash
+eska metadata create --kind external-data-table --parent 'external-data-source:Remote' \
+  --name Orders --set 'NameInDataSource=public.orders' --no-input
+eska metadata create --kind external-data-field \
+  --parent 'external-data-source:Remote/external-data-table:Orders' \
+  --name Title --set NameInDataSource=display_name --set AllowNull=true --no-input
+```
+
+Дескриптор таблицы записывается в `ExternalDataSources/Remote/Tables/Orders.xml`;
+поля хранятся внутри него. ESKA не подключается к внешней базе и не проверяет
+физическую схему. После создания реквизитов настройте «Поля ключа» в свойствах
+таблицы. Можно выбирать только поля этой таблицы. Прямой вызов редактора
+позволяет задать порядок списка; Explorer сохраняет порядок выбранных ранее
+полей при добавлении новых. Переключение режимов таблицы остаётся отдельной
+операцией в Конфигураторе.
+
 ### Предопределённые данные
 
 ```bash

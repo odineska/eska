@@ -272,15 +272,7 @@ impl DesignerSource {
                 kind = child.kind;
                 continue;
             }
-            let folder = match child.kind {
-                MetadataKind::Form => Some("Forms"),
-                MetadataKind::Template => Some("Templates"),
-                MetadataKind::Command => Some("Commands"),
-                MetadataKind::Subsystem => Some("Subsystems"),
-                MetadataKind::Recalculation => Some("Recalculations"),
-                _ => None,
-            };
-            if let Some(folder) = folder {
+            if let Some(folder) = child_folder(kind, child.kind, id)? {
                 if !inline.is_empty() {
                     return Err(SourceError::UnsupportedLocation {
                         value: id.to_string(),
@@ -461,6 +453,30 @@ impl DesignerSource {
         payloads.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(payloads)
     }
+}
+
+/// External-table tags are valid only under the descriptor classes that own them.
+fn child_folder(
+    owner: MetadataKind,
+    child: MetadataKind,
+    id: &ObjectId,
+) -> Result<Option<&'static str>, SourceError> {
+    use MetadataKind as K;
+    Ok(match (owner, child) {
+        (K::ExternalDataSource, K::ExternalDataTable) => Some("Tables"),
+        (K::ExternalDataTable, K::ExternalDataField) => None,
+        (_, K::ExternalDataTable | K::ExternalDataField) => {
+            return Err(SourceError::UnsupportedLocation {
+                value: id.to_string(),
+            });
+        }
+        (_, K::Form) => Some("Forms"),
+        (_, K::Template) => Some("Templates"),
+        (_, K::Command) => Some("Commands"),
+        (_, K::Subsystem) => Some("Subsystems"),
+        (_, K::Recalculation) => Some("Recalculations"),
+        _ => None,
+    })
 }
 
 /// Decode only identifiers constructed by the metadata model; path separators remain invalid names.

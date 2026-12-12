@@ -83,6 +83,8 @@ tree-module-external-connection = External connection module
 tree-module-command = Command module
 tree-collection-web-socket-client = WebSocket clients
 tree-collection-predefined-item = Predefined data
+tree-collection-external-data-table = Tables
+tree-collection-external-data-field = Fields
 
 ## Properties and structured fields
 

@@ -364,7 +364,10 @@ fn metadata_field_reference(node: Node<'_, '_>) -> bool {
     node.has_tag_name((XR, "Field"))
         && node.parent_element().is_some_and(|parent| {
             parent.tag_name().namespace() == Some(MD)
-                && matches!(parent.tag_name().name(), "InputByString" | "DataLockFields")
+                && matches!(
+                    parent.tag_name().name(),
+                    "InputByString" | "DataLockFields" | "KeyFields"
+                )
                 && parent.parent_element().is_some_and(|properties| {
                     properties.has_tag_name((MD, "Properties"))
                         && properties.parent_element().is_some_and(|owner| {
