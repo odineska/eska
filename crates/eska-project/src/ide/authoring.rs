@@ -96,6 +96,23 @@ pub fn object_schema_for(
         let fields = project
             .object_initial_fields(parent, kind)
             .map_err(object_failure)?;
+        if let Some(variant) =
+            eska_project_core::project::metadata_objects::object_creation_variant(kind)
+        {
+            let caption = |key| labels.caption(&format!("platform-property-md-{key}"));
+            result["creationVariant"] = json!({
+                "property": variant.property, "caption": caption(variant.property),
+                "options": variant.alternatives.iter().map(|(value, binding)| json!({
+                    "value": value,
+                    "caption": editing::paired(labels, |locale| locale.enum_caption(variant.domain, value)
+                        .unwrap_or_else(|| editing::reference_caption(locale, value))),
+                    "binding": binding,
+                })).collect::<Vec<_>>(),
+            });
+            for (_, binding) in variant.alternatives {
+                result["propertyCaptions"][binding] = caption(binding);
+            }
+        }
         result["selectedKind"] = json!(kind);
         result["initialFields"] = json!(fields.into_iter().map(|field| {
             let mut value = match field.choices {

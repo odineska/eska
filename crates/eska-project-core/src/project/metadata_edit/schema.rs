@@ -285,15 +285,29 @@ fn text_domain(node: Node<'_, '_>, model_type: &str) -> Option<TextDomain> {
     .then_some(TextDomain::ExternalDataPhysicalName)
 }
 
-fn function_expression(node: Node<'_, '_>) -> Option<ScalarSchema> {
+fn external_expression(node: Node<'_, '_>) -> Option<ScalarSchema> {
     let properties = node.parent_element()?;
     (properties.has_tag_name((MD, "Properties"))
-        && properties
-            .parent_element()
-            .is_some_and(|owner| owner.has_tag_name((MD, "Function"))))
+        && properties.parent_element().is_some_and(|owner| {
+            owner.has_tag_name((MD, "Function"))
+                || owner.has_tag_name((MD, "Table"))
+                    && super::super::metadata_objects::external_table_binding(properties)
+                        == Some("ExpressionInDataSource")
+        }))
     .then_some(ScalarSchema::Text {
         domain: Some(TextDomain::ExternalFunctionExpression),
     })
+}
+
+fn inactive_table_name(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((MD, "NameInDataSource"))
+        && node.parent_element().is_some_and(|properties| {
+            properties
+                .parent_element()
+                .is_some_and(|owner| owner.has_tag_name((MD, "Table")))
+                && super::super::metadata_objects::external_table_binding(properties)
+                    != Some("NameInDataSource")
+        })
 }
 
 pub(super) fn scalar(
@@ -330,7 +344,10 @@ pub(super) fn scalar(
         });
     }
     if node.has_tag_name((MD, "ExpressionInDataSource")) {
-        return function_expression(node);
+        return external_expression(node);
+    }
+    if inactive_table_name(node) {
+        return None;
     }
     if let Some(domain) = text_domain(node, model_type) {
         return Some(ScalarSchema::Text {

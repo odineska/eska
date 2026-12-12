@@ -250,6 +250,8 @@ pub fn descriptor(
     identities: &BTreeMap<String, String>,
     parent_kind: MetadataKind,
     ancestry: &[(String, String)],
+    table_mode: Option<&str>,
+    owner_version: Option<&str>,
 ) -> Result<String, ObjectError> {
     let get = |key: &str| {
         identities
@@ -297,7 +299,7 @@ pub fn descriptor(
         if kind == MetadataKind::Dimension && parent_kind == MetadataKind::ExternalDataCube {
             "<Type/>".to_owned()
         } else {
-            defaults(kind, &name)
+            defaults(kind, &name, table_mode)
         };
     let children = if !crate::project::configurator::ConfiguratorSchema::collections(kind)
         .is_empty()
@@ -307,14 +309,21 @@ pub fn descriptor(
     } else {
         ""
     };
+    let version = owner_version
+        .filter(|value| {
+            value.strip_prefix("2.").is_some_and(|minor| {
+                (1..=2).contains(&minor.len()) && minor.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        .unwrap_or("2.20");
     Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MetaDataObject xmlns=\"{}\" xmlns:xr=\"{}\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" version=\"2.20\">\n\t<{tag} uuid=\"{uuid}\">{internal}<Properties><Name>{name}</Name><Synonym/><Comment/>{properties}</Properties>{children}</{tag}>\n</MetaDataObject>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MetaDataObject xmlns=\"{}\" xmlns:xr=\"{}\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" version=\"{version}\">\n\t<{tag} uuid=\"{uuid}\">{internal}<Properties><Name>{name}</Name><Synonym/><Comment/>{properties}</Properties>{children}</{tag}>\n</MetaDataObject>\n",
         xml::MD,
         xml::XR
     ))
 }
 
-fn defaults(kind: MetadataKind, name: &str) -> String {
+fn defaults(kind: MetadataKind, name: &str, table_mode: Option<&str>) -> String {
     use MetadataKind as K;
     match kind {
         K::CommonForm | K::Form => "<FormType>Managed</FormType>".to_owned(),
@@ -323,6 +332,7 @@ fn defaults(kind: MetadataKind, name: &str) -> String {
         K::WebService => format!("<Namespace>urn:eska:{name}</Namespace><DescriptorFileName>{name}.1cws</DescriptorFileName>"),
         K::Language => format!("<LanguageCode>{name}</LanguageCode>"),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
+        K::ExternalDataTable if table_mode == Some("Expression") => "<TableType>Expression</TableType><NameInDataSource/><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>".to_owned(),
         K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
         K::ExternalDataCube => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultRecordForm/><DefaultListForm/>"),
         K::ExternalDimensionTable => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultObjectForm/><DefaultListForm/><DefaultChoiceForm/>"),

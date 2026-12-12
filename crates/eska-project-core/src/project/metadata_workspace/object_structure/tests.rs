@@ -2089,3 +2089,134 @@ fn external_cube_and_dimension_table_own_their_descriptors_and_managers() {
         );
     }
 }
+
+#[test]
+fn external_tables_choose_one_binding_without_executing_or_touching_other_tables() {
+    use crate::project::metadata_edit::EditingDocument;
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let source = create_request(MetadataKind::ExternalDataSource, "Remote", None);
+    let plan = project.preview_object(&source).unwrap();
+    let source = project
+        .apply_object(&plan.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let owner = stand.source().join("ExternalDataSources/Remote.xml");
+    let owner_before = fs::read_to_string(&owner)
+        .unwrap()
+        .replace("version=\"2.20\"", "version=\"2.22\"");
+    fs::write(&owner, &owner_before).unwrap();
+    let request = |name: &str, entries: &[(&str, &str)]| {
+        let mut request =
+            create_request(MetadataKind::ExternalDataTable, name, Some(source.clone()));
+        if let ObjectRequest::Create {
+            property_values, ..
+        } = &mut request
+        {
+            *property_values = entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect();
+        }
+        request
+    };
+    verify_external_table_creation_rejects_mixed_bindings(project, &request, &owner, &owner_before);
+    let physical = request("Physical", &[("NameInDataSource", "public.source")]);
+    let plan = project.preview_object(&physical).unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    let physical_file = stand
+        .source()
+        .join("ExternalDataSources/Remote/Tables/Physical.xml");
+    let physical_bytes = fs::read(&physical_file).unwrap();
+    let value = " public.f(&1)\n -- <preserve> ";
+    let expression = request(
+        "Expression",
+        &[
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", value),
+        ],
+    );
+    let plan = project.preview_object(&expression).unwrap();
+    let path = stand
+        .source()
+        .join("ExternalDataSources/Remote/Tables/Expression.xml");
+    assert!(!path.exists());
+    let object = project
+        .apply_object(&plan.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let input = fs::read_to_string(&path).unwrap();
+    let md = xml::document(&input).unwrap();
+    assert_eq!(md.root_element().attribute("version"), Some("2.22"));
+    let find = |name| {
+        md.descendants()
+            .find(|node| node.has_tag_name((xml::MD, name)))
+            .unwrap()
+            .text()
+    };
+    assert_eq!(find("TableType"), Some("Expression"));
+    assert_eq!(find("TableDataType"), Some("NonobjectData"));
+    assert_eq!(find("NameInDataSource"), None);
+    assert_eq!(find("ExpressionInDataSource"), Some(value));
+    let editing = EditingDocument {
+        input: &input,
+        id: &object,
+        parent: Some(source.clone()),
+        predefined: false,
+        profile: crate::project::metadata_edit::EditingProfile::Base,
+    };
+    let schema = editing.inspect().unwrap();
+    assert!(schema.fields.iter().any(|field| field.path[0].key.name == "ExpressionInDataSource" && field.value == value));
+    assert!(!schema.fields.iter().any(|field| matches!(
+        field.path[0].key.name.as_str(),
+        "NameInDataSource" | "TableType" | "TableDataType"
+    )));
+    let mut copy = copy_request(object, "AnotherExpression");
+    if let ObjectRequest::Copy {
+        property_values, ..
+    } = &mut copy
+    {
+        property_values.insert("TableType".into(), "Table".into());
+    }
+    assert!(project.preview_object(&copy).is_err());
+    assert_eq!(fs::read(&physical_file).unwrap(), physical_bytes);
+}
+
+fn verify_external_table_creation_rejects_mixed_bindings(
+    project: &mut ProjectSession,
+    request: &impl Fn(&str, &[(&str, &str)]) -> ObjectRequest,
+    owner: &Path,
+    owner_before: &str,
+) {
+    for entries in [
+        vec![("TableType", "View")],
+        vec![("TableType", "Expression")],
+        vec![
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", " \t "),
+        ],
+        vec![
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", "f(&1)"),
+            ("NameInDataSource", "legacy"),
+        ],
+        vec![("TableType", "Table"), ("ExpressionInDataSource", "f(&1)")],
+        vec![("ExpressionInDataSource", "f(&1)")],
+        vec![
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", "f(&1)"),
+            ("TableDataType", "ObjectData"),
+        ],
+    ] {
+        assert!(
+            project
+                .preview_object(&request("Invalid", &entries))
+                .is_err(),
+            "{entries:?}"
+        );
+        assert_eq!(fs::read_to_string(owner).unwrap(), owner_before);
+    }
+}

@@ -79,6 +79,18 @@ impl ProjectSession {
             input = self.override_types(&input, &target, key, keys, inputs)?;
         }
         for (key, value) in values {
+            if key == "TableType"
+                && matches!(
+                    plan.prepared.request,
+                    ObjectRequest::Create {
+                        kind: MetadataKind::ExternalDataTable,
+                        template: None,
+                        ..
+                    }
+                )
+            {
+                continue; // The generated descriptor already contains the validated mode.
+            }
             input = self.override_scalar(&input, &target, key, value, inputs)?;
         }
         for (key, values) in lists {
@@ -393,7 +405,17 @@ fn validate_required(
         .find(|node| node.is_element() && node.range() == range)
         .ok_or(EditError::InvalidXml)?;
     let properties = xml::properties(node)?;
-    for key in crate::project::metadata_objects::templates::required_properties_at(kind, id) {
+    let table_binding;
+    let required = if kind == MetadataKind::ExternalDataTable {
+        table_binding = [
+            crate::project::metadata_objects::external_table_binding(properties)
+                .ok_or(EditError::InvalidXml)?,
+        ];
+        &table_binding[..]
+    } else {
+        crate::project::metadata_objects::templates::required_properties_at(kind, id)
+    };
+    for key in required {
         if !properties.children().any(|node| {
             node.has_tag_name((xml::MD, *key))
                 && (node.children().any(|node| node.is_element())

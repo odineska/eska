@@ -2,7 +2,8 @@
 
 use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
-    metadata_objects::ObjectRequest, metadata_workspace::ProjectSession,
+    metadata_objects::{ObjectRequest, object_creation_variant},
+    metadata_workspace::ProjectSession,
 };
 use serde_json::Value;
 
@@ -29,12 +30,15 @@ pub(super) fn required_properties(
     let schema = project
         .object_schema(parent.as_ref())
         .map_err(shared::object_failure)?;
-    for property in schema
+    let mut required = schema
         .required_properties
         .get(kind.as_str())
-        .into_iter()
-        .flatten()
-    {
+        .cloned()
+        .unwrap_or_default();
+    if let Some(variant) = object_creation_variant(*kind) {
+        select_variant(&variant, &mut required, property_values, locale)?;
+    }
+    for property in &required {
         if property_values.contains_key(property)
             || property_references.contains_key(property)
             || property_types.contains_key(property)
@@ -66,5 +70,60 @@ pub(super) fn required_properties(
             property_values.insert(property.clone(), value);
         }
     }
+    Ok(())
+}
+
+fn select_variant(
+    variant: &eska_project_core::project::metadata_objects::ObjectCreationVariant,
+    required: &mut Vec<String>,
+    property_values: &mut std::collections::BTreeMap<String, String>,
+    locale: &Localizer,
+) -> Result<(), Value> {
+    let default = variant.alternatives[0];
+    let mode = if let Some(mode) = property_values.get(variant.property) {
+        mode.clone()
+    } else if property_values.contains_key(default.1) {
+        default.0.to_owned() // preserve the existing invocation with a physical name
+    } else {
+        let choices = variant
+            .alternatives
+            .iter()
+            .map(|(value, _)| {
+                (
+                    (*value).to_owned(),
+                    locale
+                        .enum_caption(variant.domain, value)
+                        .unwrap_or_else(|| (*value).to_owned()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let value = prompt::choose(
+            locale,
+            &format!("platform-property-md-{}", variant.property),
+            &choices,
+            Some(default.0),
+        )?;
+        property_values.insert(variant.property.to_owned(), value.clone());
+        value
+    };
+    let binding = variant
+        .alternatives
+        .iter()
+        .find_map(|(value, binding)| (*value == mode).then_some(*binding))
+        .ok_or_else(|| {
+            shared::object_failure(
+                eska_project_core::project::metadata_objects::ObjectError::Invalid {
+                    field: variant.property,
+                    reason: "unsupported_property",
+                },
+            )
+        })?;
+    required.retain(|property| {
+        !variant
+            .alternatives
+            .iter()
+            .any(|(_, candidate)| property == candidate)
+    });
+    required.push(binding.to_owned());
     Ok(())
 }

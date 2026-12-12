@@ -61,8 +61,40 @@ impl ProjectSession {
     ) -> Result<ObjectPlan, ObjectError> {
         let (id, owner) = self.target_identity(kind, name, parent, inputs)?;
         let identities = templates::allocate(kind, saved)?;
-        let descriptor =
-            templates::descriptor(kind, name, &identities, owner.kind, &owner.ancestry)?;
+        let table_mode = match request {
+            ObjectRequest::Create {
+                property_values, ..
+            } if kind == MetadataKind::ExternalDataTable => {
+                let mode = property_values.get("TableType").map(String::as_str);
+                if mode.is_some_and(|mode| {
+                    !crate::project::metadata_objects::EXTERNAL_TABLE_BINDINGS
+                        .iter()
+                        .any(|(key, _)| *key == mode)
+                }) {
+                    return Err(crate::project::metadata_objects::invalid(
+                        "TableType",
+                        "unsupported_property",
+                    ));
+                }
+                mode
+            }
+            _ => None,
+        };
+        let owner_document = (kind == MetadataKind::ExternalDataTable)
+            .then(|| xml::document(&owner.input))
+            .transpose()?;
+        let owner_version = owner_document
+            .as_ref()
+            .and_then(|document| document.root_element().attribute("version"));
+        let descriptor = templates::descriptor(
+            kind,
+            name,
+            &identities,
+            owner.kind,
+            &owner.ancestry,
+            table_mode,
+            owner_version,
+        )?;
         let mut plan = empty_plan(request, Some(id.clone()), identities);
         let root = self.project().source().to_path_buf();
         let after = if let Some(path) = self.new_descriptor(&id, &owner)? {
