@@ -1496,3 +1496,6 @@ op-read-extension-info = Чтение метаданных расширения
 
 object-predefined-record = Элемент
 object-predefined-folder = Группа
+
+object-predefined-yes = Да
+object-predefined-no = Нет

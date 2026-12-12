@@ -49,7 +49,6 @@ impl ProjectSession {
         };
         let mut kinds = if extension {
             self.extension_creation_kinds(parent.as_ref(), &mut Inputs::default())?
-                .to_vec()
         } else if let Some(parent) = parent.as_ref() {
             let object = self.reveal_declared_object(parent)?;
             ConfiguratorSchema::collections(object.kind).to_vec()
@@ -136,14 +135,13 @@ impl ProjectSession {
         kinds: &mut Vec<MetadataKind>,
     ) -> Result<BTreeMap<String, Vec<String>>, ObjectError> {
         if kinds.contains(&MetadataKind::PredefinedItem) {
-            if let Some(parent) = parent {
-                let fields = self.predefined_creation_fields(parent)?;
-                if !fields.is_empty() {
-                    return Ok(BTreeMap::from([(
-                        MetadataKind::PredefinedItem.as_str().to_owned(),
-                        fields.into_iter().map(str::to_owned).collect(),
-                    )]));
-                }
+            if let Some(parent) = parent
+                && let Some(fields) = self.predefined_creation_fields(parent)?
+            {
+                return Ok(BTreeMap::from([(
+                    MetadataKind::PredefinedItem.as_str().to_owned(),
+                    fields,
+                )]));
             }
             kinds.retain(|kind| *kind != MetadataKind::PredefinedItem);
         }

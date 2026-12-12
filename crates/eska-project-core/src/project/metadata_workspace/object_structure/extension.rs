@@ -8,13 +8,41 @@ use crate::project::{
     metadata_objects::{ObjectError, invalid, inventory::Inputs, xml},
 };
 
-const OWN_TABLE: &[MetadataKind] = &[MetadataKind::Attribute];
-const TOP_LEVEL: &[MetadataKind] = &[MetadataKind::Catalog];
-const OWN_CATALOG: &[MetadataKind] = &[
-    MetadataKind::Attribute,
-    MetadataKind::TabularSection,
-    MetadataKind::Form,
+const BASE: &[MetadataKind] = &[
+    MetadataKind::Catalog,
+    MetadataKind::Document,
+    MetadataKind::ExchangePlan,
+    MetadataKind::InformationRegister,
 ];
+const EXTENDED: &[MetadataKind] = &[
+    MetadataKind::AccumulationRegister,
+    MetadataKind::AccountingRegister,
+    MetadataKind::CalculationRegister,
+    MetadataKind::ChartOfAccounts,
+    MetadataKind::ChartOfCalculationTypes,
+    MetadataKind::ChartOfCharacteristicTypes,
+];
+
+struct ExtensionProfile {
+    prefix: String,
+    compatibility: [u32; 3],
+}
+
+impl ExtensionProfile {
+    fn kinds(&self) -> Vec<MetadataKind> {
+        let mut kinds = if self.compatibility == [0; 3] {
+            vec![MetadataKind::Catalog]
+        } else if self.compatibility >= [8, 3, 11] {
+            BASE.to_vec()
+        } else {
+            Vec::new()
+        };
+        if self.compatibility >= [8, 3, 13] {
+            kinds.extend_from_slice(EXTENDED);
+        }
+        kinds
+    }
+}
 
 impl ProjectSession {
     pub(super) fn structural_extension(&self) -> bool {
@@ -23,7 +51,9 @@ impl ProjectSession {
 
     pub(super) fn extension_name_prefix(&mut self) -> Result<String, ObjectError> {
         let root = self.source.root().id().clone();
-        extension_prefix(&self.object_context(&root, &mut Inputs::default())?)
+        Ok(self
+            .extension_profile(&root, &mut Inputs::default())?
+            .prefix)
     }
 
     /// Keep creation independent of copy/delete until their ownership semantics are covered.
@@ -31,37 +61,48 @@ impl ProjectSession {
         &mut self,
         parent: Option<&ObjectId>,
         inputs: &mut Inputs,
-    ) -> Result<&'static [MetadataKind], ObjectError> {
+    ) -> Result<Vec<MetadataKind>, ObjectError> {
         let root = self.source.root().id().clone();
-        let configuration = self.object_context(&root, inputs)?;
-        extension_prefix(&configuration)?;
+        let profile = self.extension_profile(&root, inputs)?;
+        let kinds = profile.kinds();
         let Some(parent) = parent else {
-            return Ok(TOP_LEVEL);
+            return Ok(kinds);
         };
         let object = self.reveal_declared_object(parent)?;
-        match object.kind {
-            MetadataKind::Catalog
-                if object.parent.is_none() && self.extension_owns_descriptor(parent, inputs)? =>
-            {
-                Ok(OWN_CATALOG)
+        let mut current = object.clone();
+        loop {
+            if !self.extension_owns_descriptor(&current.id, inputs)? {
+                return Ok(Vec::new());
             }
-            MetadataKind::TabularSection => {
-                let Some(catalog) = object.parent else {
-                    return Ok(&[]);
-                };
-                let owner = self.reveal_declared_object(&catalog)?;
-                if owner.kind == MetadataKind::Catalog
-                    && owner.parent.is_none()
-                    && self.extension_owns_descriptor(&catalog, inputs)?
-                    && self.extension_owns_descriptor(parent, inputs)?
-                {
-                    Ok(OWN_TABLE)
-                } else {
-                    Ok(&[])
+            let Some(parent) = current.parent else {
+                if !kinds.contains(&current.kind) {
+                    return Ok(Vec::new());
                 }
-            }
-            _ => Ok(&[]),
+                break;
+            };
+            current = self.reveal_declared_object(&parent)?;
         }
+        Ok(
+            crate::project::configurator::ConfiguratorSchema::collections(object.kind)
+                .iter()
+                .copied()
+                .filter(|kind| *kind != MetadataKind::PredefinedItem)
+                .collect(),
+        )
+    }
+
+    fn extension_profile(
+        &mut self,
+        root: &ObjectId,
+        inputs: &mut Inputs,
+    ) -> Result<ExtensionProfile, ObjectError> {
+        let context = self.object_context(root, inputs)?;
+        let platform = self
+            .project()
+            .configuration()
+            .build_settings()
+            .platform_version();
+        extension_profile(&context, platform)
     }
 
     fn extension_owns_descriptor(
@@ -98,8 +139,7 @@ impl ProjectSession {
         }
         if parent.is_none() {
             let root = self.source.root().id().clone();
-            let configuration = self.object_context(&root, inputs)?;
-            let prefix = extension_prefix(&configuration)?;
+            let prefix = self.extension_profile(&root, inputs)?.prefix;
             if !name.starts_with(&prefix) || name.len() == prefix.len() {
                 return Err(invalid("name", "extension_prefix_required"));
             }
@@ -108,7 +148,10 @@ impl ProjectSession {
     }
 }
 
-fn extension_prefix(configuration: &Context) -> Result<String, ObjectError> {
+fn extension_profile(
+    configuration: &Context,
+    platform: Option<&crate::project::build::PlatformVersion>,
+) -> Result<ExtensionProfile, ObjectError> {
     let document = xml::document(&configuration.input)?;
     let node = document
         .descendants()
@@ -134,5 +177,21 @@ fn extension_prefix(configuration: &Context) -> Result<String, ObjectError> {
         .filter(|prefix| !prefix.is_empty())
         .ok_or_else(|| invalid("parent", "extension_prefix_required"))?;
     crate::project::metadata_rename::validate_name(prefix).map_err(ObjectError::Name)?;
-    Ok(prefix.to_owned())
+    let compatibility = match single("ConfigurationExtensionCompatibilityMode") {
+        Some("DontUse") => platform.map_or(
+            [0; 3],
+            crate::project::build::PlatformVersion::series_components,
+        ),
+        Some(value) => value
+            .strip_prefix("Version")
+            .and_then(|parts| {
+                crate::project::build::PlatformVersion::parse(&parts.replace('_', ".")).ok()
+            })
+            .map_or([0; 3], |version| version.series_components()),
+        None => [0; 3],
+    };
+    Ok(ExtensionProfile {
+        prefix: prefix.to_owned(),
+        compatibility,
+    })
 }

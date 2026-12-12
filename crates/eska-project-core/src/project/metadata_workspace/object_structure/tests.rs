@@ -1607,7 +1607,7 @@ fn predefined_catalog_creation_edit_and_replay_are_checked() {
             .contains(&kind)
     );
     assert!(
-        !project
+        project
             .object_schema(Some(&account))
             .unwrap()
             .kinds
@@ -1703,11 +1703,7 @@ fn verify_predefined_edit_and_undo(
     project
         .update_property(child, &edit.properties.snapshot, None, &code, &change("13"))
         .unwrap();
-    assert!(
-        fs::read_to_string(file)
-            .unwrap()
-            .contains("<Code>13</Code>")
-    );
+    assert!(fs::read_to_string(file).unwrap().contains(">13</Code>"));
     let updated = project.property_editing(child).unwrap();
     project
         .undo_property(child, &updated.properties.snapshot, None, true)
@@ -1717,26 +1713,13 @@ fn verify_predefined_edit_and_undo(
 
 #[test]
 fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
-    let stand = Stand::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/forms/native-owner-composition/first");
-    for relative in [
-        "Configuration.xml",
-        "Catalogs/F_OwnCatalog.xml",
-        "Catalogs/ProbeOwner.xml",
-    ] {
-        stand.write(
-            relative,
-            &fs::read_to_string(fixture.join(relative)).unwrap(),
-        );
-    }
-    fs::write(stand.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    let stand = extension_stand("Version8_3_27");
     let adopted_path = stand.source().join("Catalogs/ProbeOwner.xml");
     let adopted = fs::read(&adopted_path).unwrap();
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     let schema = project.object_schema(None).unwrap();
-    assert_eq!(schema.kinds, [MetadataKind::Catalog]);
+    assert_eq!(schema.kinds.len(), 10);
     assert_eq!(schema.operations, ["create"]);
     assert!(
         project
@@ -1803,4 +1786,191 @@ fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
             .is_err()
     );
     assert_eq!(fs::read(adopted_path).unwrap(), adopted);
+}
+
+#[test]
+fn predefined_charts_use_their_native_payload_types_and_checked_fields() {
+    let stand = predefined_chart_stand();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let kind = MetadataKind::PredefinedItem;
+    let accounts = id(MetadataKind::ChartOfAccounts, "Ledger", None);
+    let account = create_with_properties(
+        project,
+        kind,
+        "First",
+        Some(&accounts),
+        &[
+            ("AccountType", "Active"),
+            ("OffBalance", "false"),
+            ("Order", "01"),
+            ("AccountingFlag.Currency", "true"),
+        ],
+    );
+    let nested =
+        create_with_properties(project, kind, "Second", Some(&account), &[("Order", "02")]);
+    assert_eq!(nested.parent().as_ref(), Some(&account));
+    let payload = stand
+        .source()
+        .join("ChartsOfAccounts/Ledger/Ext/Predefined.xml");
+    let before = fs::read_to_string(&payload).unwrap();
+    assert!(before.contains("xsi:type=\"ChartOfAccountsPredefinedItems\""));
+    assert!(
+        before.contains("<Flag ref=\"ChartOfAccounts.Ledger.AccountingFlag.Currency\">true</Flag>")
+    );
+    let bad = property_values(
+        create_request(kind, "UnknownFlag", Some(accounts)),
+        &[("AccountingFlag.Missing", "true")],
+    );
+    assert!(project.preview_object(&bad).is_err());
+    let field = change_predefined_text(project, &account, "Flag", "false");
+    assert_eq!(field.path[0].key.name, "AccountingFlags");
+    assert!(
+        fs::read_to_string(&payload)
+            .unwrap()
+            .contains("<Flag ref=\"ChartOfAccounts.Ledger.AccountingFlag.Currency\">false</Flag>")
+    );
+
+    let calculation = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let rate = create_with_properties(
+        project,
+        kind,
+        "Main",
+        Some(&calculation),
+        &[("ActionPeriodIsBase", "true")],
+    );
+    let path = stand
+        .source()
+        .join("ChartsOfCalculationTypes/Rates/Ext/Predefined.xml");
+    change_predefined_text(project, &rate, "Code", "12");
+    let xml = fs::read_to_string(&path).unwrap();
+    assert!(xml.contains("xsi:type=\"CalculationTypePredefinedItems\""));
+    assert!(xml.contains("xsi:type=\"xs:decimal\">12</Code>"));
+    assert!(xml.contains("<ActionPeriodIsBase>true</ActionPeriodIsBase>"));
+    change_predefined_text(project, &rate, "Code", "");
+    assert!(!fs::read_to_string(path).unwrap().contains("xs:decimal"));
+
+    let characteristic = id(MetadataKind::ChartOfCharacteristicTypes, "Features", None);
+    create_with_properties(project, kind, "Size", Some(&characteristic), &[]);
+    let xml = fs::read_to_string(
+        stand
+            .source()
+            .join("ChartsOfCharacteristicTypes/Features/Ext/Predefined.xml"),
+    )
+    .unwrap();
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    let (key, namespace) = ("type", "http://www.w3.org/2001/XMLSchema-instance");
+    assert_eq!(
+        document.root_element().attribute((namespace, key)),
+        Some("PlanOfCharacteristicKindPredefinedItems")
+    );
+    let ty = document
+        .descendants()
+        .find(|node| node.has_tag_name(("http://v8.1c.ru/8.1/data/core", "Type")))
+        .unwrap();
+    assert_eq!(ty.text(), Some("xs:string"));
+    assert_eq!(
+        ty.lookup_namespace_uri(Some("xs")),
+        Some("http://www.w3.org/2001/XMLSchema")
+    );
+}
+
+fn change_predefined_text(
+    project: &mut ProjectSession,
+    object: &ObjectId,
+    field: &str,
+    value: &str,
+) -> crate::project::metadata_edit::EditableField {
+    use crate::project::metadata_edit::PropertyChange;
+    let snapshot = project.property_editing(object).unwrap().properties;
+    let field = snapshot
+        .fields
+        .into_iter()
+        .find(|item| item.path.last().unwrap().key.name == field)
+        .unwrap();
+    project
+        .update_property(
+            object,
+            &snapshot.snapshot,
+            None,
+            &field.path,
+            &PropertyChange::Text {
+                value: value.to_owned(),
+            },
+        )
+        .unwrap();
+    field
+}
+
+fn predefined_chart_stand() -> Stand {
+    let stand = Stand::new();
+    stand.write("Configuration.xml", &descriptor("Configuration", "Demo", 1, "",
+        "<ChartOfAccounts>Ledger</ChartOfAccounts><ChartOfCharacteristicTypes>Features</ChartOfCharacteristicTypes><ChartOfCalculationTypes>Rates</ChartOfCalculationTypes>"));
+    stand.write("ChartsOfAccounts/Ledger.xml", &descriptor("ChartOfAccounts", "Ledger", 2, "<OrderLength>4</OrderLength>",
+        "<AccountingFlag uuid=\"00000000-0000-4000-8000-000000000022\"><Properties><Name>Currency</Name></Properties></AccountingFlag>"));
+    stand.write(
+        "ChartsOfCalculationTypes/Rates.xml",
+        &descriptor(
+            "ChartOfCalculationTypes",
+            "Rates",
+            3,
+            "<CodeType>Number</CodeType>",
+            "",
+        ),
+    );
+    let charter = descriptor(
+        "ChartOfCharacteristicTypes",
+        "Features",
+        4,
+        "<Type><v8:Type>xs:string</v8:Type></Type>",
+        "",
+    )
+    .replacen(
+        " xmlns:cfg=",
+        " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:cfg=",
+        1,
+    );
+    stand.write("ChartsOfCharacteristicTypes/Features.xml", &charter);
+    stand
+}
+
+fn extension_stand(version: &str) -> Stand {
+    let stand = Stand::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-owner-composition/first");
+    for relative in [
+        "Configuration.xml",
+        "Catalogs/F_OwnCatalog.xml",
+        "Catalogs/ProbeOwner.xml",
+    ] {
+        stand.write(
+            relative,
+            &fs::read_to_string(fixture.join(relative)).unwrap(),
+        );
+    }
+    fs::write(stand.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    let file = stand.source().join("Configuration.xml");
+    let before = fs::read_to_string(&file).unwrap();
+    fs::write(file, before.replace("Version8_3_27", version)).unwrap();
+    stand
+}
+
+#[test]
+fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
+    for (compatibility, expected) in [
+        ("Version8_3_10", 0),
+        ("Version8_3_11", 4),
+        ("Version8_3_27", 10),
+    ] {
+        let stand = extension_stand(compatibility);
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let schema = project.object_schema(None).unwrap();
+        assert_eq!(schema.kinds.len(), expected, "{compatibility}");
+        for kind in schema.kinds {
+            let name = format!("F_{}", kind.designer_tag());
+            let created = create_with_properties(project, kind, &name, None, &[]);
+            assert_eq!(created, id(kind, &name, None));
+        }
+    }
 }

@@ -59,18 +59,23 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
             .map(|key| {
                 (
                     key.clone(),
-                    labels.caption(&format!(
-                        "platform-property-{}-{key}",
-                        if schema
-                            .optional_properties
-                            .values()
-                            .any(|fields| fields.contains(key))
-                        {
-                            "predef"
-                        } else {
-                            "md"
-                        }
-                    )),
+                    key.strip_prefix("AccountingFlag.").map_or_else(
+                        || {
+                            labels.caption(&format!(
+                                "platform-property-{}-{key}",
+                                if schema
+                                    .optional_properties
+                                    .values()
+                                    .any(|fields| fields.contains(key))
+                                {
+                                    "predef"
+                                } else {
+                                    "md"
+                                }
+                            ))
+                        },
+                        |name| json!({"ru-RU":name, "en-US":name}),
+                    ),
                 )
             })
             .collect(),
@@ -98,6 +103,8 @@ pub fn object_schema_for(
                 ObjectInitialChoices::References { multiple, choices } => json!({"kind":"references","multiple":multiple,"options":choices.iter().map(|choice| editing::reference_choice(labels,choice)).collect::<Vec<_>>()}),
                 ObjectInitialChoices::Values { domain, values } => json!({"kind":"values","multiple":false,"options":values.into_iter().map(|value| json!({"caption":editing::paired(labels,|locale| if domain == "PredefinedRecordKind" {
                     locale.text(if value == "true" { "object-predefined-folder" } else { "object-predefined-record" })
+                } else if domain == "PredefinedBoolean" {
+                    locale.text(if value == "true" { "object-predefined-yes" } else { "object-predefined-no" })
                 } else {
                     locale.enum_caption(&domain,&value).unwrap_or_else(|| editing::reference_caption(locale,&value))
                 }),"value":value})).collect::<Vec<_>>()}),

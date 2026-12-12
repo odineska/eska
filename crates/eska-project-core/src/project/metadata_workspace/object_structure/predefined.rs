@@ -1,8 +1,11 @@
-//! A catalog's predefined data is a separate Designer payload, not a `ChildObjects` declaration.
+//! Predefined data is a separate Designer payload, not a `ChildObjects` declaration.
 
 use super::{ProjectSession, empty_plan};
 use crate::project::{
-    metadata_edit::{EditError, EditPlan, Replacement, escape_xml, predefined},
+    metadata_edit::{
+        EditError, EditPlan, Replacement, escape_xml,
+        predefined::{self, OwnerFields, OwnerKind},
+    },
     metadata_model::{MetadataKind, ObjectId},
     metadata_objects::{
         ObjectError, ObjectPlan, ObjectRequest, invalid,
@@ -19,9 +22,9 @@ impl ProjectSession {
     pub(super) fn predefined_creation_fields(
         &mut self,
         parent: &ObjectId,
-    ) -> Result<Vec<&'static str>, ObjectError> {
-        let Some(owner) = predefined::catalog_owner(parent) else {
-            return Ok(Vec::new());
+    ) -> Result<Option<Vec<String>>, ObjectError> {
+        let Some((kind, owner)) = OwnerKind::from_id(parent) else {
+            return Ok(None);
         };
         let mut inputs = Inputs::default();
         let context = self.object_context(&owner, &mut inputs)?;
@@ -29,13 +32,20 @@ impl ProjectSession {
         let catalog = descriptor
             .root_element()
             .children()
-            .find(|node| node.has_tag_name((xml::MD, "Catalog")))
+            .find(|node| node.has_tag_name((xml::MD, kind.metadata_kind().designer_tag())))
             .ok_or(EditError::InvalidXml)?;
-        let rules = predefined::CatalogFields::read(xml::properties(catalog)?)?;
+        let properties = xml::properties(catalog)?;
+        let rules = OwnerFields::read(kind, properties)?;
+        if kind == OwnerKind::Characteristics
+            && predefined::characteristic_type(&context.input, properties, false).is_err()
+        {
+            return Ok(None);
+        }
         if parent != &owner {
             let path = context.path.with_extension("").join("Ext/Predefined.xml");
             let payload = inputs.required(self.project().source(), &path)?;
             let input = text(&payload)?;
+            validate_payload_type(input, kind)?;
             let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
                 .map_err(|_| EditError::InvalidXml)?;
             let item = parsed
@@ -48,15 +58,23 @@ impl ProjectSession {
                 .descendants()
                 .find(|node| node.is_element() && node.range() == item.range)
                 .ok_or(EditError::Conflict)?;
-            if !rules.folders || !is_folder(node) {
-                return Ok(Vec::new());
+            if !rules.accepts_parent(node) {
+                return Ok(None);
             }
         }
-        let mut fields = vec!["Description", "Code"];
-        if rules.folders {
-            fields.insert(0, "IsFolder");
+        let mut fields: Vec<_> = rules
+            .creation_fields()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if kind == OwnerKind::Accounts {
+            fields.extend(
+                accounting_flags(catalog)?
+                    .into_iter()
+                    .map(|name| format!("AccountingFlag.{name}")),
+            );
         }
-        Ok(fields)
+        Ok(Some(fields))
     }
 
     pub(super) fn create_predefined(
@@ -69,11 +87,11 @@ impl ProjectSession {
     ) -> Result<ObjectPlan, ObjectError> {
         use MetadataKind::PredefinedItem;
         let parent = parent.ok_or(ObjectError::Unsupported(PredefinedItem))?;
-        let owner =
-            predefined::catalog_owner(parent).ok_or(ObjectError::Unsupported(PredefinedItem))?;
+        let (kind, owner) =
+            OwnerKind::from_id(parent).ok_or(ObjectError::Unsupported(PredefinedItem))?;
         validate_name(name).map_err(ObjectError::Name)?;
         let context = self.object_context(&owner, inputs)?;
-        if context.kind != MetadataKind::Catalog {
+        if context.kind != kind.metadata_kind() {
             return Err(ObjectError::Unsupported(PredefinedItem));
         }
         let support = self.support_files(std::slice::from_ref(&context.path))?;
@@ -89,10 +107,10 @@ impl ProjectSession {
         let catalog = descriptor
             .root_element()
             .children()
-            .find(|node| node.has_tag_name((xml::MD, "Catalog")))
+            .find(|node| node.has_tag_name((xml::MD, kind.metadata_kind().designer_tag())))
             .ok_or(EditError::InvalidXml)?;
         let props = xml::properties(catalog)?;
-        let dimensions = predefined::CatalogFields::read(props)?;
+        let dimensions = OwnerFields::read(kind, props)?;
         let record = PredefinedRecord::read(request, &dimensions)?;
         let path = context.path.with_extension("").join("Ext/Predefined.xml");
         let root = self.project().source().to_owned();
@@ -103,11 +121,9 @@ impl ProjectSession {
             _ if before.is_some() => "2.20", // The existing payload retains its own version.
             _ => return Err(invalid("parent", "unsupported_descriptor_version")),
         };
-        let namespace = predefined::NS;
-        let empty = format!(
-            "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PredefinedData xmlns=\"{namespace}\" version=\"{version}\">\n</PredefinedData>\n"
-        );
+        let empty = empty_payload(kind, version);
         let input = before.as_deref().map(text).transpose()?.unwrap_or(&empty);
+        validate_payload_type(input, kind)?;
         let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
             .map_err(|_| EditError::InvalidXml)?;
         let id = ObjectId::from_parts(Some(parent), PredefinedItem.as_str(), name);
@@ -122,16 +138,8 @@ impl ProjectSession {
         let uuid = &identities["object"];
         validate_identities(&parsed, uuid)?;
         let nl = if input.contains("\r\n") { "\r\n" } else { "\n" };
-        let item = record.xml(name, uuid)?;
-        let after = append_item(
-            input,
-            &parsed,
-            &owner,
-            parent,
-            dimensions.folders,
-            &item,
-            nl,
-        )?;
+        let item = record.xml(name, uuid, &dimensions, &context.input, props)?;
+        let after = append_item(input, &parsed, &owner, parent, &dimensions, &item, nl)?;
         let reparsed = metadata_parser::parse_predefined(&after, &owner, PropertiesMode::Summary)
             .map_err(|_| EditError::InvalidXml)?;
         if !reparsed
@@ -152,14 +160,30 @@ impl ProjectSession {
     }
 }
 
-fn is_folder(node: roxmltree::Node<'_, '_>) -> bool {
-    let mut flags = node
-        .children()
-        .filter(|child| child.has_tag_name((predefined::NS, "IsFolder")));
-    flags
-        .next()
-        .is_some_and(|flag| matches!(flag.text(), Some("true" | "1")))
-        && flags.next().is_none()
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+const XS: &str = "http://www.w3.org/2001/XMLSchema";
+
+fn empty_payload(kind: OwnerKind, version: &str) -> String {
+    let namespace = predefined::NS;
+    let payload_type = kind.payload_type();
+    format!(
+        "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PredefinedData xmlns=\"{namespace}\" xmlns:xsi=\"{XSI}\" xsi:type=\"{payload_type}\" version=\"{version}\">\n</PredefinedData>\n"
+    )
+}
+
+fn validate_payload_type(input: &str, kind: OwnerKind) -> Result<(), ObjectError> {
+    let document = xml::document(input)?;
+    let root = document.root_element();
+    if let Some(value) = root.attribute((XSI, "type")) {
+        let (namespace, label) = value.split_once(':').map_or_else(
+            || (root.default_namespace(), value),
+            |(prefix, label)| (root.lookup_namespace_uri(Some(prefix)), label),
+        );
+        if namespace != Some(predefined::NS) || label != kind.payload_type() {
+            return Err(EditError::UnsupportedValue.into());
+        }
+    }
+    Ok(())
 }
 
 fn validate_identities(
@@ -184,7 +208,7 @@ fn append_item(
     parsed: &metadata_parser::ParsedDescriptor,
     owner: &ObjectId,
     parent: &ObjectId,
-    folders: bool,
+    dimensions: &OwnerFields,
     item: &str,
     nl: &str,
 ) -> Result<String, ObjectError> {
@@ -202,7 +226,7 @@ fn append_item(
             .descendants()
             .find(|node| node.is_element() && node.range() == item.range)
             .ok_or(EditError::Conflict)?;
-        if !folders || !is_folder(node) {
+        if !dimensions.accepts_parent(node) {
             return Err(EditError::InvalidValue.into());
         }
         let mut children = node
@@ -245,12 +269,11 @@ struct PredefinedRecord<'a> {
     code: &'a str,
     description: &'a str,
     folder: bool,
+    values: &'a BTreeMap<String, String>,
 }
+
 impl<'a> PredefinedRecord<'a> {
-    fn read(
-        request: &'a ObjectRequest,
-        dimensions: &predefined::CatalogFields,
-    ) -> Result<Self, ObjectError> {
+    fn read(request: &'a ObjectRequest, dimensions: &OwnerFields) -> Result<Self, ObjectError> {
         let ObjectRequest::Create {
             property_values,
             property_references,
@@ -260,42 +283,136 @@ impl<'a> PredefinedRecord<'a> {
         else {
             return Err(EditError::UnsupportedValue.into());
         };
-        if !property_references.is_empty()
-            || !property_types.is_empty()
-            || property_values
-                .keys()
-                .any(|key| !matches!(key.as_str(), "Code" | "Description" | "IsFolder"))
-        {
+        if !property_references.is_empty() || !property_types.is_empty() {
             return Err(invalid("propertyValues", "unsupported_property"));
         }
-
-        let code = property_values.get("Code").map_or("", String::as_str);
-        let description = property_values
-            .get("Description")
-            .map_or("", String::as_str);
+        for (key, value) in property_values {
+            if dimensions.kind == OwnerKind::Accounts && key.starts_with("AccountingFlag.") {
+                if !matches!(value.as_str(), "true" | "1" | "false" | "0") {
+                    return Err(EditError::InvalidValue.into());
+                }
+            } else if key != "IsFolder" {
+                dimensions.validate(key, value)?;
+            }
+        }
         let folder = match property_values.get("IsFolder").map(String::as_str) {
             Some("true") if dimensions.folders => true,
-            None | Some("false") => false,
+            Some("false") if dimensions.kind.includes_folder_field() => false,
+            None => false,
             _ => return Err(EditError::InvalidValue.into()),
         };
-        dimensions.validate("Code", code)?;
-        dimensions.validate("Description", description)?;
-
         Ok(Self {
-            code,
-            description,
+            code: property_values.get("Code").map_or("", String::as_str),
+            description: property_values
+                .get("Description")
+                .map_or("", String::as_str),
             folder,
+            values: property_values,
         })
     }
 
-    fn xml(&self, name: &str, uuid: &str) -> Result<String, ObjectError> {
+    fn xml(
+        &self,
+        name: &str,
+        uuid: &str,
+        dimensions: &OwnerFields,
+        input: &str,
+        properties: roxmltree::Node<'_, '_>,
+    ) -> Result<String, ObjectError> {
         let namespace = predefined::NS;
-        let folder = self.folder;
+        let code = escape_xml(self.code)?;
+        let code = if dimensions.numeric && !code.is_empty() {
+            format!(
+                "<Code xmlns:xsi=\"{XSI}\" xmlns:xs=\"{XS}\" xsi:type=\"xs:decimal\">{code}</Code>"
+            )
+        } else {
+            format!("<Code>{code}</Code>")
+        };
+        let details = self.details(dimensions.kind, input, properties)?;
         Ok(format!(
-            "<Item xmlns=\"{namespace}\" id=\"{uuid}\"><Name>{}</Name><Code>{}</Code><Description>{}</Description><IsFolder>{folder}</IsFolder></Item>",
+            "<Item xmlns=\"{namespace}\" id=\"{uuid}\"><Name>{}</Name>{code}<Description>{}</Description>{details}</Item>",
             escape_xml(name)?,
-            escape_xml(self.code)?,
             escape_xml(self.description)?
         ))
     }
+
+    fn details(
+        &self,
+        kind: OwnerKind,
+        input: &str,
+        properties: roxmltree::Node<'_, '_>,
+    ) -> Result<String, ObjectError> {
+        let folder = self.folder;
+        let value = |key, default| self.values.get(key).map_or(default, String::as_str);
+        let yes = |key| matches!(value(key, "false"), "true" | "1");
+        Ok(match kind {
+            OwnerKind::Catalog => format!("<IsFolder>{folder}</IsFolder>"),
+            OwnerKind::Characteristics => format!(
+                "{}<IsFolder>{folder}</IsFolder>",
+                predefined::characteristic_type(input, properties, folder)?
+            ),
+            OwnerKind::Accounts => {
+                let account = value("AccountType", "ActivePassive");
+                let off_balance = yes("OffBalance");
+                let order = escape_xml(value("Order", ""))?;
+                let flags = self.accounting_flags_xml(properties)?;
+                format!(
+                    "<AccountType>{account}</AccountType><OffBalance>{off_balance}</OffBalance><Order>{order}</Order>{flags}<ExtDimensionTypes/>"
+                )
+            }
+            OwnerKind::CalculationTypes => {
+                let base = yes("ActionPeriodIsBase");
+                format!("<ActionPeriodIsBase>{base}</ActionPeriodIsBase>")
+            }
+        })
+    }
+    fn accounting_flags_xml(
+        &self,
+        properties: roxmltree::Node<'_, '_>,
+    ) -> Result<String, ObjectError> {
+        use std::fmt::Write as _;
+        let owner = properties.parent_element().ok_or(EditError::InvalidXml)?;
+        let name = xml::name(owner)?.text().ok_or(EditError::InvalidXml)?;
+        let flags = accounting_flags(owner)?;
+        if self
+            .values
+            .keys()
+            .filter_map(|key| key.strip_prefix("AccountingFlag."))
+            .any(|flag| !flags.contains(&flag))
+        {
+            return Err(invalid("propertyValues", "undeclared_accounting_flag"));
+        }
+        let mut result = String::from("<AccountingFlags>");
+        for flag in flags {
+            let key = format!("AccountingFlag.{flag}");
+            let enabled = self
+                .values
+                .get(&key)
+                .is_some_and(|value| matches!(value.as_str(), "true" | "1"));
+            let reference = crate::project::metadata_edit::escape_attribute(&format!(
+                "ChartOfAccounts.{name}.{key}"
+            ))?;
+            let _ = write!(result, "<Flag ref=\"{reference}\">{enabled}</Flag>");
+        }
+        result.push_str("</AccountingFlags>");
+        Ok(result)
+    }
+}
+
+fn accounting_flags<'a>(owner: roxmltree::Node<'a, 'a>) -> Result<Vec<&'a str>, ObjectError> {
+    let Some(children) = owner
+        .children()
+        .find(|node| node.has_tag_name((xml::MD, "ChildObjects")))
+    else {
+        return Ok(Vec::new());
+    };
+    children
+        .children()
+        .filter(|node| node.has_tag_name((xml::MD, "AccountingFlag")))
+        .map(|node| {
+            xml::name(node)?
+                .text()
+                .ok_or_else(|| EditError::InvalidXml.into())
+        })
+        .collect()
 }

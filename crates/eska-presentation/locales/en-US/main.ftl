@@ -1496,3 +1496,6 @@ op-read-extension-info = Reading extension metadata
 
 object-predefined-record = Item
 object-predefined-folder = Folder
+
+object-predefined-yes = Yes
+object-predefined-no = No

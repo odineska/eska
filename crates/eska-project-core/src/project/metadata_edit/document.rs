@@ -177,26 +177,41 @@ impl EditingDocument<'_> {
     }
 
     fn inspect_predefined(&self, node: Node<'_, '_>) -> PropertyEditing {
+        use super::predefined::{NS, OwnerKind, scalar_attributes};
+        let owner = OwnerKind::from_id(self.id).map(|(kind, _)| kind);
         let mut fields = Vec::new();
         let mut read_only_properties = Vec::new();
         for (field, step) in children(node) {
-            if field.has_tag_name((super::predefined::NS, step.key.name.as_str()))
-                && matches!(step.key.name.as_str(), "Code" | "Description")
-                && super::predefined::catalog_owner(self.id).is_some()
-                && field.attributes().len() == 0
+            let name = step.key.name.as_str();
+            let count_before = fields.len();
+            if owner == Some(OwnerKind::Accounts) {
+                match name {
+                    "AccountingFlags" if field.has_tag_name((NS, name)) => {
+                        predefined_account_flags(field, std::slice::from_ref(&step), &mut fields);
+                    }
+                    "ExtDimensionTypes" if field.has_tag_name((NS, name)) => {
+                        predefined_dimensions(field, &step, &mut fields);
+                    }
+                    _ => {}
+                }
+            }
+            if fields.len() != count_before {
+                continue;
+            }
+            if field.has_tag_name((NS, name))
+                && scalar_attributes(field)
                 && field.children().all(|child| child.is_text())
                 && node
                     .children()
-                    .filter(|child| {
-                        child.has_tag_name((super::predefined::NS, step.key.name.as_str()))
-                    })
+                    .filter(|child| child.has_tag_name((NS, name)))
                     .count()
                     == 1
+                && let Some(schema) = owner.and_then(|kind| kind.scalar(name))
             {
                 fields.push(EditableField {
                     path: vec![step],
                     value: field.text().unwrap_or_default().to_owned(),
-                    schema: ScalarSchema::Text { domain: None },
+                    schema,
                     language: None,
                 });
             } else {
@@ -594,6 +609,72 @@ fn validate_common_module_global(
         }));
     }
     Ok(())
+}
+
+fn predefined_account_flags(
+    node: Node<'_, '_>,
+    prefix: &[FieldStep],
+    fields: &mut Vec<EditableField>,
+) {
+    use super::predefined::NS;
+    let mut references = std::collections::BTreeSet::new();
+    let mut pending = Vec::new();
+    for (flag, step) in children(node) {
+        if !flag.has_tag_name((NS, "Flag")) || flag.attributes().len() != 1 {
+            continue;
+        }
+        let Some(reference) = flag.attribute("ref") else {
+            continue;
+        };
+        if !references.insert(reference)
+            || !reference.starts_with("ChartOfAccounts.")
+            || (!reference.contains(".AccountingFlag.")
+                && !reference.contains(".ExtDimensionAccountingFlag."))
+        {
+            return;
+        }
+        let mut path = prefix.to_vec();
+        path.push(step);
+        if let Some(field) = predefined_boolean(flag, path) {
+            pending.push(field);
+        }
+    }
+    fields.extend(pending);
+}
+
+fn predefined_dimensions(node: Node<'_, '_>, prefix: &FieldStep, fields: &mut Vec<EditableField>) {
+    use super::predefined::NS;
+    for (dimension, step) in children(node) {
+        if !dimension.has_tag_name((NS, "ExtDimensionType"))
+            || !dimension
+                .attribute("name")
+                .is_some_and(|name| name.starts_with("ChartOfCharacteristicTypes."))
+        {
+            continue;
+        }
+        for (child, leaf) in children(dimension) {
+            let path = vec![prefix.clone(), step.clone(), leaf];
+            if child.has_tag_name((NS, "Turnover"))
+                && child.attributes().len() == 0
+                && let Some(field) = predefined_boolean(child, path.clone())
+            {
+                fields.push(field);
+            } else if child.has_tag_name((NS, "AccountingFlags")) {
+                predefined_account_flags(child, &path, fields);
+            }
+        }
+    }
+}
+
+fn predefined_boolean(node: Node<'_, '_>, path: Vec<FieldStep>) -> Option<EditableField> {
+    let value = node.text()?;
+    (matches!(value, "0" | "1" | "true" | "false") && node.children().all(|node| node.is_text()))
+        .then(|| EditableField {
+            path,
+            value: value.to_owned(),
+            schema: ScalarSchema::Boolean,
+            language: None,
+        })
 }
 
 /// Each step includes the expanded XML name, including repeated siblings in collection values.

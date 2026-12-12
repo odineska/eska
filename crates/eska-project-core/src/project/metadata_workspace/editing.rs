@@ -272,6 +272,17 @@ impl ProjectSession {
             }
         }
         let plan = document.update(expected, path, change)?;
+        let plan = if document.predefined && path.len() == 1 && path[0].key.name == "Code" {
+            let (kind, owner) = crate::project::metadata_edit::predefined::OwnerKind::from_id(id)
+                .ok_or(EditError::UnsupportedValue)?;
+            let (_, definition) = self.editing_source(&owner)?;
+            let definition =
+                roxmltree::Document::parse(&definition).map_err(|_| EditError::InvalidXml)?;
+            let numeric = predefined_owner_fields(kind, &definition)?.numeric;
+            crate::project::metadata_edit::predefined::code_type_plan(plan, id, &owner, numeric)?
+        } else {
+            plan
+        };
         let profile = document.profile;
         self.validate_predefined_constraints(id, &plan)?;
         let kind = self.object(id)?.kind;
@@ -531,7 +542,9 @@ impl ProjectSession {
             {
                 return Ok(false);
             }
-            let Some(owner) = crate::project::metadata_edit::predefined::catalog_owner(id) else {
+            let Some((_, owner)) =
+                crate::project::metadata_edit::predefined::OwnerKind::from_id(id)
+            else {
                 return Ok(false);
             };
             let Some(location) = self
@@ -634,7 +647,7 @@ impl ProjectSession {
             .next()
             .is_some_and(|part| part.starts_with("predefined-item:"))
         {
-            return self.validate_predefined_catalog_fields(id, plan);
+            return self.validate_predefined_item_fields(id, plan);
         }
         let lengths = PredefinedLengths::changed(plan.original(), plan.output())?;
         let dimensions = PredefinedDimensions::changed(plan.original(), plan.output())?;
@@ -659,29 +672,19 @@ impl ProjectSession {
         }
         Ok(())
     }
-    /// Recheck current catalog constraints on preview, save and exact-byte undo/redo.
-    fn validate_predefined_catalog_fields(
+    /// Recheck current owner constraints on preview, save and exact-byte undo/redo.
+    fn validate_predefined_item_fields(
         &self,
         id: &ObjectId,
         plan: &EditPlan,
     ) -> Result<(), PropertyEditError> {
-        use crate::project::metadata_edit::predefined::{CatalogFields, NS, catalog_owner};
+        use crate::project::metadata_edit::predefined::{NS, OwnerKind, SCALARS};
         use crate::project::metadata_parser::{self, PropertiesMode};
-        let owner = catalog_owner(id).ok_or(EditError::UnsupportedValue)?;
+        let (kind, owner) = OwnerKind::from_id(id).ok_or(EditError::UnsupportedValue)?;
         let (_, definition) = self.editing_source(&owner)?;
         let descriptor =
             roxmltree::Document::parse(&definition).map_err(|_| EditError::InvalidXml)?;
-        let properties = descriptor
-            .root_element()
-            .children()
-            .find(|node| node.has_tag_name(("http://v8.1c.ru/8.3/MDClasses", "Catalog")))
-            .and_then(|catalog| {
-                catalog
-                    .children()
-                    .find(|node| node.has_tag_name(("http://v8.1c.ru/8.3/MDClasses", "Properties")))
-            })
-            .ok_or(EditError::InvalidXml)?;
-        let constraints = CatalogFields::read(properties)?;
+        let constraints = predefined_owner_fields(kind, &descriptor)?;
         let read = |input| {
             let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
                 .map_err(|_| EditError::InvalidXml)?;
@@ -702,15 +705,34 @@ impl ProjectSession {
                     .unwrap_or_default()
                     .to_owned()
             };
-            Ok::<_, EditError>([field("Code"), field("Description")])
+            Ok::<_, EditError>(SCALARS.iter().map(|key| field(*key)).collect::<Vec<_>>())
         };
         let before = read(plan.original())?;
         let after = read(plan.output())?;
-        for ((key, before), after) in ["Code", "Description"].into_iter().zip(before).zip(after) {
+        for ((key, before), after) in SCALARS.iter().zip(before).zip(after) {
             if before != after {
                 constraints.validate(key, &after)?;
             }
         }
         Ok(())
     }
+}
+
+fn predefined_owner_fields(
+    kind: crate::project::metadata_edit::predefined::OwnerKind,
+    descriptor: &roxmltree::Document<'_>,
+) -> Result<crate::project::metadata_edit::predefined::OwnerFields, EditError> {
+    use crate::project::metadata_edit::predefined::OwnerFields;
+    const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
+    let properties = descriptor
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name((MD, kind.metadata_kind().designer_tag())))
+        .and_then(|owner| {
+            owner
+                .children()
+                .find(|node| node.has_tag_name((MD, "Properties")))
+        })
+        .ok_or(EditError::InvalidXml)?;
+    OwnerFields::read(kind, properties)
 }

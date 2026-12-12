@@ -24,18 +24,35 @@ impl ProjectSession {
         if !schema.kinds.contains(&kind) {
             return Err(ObjectError::Unsupported(kind));
         }
-        if schema
-            .optional_properties
-            .get(kind.as_str())
-            .is_some_and(|fields| fields.iter().any(|field| field == "IsFolder"))
+        if let Some(fields) = schema.optional_properties.get(kind.as_str())
+            && kind == MetadataKind::PredefinedItem
         {
-            return Ok(vec![ObjectInitialField {
-                property: "IsFolder".to_owned(),
-                choices: ObjectInitialChoices::Values {
-                    domain: "PredefinedRecordKind".to_owned(),
-                    values: vec!["false".to_owned(), "true".to_owned()],
-                },
-            }]);
+            return Ok(fields
+                .iter()
+                .filter_map(|field| {
+                    let (domain, values) = match field.as_str() {
+                        "IsFolder" => ("PredefinedRecordKind", &["false", "true"][..]),
+                        "AccountType" => (
+                            "AccountType",
+                            crate::project::metadata_edit::predefined::ACCOUNT_TYPES,
+                        ),
+                        "OffBalance" | "ActionPeriodIsBase" => {
+                            ("PredefinedBoolean", &["false", "true"][..])
+                        }
+                        name if name.starts_with("AccountingFlag.") => {
+                            ("PredefinedBoolean", &["false", "true"][..])
+                        }
+                        _ => return None,
+                    };
+                    Some(ObjectInitialField {
+                        property: field.clone(),
+                        choices: ObjectInitialChoices::Values {
+                            domain: domain.to_owned(),
+                            values: values.iter().map(|value| (*value).to_owned()).collect(),
+                        },
+                    })
+                })
+                .collect());
         }
         let id = ObjectId::from_parts(parent, kind.as_str(), "Object");
         let mut result = Vec::new();
