@@ -1668,6 +1668,167 @@ fn predefined_catalog_creation_edit_and_replay_are_checked() {
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
 }
 
+#[test]
+fn predefined_rename_preserves_flat_references_hierarchy_and_exact_undo() {
+    use crate::project::{metadata_edit::EditError, metadata_workspace::RenameError};
+    let (stand, owner, files) = predefined_rename_fixture();
+    let [(predefined, payload), (refs, document), (module, code)] = files
+        .each_ref()
+        .map(|(path, original)| (*path, original.as_str()));
+    let originals = [(predefined, payload), (refs, document), (module, code)];
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner_id = id(MetadataKind::Catalog, "Goods", None);
+    let group = id(MetadataKind::PredefinedItem, "Folder", Some(&owner_id));
+    let child = id(MetadataKind::PredefinedItem, "Child", Some(&group));
+    assert!(project.rename_available(&group));
+    for collision in ["cHiLd", "sIBLING"] {
+        assert!(matches!(
+            project.preview_rename(&group, collision),
+            Err(RenameError::Collision(_))
+        ));
+    }
+    assert!(matches!(
+        project.preview_rename(&group, "EmptyRef"),
+        Err(RenameError::Name(
+            crate::project::metadata_rename::NameError::ReservedProperty
+        ))
+    ));
+    let plan = project.preview_rename(&group, "Renamed").unwrap();
+    assert_eq!(plan.uuid, "aaaaaaaa-0000-4000-8000-000000000001");
+    assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+    assert!(plan.moves.is_empty());
+    assert_eq!(
+        plan.files
+            .iter()
+            .map(|file| file.replacements.len())
+            .sum::<usize>(),
+        4
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload
+    );
+    assert!(matches!(
+        project.apply_rename(&group, "Renamed", &plan.snapshot, false),
+        Err(RenameError::ReviewRequired)
+    ));
+    stand.write(
+        "Catalogs/Goods.xml",
+        &format!("{owner}<!-- changed after preview -->"),
+    );
+    assert!(matches!(
+        project.apply_rename(&group, "Renamed", &plan.snapshot, true),
+        Err(RenameError::Edit(EditError::Conflict))
+    ));
+    stand.write("Catalogs/Goods.xml", &owner);
+    project
+        .apply_rename(&group, "Renamed", &plan.snapshot, true)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload.replace(">Folder</p:Name>", ">Renamed</p:Name>")
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join(refs)).unwrap(),
+        document.replace("Goods.Folder</FillValue>", "Goods.Renamed</FillValue>")
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join(module)).unwrap(),
+        code.replace("Goods.Folder;", "Goods.Renamed;")
+    );
+    let new_child = id(
+        MetadataKind::PredefinedItem,
+        "Child",
+        Some(&plan.new_object_id),
+    );
+    assert!(project.reveal_declared_object(&child).is_err());
+    assert_eq!(
+        project
+            .reveal_declared_object(&new_child)
+            .unwrap()
+            .uuid
+            .as_deref(),
+        Some("aaaaaaaa-0000-4000-8000-000000000002")
+    );
+    verify_renamed_predefined_replay(project, &stand, &group, &plan.new_object_id, originals);
+}
+
+fn verify_renamed_predefined_replay(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    group: &ObjectId,
+    renamed: &ObjectId,
+    originals: [(&str, &str); 3],
+) {
+    let (predefined, payload) = originals[0];
+    let editing = project.property_editing(renamed).unwrap();
+    project
+        .undo_property(renamed, &editing.properties.snapshot, None, true)
+        .unwrap();
+    for (path, initial) in originals {
+        assert_eq!(
+            fs::read_to_string(stand.source().join(path)).unwrap(),
+            initial
+        );
+    }
+    let editing = project.property_editing(group).unwrap();
+    project
+        .undo_property(group, &editing.properties.snapshot, None, false)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload.replace(">Folder</p:Name>", ">Renamed</p:Name>")
+    );
+}
+
+fn predefined_rename_fixture() -> (Stand, String, [(&'static str, String); 3]) {
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor(
+            "Configuration",
+            "Demo",
+            1,
+            "",
+            "<Catalog>Goods</Catalog><Document>Origin</Document><HTTPService>Api</HTTPService>",
+        ),
+    );
+    let owner = descriptor(
+        "Catalog",
+        "Goods",
+        21,
+        "<Hierarchical>true</Hierarchical>",
+        "",
+    );
+    stand.write("Catalogs/Goods.xml", &owner);
+    let predefined = "Catalogs/Goods/Ext/Predefined.xml";
+    let payload = "\u{feff}<p:PredefinedData xmlns:p='http://v8.1c.ru/8.3/xcf/predef' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='p:CatalogPredefinedItems' version='2.22'>\r\n<p:Item id='aaaaaaaa-0000-4000-8000-000000000001'><p:Name>Folder</p:Name><p:IsFolder>true</p:IsFolder><p:ChildItems><p:Item id='aaaaaaaa-0000-4000-8000-000000000002'><p:Name>Child</p:Name></p:Item></p:ChildItems></p:Item><p:Item id='aaaaaaaa-0000-4000-8000-000000000003'><p:Name>Sibling</p:Name></p:Item>\r\n</p:PredefinedData>\r\n";
+    stand.write(predefined, payload);
+    let refs = "Documents/Origin.xml";
+    let document = descriptor(
+        "Document",
+        "Origin",
+        2,
+        "<Comment>Catalog.Goods.Folder</Comment>",
+        "<Attribute uuid='00000000-0000-4000-8000-000000000023'><Properties><Name>Reference</Name><Type><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type><FillValue xmlns:t='http://www.w3.org/2001/XMLSchema-instance' t:type='xr:DesignTimeRef'>Catalog.Goods.Folder</FillValue></Properties></Attribute>",
+    );
+    stand.write(refs, &document);
+    let module = "Ext/ManagedApplicationModule.bsl";
+    let code = "Procedure Run()\r\n A = Catalogs.Goods.Folder;\r\n B = Справочники.Goods.Folder;\r\n C = Catalogs.Goods.Child;\r\n D = PredefinedValue(\"Catalog.Goods.Folder\");\r\nEndProcedure\r\n";
+    stand.write(module, code);
+
+    (
+        stand,
+        owner,
+        [
+            (predefined, payload.to_owned()),
+            (refs, document),
+            (module, code.to_owned()),
+        ],
+    )
+}
+
 fn verify_predefined_edit_and_undo(
     project: &mut ProjectSession,
     child: &ObjectId,

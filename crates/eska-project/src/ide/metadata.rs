@@ -730,6 +730,12 @@ pub(super) fn edited_properties(
             json!({"cause":failure["data"]}),
         )
     };
+    // A structural rename reopens a lazy tree; the new nested identity is not yet materialized.
+    if project.object(id).is_err() {
+        project
+            .reveal_declared_object(id)
+            .map_err(|failure| committed(errors::workspace(&failure)))?;
+    }
     let mut result = properties(labels, project, &json!({"objectId":id})).map_err(committed)?;
     result["editing"] = super::editing::describe(labels, project, id).map_err(committed)?;
     Ok(result)

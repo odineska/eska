@@ -374,3 +374,30 @@ fn external_table_rename_keeps_typed_bindings_and_ignores_homonyms() {
         );
     }
 }
+
+#[test]
+fn predefined_characteristic_references_require_the_exact_named_account_dimension() {
+    use crate::project::metadata_edit::predefined::NS;
+    let rename = ReferenceRename::new(
+        &[
+            ("ChartOfCharacteristicTypes".into(), "Options".into()),
+            ("PredefinedItem".into(), "Color".into()),
+        ],
+        "Shade",
+        &[],
+    )
+    .unwrap();
+    let value = "ChartOfCharacteristicTypes.OPTIONS.Color";
+    for padding in [String::new(), " ".repeat(600_000)] {
+        let input = format!(
+            "<PredefinedData xmlns='{NS}' xmlns:xsi='{XSI}' xsi:type='ChartOfAccountsPredefinedItems'><Item><ChildItems><Item><ExtDimensionTypes><ExtDimensionType name='{value}'/></ExtDimensionTypes></Item></ChildItems><Note><ExtDimensionTypes><ExtDimensionType name='{value}'/></ExtDimensionTypes></Note><ExtDimensionTypes xmlns='urn:unknown'><ExtDimensionType name='{value}'/></ExtDimensionTypes></Item>{padding}</PredefinedData>"
+        );
+        let report = rename.analyze_xml(&input, &[]).unwrap();
+        assert_eq!(report.replacements.len(), 1);
+        assert_eq!(report.uncertain.len(), 2);
+        assert_eq!(
+            apply(&input, &report),
+            input.replacen(value, "ChartOfCharacteristicTypes.OPTIONS.Shade", 1)
+        );
+    }
+}

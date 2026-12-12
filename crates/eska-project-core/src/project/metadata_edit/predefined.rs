@@ -66,6 +66,17 @@ impl OwnerKind {
         }
     }
 
+    /// Legacy payloads may omit the annotation; an explicit type must belong to this owner.
+    pub fn validate_payload_type(self, root: Node<'_, '_>) -> Result<(), EditError> {
+        if let Some(annotation) = super::value_schema::annotation(root)
+            && (annotation.namespace.as_deref() != Some(NS)
+                || annotation.name != self.payload_type())
+        {
+            return Err(EditError::UnsupportedValue);
+        }
+        Ok(())
+    }
+
     pub const fn includes_folder_field(self) -> bool {
         matches!(self, Self::Catalog | Self::Characteristics)
     }

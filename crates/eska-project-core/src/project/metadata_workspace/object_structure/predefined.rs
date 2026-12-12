@@ -45,7 +45,7 @@ impl ProjectSession {
             let path = context.path.with_extension("").join("Ext/Predefined.xml");
             let payload = inputs.required(self.project().source(), &path)?;
             let input = text(&payload)?;
-            validate_payload_type(input, kind)?;
+            kind.validate_payload_type(xml::document(input)?.root_element())?;
             let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
                 .map_err(|_| EditError::InvalidXml)?;
             let item = parsed
@@ -123,7 +123,7 @@ impl ProjectSession {
         };
         let empty = empty_payload(kind, version);
         let input = before.as_deref().map(text).transpose()?.unwrap_or(&empty);
-        validate_payload_type(input, kind)?;
+        kind.validate_payload_type(xml::document(input)?.root_element())?;
         let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
             .map_err(|_| EditError::InvalidXml)?;
         let id = ObjectId::from_parts(Some(parent), PredefinedItem.as_str(), name);
@@ -169,21 +169,6 @@ fn empty_payload(kind: OwnerKind, version: &str) -> String {
     format!(
         "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<PredefinedData xmlns=\"{namespace}\" xmlns:xsi=\"{XSI}\" xsi:type=\"{payload_type}\" version=\"{version}\">\n</PredefinedData>\n"
     )
-}
-
-fn validate_payload_type(input: &str, kind: OwnerKind) -> Result<(), ObjectError> {
-    let document = xml::document(input)?;
-    let root = document.root_element();
-    if let Some(value) = root.attribute((XSI, "type")) {
-        let (namespace, label) = value.split_once(':').map_or_else(
-            || (root.default_namespace(), value),
-            |(prefix, label)| (root.lookup_namespace_uri(Some(prefix)), label),
-        );
-        if namespace != Some(predefined::NS) || label != kind.payload_type() {
-            return Err(EditError::UnsupportedValue.into());
-        }
-    }
-    Ok(())
 }
 
 fn validate_identities(
