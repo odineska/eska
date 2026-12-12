@@ -136,8 +136,15 @@ impl ProjectSession {
         let input = insert_scalar(input, target, key, value)?;
         let editing = target.editing(&input);
         let field = property_field(&editing, key, "propertyValues")?;
-        if matches!(field.schema, ScalarSchema::Reference { .. }) && !value.is_empty() {
-            self.override_reference(value, inputs)?;
+        if let ScalarSchema::Reference { domain, .. } = &field.schema {
+            // Inline table fields are not selectable at creation time; a copy rewrites its
+            // existing references, and afterwards the scoped field editor can change them.
+            if domain == crate::project::metadata_edit::references::EXTERNAL_TABLE_FIELD {
+                return Err(invalid("propertyValues", "unsupported_property"));
+            }
+            if !value.is_empty() {
+                self.override_reference(value, inputs)?;
+            }
         }
         if matches!(
             field.schema,

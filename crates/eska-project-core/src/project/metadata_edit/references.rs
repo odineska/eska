@@ -23,6 +23,8 @@ pub fn command_group(value: &str) -> bool {
             .is_some_and(|parts| matches!(parts.as_slice(), [(MetadataKind::CommandGroup, _)]))
 }
 
+pub const EXTERNAL_TABLE_FIELD: &str = "ExternalTableField";
+
 pub fn accepts(domain: &str, parts: &[(MetadataKind, &str)]) -> bool {
     use MetadataKind as K;
     match (domain, parts) {
@@ -39,7 +41,7 @@ pub fn accepts(domain: &str, parts: &[(MetadataKind, &str)]) -> bool {
             ],
         )
         | (
-            super::reference_lists::EXTERNAL_TABLE_FIELDS,
+            EXTERNAL_TABLE_FIELD | super::reference_lists::EXTERNAL_TABLE_FIELDS,
             [
                 (K::ExternalDataSource, _),
                 (K::ExternalDataTable, _),
@@ -68,6 +70,7 @@ pub fn accepts(domain: &str, parts: &[(MetadataKind, &str)]) -> bool {
 pub fn target(domain: &str) -> Option<(MetadataKind, Option<MetadataKind>)> {
     use MetadataKind as K;
     let direct = match domain {
+        EXTERNAL_TABLE_FIELD => return Some((K::ExternalDataField, Some(K::ExternalDataTable))),
         "BasicForm" => K::Form,
         "Role" => K::Role,
         "CommonForm" => K::CommonForm,

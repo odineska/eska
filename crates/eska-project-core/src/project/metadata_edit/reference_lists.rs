@@ -15,12 +15,24 @@ pub struct Rule {
     pub domain: &'static str,
 }
 
+impl Rule {
+    pub(super) fn applicable(self, properties: Node<'_, '_>) -> bool {
+        (self.owner, self.property) != ("Table", "InputByString")
+            || super::schema::object_data_table(properties)
+    }
+}
+
 pub const EXTERNAL_TABLE_FIELDS: &str = "ExternalTableFields";
 
 const RULES: &[Rule] = &[
     Rule {
         owner: "Table",
         property: "KeyFields",
+        domain: EXTERNAL_TABLE_FIELDS,
+    },
+    Rule {
+        owner: "Table",
+        property: "InputByString",
         domain: EXTERNAL_TABLE_FIELDS,
     },
     Rule {
@@ -192,6 +204,16 @@ pub fn insert(
     if values.is_empty() {
         return EditPlan::from_replacements(input, Vec::new());
     }
+    let content = items(properties, rule.domain, values)?;
+    insert_fragment(input, properties, rule.property, &content)
+}
+
+pub(super) fn insert_fragment(
+    input: &str,
+    properties: Node<'_, '_>,
+    property: &str,
+    content: &str,
+) -> Result<EditPlan, EditError> {
     let prefix = if properties.default_namespace() == Some(MD) {
         String::new()
     } else {
@@ -200,8 +222,7 @@ pub fn insert(
             .map(|prefix| format!("{prefix}:"))
             .ok_or(EditError::InvalidXml)?
     };
-    let tag = format!("{prefix}{}", rule.property);
-    let content = items(properties, rule.domain, values)?;
+    let tag = format!("{prefix}{property}");
     let fragment = format!("<{tag}>{content}</{tag}>");
     let source = &input[properties.range()];
     let offset = properties.range().start + source.rfind("</").ok_or(EditError::InvalidXml)?;

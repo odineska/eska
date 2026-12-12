@@ -218,9 +218,66 @@ pub(super) fn field_type(
     profile: EditingProfile,
 ) -> Option<&'static str> {
     let tag = node.tag_name();
+    if top
+        && class == "Table"
+        && tag.namespace() == Some(MD)
+        && EXTERNAL_TABLE_SCALARS.contains(&tag.name())
+    {
+        let properties = node.parent_element()?;
+        return external_table_scalar(tag.name(), properties)
+            .filter(|_| unique_table_property(properties, tag.name()) == Some(node))
+            .map(|_| super::references::EXTERNAL_TABLE_FIELD);
+    }
     let field = catalog::field(class, tag.namespace().unwrap_or_default(), tag.name())?;
     ((!top || field.property) && (profile.modern() || field.since == "8.3.27"))
         .then_some(field.model_type)
+}
+
+pub(super) const EXTERNAL_TABLE_SCALARS: &[&str] = &["PresentationField", "DataVersionField"];
+
+fn unique_table_property<'a, 'input>(
+    properties: Node<'a, 'input>,
+    property: &str,
+) -> Option<Node<'a, 'input>> {
+    let mut fields = properties
+        .children()
+        .filter(|n| n.has_tag_name((MD, property)));
+    let field = fields.next()?;
+    (fields.next().is_none()
+        && field.attributes().len() == 0
+        && field.children().all(|n| n.is_text()))
+    .then_some(field)
+}
+
+fn table_property<'a>(properties: Node<'a, '_>, property: &str) -> Option<&'a str> {
+    unique_table_property(properties, property)?.text()
+}
+
+pub(super) fn object_data_table(properties: Node<'_, '_>) -> bool {
+    properties.has_tag_name((MD, "Properties"))
+        && properties
+            .parent_element()
+            .is_some_and(|owner| owner.has_tag_name((MD, "Table")))
+        && table_property(properties, "TableDataType") == Some("ObjectData")
+}
+
+pub(super) fn external_table_scalar(
+    property: &str,
+    properties: Node<'_, '_>,
+) -> Option<ScalarSchema> {
+    let active = object_data_table(properties)
+        && match property {
+            "PresentationField" => true,
+            "DataVersionField" => {
+                matches!(table_property(properties, "ReadOnly"), Some("false" | "0"))
+            }
+            _ => false,
+        };
+    active.then(|| ScalarSchema::Reference {
+        domain: super::references::EXTERNAL_TABLE_FIELD.to_owned(),
+        nullable: true,
+        reference_type: None,
+    })
 }
 
 /// Creation selectors consult the exact same catalog and special domain rules as existing fields.

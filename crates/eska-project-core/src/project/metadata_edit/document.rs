@@ -117,8 +117,10 @@ impl EditingDocument<'_> {
                     language: None,
                 });
             }
-            if let Some(rule) = super::reference_lists::rule(&class, node.tag_name().name())
-                .filter(|_| node.tag_name().namespace() == Some(schema::MD))
+            if let Some(rule) =
+                super::reference_lists::rule(&class, node.tag_name().name()).filter(|rule| {
+                    node.tag_name().namespace() == Some(schema::MD) && rule.applicable(properties)
+                })
                 && let Ok(schema) = super::reference_lists::schema(rule, Some(node))
             {
                 fields.push(EditableField {
@@ -149,15 +151,17 @@ impl EditingDocument<'_> {
             }
         }
         for rule in super::reference_lists::rules(&class).filter(|rule| {
-            !properties
-                .children()
-                .any(|node| node.has_tag_name((schema::MD, rule.property)))
+            rule.applicable(properties)
+                && !properties
+                    .children()
+                    .any(|node| node.has_tag_name((schema::MD, rule.property)))
         }) {
             fields.push(container_field(
                 rule.property,
                 super::reference_lists::schema(rule, None)?,
             ));
         }
+        append_external_table_fields(properties, &mut fields);
         for rule in type_rules.into_iter().filter(|rule| {
             !properties
                 .children()
@@ -356,6 +360,20 @@ impl EditingDocument<'_> {
                     .ok_or(EditError::UnsupportedValue)?;
                 super::reference_lists::insert(self.input, properties, rule, values)?
             }
+            PropertyChange::Text { value }
+                if schema::external_table_scalar(&step.key.name, properties).is_some() =>
+            {
+                if value.is_empty() {
+                    EditPlan::from_replacements(self.input, Vec::new())?
+                } else {
+                    super::reference_lists::insert_fragment(
+                        self.input,
+                        properties,
+                        &step.key.name,
+                        &super::escape_xml(value)?,
+                    )?
+                }
+            }
             PropertyChange::Types { keys } => {
                 let rule = super::type_sets::rule(self.id, &step.key.name)
                     .ok_or(EditError::UnsupportedValue)?;
@@ -474,6 +492,18 @@ impl EditingDocument<'_> {
             path.push(step);
             self.visit(child, kind, path, fields);
             path.pop();
+        }
+    }
+}
+
+fn append_external_table_fields(properties: Node<'_, '_>, fields: &mut Vec<EditableField>) {
+    for property in schema::EXTERNAL_TABLE_SCALARS {
+        if let Some(schema) = schema::external_table_scalar(property, properties)
+            && !properties
+                .children()
+                .any(|node| node.has_tag_name((schema::MD, *property)))
+        {
+            fields.push(container_field(property, schema));
         }
     }
 }

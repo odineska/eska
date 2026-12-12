@@ -396,7 +396,12 @@ fn metadata_reference_property(node: Node<'_, '_>) -> bool {
     if node.tag_name().namespace() == Some(MD)
         && matches!(
             (class, node.tag_name().name()),
-            ("EventSubscription", "Handler") | ("ScheduledJob", "MethodName")
+            ("EventSubscription", "Handler")
+                | ("ScheduledJob", "MethodName")
+                | (
+                    "Table",
+                    "PresentationField" | "DataVersionField" | "ParentField"
+                )
         )
     {
         return true;

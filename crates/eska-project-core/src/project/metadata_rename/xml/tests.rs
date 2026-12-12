@@ -341,3 +341,36 @@ fn large_xml_keeps_exact_ranges_without_allocating_a_dom_for_every_cell() {
         input.replace("Catalog.Old", "Catalog.Новый")
     );
 }
+
+#[test]
+fn external_table_rename_keeps_typed_bindings_and_ignores_homonyms() {
+    let parts = [
+        ("ExternalDataSource", "Remote"),
+        ("Table", "Orders"),
+        ("Field", "Token"),
+    ]
+    .map(|(kind, name)| (kind.to_owned(), name.to_owned()));
+    let rename = ReferenceRename::new(&parts, "Revision", &[]).unwrap();
+    let path = "ExternalDataSource.Remote.Table.Orders.Field.Token";
+    for padding in [String::new(), " ".repeat(600_000)] {
+        let input = format!(
+            "<MetaDataObject xmlns='{MD}' xmlns:xr='{XR}'><Table><Properties><PresentationField>{path}</PresentationField><DataVersionField>{path}</DataVersionField><InputByString><xr:Field>{path}</xr:Field></InputByString><Comment>{path}{padding}</Comment></Properties></Table></MetaDataObject>"
+        );
+        let analysis = rename.analyze_xml(&input, &[]).unwrap();
+        assert_eq!(analysis.replacements.len(), 3);
+        assert_eq!(
+            apply(&input, &analysis),
+            input
+                .replace(
+                    &format!("{path}<"),
+                    "ExternalDataSource.Remote.Table.Orders.Field.Revision<"
+                )
+                .replace(
+                    &format!(
+                        "<Comment>ExternalDataSource.Remote.Table.Orders.Field.Revision{padding}"
+                    ),
+                    &format!("<Comment>{path}{padding}")
+                )
+        );
+    }
+}
