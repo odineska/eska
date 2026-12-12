@@ -6,6 +6,7 @@ mod choice_links;
 pub(crate) mod choice_parameters;
 mod document;
 pub(crate) mod ext_dimensions;
+pub(crate) mod external_hierarchy;
 mod hierarchy;
 pub(crate) mod lengths;
 pub(crate) mod numbering;

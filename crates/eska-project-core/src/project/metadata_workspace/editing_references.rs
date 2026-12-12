@@ -48,6 +48,16 @@ impl ProjectSession {
         else {
             return Err(EditError::UnsupportedValue.into());
         };
+        if domain == crate::project::metadata_edit::external_hierarchy::PARENT_DOMAIN {
+            let (_, input) = self.editing_source(id)?;
+            let valid =
+                crate::project::metadata_edit::external_hierarchy::parent_choices(&input, id)?;
+            return Ok(self
+                .external_table_field_choices(id)?
+                .into_iter()
+                .filter(|target| valid.contains(&target.value))
+                .collect());
+        }
         if domain == "FunctionalOptionLocation" {
             return self.reference_list_choices(domain);
         }

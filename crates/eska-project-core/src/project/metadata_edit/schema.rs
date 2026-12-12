@@ -218,6 +218,9 @@ pub(super) fn field_type(
     profile: EditingProfile,
 ) -> Option<&'static str> {
     let tag = node.tag_name();
+    if top && class == "Table" && node.has_tag_name((MD, super::external_hierarchy::ROOT_MARKER)) {
+        return None; // The table editor derives the marker type from its bound key.
+    }
     if top
         && class == "Table"
         && tag.namespace() == Some(MD)
@@ -226,14 +229,21 @@ pub(super) fn field_type(
         let properties = node.parent_element()?;
         return external_table_scalar(tag.name(), properties)
             .filter(|_| unique_table_property(properties, tag.name()) == Some(node))
-            .map(|_| super::references::EXTERNAL_TABLE_FIELD);
+            .map(|_| {
+                if tag.name() == "ParentField" {
+                    super::external_hierarchy::PARENT_DOMAIN
+                } else {
+                    super::references::EXTERNAL_TABLE_FIELD
+                }
+            });
     }
     let field = catalog::field(class, tag.namespace().unwrap_or_default(), tag.name())?;
     ((!top || field.property) && (profile.modern() || field.since == "8.3.27"))
         .then_some(field.model_type)
 }
 
-pub(super) const EXTERNAL_TABLE_SCALARS: &[&str] = &["PresentationField", "DataVersionField"];
+pub(super) const EXTERNAL_TABLE_SCALARS: &[&str] =
+    &["PresentationField", "DataVersionField", "ParentField"];
 
 fn unique_table_property<'a, 'input>(
     properties: Node<'a, 'input>,
@@ -267,14 +277,19 @@ pub(super) fn external_table_scalar(
 ) -> Option<ScalarSchema> {
     let active = object_data_table(properties)
         && match property {
-            "PresentationField" => true,
+            "PresentationField" | "ParentField" => true,
             "DataVersionField" => {
                 matches!(table_property(properties, "ReadOnly"), Some("false" | "0"))
             }
             _ => false,
         };
     active.then(|| ScalarSchema::Reference {
-        domain: super::references::EXTERNAL_TABLE_FIELD.to_owned(),
+        domain: (if property == "ParentField" {
+            super::external_hierarchy::PARENT_DOMAIN
+        } else {
+            super::references::EXTERNAL_TABLE_FIELD
+        })
+        .to_owned(),
         nullable: true,
         reference_type: None,
     })

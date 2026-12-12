@@ -134,7 +134,8 @@ pub fn describe(
                     choice_json
                 }).collect::<Vec<_>>());
                 value["caption"] = paired(labels, |locale| if key.is_none() {
-                    locale.text("platform-presentation-unset")
+                    if field.path[0].key.name == "UnfilledParentValue" { "NULL".to_owned() }
+                    else { locale.text("platform-presentation-unset") }
                 } else if key.as_ref().is_some_and(|key| key.name == "boolean") {
                     locale.text(if matches!(field.value.as_str(), "true" | "1") { "platform-presentation-boolean-true" } else { "platform-presentation-boolean-false" })
                 } else if field.value.is_empty() { locale.text("platform-presentation-empty-string")

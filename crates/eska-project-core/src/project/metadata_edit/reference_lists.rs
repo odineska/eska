@@ -224,24 +224,33 @@ pub(super) fn insert_fragment(
     };
     let tag = format!("{prefix}{property}");
     let fragment = format!("<{tag}>{content}</{tag}>");
+    insert_xml_fragment(input, properties, &fragment)
+}
+
+pub(super) fn insert_xml_fragment(
+    input: &str,
+    properties: Node<'_, '_>,
+    fragment: &str,
+) -> Result<EditPlan, EditError> {
     let source = &input[properties.range()];
     let offset = properties.range().start + source.rfind("</").ok_or(EditError::InvalidXml)?;
-    let (range, text) = if let Some(indent) = indentation(input, properties.range().start) {
-        let start = input[..offset].rfind('\n').map_or(0, |index| index + 1);
-        if input[start..offset]
-            .chars()
-            .all(|character| matches!(character, ' ' | '\t'))
-        {
-            (
-                start..offset,
-                format!("{indent}\t{fragment}{}{indent}", newline(input)),
-            )
-        } else {
-            (offset..offset, fragment)
-        }
-    } else {
-        (offset..offset, fragment)
-    };
+    let (range, text) = indentation(input, properties.range().start).map_or_else(
+        || (offset..offset, fragment.to_owned()),
+        |indent| {
+            let start = input[..offset].rfind('\n').map_or(0, |index| index + 1);
+            if input[start..offset]
+                .chars()
+                .all(|character| matches!(character, ' ' | '\t'))
+            {
+                (
+                    start..offset,
+                    format!("{indent}\t{fragment}{}{indent}", newline(input)),
+                )
+            } else {
+                (offset..offset, fragment.to_owned())
+            }
+        },
+    );
     patch::replacements_plan(input, vec![Replacement { range, text }])
 }
 

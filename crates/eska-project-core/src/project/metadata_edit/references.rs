@@ -41,7 +41,9 @@ pub fn accepts(domain: &str, parts: &[(MetadataKind, &str)]) -> bool {
             ],
         )
         | (
-            EXTERNAL_TABLE_FIELD | super::reference_lists::EXTERNAL_TABLE_FIELDS,
+            EXTERNAL_TABLE_FIELD
+            | super::external_hierarchy::PARENT_DOMAIN
+            | super::reference_lists::EXTERNAL_TABLE_FIELDS,
             [
                 (K::ExternalDataSource, _),
                 (K::ExternalDataTable, _),
@@ -70,7 +72,9 @@ pub fn accepts(domain: &str, parts: &[(MetadataKind, &str)]) -> bool {
 pub fn target(domain: &str) -> Option<(MetadataKind, Option<MetadataKind>)> {
     use MetadataKind as K;
     let direct = match domain {
-        EXTERNAL_TABLE_FIELD => return Some((K::ExternalDataField, Some(K::ExternalDataTable))),
+        EXTERNAL_TABLE_FIELD | super::external_hierarchy::PARENT_DOMAIN => {
+            return Some((K::ExternalDataField, Some(K::ExternalDataTable)));
+        }
         "BasicForm" => K::Form,
         "Role" => K::Role,
         "CommonForm" => K::CommonForm,

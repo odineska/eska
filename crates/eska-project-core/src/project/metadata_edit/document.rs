@@ -162,6 +162,7 @@ impl EditingDocument<'_> {
             ));
         }
         append_external_table_fields(properties, &mut fields);
+        append_external_root_field(properties, self.id, &mut fields, &mut read_only_properties);
         for rule in type_rules.into_iter().filter(|rule| {
             !properties
                 .children()
@@ -313,12 +314,29 @@ impl EditingDocument<'_> {
                 super::values::replace_value(self.input, node, key.as_ref(), value)?
             }
         };
+        super::external_hierarchy::validate_transition(
+            self.id,
+            &path[0].key.name,
+            change,
+            self.input,
+            plan.output(),
+        )?;
+        self.finish_update(&parsed, node, &field.schema, plan)
+    }
+
+    fn finish_update(
+        &self,
+        parsed: &ParsedDescriptor,
+        node: Node<'_, '_>,
+        schema: &ScalarSchema,
+        plan: EditPlan,
+    ) -> Result<EditPlan, EditError> {
         let after = self.parsed(plan.output())?;
         // The function's only dependent field was already validated and placed in
         // the plan. It precedes Type, so the latter moves when the flag changes.
         if !plan.is_empty()
             && !matches!(
-                field.schema,
+                schema,
                 ScalarSchema::Types {
                     domain: super::TypeDomain::FunctionReturn,
                     ..
@@ -347,6 +365,16 @@ impl EditingDocument<'_> {
         let Some(step) = path.first().filter(|_| path.len() == 1) else {
             return Ok(None);
         };
+        if step.key.namespace.as_deref() == Some(schema::MD)
+            && step.key.name == "ParentField"
+            && let Some(ScalarSchema::Reference { domain, .. }) =
+                schema::external_table_scalar("ParentField", properties)
+            && domain == super::external_hierarchy::PARENT_DOMAIN
+            && let PropertyChange::Text { value } = change
+        {
+            return super::external_hierarchy::write_parent(self.input, properties, self.id, value)
+                .map(Some);
+        }
         if properties
             .children()
             .any(|child| child.has_tag_name((schema::MD, step.key.name.as_str())))
@@ -501,6 +529,20 @@ impl EditingDocument<'_> {
             self.visit(child, kind, path, fields);
             path.pop();
         }
+    }
+}
+
+fn append_external_root_field(
+    properties: Node<'_, '_>,
+    id: &ObjectId,
+    fields: &mut Vec<EditableField>,
+    read_only_properties: &mut Vec<ReadOnlyProperty>,
+) {
+    if let Some((schema, value)) = super::external_hierarchy::root_schema(properties, id) {
+        let mut field = container_field(super::external_hierarchy::ROOT_MARKER, schema);
+        field.value = value;
+        read_only_properties.retain(|property| property.key != field.path[0].key);
+        fields.push(field);
     }
 }
 

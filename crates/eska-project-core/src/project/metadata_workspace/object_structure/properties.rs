@@ -139,7 +139,11 @@ impl ProjectSession {
         if let ScalarSchema::Reference { domain, .. } = &field.schema {
             // Inline table fields are not selectable at creation time; a copy rewrites its
             // existing references, and afterwards the scoped field editor can change them.
-            if domain == crate::project::metadata_edit::references::EXTERNAL_TABLE_FIELD {
+            if matches!(
+                domain.as_str(),
+                crate::project::metadata_edit::references::EXTERNAL_TABLE_FIELD
+                    | crate::project::metadata_edit::external_hierarchy::PARENT_DOMAIN
+            ) {
                 return Err(invalid("propertyValues", "unsupported_property"));
             }
             if !value.is_empty() {
