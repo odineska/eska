@@ -1493,3 +1493,6 @@ op-list-extensions = Reading the list of extensions
 op-export-configuration = Exporting the configuration
 op-save-configuration = Saving the configuration to a file
 op-read-extension-info = Reading extension metadata
+
+object-predefined-record = Item
+object-predefined-folder = Folder

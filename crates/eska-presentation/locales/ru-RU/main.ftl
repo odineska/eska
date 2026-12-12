@@ -1493,3 +1493,6 @@ op-list-extensions = Чтение списка расширений
 op-export-configuration = Выгрузка конфигурации
 op-save-configuration = Сохранение конфигурации в файл
 op-read-extension-info = Чтение метаданных расширения
+
+object-predefined-record = Элемент
+object-predefined-folder = Группа

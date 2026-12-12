@@ -178,9 +178,14 @@ impl ProjectSession {
             .find(|node| node.is_element() && node.range() == target.range)
             .ok_or(EditError::Conflict)?;
         let name_range = xml::name(node)?.range();
-        if xml::properties(node)?.children().any(|node| {
-            node.has_tag_name((xml::MD, "ObjectBelonging")) && node.text() == Some("Adopted")
-        }) {
+        let extension_root = self.structural_extension() && id == self.source.root().id();
+        if !extension_root
+            && xml::properties(node)?.children().any(|node| {
+                node.has_tag_name((xml::MD, "ObjectBelonging"))
+                    && (node.text() == Some("Adopted")
+                        || (self.structural_extension() && node.text() != Some("Own")))
+            })
+        {
             return Err(EditError::ReadOnly.into());
         }
         let parts =

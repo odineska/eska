@@ -20,8 +20,22 @@ impl ProjectSession {
         parent: Option<&ObjectId>,
         kind: MetadataKind,
     ) -> Result<Vec<ObjectInitialField>, ObjectError> {
-        if !self.object_schema(parent)?.kinds.contains(&kind) {
+        let schema = self.object_schema(parent)?;
+        if !schema.kinds.contains(&kind) {
             return Err(ObjectError::Unsupported(kind));
+        }
+        if schema
+            .optional_properties
+            .get(kind.as_str())
+            .is_some_and(|fields| fields.iter().any(|field| field == "IsFolder"))
+        {
+            return Ok(vec![ObjectInitialField {
+                property: "IsFolder".to_owned(),
+                choices: ObjectInitialChoices::Values {
+                    domain: "PredefinedRecordKind".to_owned(),
+                    values: vec!["false".to_owned(), "true".to_owned()],
+                },
+            }]);
         }
         let id = ObjectId::from_parts(parent, kind.as_str(), "Object");
         let mut result = Vec::new();

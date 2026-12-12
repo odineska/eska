@@ -3,7 +3,7 @@
 use super::{ObjectSummary, ProjectSession, WorkspaceError};
 use crate::project::{
     configurator::TreeOptions,
-    metadata_model::{MetadataKind, NodeId, ObjectId},
+    metadata_model::{CollectionKind, MetadataKind, NodeId, ObjectId},
     metadata_parser::{LoadError, PropertiesMode},
 };
 
@@ -38,10 +38,23 @@ impl ProjectSession {
         parts: &[(MetadataKind, &str)],
     ) -> Result<ObjectSummary, WorkspaceError> {
         let mut parent: Option<ObjectId> = None;
+        let mut previous_kind = None;
         for &(kind, name) in parts {
             if let Some(id) = &parent {
                 self.children(&NodeId::Object(id.clone()), TreeOptions::default())?;
+                if kind == MetadataKind::PredefinedItem
+                    && previous_kind != Some(MetadataKind::PredefinedItem)
+                {
+                    self.children(
+                        &NodeId::Collection {
+                            owner: id.clone(),
+                            kind: CollectionKind::Metadata(MetadataKind::PredefinedItem),
+                        },
+                        TreeOptions::default(),
+                    )?;
+                }
             }
+            previous_kind = Some(kind);
             let id = ObjectId::from_parts(parent.as_ref(), kind.as_str(), name);
             self.object(&id)?;
             parent = Some(id);
@@ -70,7 +83,6 @@ impl ProjectSession {
         owner: &ObjectId,
         name: &str,
     ) -> Result<ObjectSummary, WorkspaceError> {
-        use crate::project::metadata_model::CollectionKind;
         self.children(&NodeId::Object(owner.clone()), TreeOptions::default())?;
         let collection = NodeId::Collection {
             owner: owner.clone(),

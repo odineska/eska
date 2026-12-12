@@ -111,6 +111,10 @@ pub struct ObjectSchema {
     pub kinds: Vec<MetadataKind>,
     pub parent: Option<ObjectId>,
     pub module_roles: Vec<ModuleRole>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_prefix: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub optional_properties: BTreeMap<String, Vec<String>>,
     pub operations: Vec<&'static str>,
     pub prepared_plans: bool,
     pub required_properties: BTreeMap<String, Vec<String>>,

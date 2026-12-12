@@ -90,6 +90,9 @@ impl EditingDocument<'_> {
             .descendants()
             .find(|node| node.is_element() && node.range() == object.range)
             .ok_or(EditError::UnsupportedValue)?;
+        if self.predefined {
+            return Ok(self.inspect_predefined(node));
+        }
         let properties = node
             .children()
             .find(|node| node.has_tag_name((schema::MD, "Properties")))
@@ -173,6 +176,44 @@ impl EditingDocument<'_> {
         })
     }
 
+    fn inspect_predefined(&self, node: Node<'_, '_>) -> PropertyEditing {
+        let mut fields = Vec::new();
+        let mut read_only_properties = Vec::new();
+        for (field, step) in children(node) {
+            if field.has_tag_name((super::predefined::NS, step.key.name.as_str()))
+                && matches!(step.key.name.as_str(), "Code" | "Description")
+                && super::predefined::catalog_owner(self.id).is_some()
+                && field.attributes().len() == 0
+                && field.children().all(|child| child.is_text())
+                && node
+                    .children()
+                    .filter(|child| {
+                        child.has_tag_name((super::predefined::NS, step.key.name.as_str()))
+                    })
+                    .count()
+                    == 1
+            {
+                fields.push(EditableField {
+                    path: vec![step],
+                    value: field.text().unwrap_or_default().to_owned(),
+                    schema: ScalarSchema::Text { domain: None },
+                    language: None,
+                });
+            } else {
+                read_only_properties.push(ReadOnlyProperty {
+                    key: step.key,
+                    reason: "unsupported_domain_or_shape",
+                });
+            }
+        }
+        PropertyEditing {
+            snapshot: snapshot(self.input),
+            profile: self.profile.name(),
+            read_only_properties,
+            fields,
+        }
+    }
+
     /// A stale source or unadvertised address is rejected before constructing any replacement.
     pub fn update(
         &self,
@@ -204,13 +245,18 @@ impl EditingDocument<'_> {
             .descendants()
             .find(|node| node.is_element() && node.range() == object.range)
             .ok_or(EditError::UnsupportedValue)?;
-        let mut node = node
-            .children()
-            .find(|node| node.has_tag_name((schema::MD, "Properties")))
-            .ok_or(EditError::UnsupportedValue)?;
-        if let Some(plan) = self.insert_missing(node, path, change)? {
-            return Ok(plan);
-        }
+        let mut node = if self.predefined {
+            node
+        } else {
+            let properties = node
+                .children()
+                .find(|node| node.has_tag_name((schema::MD, "Properties")))
+                .ok_or(EditError::UnsupportedValue)?;
+            if let Some(plan) = self.insert_missing(properties, path, change)? {
+                return Ok(plan);
+            }
+            properties
+        };
         for step in path {
             node = children(node)
                 .into_iter()

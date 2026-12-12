@@ -511,14 +511,41 @@ impl ProjectSession {
             return Ok(false);
         }
         let policy = self.support_files(&[path.to_path_buf()])?;
-        Ok(policy.diagnostics.is_empty()
-            && policy.objects.iter().any(|object| {
+        let editable = |id: &ObjectId| {
+            policy.objects.iter().any(|object| {
                 &object.object_id == id
                     && matches!(
                         object.state,
                         State::Unrestricted | State::EditableWithSupport
                     )
-            }))
+            })
+        };
+        if id
+            .as_str()
+            .rsplit('/')
+            .next()
+            .is_some_and(|part| part.starts_with("predefined-item:"))
+        {
+            if self.project().configuration().project_type()
+                != crate::project::ProjectType::Configuration
+            {
+                return Ok(false);
+            }
+            let Some(owner) = crate::project::metadata_edit::predefined::catalog_owner(id) else {
+                return Ok(false);
+            };
+            let Some(location) = self
+                .source
+                .object_descriptor(&owner)
+                .map_err(WorkspaceError::Source)?
+            else {
+                return Ok(false);
+            };
+            if self.source_protections.blocks(&location.path, None) || !editable(&owner) {
+                return Ok(false);
+            }
+        }
+        Ok(policy.diagnostics.is_empty() && editable(id))
     }
 
     /// Generated reference types must name a declared object in this project.
@@ -601,6 +628,14 @@ impl ProjectSession {
         if plan.is_empty() {
             return Ok(());
         }
+        if id
+            .as_str()
+            .rsplit('/')
+            .next()
+            .is_some_and(|part| part.starts_with("predefined-item:"))
+        {
+            return self.validate_predefined_catalog_fields(id, plan);
+        }
         let lengths = PredefinedLengths::changed(plan.original(), plan.output())?;
         let dimensions = PredefinedDimensions::changed(plan.original(), plan.output())?;
         if lengths.is_none() && dimensions.is_none() {
@@ -620,6 +655,60 @@ impl ProjectSession {
             }
             if let Some(dimensions) = dimensions {
                 dimensions.validate(&input)?;
+            }
+        }
+        Ok(())
+    }
+    /// Recheck current catalog constraints on preview, save and exact-byte undo/redo.
+    fn validate_predefined_catalog_fields(
+        &self,
+        id: &ObjectId,
+        plan: &EditPlan,
+    ) -> Result<(), PropertyEditError> {
+        use crate::project::metadata_edit::predefined::{CatalogFields, NS, catalog_owner};
+        use crate::project::metadata_parser::{self, PropertiesMode};
+        let owner = catalog_owner(id).ok_or(EditError::UnsupportedValue)?;
+        let (_, definition) = self.editing_source(&owner)?;
+        let descriptor =
+            roxmltree::Document::parse(&definition).map_err(|_| EditError::InvalidXml)?;
+        let properties = descriptor
+            .root_element()
+            .children()
+            .find(|node| node.has_tag_name(("http://v8.1c.ru/8.3/MDClasses", "Catalog")))
+            .and_then(|catalog| {
+                catalog
+                    .children()
+                    .find(|node| node.has_tag_name(("http://v8.1c.ru/8.3/MDClasses", "Properties")))
+            })
+            .ok_or(EditError::InvalidXml)?;
+        let constraints = CatalogFields::read(properties)?;
+        let read = |input| {
+            let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
+                .map_err(|_| EditError::InvalidXml)?;
+            let target = parsed
+                .objects
+                .iter()
+                .find(|item| item.metadata.id() == id)
+                .ok_or(EditError::Conflict)?;
+            let document = roxmltree::Document::parse(input).map_err(|_| EditError::InvalidXml)?;
+            let item = document
+                .descendants()
+                .find(|node| node.is_element() && node.range() == target.range)
+                .ok_or(EditError::Conflict)?;
+            let field = |key| {
+                item.children()
+                    .find(|node| node.has_tag_name((NS, key)))
+                    .and_then(|node| node.text())
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            Ok::<_, EditError>([field("Code"), field("Description")])
+        };
+        let before = read(plan.original())?;
+        let after = read(plan.output())?;
+        for ((key, before), after) in ["Code", "Description"].into_iter().zip(before).zip(after) {
+            if before != after {
+                constraints.validate(key, &after)?;
             }
         }
         Ok(())

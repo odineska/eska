@@ -51,6 +51,7 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
         schema
             .required_properties
             .values()
+            .chain(schema.optional_properties.values())
             .chain(schema.reference_properties.values())
             .chain(schema.type_properties.values())
             .chain(schema.unique_properties.values())
@@ -58,7 +59,18 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
             .map(|key| {
                 (
                     key.clone(),
-                    labels.caption(&format!("platform-property-md-{key}")),
+                    labels.caption(&format!(
+                        "platform-property-{}-{key}",
+                        if schema
+                            .optional_properties
+                            .values()
+                            .any(|fields| fields.contains(key))
+                        {
+                            "predef"
+                        } else {
+                            "md"
+                        }
+                    )),
                 )
             })
             .collect(),
@@ -84,7 +96,11 @@ pub fn object_schema_for(
             let mut value = match field.choices {
                 ObjectInitialChoices::Types(choices) => json!({"kind":"types","multiple":true,"options":choices.iter().map(|choice| editing::type_choice(labels,choice)).collect::<Vec<_>>()}),
                 ObjectInitialChoices::References { multiple, choices } => json!({"kind":"references","multiple":multiple,"options":choices.iter().map(|choice| editing::reference_choice(labels,choice)).collect::<Vec<_>>()}),
-                ObjectInitialChoices::Values { domain, values } => json!({"kind":"values","multiple":false,"options":values.into_iter().map(|value| json!({"caption":editing::paired(labels,|locale| locale.enum_caption(&domain,&value).unwrap_or_else(|| editing::reference_caption(locale,&value))),"value":value})).collect::<Vec<_>>()}),
+                ObjectInitialChoices::Values { domain, values } => json!({"kind":"values","multiple":false,"options":values.into_iter().map(|value| json!({"caption":editing::paired(labels,|locale| if domain == "PredefinedRecordKind" {
+                    locale.text(if value == "true" { "object-predefined-folder" } else { "object-predefined-record" })
+                } else {
+                    locale.enum_caption(&domain,&value).unwrap_or_else(|| editing::reference_caption(locale,&value))
+                }),"value":value})).collect::<Vec<_>>()}),
             };
             value["property"] = json!(field.property);
             value

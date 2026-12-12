@@ -62,6 +62,8 @@ pub fn empty_source(project: &Project) -> Result<bool, ObjectError> {
 pub fn schema() -> ObjectSchema {
     ObjectSchema {
         schema_version: 1,
+        name_prefix: None,
+        optional_properties: BTreeMap::new(),
         kinds: vec![MetadataKind::Configuration],
         module_roles: Vec::new(),
         parent: None,

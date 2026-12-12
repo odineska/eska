@@ -5,7 +5,9 @@ mod copying;
 mod creating;
 mod deleting;
 mod discovery;
+mod extension;
 mod modules;
+mod predefined;
 mod properties;
 #[cfg(test)]
 mod tests;
@@ -34,16 +36,21 @@ impl ProjectSession {
         &mut self,
         parent: Option<&ObjectId>,
     ) -> Result<ObjectSchema, ObjectError> {
-        if self.project().configuration().project_type() == crate::project::ProjectType::Extension {
-            return Err(ObjectError::Unsupported(MetadataKind::Configuration));
-        }
         let parent = self.canonical_parent(parent);
         let module_owner = parent
             .as_ref()
             .unwrap_or_else(|| self.source.root().id())
             .clone();
-        let module_roles = self.missing_module_roles(&module_owner)?;
-        let kinds = if let Some(parent) = parent.as_ref() {
+        let extension = self.structural_extension();
+        let module_roles = if extension {
+            Vec::new()
+        } else {
+            self.missing_module_roles(&module_owner)?
+        };
+        let mut kinds = if extension {
+            self.extension_creation_kinds(parent.as_ref(), &mut Inputs::default())?
+                .to_vec()
+        } else if let Some(parent) = parent.as_ref() {
             let object = self.reveal_declared_object(parent)?;
             ConfiguratorSchema::collections(object.kind).to_vec()
         } else {
@@ -53,8 +60,25 @@ impl ProjectSession {
                 .filter(|kind| kind.collection_folder().is_some())
                 .collect()
         };
+        let optional_properties = self.structural_optional_fields(parent.as_ref(), &mut kinds)?;
+        let name_prefix = if extension && parent.is_none() {
+            Some(self.extension_name_prefix()?)
+        } else {
+            None
+        };
+        let operations = if extension {
+            if kinds.is_empty() {
+                Vec::new()
+            } else {
+                vec!["create"]
+            }
+        } else {
+            vec!["create", "copy", "delete"]
+        };
         Ok(ObjectSchema {
             schema_version: 1,
+            name_prefix,
+            optional_properties,
             required_properties: kinds
                 .iter()
                 .copied()
@@ -101,9 +125,29 @@ impl ProjectSession {
             kinds,
             parent,
             module_roles,
-            operations: vec!["create", "copy", "delete"],
+            operations,
             prepared_plans: true,
         })
+    }
+
+    fn structural_optional_fields(
+        &mut self,
+        parent: Option<&ObjectId>,
+        kinds: &mut Vec<MetadataKind>,
+    ) -> Result<BTreeMap<String, Vec<String>>, ObjectError> {
+        if kinds.contains(&MetadataKind::PredefinedItem) {
+            if let Some(parent) = parent {
+                let fields = self.predefined_creation_fields(parent)?;
+                if !fields.is_empty() {
+                    return Ok(BTreeMap::from([(
+                        MetadataKind::PredefinedItem.as_str().to_owned(),
+                        fields.into_iter().map(str::to_owned).collect(),
+                    )]));
+                }
+            }
+            kinds.retain(|kind| *kind != MetadataKind::PredefinedItem);
+        }
+        Ok(BTreeMap::new())
     }
 
     /// Allocate all new identities once and compute a source-only structural preview.
@@ -196,12 +240,8 @@ impl ProjectSession {
         let source = self.source.reopen().map_err(WorkspaceError::Source)?;
         let mut current = Self::open(source)?;
         current.source_protections = self.source_protections.clone();
-        if current.project().configuration().project_type()
-            == crate::project::ProjectType::Extension
-        {
-            return Err(ObjectError::Unsupported(MetadataKind::Configuration));
-        }
         let mut inputs = Inputs::default();
+        current.validate_structural_request(request, &mut inputs)?;
         let mut plan = match request {
             ObjectRequest::CreateModule { owner, role } => {
                 current.create_module(owner, *role, request, &mut inputs)?
@@ -226,7 +266,15 @@ impl ProjectSession {
                 template,
                 ..
             } => {
-                if let Some(template) = template {
+                if *kind == MetadataKind::PredefinedItem && template.is_none() {
+                    current.create_predefined(
+                        name,
+                        parent.as_ref(),
+                        request,
+                        identities,
+                        &mut inputs,
+                    )?
+                } else if let Some(template) = template {
                     if current.reveal_declared_object(template)?.kind != *kind {
                         return Err(crate::project::metadata_objects::invalid(
                             "template",
@@ -256,7 +304,16 @@ impl ProjectSession {
                 current.delete_object(object, request, identities, &mut inputs)?
             }
         };
-        current.object_properties(&mut plan, &mut inputs)?;
+        if !matches!(
+            request,
+            ObjectRequest::Create {
+                kind: MetadataKind::PredefinedItem,
+                template: None,
+                ..
+            }
+        ) {
+            current.object_properties(&mut plan, &mut inputs)?;
+        }
         plan.inputs = inputs
             .files
             .iter()
@@ -274,6 +331,27 @@ impl ProjectSession {
         plan.prepared.expected_output_snapshot = output_snapshot(&plan);
         current.object_support(&plan)?;
         Ok(plan)
+    }
+
+    fn validate_structural_request(
+        &mut self,
+        request: &ObjectRequest,
+        inputs: &mut Inputs,
+    ) -> Result<(), ObjectError> {
+        if self.structural_extension() {
+            let ObjectRequest::Create {
+                kind,
+                name,
+                parent,
+                template: None,
+                ..
+            } = request
+            else {
+                return Err(EditError::ReadOnly.into());
+            };
+            self.validate_extension_create(*kind, name, parent.as_ref(), inputs)?;
+        }
+        Ok(())
     }
 
     fn object_support(&mut self, plan: &ObjectPlan) -> Result<(), ObjectError> {

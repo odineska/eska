@@ -1566,3 +1566,241 @@ fn external_modules_preserve_direct_and_wrapped_layouts() {
 
 #[cfg(windows)]
 mod windows;
+
+#[test]
+fn predefined_catalog_creation_edit_and_replay_are_checked() {
+    use crate::project::metadata_edit::EditError;
+
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor(
+            "Configuration",
+            "Demo",
+            1,
+            "",
+            "<Catalog>Goods</Catalog><ChartOfAccounts>Accounts</ChartOfAccounts>",
+        ),
+    );
+    let owner = descriptor(
+        "Catalog",
+        "Goods",
+        2,
+        "<Hierarchical>true</Hierarchical><CodeLength>2</CodeLength><DescriptionLength>8</DescriptionLength><CodeType>Number</CodeType>",
+        "",
+    );
+    stand.write("Catalogs/Goods.xml", &owner);
+    stand.write(
+        "ChartsOfAccounts/Accounts.xml",
+        &descriptor("ChartOfAccounts", "Accounts", 3, "", ""),
+    );
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let catalog = id(MetadataKind::Catalog, "Goods", None);
+    let account = id(MetadataKind::ChartOfAccounts, "Accounts", None);
+    let kind = MetadataKind::PredefinedItem;
+    assert!(
+        project
+            .object_schema(Some(&catalog))
+            .unwrap()
+            .kinds
+            .contains(&kind)
+    );
+    assert!(
+        !project
+            .object_schema(Some(&account))
+            .unwrap()
+            .kinds
+            .contains(&kind)
+    );
+
+    let request = property_values(
+        create_request(kind, "Group", Some(catalog.clone())),
+        &[("Description", "Группа"), ("IsFolder", "true")],
+    );
+    let first = project.preview_object(&request).unwrap();
+    let file = stand.source().join("Catalogs/Goods/Ext/Predefined.xml");
+    assert!(!file.exists());
+    assert_eq!(first.files.len(), 1);
+    let group = project
+        .apply_object(&first.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let request = property_values(
+        create_request(kind, "Nested", Some(group.clone())),
+        &[("Code", "12"), ("Description", "Склад &")],
+    );
+    let second = project.preview_object(&request).unwrap();
+    let child = project
+        .apply_object(&second.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let original = fs::read_to_string(&file).unwrap();
+    assert!(original.contains("Склад &amp;"));
+    assert_eq!(child.parent().as_ref(), Some(&group));
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Catalogs/Goods.xml")).unwrap(),
+        owner
+    );
+    assert!(matches!(
+        project.preview_object(&create_request(kind, "nEsTeD", Some(catalog.clone()))),
+        Err(ObjectError::Collision(_))
+    ));
+    assert!(
+        project
+            .preview_object(&create_request(kind, "NotAFolder", Some(child.clone())))
+            .is_err()
+    );
+    verify_predefined_edit_and_undo(project, &child, &file, &original);
+    let stale = project
+        .preview_object(&create_request(kind, "Stale", Some(catalog)))
+        .unwrap();
+    stand.write(
+        "Catalogs/Goods.xml",
+        &owner.replace("<CodeLength>2", "<CodeLength>1"),
+    );
+    assert!(matches!(
+        project.apply_object(&stale.prepared),
+        Err(ObjectError::Edit(EditError::Conflict))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+}
+
+fn verify_predefined_edit_and_undo(
+    project: &mut ProjectSession,
+    child: &ObjectId,
+    file: &Path,
+    original: &str,
+) {
+    use crate::project::metadata_edit::{EditError, PropertyChange};
+    use crate::project::metadata_workspace::PropertyEditError;
+    let edit = project.property_editing(child).unwrap();
+    assert!(edit.writable);
+    assert_eq!(edit.properties.fields.len(), 2);
+    let code = edit
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key.name == "Code")
+        .unwrap()
+        .path
+        .clone();
+    let change = |value: &str| PropertyChange::Text {
+        value: value.to_owned(),
+    };
+    assert!(matches!(
+        project.update_property(
+            child,
+            &edit.properties.snapshot,
+            None,
+            &code,
+            &change("ABC")
+        ),
+        Err(PropertyEditError::Edit(EditError::InvalidValue))
+    ));
+    project
+        .update_property(child, &edit.properties.snapshot, None, &code, &change("13"))
+        .unwrap();
+    assert!(
+        fs::read_to_string(file)
+            .unwrap()
+            .contains("<Code>13</Code>")
+    );
+    let updated = project.property_editing(child).unwrap();
+    project
+        .undo_property(child, &updated.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
+}
+
+#[test]
+fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
+    let stand = Stand::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-owner-composition/first");
+    for relative in [
+        "Configuration.xml",
+        "Catalogs/F_OwnCatalog.xml",
+        "Catalogs/ProbeOwner.xml",
+    ] {
+        stand.write(
+            relative,
+            &fs::read_to_string(fixture.join(relative)).unwrap(),
+        );
+    }
+    fs::write(stand.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    let adopted_path = stand.source().join("Catalogs/ProbeOwner.xml");
+    let adopted = fs::read(&adopted_path).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let schema = project.object_schema(None).unwrap();
+    assert_eq!(schema.kinds, [MetadataKind::Catalog]);
+    assert_eq!(schema.operations, ["create"]);
+    assert!(
+        project
+            .preview_object(&create_request(MetadataKind::Catalog, "NoPrefix", None))
+            .is_err()
+    );
+
+    let new_catalog = create_with_properties(
+        project,
+        MetadataKind::Catalog,
+        "F_Items",
+        None,
+        &[("Comment", "Наши данные")],
+    );
+    let new_form =
+        create_with_properties(project, MetadataKind::Form, "Main", Some(&new_catalog), &[]);
+    assert_eq!(new_form.parent(), Some(new_catalog.clone()));
+    let table = create_with_properties(
+        project,
+        MetadataKind::TabularSection,
+        "Строки",
+        Some(&new_catalog),
+        &[],
+    );
+    let column = create_with_properties(
+        project,
+        MetadataKind::Attribute,
+        "Описание",
+        Some(&table),
+        &[],
+    );
+    assert_eq!(column.parent(), Some(table));
+    assert!(
+        stand
+            .source()
+            .join("Catalogs/F_Items/Forms/Main/Ext/Form.xml")
+            .is_file()
+    );
+    let own = id(MetadataKind::Catalog, "F_OwnCatalog", None);
+    assert!(
+        project
+            .object_schema(Some(&own))
+            .unwrap()
+            .kinds
+            .contains(&MetadataKind::Form)
+    );
+    let adopted_id = id(MetadataKind::Catalog, "ProbeOwner", None);
+    assert_eq!(
+        project.object_schema(Some(&adopted_id)).unwrap().operations,
+        [] as [&str; 0]
+    );
+    assert!(
+        project
+            .preview_object(&create_request(
+                MetadataKind::Form,
+                "Blocked",
+                Some(adopted_id)
+            ))
+            .is_err()
+    );
+    assert!(
+        project
+            .preview_object(&copy_request(new_catalog, "F_Copy"))
+            .is_err()
+    );
+    assert_eq!(fs::read(adopted_path).unwrap(), adopted);
+}
