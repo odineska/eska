@@ -176,6 +176,10 @@ impl ProjectSession {
         }
         let mut choices: Vec<_> = types::PRIMITIVES
             .iter()
+            .chain(std::iter::once(&(
+                "http://www.w3.org/2001/XMLSchema",
+                "base64Binary",
+            )))
             .filter(|(namespace, name)| type_sets::primitive(domain, namespace, name))
             .map(|(namespace, name)| PropertyTypeChoice {
                 key: PropertyKey {
@@ -185,6 +189,9 @@ impl ProjectSession {
                 object: None,
             })
             .collect();
+        if domain == TypeDomain::ExternalTableColumn {
+            choices.extend(self.external_table_type_choices(owner)?);
+        }
         for (family, kind) in type_sets::families(domain) {
             if domain == TypeDomain::EventSource && kind != MetadataKind::DefinedType {
                 choices.push(PropertyTypeChoice {
@@ -219,6 +226,39 @@ impl ProjectSession {
                     }),
             );
         }
+        Ok(choices)
+    }
+
+    fn external_table_type_choices(
+        &mut self,
+        owner: &ObjectId,
+    ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
+        use crate::project::metadata_edit::type_sets;
+        let source = owner
+            .parent()
+            .and_then(|table| table.parent())
+            .ok_or(EditError::UnsupportedValue)?;
+        self.children(
+            &super::NodeId::Object(source.clone()),
+            crate::project::configurator::TreeOptions::default(),
+        )?;
+        let mut choices = Vec::new();
+        for object in self.objects.values().filter(|object| {
+            object.kind == MetadataKind::ExternalDataTable
+                && object.parent.as_ref() == Some(&source)
+        }) {
+            let Some(key) = type_sets::external_table_key(&object.id) else {
+                continue;
+            };
+            let (_, input) = self.editing_source(&object.id)?;
+            if type_sets::external_object_table(&input, &key.name)? {
+                choices.push(PropertyTypeChoice {
+                    key,
+                    object: Some(object.clone()),
+                });
+            }
+        }
+        choices.sort_by(|left, right| left.key.name.cmp(&right.key.name));
         Ok(choices)
     }
 
@@ -303,6 +343,16 @@ impl ProjectSession {
                         && target.parent != id.parent()
                     {
                         return Err(EditError::InvalidValue.into());
+                    }
+                    if domain == crate::project::metadata_edit::TypeDomain::ExternalTableColumn {
+                        let (_, input) = self.editing_source(&target.id)?;
+                        if target.parent != id.parent().and_then(|table| table.parent())
+                            || !crate::project::metadata_edit::type_sets::external_object_table(
+                                &input, &key.name,
+                            )?
+                        {
+                            return Err(EditError::InvalidValue.into());
+                        }
                     }
                 }
             }

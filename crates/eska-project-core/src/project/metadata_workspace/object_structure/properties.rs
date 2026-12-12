@@ -237,6 +237,23 @@ impl ProjectSession {
                 {
                     return Err(EditError::InvalidValue.into());
                 }
+                if domain == crate::project::metadata_edit::TypeDomain::ExternalTableColumn {
+                    if object.parent != target.id.parent().and_then(|table| table.parent()) {
+                        return Err(EditError::InvalidValue.into());
+                    }
+                    let location = self
+                        .source
+                        .object_descriptor(&object.id)
+                        .map_err(WorkspaceError::Source)?
+                        .ok_or(EditError::UnsupportedValue)?;
+                    let bytes = inputs.required(self.project().source(), &location.path)?;
+                    if !crate::project::metadata_edit::type_sets::external_object_table(
+                        text(&bytes)?,
+                        &key.name,
+                    )? {
+                        return Err(EditError::InvalidValue.into());
+                    }
+                }
                 if let Some(location) = self
                     .source
                     .object_descriptor(&object.id)

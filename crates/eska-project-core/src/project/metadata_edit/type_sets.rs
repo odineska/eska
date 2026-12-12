@@ -18,6 +18,7 @@ pub enum TypeDomain {
     CubeMeasure,
     DimensionField,
     FunctionReturn,
+    ExternalTableColumn,
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +26,8 @@ pub struct Rule {
     pub property: &'static str,
     pub domain: TypeDomain,
 }
+
+pub const EXTERNAL_TABLE_REFERENCE: &str = "ExternalDataSourceTableRef";
 
 const DIMENSION_REFERENCE: &str = "ExternalDataSourceCubeDimensionTableRef";
 
@@ -38,6 +41,7 @@ pub fn scoped_domain(id: &ObjectId) -> Option<TypeDomain> {
         ("external-data-function", "external-data-source") => Some(TypeDomain::FunctionReturn),
         ("dimension", "external-data-cube") => Some(TypeDomain::CubeDimension),
         ("resource", "external-data-cube") => Some(TypeDomain::CubeMeasure),
+        ("external-data-field", "external-data-table") => Some(TypeDomain::ExternalTableColumn),
         ("external-data-field", "external-dimension-table") => Some(TypeDomain::DimensionField),
         _ => None,
     }
@@ -47,11 +51,34 @@ pub fn primitive(domain: TypeDomain, namespace: &str, name: &str) -> bool {
     match domain {
         TypeDomain::Value => types::PRIMITIVES.contains(&(namespace, name)),
         TypeDomain::CubeMeasure => namespace == schema::XS && matches!(name, "string" | "decimal"),
+        TypeDomain::ExternalTableColumn => {
+            external_union_type(namespace, name)
+                || (namespace == schema::CORE && name == "UUID")
+                || (namespace == schema::XS && name == "base64Binary")
+        }
         TypeDomain::DimensionField | TypeDomain::FunctionReturn => {
             namespace == schema::XS && matches!(name, "string" | "decimal" | "boolean" | "dateTime")
         }
         _ => false,
     }
+}
+
+fn external_union_type(namespace: &str, name: &str) -> bool {
+    namespace == schema::XS && matches!(name, "string" | "decimal" | "boolean" | "dateTime")
+}
+
+pub fn external_table_key(id: &ObjectId) -> Option<PropertyKey> {
+    let mut parts = id.as_str().split('/').map(|part| part.split_once(':'));
+    let ("external-data-source", source) = parts.next()?? else {
+        return None;
+    };
+    let ("external-data-table", table) = parts.next()?? else {
+        return None;
+    };
+    parts.next().is_none().then(|| PropertyKey {
+        namespace: Some(types::CFG.to_owned()),
+        name: format!("{EXTERNAL_TABLE_REFERENCE}.{source}.{table}"),
+    })
 }
 
 pub fn dimension_key(id: &ObjectId) -> Option<PropertyKey> {
@@ -110,6 +137,7 @@ pub fn families(domain: TypeDomain) -> Vec<(String, MetadataKind)> {
             | TypeDomain::CubeMeasure
             | TypeDomain::DimensionField
             | TypeDomain::FunctionReturn
+            | TypeDomain::ExternalTableColumn
     ) {
         return Vec::new();
     }
@@ -179,6 +207,16 @@ pub fn target(domain: TypeDomain, key: &PropertyKey) -> Option<Vec<(MetadataKind
         return None;
     }
     let (family, name) = key.name.split_once('.')?;
+    if domain == TypeDomain::ExternalTableColumn {
+        if family != EXTERNAL_TABLE_REFERENCE {
+            return None;
+        }
+        let (source, table) = name.split_once('.')?;
+        return (!table.contains('.')).then_some(vec![
+            (MetadataKind::ExternalDataSource, source),
+            (MetadataKind::ExternalDataTable, table),
+        ]);
+    }
     if domain == TypeDomain::CubeDimension {
         if family != DIMENSION_REFERENCE {
             return None;
@@ -223,6 +261,13 @@ fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
     {
         return true;
     }
+    if domain == TypeDomain::ExternalTableColumn {
+        return target(domain, key).is_some_and(|parts| {
+            parts
+                .iter()
+                .all(|(_, name)| crate::project::metadata_rename::validate_name(name).is_ok())
+        });
+    }
     if key.namespace.as_deref() != Some(types::CFG) {
         return false;
     }
@@ -257,6 +302,15 @@ fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
 pub fn validate(domain: TypeDomain, keys: &[PropertyKey]) -> Result<(), EditError> {
     if keys.len() > 64
         || (domain == TypeDomain::FunctionReturn && keys.len() > 1)
+        || (domain == TypeDomain::ExternalTableColumn
+            && (keys.is_empty()
+                || (keys.len() > 1
+                    && keys.iter().any(|key| {
+                        !external_union_type(
+                            key.namespace.as_deref().unwrap_or_default(),
+                            &key.name,
+                        )
+                    }))))
         || (matches!(domain, TypeDomain::EventSource | TypeDomain::DimensionField)
             && keys.is_empty())
         || (matches!(domain, TypeDomain::CubeDimension | TypeDomain::CubeMeasure)
@@ -462,7 +516,22 @@ fn content(
             member(domain, key)?
         });
     }
-    let mut qualifiers: Vec<_> = keys.iter().filter_map(types::qualifier).collect();
+    let mut qualifiers: Vec<_> = keys
+        .iter()
+        .filter_map(|key| {
+            if domain == TypeDomain::ExternalTableColumn
+                && key.namespace.as_deref() == Some(schema::XS)
+                && key.name == "base64Binary"
+            {
+                Some((
+                    "BinaryDataQualifiers",
+                    &[("Length", "0"), ("AllowedLength", "Variable")][..],
+                ))
+            } else {
+                types::qualifier(key)
+            }
+        })
+        .collect();
     qualifiers.sort_unstable_by_key(|(name, _)| types::order(name));
     qualifiers.dedup_by_key(|(name, _)| *name);
     for (name, fields) in qualifiers {
@@ -522,6 +591,35 @@ fn qualifier_local(name: &str, fields: &[(&str, &str)]) -> Result<String, EditEr
     Ok(output)
 }
 
+/// Validate the actual generated identity and object-data mode, not only the path suffix.
+pub fn external_object_table(input: &str, key: &str) -> Result<bool, EditError> {
+    use super::schema::{MD, READABLE, object_data_table};
+    let document = roxmltree::Document::parse(input).map_err(|_| EditError::InvalidXml)?;
+    let table = document
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name((MD, "Table")))
+        .ok_or(EditError::InvalidXml)?;
+    let Some(properties) = table
+        .children()
+        .find(|node| node.has_tag_name((MD, "Properties")))
+    else {
+        return Ok(false);
+    };
+    Ok(object_data_table(properties)
+        && table
+            .children()
+            .filter(|node| node.has_tag_name((MD, "InternalInfo")))
+            .flat_map(|node| node.children())
+            .filter(|node| {
+                node.has_tag_name((READABLE, "GeneratedType"))
+                    && node.attribute("category") == Some("Ref")
+                    && node.attribute("name") == Some(key)
+            })
+            .count()
+            == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,6 +630,40 @@ mod tests {
             namespace: Some(namespace.to_owned()),
             name: name.to_owned(),
         }
+    }
+
+    #[test]
+    fn external_column_type_sets_accept_unions_only_of_simple_primitives() {
+        let domain = TypeDomain::ExternalTableColumn;
+        let reference = key(types::CFG, "ExternalDataSourceTableRef.Remote.Items");
+        let binary = key(schema::XS, "base64Binary");
+        let uuid = key(schema::CORE, "UUID");
+        let string = key(schema::XS, "string");
+        let number = key(schema::XS, "decimal");
+        assert!(validate(domain, &[string.clone(), number]).is_ok());
+        for special in [reference.clone(), binary, uuid] {
+            assert!(validate(domain, std::slice::from_ref(&special)).is_ok());
+            assert!(validate(domain, &[special, string.clone()]).is_err());
+        }
+        assert!(validate(domain, &[]).is_err());
+        assert!(validate(domain, &[key(types::CFG, "CatalogRef.Items")]).is_err());
+        assert!(
+            validate(
+                domain,
+                &[key(
+                    types::CFG,
+                    "ExternalDataSourceTableRef.Remote.Invalid.Extra"
+                )]
+            )
+            .is_err()
+        );
+        assert_eq!(
+            target(domain, &reference).unwrap(),
+            [
+                (MetadataKind::ExternalDataSource, "Remote"),
+                (MetadataKind::ExternalDataTable, "Items")
+            ]
+        );
     }
 
     #[test]

@@ -486,9 +486,8 @@ fn integer_bounds(node: Node<'_, '_>) -> Option<(i64, i64)> {
         (Some(CORE), Some("NumberQualifiers"), "FractionDigits") => {
             Some((0, sibling_number(node, "Digits")?))
         }
-        (Some(CORE), Some("StringQualifiers" | "BinaryDataQualifiers"), "Length") => {
-            Some((0, i64::from(i32::MAX)))
-        }
+        (Some(CORE), Some("StringQualifiers"), "Length") => Some((0, i64::from(i32::MAX))),
+        (Some(CORE), Some("BinaryDataQualifiers"), "Length") => Some((0, 4_294_967_292)),
         (Some(MD), Some("Properties"), name) => metadata_integer(node, name),
         _ => None,
     }

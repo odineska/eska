@@ -411,6 +411,14 @@ impl EditingDocument<'_> {
         {
             return;
         }
+        if path.len() == 1
+            && node.has_tag_name((schema::MD, "Type"))
+            && let Some(rule) = super::type_sets::rule(self.id, "Type")
+            && rule.domain == super::TypeDomain::ExternalTableColumn
+            && super::type_sets::schema(rule, Some(node)).is_err()
+        {
+            return;
+        }
         if model_type == Some("TypeLink") {
             fields.extend(super::type_links::fields(node, path));
             return;
