@@ -2825,3 +2825,162 @@ fn movable_predefined_fixture() -> (Stand, String, String, String) {
     stand.write("Catalogs/Goods/Ext/Predefined.xml", &payload);
     (stand, owner, payload, subtree)
 }
+
+#[test]
+fn predefined_delete_blocks_groups_references_and_force() {
+    let (stand, _, [(predefined, payload), (refs, document), (module, code)]) =
+        predefined_rename_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Catalog, "Goods", None);
+    let kind = MetadataKind::PredefinedItem;
+    let group = id(kind, "Folder", Some(&owner));
+    let child = id(kind, "Child", Some(&group));
+    let request = |object, force| ObjectRequest::Delete { object, force };
+    assert!(matches!(
+        project.preview_object(&request(group, false)),
+        Err(ObjectError::Invalid {
+            reason: "predefined_has_children",
+            ..
+        })
+    ));
+    assert!(matches!(
+        project.preview_object(&request(child.clone(), true)),
+        Err(ObjectError::Invalid {
+            reason: "predefined_force_not_allowed",
+            ..
+        })
+    ));
+    stand.write(
+        refs,
+        &document.replace(
+            ">Catalog.Goods.Folder</FillValue>",
+            ">Catalog.Goods.Child</FillValue>",
+        ),
+    );
+    let plan = project.preview_object(&request(child, false)).unwrap();
+    assert!(
+        plan.references
+            .iter()
+            .any(|item| item.path == Path::new(refs) && item.confirmed)
+    );
+    assert!(
+        plan.references
+            .iter()
+            .any(|item| item.path == Path::new(module) && item.confirmed)
+    );
+    assert!(matches!(
+        project.apply_object(&plan.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    for (path, expected) in [
+        (predefined, payload),
+        (
+            refs,
+            document.replace(
+                ">Catalog.Goods.Folder</FillValue>",
+                ">Catalog.Goods.Child</FillValue>",
+            ),
+        ),
+        (module, code),
+    ] {
+        assert_eq!(
+            fs::read_to_string(stand.source().join(path)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn predefined_delete_changes_only_the_exact_item_and_refuses_new_opaque_inputs() {
+    let (stand, owner_xml, [(predefined, payload), _, _]) = predefined_rename_fixture();
+    let original_config = fs::read(stand.source().join("Configuration.xml")).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Catalog, "Goods", None);
+    let item = id(MetadataKind::PredefinedItem, "Sibling", Some(&owner));
+    let request = ObjectRequest::Delete {
+        object: item,
+        force: false,
+    };
+    let plan = project.preview_object(&request).unwrap();
+    assert!(plan.references.is_empty(), "{:?}", plan.references);
+    assert_eq!(plan.files.len(), 1);
+    let opaque = "Documents/Origin/Forms/Main/Ext/Form.bin";
+    stand.write(opaque, "synthetic opaque content");
+    assert!(matches!(
+        project.apply_object(&plan.prepared),
+        Err(ObjectError::Edit(EditError::Conflict))
+    ));
+    let blocked = project.preview_object(&request).unwrap();
+    assert!(
+        blocked
+            .references
+            .iter()
+            .any(|item| item.path == Path::new(opaque)
+                && !item.confirmed
+                && item.reason == "opaque_binary")
+    );
+    assert!(matches!(
+        project.apply_object(&blocked.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    fs::remove_file(stand.source().join(opaque)).unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload.replace(
+            "<p:Item id='aaaaaaaa-0000-4000-8000-000000000003'><p:Name>Sibling</p:Name></p:Item>",
+            ""
+        )
+    );
+    assert_eq!(
+        fs::read(stand.source().join("Configuration.xml")).unwrap(),
+        original_config
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Catalogs/Goods.xml")).unwrap(),
+        owner_xml
+    );
+}
+
+#[test]
+fn predefined_delete_reports_native_subkonto_as_a_confirmed_reference() {
+    let (stand, account) = subkonto_fixture();
+    let account_path = "ChartsOfAccounts/Ledger/Ext/Predefined.xml";
+    stand.write(account_path, &account.replacen(
+        " version='2.22'",
+        " xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='ChartOfAccountsPredefinedItems' version='2.22'",
+        1,
+    ));
+    let owner = id(MetadataKind::ChartOfCharacteristicTypes, "Analytics", None);
+    let item = id(MetadataKind::PredefinedItem, "Material", Some(&owner));
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let request = ObjectRequest::Delete {
+        object: item,
+        force: false,
+    };
+    let plan = project.preview_object(&request).unwrap();
+    assert!(
+        plan.references
+            .iter()
+            .any(|item| item.confirmed && item.path == Path::new(account_path))
+    );
+    assert!(matches!(
+        project.apply_object(&plan.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    stand.write(account_path, &account);
+    let untyped = project.preview_object(&request).unwrap();
+    assert!(
+        untyped
+            .references
+            .iter()
+            .any(|item| !item.confirmed && item.path == Path::new(account_path))
+    );
+    assert!(matches!(
+        project.apply_object(&untyped.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+}

@@ -3,11 +3,16 @@
 use super::super::renaming::bsl::Environment;
 use super::{ProjectSession, context::Context, empty_plan};
 use crate::project::{
-    metadata_edit::{EditError, EditPlan, Replacement, snapshot},
-    metadata_model::ObjectId,
+    ProjectType,
+    metadata_edit::{
+        EditError, EditPlan, Replacement,
+        predefined::{NS, OwnerKind},
+        snapshot,
+    },
+    metadata_model::{MetadataKind, ObjectId},
     metadata_objects::{
         ObjectError, ObjectPlan, ObjectReference, ObjectRequest, invalid,
-        inventory::{Inputs, io},
+        inventory::{Inputs, io, text},
         xml,
     },
     metadata_parser::{self, PropertiesMode},
@@ -25,12 +30,12 @@ use std::{
 };
 
 struct Incoming<'a> {
-    declaration: &'a Context,
+    ancestry: &'a [(String, String)],
+    predefined: bool,
     parent_path: &'a Path,
     removal: Range<usize>,
     rename: ReferenceRename,
     code: BslRename,
-    environment: Environment,
     identifiers: BTreeSet<String>,
 }
 
@@ -44,6 +49,9 @@ impl ProjectSession {
     ) -> Result<ObjectPlan, ObjectError> {
         if saved.is_some_and(|saved| !saved.is_empty()) {
             return Err(invalid("identities", "unexpected_mapping"));
+        }
+        if is_predefined(id) {
+            return self.delete_predefined(id, request, inputs);
         }
         let context = self.object_context(id, inputs)?;
         if id == self.source.root().id() {
@@ -87,36 +95,154 @@ impl ProjectSession {
             before: Some(owner.input.as_bytes().to_vec()),
             after: Some(after.into_bytes()),
         });
+        let incoming = make_incoming(
+            &context.ancestry,
+            &owner.path,
+            removal,
+            identifiers,
+            &xml::generated(&context.input)?,
+            false,
+        )?;
+        self.scan_incoming(&incoming, &paths, inputs, &mut plan)?;
+        Ok(plan)
+    }
+
+    fn delete_predefined(
+        &mut self,
+        id: &ObjectId,
+        request: &ObjectRequest,
+        inputs: &mut Inputs,
+    ) -> Result<ObjectPlan, ObjectError> {
+        if self.project().configuration().project_type() != ProjectType::Configuration {
+            return Err(EditError::ReadOnly.into());
+        }
+        if matches!(request, ObjectRequest::Delete { force: true, .. }) {
+            return Err(invalid("force", "predefined_force_not_allowed"));
+        }
+        let (kind, owner_id) = OwnerKind::from_id(id).ok_or(EditError::UnsupportedValue)?;
+        // Calculation-type dependency lists need their own validated native representation.
+        if kind == OwnerKind::CalculationTypes {
+            return Err(ObjectError::Unsupported(MetadataKind::PredefinedItem));
+        }
+        let owner = self.object_context(&owner_id, inputs)?;
+        let root = self.project().source();
+        let config_path = self.source.descriptor();
+        let config = inputs.required(root, config_path)?;
+        let parsed = metadata_parser::parse(text(&config)?, None, PropertiesMode::Summary)
+            .map_err(|_| EditError::InvalidXml)?;
+        if parsed
+            .references
+            .iter()
+            .filter(|entry| entry.id == owner_id)
+            .count()
+            != 1
+        {
+            return Err(EditError::Conflict.into());
+        }
+        let path = owner.path.with_extension("").join("Ext/Predefined.xml");
+        let bytes = inputs.required(root, &path)?;
+        let source = text(&bytes)?;
+        let document = xml::document(source)?;
+        kind.validate_payload_type(document.root_element())?;
+        let parsed = metadata_parser::parse_predefined(source, &owner_id, PropertiesMode::Summary)
+            .map_err(|_| EditError::InvalidXml)?;
+        let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        for entry in &parsed.objects {
+            let item = &entry.metadata;
+            let uuid = item.uuid().to_ascii_lowercase();
+            if !xml::valid_uuid(&uuid)
+                || uuid == "00000000-0000-0000-0000-000000000000"
+                || !ids.insert(uuid)
+                || !names.insert(item.name().to_lowercase())
+            {
+                return Err(EditError::InvalidValue.into());
+            }
+        }
+        let target = parsed
+            .objects
+            .iter()
+            .find(|entry| entry.metadata.id() == id)
+            .ok_or(EditError::Conflict)?;
+        let item = document
+            .descendants()
+            .find(|node| node.has_tag_name((NS, "Item")) && node.range() == target.range)
+            .ok_or(EditError::Conflict)?;
+        if item
+            .descendants()
+            .skip(1)
+            .any(|node| node.is_element() && node.tag_name().name() == "Item")
+        {
+            return Err(invalid("object", "predefined_has_children"));
+        }
+        let name = target.metadata.name();
+        if name.eq_ignore_ascii_case("EmptyRef") {
+            return Err(EditError::InvalidValue.into());
+        }
+        let mut ancestry = owner.ancestry;
+        ancestry.push(("PredefinedItem".to_owned(), name.to_owned()));
+        let removal = target.range.clone();
+        let after = xml::remove(source, removal.clone())?;
+        let remaining =
+            metadata_parser::parse_predefined(&after, &owner_id, PropertiesMode::Summary)
+                .map_err(|_| EditError::InvalidXml)?;
+        if !remaining
+            .objects
+            .iter()
+            .map(|entry| (entry.metadata.id(), entry.metadata.uuid()))
+            .eq(parsed
+                .objects
+                .iter()
+                .filter(|entry| entry.metadata.id() != id)
+                .map(|entry| (entry.metadata.id(), entry.metadata.uuid())))
+        {
+            return Err(EditError::Conflict.into());
+        }
+        let identifiers = BTreeSet::from([target.metadata.uuid().to_ascii_lowercase()]);
+        let mut plan = empty_plan(request, None, BTreeMap::new());
+        plan.files.push(FileChange {
+            path: path.clone(),
+            before: Some(bytes),
+            after: Some(after.into_bytes()),
+        });
+        let incoming = make_incoming(&ancestry, &path, removal, identifiers, &[], true)?;
+        self.scan_incoming(&incoming, &BTreeSet::new(), inputs, &mut plan)?;
+        Ok(plan)
+    }
+
+    fn scan_incoming(
+        &self,
+        incoming: &Incoming<'_>,
+        deleted: &BTreeSet<std::path::PathBuf>,
+        inputs: &mut Inputs,
+        plan: &mut ObjectPlan,
+    ) -> Result<(), ObjectError> {
+        let root = self.project().source();
         let excluded = self.rename_exclusions();
         let inventory =
-            Inventory::read(&root, &excluded).map_err(|error| io(Path::new("."), error))?;
+            Inventory::read(root, &excluded).map_err(|error| io(Path::new("."), error))?;
         inputs.observe_inventory(Path::new(""), &excluded, &inventory);
         let environment = Environment::read(
-            &root,
+            root,
             self.source.descriptor(),
             self.project().configuration().project_type(),
             &inventory,
         )
         .map_err(super::copying::rename_error)?;
-        let generated = xml::generated(&context.input)?;
-        let incoming = Incoming {
-            declaration: &context,
-            parent_path: &owner.path,
-            removal,
-            rename: ReferenceRename::new(&context.ancestry, "ESKADeletedObject", &generated)
-                .map_err(ObjectError::Name)?,
-            code: BslRename::new(&context.ancestry, "ESKADeletedObject"),
-            environment,
-            identifiers,
-        };
         for directory in &inventory.directories {
             inputs.directories.insert(directory.clone(), true);
         }
         for path in inventory.files {
-            incoming.scan(&root, &path, paths.contains(&path), inputs, &mut plan)?;
+            incoming.scan(
+                root,
+                &path,
+                deleted.contains(&path),
+                &environment,
+                inputs,
+                plan,
+            )?;
         }
-        incoming
-            .environment
+        environment
             .check_snapshots(&inputs.observed)
             .map_err(super::copying::rename_error)?;
         plan.references.sort_by(|left, right| {
@@ -127,8 +253,43 @@ impl ProjectSession {
             ))
         });
         plan.references.dedup();
-        Ok(plan)
+        Ok(())
     }
+}
+
+fn make_incoming<'a>(
+    ancestry: &'a [(String, String)],
+    parent_path: &'a Path,
+    removal: Range<usize>,
+    identifiers: BTreeSet<String>,
+    generated: &[String],
+    predefined: bool,
+) -> Result<Incoming<'a>, ObjectError> {
+    // An equal probe suppresses real replacements in the XML analyzer.
+    let probe = if ancestry
+        .last()
+        .is_some_and(|(_, name)| name.eq_ignore_ascii_case("ESKADeletedObject"))
+    {
+        "ESKADeletedAlternate"
+    } else {
+        "ESKADeletedObject"
+    };
+    Ok(Incoming {
+        ancestry,
+        predefined,
+        parent_path,
+        removal,
+        rename: ReferenceRename::new(ancestry, probe, generated).map_err(ObjectError::Name)?,
+        code: BslRename::new(ancestry, probe),
+        identifiers,
+    })
+}
+
+fn is_predefined(id: &ObjectId) -> bool {
+    id.as_str()
+        .rsplit('/')
+        .next()
+        .is_some_and(|part| part.starts_with("predefined-item:"))
 }
 
 fn declaration_removal(
@@ -159,6 +320,7 @@ impl Incoming<'_> {
         root: &Path,
         path: &Path,
         deleted: bool,
+        environment: &Environment,
         inputs: &mut Inputs,
         plan: &mut ObjectPlan,
     ) -> Result<(), ObjectError> {
@@ -171,6 +333,14 @@ impl Incoming<'_> {
                 path.to_path_buf(),
                 crate::project::metadata_edit::snapshot_digest(&hash),
             );
+            if self.predefined && path.extension().is_some_and(|extension| extension == "bin") {
+                plan.references.push(ObjectReference {
+                    path: path.to_path_buf(),
+                    range: 0..0,
+                    reason: "opaque_binary",
+                    confirmed: false,
+                });
+            }
             return Ok(());
         }
         let input = read_text(&root.join(path), MAX_XML_BYTES).map_err(|error| io(path, error))?;
@@ -178,8 +348,8 @@ impl Incoming<'_> {
         if deleted {
             return Ok(());
         }
-        if path == Path::new("ConfigDumpInfo.xml") {
-            let edit = remove_dump_entries(&input, &self.declaration.ancestry)?;
+        if !self.predefined && path == Path::new("ConfigDumpInfo.xml") {
+            let edit = remove_dump_entries(&input, self.ancestry)?;
             if !edit.is_empty() {
                 plan.files.push(FileChange {
                     path: path.to_path_buf(),
@@ -192,11 +362,8 @@ impl Incoming<'_> {
         let analysis = if is_xml {
             self.rename.analyze_xml(&input, &[])?
         } else {
-            self.code.analyze(
-                &input,
-                &self.environment.globals,
-                self.environment.known_module(path),
-            )
+            self.code
+                .analyze(&input, &environment.globals, environment.known_module(path))
         };
         plan.references.extend(
             analysis

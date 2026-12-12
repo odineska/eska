@@ -1385,7 +1385,7 @@ metadata-authoring-property-references-help = Reference in a collection property
 metadata-authoring-property-types-help = Type in a collection property; repeat for a composite type, for example Source=cfg:DocumentObject.Order or Type=xs:string.
 metadata-authoring-required-type-prompt = Enter a type, for example cfg:DocumentObject.Order or xs:string.
 metadata-authoring-required-reference-prompt = Enter a reference to existing metadata, for example Catalog.Items.
-metadata-authoring-force-help = Allow deletion with incoming references; those references will remain unresolved.
+metadata-authoring-force-help = Allow deletion with unresolved references. Not supported for predefined items.
 metadata-authoring-yes-help = Confirm deletion without prompting. Does not bypass reference checks or replace --force.
 metadata-authoring-form-help = Form identity from metadata list or inspect.
 metadata-authoring-search-help = Filter objects by a case-insensitive identity or name substring.

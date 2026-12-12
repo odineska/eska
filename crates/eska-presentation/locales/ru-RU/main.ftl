@@ -1385,7 +1385,7 @@ metadata-authoring-property-references-help = Ссылка в свойстве-�
 metadata-authoring-property-types-help = Тип в свойстве-списке; повторяйте для составного типа, например Source=cfg:DocumentObject.Заказ или Type=xs:string.
 metadata-authoring-required-type-prompt = Укажите тип: например cfg:DocumentObject.Заказ или xs:string.
 metadata-authoring-required-reference-prompt = Укажите ссылку на существующие метаданные: например Catalog.Товары.
-metadata-authoring-force-help = Разрешить удаление с обнаруженными входящими ссылками; ссылки останутся неразрешёнными.
+metadata-authoring-force-help = Разрешить удаление с неразрешёнными ссылками. Недоступно для предопределённых элементов.
 metadata-authoring-yes-help = Подтвердить удаление без интерактивного запроса. Не заменяет проверку ссылок и --force.
 metadata-authoring-form-help = Идентификатор формы из metadata list или inspect.
 metadata-authoring-search-help = Отфильтровать объекты по части идентификатора или имени без учёта регистра.
