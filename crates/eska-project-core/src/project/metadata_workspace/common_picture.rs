@@ -37,6 +37,10 @@ pub struct CommonPictureState {
     pub snapshot: String,
     pub writable: bool,
     pub image: Option<CommonPng>,
+    #[serde(skip)]
+    pub source_paths: [PathBuf; 4],
+    #[serde(skip)]
+    pub original_png: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -72,7 +76,15 @@ impl ProjectSession {
     /// # Errors
     /// Rejects other resource layouts, malformed or unsupported pictures and undeclared objects.
     pub fn common_picture_state(&self, id: &ObjectId) -> Result<CommonPictureState, ObjectError> {
-        Ok(self.common_png_source(id)?.state)
+        let Source {
+            paths,
+            bytes,
+            mut state,
+            ..
+        } = self.common_png_source(id)?;
+        state.source_paths = paths;
+        state.original_png = bytes;
+        Ok(state)
     }
 
     /// Preview or publish a local PNG without changing descriptor or consumer references.
@@ -235,6 +247,8 @@ impl ProjectSession {
                 snapshot,
                 writable,
                 image,
+                source_paths: Default::default(),
+                original_png: None,
             },
         })
     }
