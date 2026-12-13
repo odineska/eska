@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 
+mod property;
+pub use property::{XdtoElementEdit, XdtoProperty};
+
 use super::{ProjectSession, PropertyEditError, WorkspaceError};
 use crate::project::{
     designer_source::DesignerSource,
@@ -33,6 +36,8 @@ pub enum XdtoTypeOperation {
     AddObject { name: String },
     AddValue { name: String, base: String },
     SetValueBase { name: String, base: String },
+    AddElement { element: XdtoElementEdit },
+    SetElement { element: XdtoElementEdit },
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +57,7 @@ pub struct XdtoType {
     pub kind: &'static str,
     pub base: Option<String>,
     pub base_editable: bool,
+    pub properties: Vec<XdtoProperty>,
 }
 
 struct Package {
@@ -83,6 +89,7 @@ impl ProjectSession {
                     },
                     base: base.map(str::to_owned),
                     base_editable: mutable_base(node),
+                    properties: property::summaries(node),
                 }
             })
             .collect();
@@ -288,6 +295,10 @@ fn type_plan(input: &str, operation: &XdtoTypeOperation) -> Result<EditPlan, Edi
         XdtoTypeOperation::AddObject { name } => (name, None, false),
         XdtoTypeOperation::AddValue { name, base } => (name, Some(base.as_str()), false),
         XdtoTypeOperation::SetValueBase { name, base } => (name, Some(base.as_str()), true),
+        XdtoTypeOperation::AddElement { element } | XdtoTypeOperation::SetElement { element } => {
+            let insert = matches!(operation, XdtoTypeOperation::AddElement { .. });
+            return xml_replacements(input, property::plan(input, root, element, insert)?);
+        }
     };
     if base.is_some_and(|base| !BASES.contains(&base))
         || (!replacing && crate::project::metadata_rename::validate_name(name).is_err())
@@ -329,15 +340,26 @@ fn type_plan(input: &str, operation: &XdtoTypeOperation) -> Result<EditPlan, Edi
 fn append_type(input: &str, root: Node<'_, '_>, element: &str) -> Result<Replacement, EditError> {
     let range = root.range();
     let span = &input[range.clone()];
-    let eol = if span.contains("\r\n") { "\r\n" } else { "\n" };
+    let eol = if span.contains("\r\n") || (!span.contains('\n') && input.contains("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
     if span.ends_with("/>") {
         let qname = span[1..]
             .split(|ch: char| ch.is_whitespace() || ch == '/' || ch == '>')
             .next()
             .ok_or(EditError::InvalidXml)?;
+        let origin = input[..range.start].rfind('\n').map_or(0, |pos| pos + 1);
+        let leading = &input[origin..range.start];
+        let leading = if leading.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
+            leading
+        } else {
+            ""
+        };
         return Ok(Replacement {
             range: range.end - 2..range.end,
-            text: format!(">{eol}\t{element}{eol}</{qname}>"),
+            text: format!(">{eol}{leading}\t{element}{eol}{leading}</{qname}>"),
         });
     }
     let close = range.start + span.rfind("</").ok_or(EditError::InvalidXml)?;

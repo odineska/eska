@@ -54,7 +54,7 @@ pub use source_view::{
     SourceProtection, SourceSnapshot, SourceSnapshotError, SourceSnapshotOrigin,
 };
 pub use support::{FileReason, FileSupport, ObjectSupport, ObjectSupportSnapshot, SupportSnapshot};
-pub use xdto::{XdtoType, XdtoTypeOperation, XdtoTypes};
+pub use xdto::{XdtoElementEdit, XdtoProperty, XdtoType, XdtoTypeOperation, XdtoTypes};
 
 use std::path::Path;
 
