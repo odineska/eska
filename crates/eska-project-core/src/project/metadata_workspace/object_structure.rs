@@ -195,12 +195,48 @@ impl ProjectSession {
         Ok(BTreeMap::new())
     }
 
+    /// Prepare registration, descriptor and exact initial contents in one plan.
+    ///
+    /// # Errors
+    /// Rejects invalid contents, unsupported Designer profiles, or ordinary creation conflicts.
+    pub fn preview_create_common_text_template(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.object_plan(
+            &ObjectRequest::Create {
+                kind: MetadataKind::CommonTemplate,
+                name: name.to_owned(),
+                parent: None,
+                template: None,
+                property_values: BTreeMap::new(),
+                property_references: BTreeMap::new(),
+                property_types: BTreeMap::new(),
+            },
+            None,
+            Some(bytes),
+        )
+    }
+
+    /// Apply a reviewed creation with the same initial text bytes.
+    ///
+    /// # Errors
+    /// Rejects unexpected operations, stale inputs, mismatched contents, or protected files.
+    pub fn apply_create_common_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, Some(bytes))
+    }
+
     /// Allocate all new identities once and compute a source-only structural preview.
     ///
     /// # Errors
     /// Rejects unsupported ownership, invalid identities, collisions and protected source paths.
     pub fn preview_object(&mut self, request: &ObjectRequest) -> Result<ObjectPlan, ObjectError> {
-        self.object_plan(request, None)
+        self.object_plan(request, None, None)
     }
 
     /// Rebuild an exact saved plan without trusting its serialized display-only file diffs.
@@ -211,7 +247,15 @@ impl ProjectSession {
         &mut self,
         prepared: &PreparedObject,
     ) -> Result<ObjectPlan, ObjectError> {
-        let plan = self.object_plan(&prepared.request, Some(&prepared.identities))?;
+        self.preview_prepared_object_with_text(prepared, None)
+    }
+
+    fn preview_prepared_object_with_text(
+        &self,
+        prepared: &PreparedObject,
+        initial_text: Option<&[u8]>,
+    ) -> Result<ObjectPlan, ObjectError> {
+        let plan = self.object_plan(&prepared.request, Some(&prepared.identities), initial_text)?;
         if plan.prepared.source_snapshot != prepared.source_snapshot
             || plan.prepared.expected_output_snapshot != prepared.expected_output_snapshot
         {
@@ -225,9 +269,17 @@ impl ProjectSession {
     /// # Errors
     /// Incoming references require explicit force; conflicts or protected files prevent any write.
     pub fn apply_object(&mut self, prepared: &PreparedObject) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, None)
+    }
+
+    fn publish_object_plan(
+        &mut self,
+        prepared: &PreparedObject,
+        initial_text: Option<&[u8]>,
+    ) -> Result<ObjectResult, ObjectError> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
-        let plan = self.preview_prepared_object(prepared)?;
+        let plan = self.preview_prepared_object_with_text(prepared, initial_text)?;
         if matches!(prepared.request, ObjectRequest::Delete { force: false, .. })
             && !plan.references.is_empty()
         {
@@ -281,11 +333,15 @@ impl ProjectSession {
         &self,
         request: &ObjectRequest,
         identities: Option<&BTreeMap<String, String>>,
+        initial_text: Option<&[u8]>,
     ) -> Result<ObjectPlan, ObjectError> {
         let source = self.source.reopen().map_err(WorkspaceError::Source)?;
         let mut current = Self::open(source)?;
         current.source_protections = self.source_protections.clone();
         let mut inputs = Inputs::default();
+        if let Some(bytes) = initial_text {
+            current.validate_text_creation(request, bytes)?;
+        }
         current.validate_structural_request(request, &mut inputs)?;
         let mut plan = match request {
             ObjectRequest::CreateModule { owner, role } => {
@@ -340,7 +396,10 @@ impl ProjectSession {
                         name,
                         parent.as_ref(),
                         request,
-                        identities,
+                        creating::CreationData {
+                            identities,
+                            initial_text,
+                        },
                         &mut inputs,
                     )?
                 }
@@ -359,6 +418,15 @@ impl ProjectSession {
         ) {
             current.object_properties(&mut plan, &mut inputs)?;
         }
+        current.finalize_object_plan(plan, &inputs, initial_text.is_some())
+    }
+
+    fn finalize_object_plan(
+        &mut self,
+        mut plan: ObjectPlan,
+        inputs: &Inputs,
+        text_template: bool,
+    ) -> Result<ObjectPlan, ObjectError> {
         plan.inputs = inputs
             .files
             .iter()
@@ -368,14 +436,47 @@ impl ProjectSession {
             .collect();
         plan.inputs.sort();
         plan.inputs.dedup();
-        plan.input_checks = InputChecks::capture(&inputs)?;
+        plan.input_checks = InputChecks::capture(inputs)?;
         plan.files.sort_by(|left, right| left.path.cmp(&right.path));
         plan.directories
             .sort_by(|left, right| left.path.cmp(&right.path));
-        plan.prepared.source_snapshot = inputs.snapshot(request)?;
+        plan.prepared.source_snapshot = inputs.snapshot(&plan.prepared.request)?;
         plan.prepared.expected_output_snapshot = output_snapshot(&plan);
-        current.object_support(&plan)?;
+        if text_template
+            && plan
+                .files
+                .iter()
+                .any(|file| self.source_protections.blocks(&file.path, None))
+        {
+            return Err(EditError::ReadOnly.into());
+        }
+        self.object_support(&plan)?;
         Ok(plan)
+    }
+
+    fn validate_text_creation(
+        &self,
+        request: &ObjectRequest,
+        bytes: &[u8],
+    ) -> Result<(), ObjectError> {
+        if self.structural_extension()
+            || !matches!(
+                request,
+                ObjectRequest::Create {
+                    kind: MetadataKind::CommonTemplate,
+                    parent: None,
+                    template: None,
+                    property_values,
+                    property_references,
+                    property_types,
+                    ..
+                } if property_values.is_empty() && property_references.is_empty() && property_types.is_empty()
+            )
+        {
+            return Err(EditError::UnsupportedValue.into());
+        }
+        super::common_text_template::TemplateText::validate(bytes)?;
+        Ok(())
     }
 
     fn validate_structural_request(

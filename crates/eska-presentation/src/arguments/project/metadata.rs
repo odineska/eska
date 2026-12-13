@@ -69,6 +69,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
+    CommonTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    CommonTextTemplateCreateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     CommonTextTemplatePreview(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     CommonTextTemplateApply(CommonTextTemplateInput),
@@ -164,6 +168,8 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "common-picture-preview",
         "common-picture-apply",
         "common-text-template",
+        "common-text-template-create-preview",
+        "common-text-template-create-apply",
         "common-text-template-preview",
         "common-text-template-apply",
         "ws-reference-preview",
@@ -205,7 +211,10 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
                     })
             } else if matches!(
                 name,
-                "common-text-template-preview" | "common-text-template-apply"
+                "common-text-template-preview"
+                    | "common-text-template-apply"
+                    | "common-text-template-create-preview"
+                    | "common-text-template-create-apply"
             ) {
                 command
                     .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))

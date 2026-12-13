@@ -1515,6 +1515,8 @@ metadata-ws-reference-apply-about = Apply the reviewed WSDL replacement.
 metadata-wsdl-help = Local self-contained WSDL 1.1 file (UTF-8)
 
 metadata-common-text-template-about = Inspect an existing common text template.
+metadata-common-text-template-create-preview-about = Preview creating a common text template from a file.
+metadata-common-text-template-create-apply-about = Create a common text template using the saved plan.
 metadata-common-text-template-preview-about = Preview exact replacement of common template text without writing.
 metadata-common-text-template-apply-about = Apply the reviewed common template text.
 metadata-template-text-help = Local UTF-8 file, at most 4 MiB.

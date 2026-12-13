@@ -174,6 +174,112 @@ fn template_byte_only_changes_have_distinct_preview_facts_and_reversible_bytes()
     }
 }
 
+#[test]
+fn template_creation_publishes_all_three_files_only_after_review() {
+    for version in ["2.20", "2.22"] {
+        let stand = TestDir::new();
+        let root = stand.0.as_path();
+        let (config, _, _, neighbor) = setup(root, version);
+        let source = root.join("src");
+        let body = source.join("CommonTemplates/Новый/Ext/Template.txt");
+        let descriptor = source.join("CommonTemplates/Новый.xml");
+        let incoming = root.join("input.txt");
+        let request = json!({"schemaVersion":1,"name":"Новый"});
+        let registration = fs::read_to_string(&config).unwrap();
+
+        fs::write(&incoming, b"").unwrap();
+        assert!(!run(root, "create-preview", &request).status.success());
+        fs::write(&incoming, BEFORE).unwrap();
+        let plan = success(&run(root, "create-preview", &request));
+        assert_eq!(plan["result"]["objectId"], "common-template:Новый");
+        let files = plan["result"]["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().any(|file| file["action"] == "update"));
+        assert!(!descriptor.exists() && !body.exists());
+        assert_eq!(fs::read_to_string(&config).unwrap(), registration);
+
+        fs::write(&incoming, AFTER).unwrap();
+        assert!(!run(root, "create-apply", &plan).status.success());
+        fs::write(&incoming, BEFORE).unwrap();
+        fs::write(&config, format!("{registration}\n")).unwrap();
+        assert!(!run(root, "create-apply", &plan).status.success());
+        fs::write(&config, &registration).unwrap();
+
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::write(&body, b"orphan").unwrap();
+        assert!(!run(root, "create-apply", &plan).status.success());
+        assert_eq!(fs::read(&body).unwrap(), b"orphan");
+        fs::remove_dir_all(source.join("CommonTemplates/Новый")).unwrap();
+
+        assert!(!descriptor.exists() && !body.exists());
+        assert_eq!(fs::read_to_string(&config).unwrap(), registration);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+
+        success(&run(root, "create-apply", &plan));
+        let manifest = fs::read_to_string(&config).unwrap();
+        assert_eq!(
+            manifest
+                .matches("<CommonTemplate>Новый</CommonTemplate>")
+                .count(),
+            1
+        );
+        let xml = fs::read_to_string(&descriptor).unwrap();
+        assert!(xml.contains(&format!("version=\"{version}\"")));
+        assert!(xml.contains("<TemplateType>TextDocument</TemplateType>"));
+        assert!(
+            xml.contains(
+                plan["result"]["prepared"]["identities"]["object"]
+                    .as_str()
+                    .unwrap()
+            )
+        );
+        assert_eq!(fs::read(&body).unwrap(), BEFORE);
+
+        let state = success(
+            &command(root, "ru")
+                .args([
+                    "metadata",
+                    "common-text-template",
+                    "--object",
+                    "common-template:Новый",
+                ])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(state["result"]["writable"], true);
+        assert_eq!(state["result"]["text"]["bom"], true);
+        assert!(!run(root, "create-apply", &plan).status.success());
+        assert!(
+            !run(
+                root,
+                "create-preview",
+                &json!({"schemaVersion":1,"name":"новый"})
+            )
+            .status
+            .success()
+        );
+    }
+}
+
+#[test]
+fn template_creation_rejects_unverified_profile() {
+    let stand = TestDir::new();
+    let root = stand.0.as_path();
+    let (config, _, _, _) = setup(root, "2.21");
+    let before = fs::read(&config).unwrap();
+    fs::write(root.join("input.txt"), BEFORE).unwrap();
+    assert!(
+        !run(
+            root,
+            "create-preview",
+            &json!({"schemaVersion":1,"name":"Новый"})
+        )
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(&config).unwrap(), before);
+}
+
 fn check_protection(root: &Path, body: &Path, neighbor: &Path, request: &Value) {
     #[cfg(unix)]
     {

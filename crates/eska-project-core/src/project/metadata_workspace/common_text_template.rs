@@ -20,7 +20,7 @@ use crate::project::{
 };
 
 pub const MAX_COMMON_TEMPLATE_TEXT_BYTES: usize = 4 * 1024 * 1024;
-const PAYLOAD: &str = "Ext/Template.txt";
+pub(super) const PAYLOAD: &str = "Ext/Template.txt";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +84,7 @@ pub struct TemplateText {
 }
 
 impl TemplateText {
-    fn validate(bytes: &[u8]) -> Result<Self, ObjectError> {
+    pub(super) fn validate(bytes: &[u8]) -> Result<Self, ObjectError> {
         if bytes.len() > MAX_COMMON_TEMPLATE_TEXT_BYTES {
             return Err(invalid("text", "too_large"));
         }

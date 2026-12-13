@@ -259,7 +259,7 @@ pub fn descriptor(
     identities: &BTreeMap<String, String>,
     parent_kind: MetadataKind,
     ancestry: &[(String, String)],
-    table_mode: Option<&str>,
+    creation_variant: Option<&str>,
     owner_version: Option<&str>,
 ) -> Result<String, ObjectError> {
     let get = |key: &str| {
@@ -313,7 +313,7 @@ pub fn descriptor(
     {
         "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned()
     } else {
-        defaults(kind, &name, table_mode)
+        defaults(kind, &name, creation_variant)
     };
     let children = if !crate::project::configurator::ConfiguratorSchema::collections(kind)
         .is_empty()
@@ -337,7 +337,7 @@ pub fn descriptor(
     ))
 }
 
-fn defaults(kind: MetadataKind, name: &str, table_mode: Option<&str>) -> String {
+fn defaults(kind: MetadataKind, name: &str, creation_variant: Option<&str>) -> String {
     use MetadataKind as K;
     match kind {
         K::CommonForm | K::Form => "<FormType>Managed</FormType>".to_owned(),
@@ -348,9 +348,10 @@ fn defaults(kind: MetadataKind, name: &str, table_mode: Option<&str>) -> String 
         K::WSReference => "<LocationURL/>".to_owned(),
         K::Queue => "<Transactioned>true</Transactioned><ProcessingPortionSize>1000</ProcessingPortionSize><AutoProcessing>true</AutoProcessing>".to_owned(),
         K::PaletteColor => "<Color>#000000</Color>".to_owned(),
+        K::CommonTemplate if creation_variant == Some("TextDocument") => "<TemplateType>TextDocument</TemplateType>".to_owned(),
         K::CommonPicture => "<AvailabilityForChoice>false</AvailabilityForChoice><AvailabilityForAppearance>false</AvailabilityForAppearance>".to_owned(),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
-        K::ExternalDataTable if table_mode == Some("Expression") => "<TableType>Expression</TableType><NameInDataSource/><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><ReadOnly>true</ReadOnly>".to_owned(),
+        K::ExternalDataTable if creation_variant == Some("Expression") => "<TableType>Expression</TableType><NameInDataSource/><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><ReadOnly>true</ReadOnly>".to_owned(),
         K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
         K::ExternalDataCube => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultRecordForm/><DefaultListForm/>"),
         K::ExternalDimensionTable => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultObjectForm/><DefaultListForm/><DefaultChoiceForm/>"),

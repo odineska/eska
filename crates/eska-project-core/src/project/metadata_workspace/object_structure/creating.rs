@@ -13,6 +13,12 @@ use crate::project::{
 };
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy)]
+pub(super) struct CreationData<'a> {
+    pub identities: Option<&'a BTreeMap<String, String>>,
+    pub initial_text: Option<&'a [u8]>,
+}
+
 impl ProjectSession {
     // Read only the root descriptor and retain it as a prepared-plan dependency.
     // UI locale does not determine technical Designer element names.
@@ -56,52 +62,18 @@ impl ProjectSession {
         name: &str,
         parent: Option<&ObjectId>,
         request: &ObjectRequest,
-        saved: Option<&BTreeMap<String, String>>,
+        data: CreationData<'_>,
         inputs: &mut Inputs,
     ) -> Result<ObjectPlan, ObjectError> {
         let (id, owner) = self.target_identity(kind, name, parent, inputs)?;
-        let identities = templates::allocate(kind, saved)?;
-        let table_mode = match request {
-            ObjectRequest::Create {
-                property_values, ..
-            } if kind == MetadataKind::ExternalDataTable => {
-                let mode = property_values.get("TableType").map(String::as_str);
-                if mode.is_some_and(|mode| {
-                    !crate::project::metadata_objects::EXTERNAL_TABLE_BINDINGS
-                        .iter()
-                        .any(|(key, _)| *key == mode)
-                }) {
-                    return Err(crate::project::metadata_objects::invalid(
-                        "TableType",
-                        "unsupported_property",
-                    ));
-                }
-                mode
-            }
-            _ => None,
-        };
-        let owner_document = matches!(
-            kind,
-            MetadataKind::ExternalDataTable
-                | MetadataKind::XDTOPackage
-                | MetadataKind::WSReference
-                | MetadataKind::CommonPicture
-                | MetadataKind::PaletteColor
-                | MetadataKind::Queue
-        )
-        .then(|| xml::document(&owner.input))
-        .transpose()?;
-        let owner_version = owner_document
-            .as_ref()
-            .and_then(|document| document.root_element().attribute("version"));
-        let descriptor = templates::descriptor(
+        let identities = templates::allocate(kind, data.identities)?;
+        let descriptor = object_descriptor(
             kind,
             name,
+            request,
+            &owner,
             &identities,
-            owner.kind,
-            &owner.ancestry,
-            table_mode,
-            owner_version,
+            data.initial_text.is_some(),
         )?;
         let mut plan = empty_plan(request, Some(id.clone()), identities);
         let root = self.project().source().to_path_buf();
@@ -113,6 +85,17 @@ impl ProjectSession {
                 before: None,
                 after: Some(descriptor.into_bytes()),
             });
+            if let Some(bytes) = data.initial_text {
+                let payload = path
+                    .with_extension("")
+                    .join(crate::project::metadata_workspace::common_text_template::PAYLOAD);
+                super::copying::ensure_absent(&root, inputs, &payload, &id)?;
+                plan.files.push(FileChange {
+                    path: payload,
+                    before: None,
+                    after: Some(bytes.to_vec()),
+                });
+            }
             if matches!(kind, MetadataKind::Form | MetadataKind::CommonForm) {
                 let payload = path.with_extension("").join("Ext/Form.xml");
                 super::copying::ensure_absent(&root, inputs, &payload, &id)?;
@@ -159,4 +142,70 @@ impl ProjectSession {
         plan.directories = target_directories(&root, inputs, &plan.files, Vec::new())?;
         Ok(plan)
     }
+}
+
+fn object_descriptor(
+    kind: MetadataKind,
+    name: &str,
+    request: &ObjectRequest,
+    owner: &super::context::Context,
+    identities: &BTreeMap<String, String>,
+    text_template: bool,
+) -> Result<String, ObjectError> {
+    let table_mode = match request {
+        ObjectRequest::Create {
+            property_values, ..
+        } if kind == MetadataKind::ExternalDataTable => {
+            let mode = property_values.get("TableType").map(String::as_str);
+            if mode.is_some_and(|mode| {
+                !crate::project::metadata_objects::EXTERNAL_TABLE_BINDINGS
+                    .iter()
+                    .any(|(key, _)| *key == mode)
+            }) {
+                return Err(crate::project::metadata_objects::invalid(
+                    "TableType",
+                    "unsupported_property",
+                ));
+            }
+            mode
+        }
+        _ => None,
+    };
+    let owner_document = (text_template
+        || matches!(
+            kind,
+            MetadataKind::ExternalDataTable
+                | MetadataKind::XDTOPackage
+                | MetadataKind::WSReference
+                | MetadataKind::CommonPicture
+                | MetadataKind::PaletteColor
+                | MetadataKind::Queue
+        ))
+    .then(|| xml::document(&owner.input))
+    .transpose()?;
+    let owner_version = owner_document
+        .as_ref()
+        .and_then(|document| document.root_element().attribute("version"));
+    if text_template
+        && (owner.kind != MetadataKind::Configuration
+            || !matches!(owner_version, Some("2.20" | "2.22")))
+    {
+        return Err(crate::project::metadata_objects::invalid(
+            "text",
+            "unsupported_version",
+        ));
+    }
+    templates::descriptor(
+        kind,
+        name,
+        identities,
+        owner.kind,
+        &owner.ancestry,
+        if text_template {
+            Some("TextDocument")
+        } else {
+            table_mode
+        },
+        owner_version,
+    )
 }

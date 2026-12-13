@@ -16,6 +16,7 @@ use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     configurator::TreeOptions,
     metadata_model::{NodeId, ObjectId},
+    metadata_objects::PreparedObject,
     metadata_workspace::{
         MAX_COMMON_PNG_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES, MetadataWorkspace,
         ProjectSession, WsReferenceError,
@@ -86,6 +87,8 @@ impl MetadataHandler<'_> {
             | MetadataCommand::XdtoTypePreview(_)
             | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
             MetadataCommand::CommonTextTemplate(_)
+            | MetadataCommand::CommonTextTemplateCreatePreview(_)
+            | MetadataCommand::CommonTextTemplateCreateApply(_)
             | MetadataCommand::CommonTextTemplatePreview(_)
             | MetadataCommand::CommonTextTemplateApply(_) => {
                 common_text_template_command(project, &self.args.command)
@@ -170,6 +173,34 @@ fn common_text_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
+        MetadataCommand::CommonTextTemplateCreatePreview(args) => {
+            let input = read_input(&args.input, &["schemaVersion", "name"])?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .preview_create_common_text_template(name, &text)
+                .map(|plan| crate::ide::authoring::object_plan(&plan))
+                .map_err(crate::ide::authoring::object_failure)
+        }
+        MetadataCommand::CommonTextTemplateCreateApply(args) => {
+            let input = read_json(&args.input)?;
+            if input["schema_version"] != 1
+                || input["result"]["schemaVersion"] != 1
+                || input["result"]["valid"] != true
+            {
+                return Err(failure("invalid_request"));
+            }
+            let prepared: PreparedObject =
+                serde_json::from_value(input["result"]["prepared"].clone())
+                    .map_err(|_| failure("invalid_request"))?;
+            let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .apply_create_common_text_template(&prepared, &text)
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(crate::ide::authoring::object_failure)
+        }
         MetadataCommand::CommonTextTemplate(args) => {
             let id = args
                 .object

@@ -1515,6 +1515,8 @@ metadata-ws-reference-apply-about = Применить проверенную з
 metadata-wsdl-help = Локальный самодостаточный файл WSDL 1.1 (UTF-8)
 
 metadata-common-text-template-about = Показать состояние текстового общего макета.
+metadata-common-text-template-create-preview-about = Подготовить создание общего текстового макета из файла.
+metadata-common-text-template-create-apply-about = Создать общий текстовый макет по сохранённому плану.
 metadata-common-text-template-preview-about = Проверить замену текста общего макета без записи.
 metadata-common-text-template-apply-about = Сохранить проверенный текст общего макета.
 metadata-template-text-help = Локальный файл UTF-8, не более 4 МиБ.
