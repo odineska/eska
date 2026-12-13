@@ -18,6 +18,8 @@ mod add;
 mod libraries;
 #[path = "cli/metadata_creation.rs"]
 mod metadata_creation;
+#[path = "cli/ws_reference.rs"]
+mod ws_reference;
 #[path = "cli/xdto.rs"]
 mod xdto;
 

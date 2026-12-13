@@ -16,7 +16,7 @@ use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     configurator::TreeOptions,
     metadata_model::{NodeId, ObjectId},
-    metadata_workspace::{MetadataWorkspace, ProjectSession},
+    metadata_workspace::{MAX_WSDL_BYTES, MetadataWorkspace, ProjectSession, WsReferenceError},
 };
 
 struct MetadataHandler<'a> {
@@ -78,6 +78,11 @@ impl MetadataHandler<'_> {
             MetadataCommand::XdtoTypes(_)
             | MetadataCommand::XdtoTypePreview(_)
             | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
+            MetadataCommand::WsReference(_)
+            | MetadataCommand::WsReferencePreview(_)
+            | MetadataCommand::WsReferenceApply(_) => {
+                ws_reference_command(project, &self.args.command)
+            }
             MetadataCommand::Inspect(args) => {
                 let id = args.object.as_ref().map_or_else(
                     || match project.root() {
@@ -137,6 +142,73 @@ impl MetadataHandler<'_> {
             }
             _ => Err(failure("invalid_request")),
         }
+    }
+}
+
+fn ws_reference_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    let ws_error = |error| match error {
+        WsReferenceError::Source(error) => editing::failure(error),
+        WsReferenceError::InvalidContract => failure("wsdl_invalid_contract"),
+        WsReferenceError::Dependencies => failure("wsdl_dependencies_unsupported"),
+    };
+    match command {
+        MetadataCommand::WsReference(args) => {
+            let id = args
+                .object
+                .as_ref()
+                .ok_or_else(|| failure("invalid_request"))?;
+            project
+                .ws_reference(&parse_id(&json!(id))?)
+                .map(|reference| json!(reference))
+                .map_err(ws_error)
+        }
+        MetadataCommand::WsReferencePreview(args) | MetadataCommand::WsReferenceApply(args) => {
+            let apply = matches!(command, MetadataCommand::WsReferenceApply(_));
+            let input = read_input(
+                &args.input,
+                &["schemaVersion", "objectId", "snapshot", "outputSnapshot"],
+            )?;
+            let id = parse_id(&input["objectId"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let output = if apply {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            let metadata =
+                std::fs::metadata(&args.wsdl).map_err(|_| failure("input_unavailable"))?;
+            if !metadata.is_file() {
+                return Err(failure("input_unavailable"));
+            }
+            if metadata.len() > MAX_WSDL_BYTES as u64 {
+                return Err(failure("input_too_large"));
+            }
+            let mut wsdl = String::new();
+            std::fs::File::open(&args.wsdl)
+                .map_err(|_| failure("input_unavailable"))?
+                .take(MAX_WSDL_BYTES as u64 + 1)
+                .read_to_string(&mut wsdl)
+                .map_err(|_| failure("wsdl_invalid_contract"))?;
+            if wsdl.len() > MAX_WSDL_BYTES {
+                return Err(failure("input_too_large"));
+            }
+            project
+                .ws_replace(&id, snapshot, &wsdl, output)
+                .map(|replacement| json!(replacement))
+                .map_err(ws_error)
+        }
+        _ => Err(failure("invalid_request")),
     }
 }
 

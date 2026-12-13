@@ -1506,3 +1506,8 @@ object-predefined-no = Нет
 metadata-xdto-types-about = Показать типы пакета XDTO.
 metadata-xdto-type-preview-about = Подготовить изменение типа XDTO без записи.
 metadata-xdto-type-apply-about = Применить проверенное изменение типа XDTO.
+
+metadata-ws-reference-about = Показать локальный контракт WS-ссылки.
+metadata-ws-reference-preview-about = Подготовить замену WSDL без записи.
+metadata-ws-reference-apply-about = Применить проверенную замену WSDL.
+metadata-wsdl-help = Локальный самодостаточный файл WSDL 1.1 (UTF-8)

@@ -625,3 +625,28 @@ eska metadata recover recovery.json --format json
 предлагает `Version8_5_4` в полях, использующих перечисление `CompatibilityMode`.
 Подпись значения доступна в ru-RU и en-US. Условия выбора профиля и результаты
 проверки на демобазе описаны в [каталоге платформы](platform-catalog.md#каталог-редактирования-854).
+
+
+## Создание WS-ссылки и замена контракта
+
+```sh
+eska metadata create --kind ws-reference --name Example --format json --no-input
+eska metadata ws-reference --object ws-reference:Example
+eska metadata ws-reference-preview request.json --wsdl ./example.wsdl
+eska metadata ws-reference-apply request.json --wsdl ./example.wsdl
+```
+
+Первая команда создаёт пустой контракт вместе с дескриптором. Для предпросмотра
+запишите в `request.json` объект
+`{"schemaVersion":1,"objectId":"ws-reference:Example","snapshot":"…"}`;
+`snapshot` возьмите из результата `ws-reference`. Просмотрите службы, порты и
+изменения операций. Для применения добавьте поле `outputSnapshot` из результата
+предпросмотра и укажите тот же WSDL. Если поменялся исходник или входной файл,
+повторите предпросмотр. Наличие токенов не подтверждает совместимость с
+платформой: импорт и использование контракта нужно проверить в 1С.
+
+Поддерживается локальный самодостаточный WSDL 1.1 в UTF-8 размером до 4 МиБ.
+Ссылки на внешние WSDL/XSD не разрешаются. URL, указанные как адрес SOAP-сервиса,
+сохраняются в контракте, но ESKA их не вызывает. Дескриптор, включая
+`LocationURL`, остаётся без изменений. Если прежний контракт использует
+соседние файлы, замена отклоняется без их удаления.

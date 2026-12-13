@@ -134,10 +134,45 @@ impl ProjectSession {
             inputs,
         )?;
         file.after = Some(input.into_bytes());
-        if new_package {
-            return self.add_xdto_payload(plan, inputs);
+        self.add_initial_resource(plan, inputs)
+    }
+
+    fn add_initial_resource(
+        &self,
+        plan: &mut ObjectPlan,
+        inputs: &mut Inputs,
+    ) -> Result<(), ObjectError> {
+        let ObjectRequest::Create {
+            kind,
+            template: None,
+            ..
+        } = plan.prepared.request
+        else {
+            return Ok(());
+        };
+        match kind {
+            MetadataKind::XDTOPackage => self.add_xdto_payload(plan, inputs),
+            MetadataKind::WSReference => {
+                use crate::project::metadata_workspace::ws_reference::{EMPTY, PAYLOAD};
+                let id = plan.object_id.as_ref().ok_or(EditError::Conflict)?;
+                let (_, paths) = self
+                    .source
+                    .descriptor_candidates(id)
+                    .map_err(WorkspaceError::Source)?;
+                let file = plan
+                    .files
+                    .iter()
+                    .find(|f| paths.contains(&f.path))
+                    .ok_or(EditError::Conflict)?;
+                self.add_initial_payload(
+                    plan,
+                    inputs,
+                    file.path.with_extension("").join(PAYLOAD),
+                    EMPTY.as_bytes().to_vec(),
+                )
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn add_xdto_payload(
@@ -164,12 +199,23 @@ impl ProjectSession {
             .ok_or(EditError::InvalidXml)?;
         let namespace = unique_value(node, MetadataKind::XDTOPackage, "Namespace")?;
         let path = file.path.with_extension("").join("Ext/Package.bin");
+        self.add_initial_payload(plan, inputs, path, empty_xdto_package(namespace)?)
+    }
+
+    fn add_initial_payload(
+        &self,
+        plan: &mut ObjectPlan,
+        inputs: &mut Inputs,
+        path: std::path::PathBuf,
+        bytes: Vec<u8>,
+    ) -> Result<(), ObjectError> {
         let root = self.project().source();
+        let id = plan.object_id.as_ref().ok_or(EditError::Conflict)?;
         super::copying::ensure_absent(root, inputs, &path, id)?;
         plan.files.push(FileChange {
             path,
             before: None,
-            after: Some(empty_xdto_package(namespace)?),
+            after: Some(bytes),
         });
         plan.directories = target_directories(root, inputs, &plan.files, Vec::new())?;
         Ok(())

@@ -59,6 +59,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     XdtoTypes(InspectArgs),
     #[command(disable_help_flag = true)]
+    WsReference(InspectArgs),
+    #[command(disable_help_flag = true)]
+    WsReferencePreview(WsReferenceInput),
+    #[command(disable_help_flag = true)]
+    WsReferenceApply(WsReferenceInput),
+    #[command(disable_help_flag = true)]
     XdtoTypePreview(InputArgs),
     #[command(disable_help_flag = true)]
     XdtoTypeApply(InputArgs),
@@ -99,6 +105,15 @@ pub struct InputArgs {
     pub help: Option<bool>,
 }
 
+#[derive(Debug, Args)]
+pub struct WsReferenceInput {
+    pub input: PathBuf,
+    #[arg(long)]
+    pub wsdl: PathBuf,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
 /// Localize help while keeping every machine response independent of --lang.
 #[must_use]
 pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command {
@@ -114,6 +129,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
     for name in [
         "inspect",
         "xdto-types",
+        "ws-reference",
+        "ws-reference-preview",
+        "ws-reference-apply",
         "xdto-type-preview",
         "xdto-type-apply",
         "types",
@@ -132,10 +150,14 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
             let command = command
                 .about(locale.text(&format!("metadata-{name}-about")))
                 .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-            if matches!(name, "inspect" | "xdto-types") {
+            if matches!(name, "inspect" | "xdto-types" | "ws-reference") {
                 command.mut_arg("object", |arg| {
                     arg.help(locale.text("metadata-object-help"))
                 })
+            } else if matches!(name, "ws-reference-preview" | "ws-reference-apply") {
+                command
+                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+                    .mut_arg("wsdl", |arg| arg.help(locale.text("metadata-wsdl-help")))
             } else {
                 command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
             }

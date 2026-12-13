@@ -1506,3 +1506,8 @@ object-predefined-no = No
 metadata-xdto-types-about = List XDTO package types.
 metadata-xdto-type-preview-about = Preview an XDTO type change without writing.
 metadata-xdto-type-apply-about = Apply a reviewed XDTO type change.
+
+metadata-ws-reference-about = Show the local WS reference contract.
+metadata-ws-reference-preview-about = Preview WSDL replacement without writing.
+metadata-ws-reference-apply-about = Apply the reviewed WSDL replacement.
+metadata-wsdl-help = Local self-contained WSDL 1.1 file (UTF-8)
