@@ -63,7 +63,6 @@ impl MetadataHandler<'_> {
     }
 
     fn execute_scoped(&self, project: &mut ProjectSession) -> Result<Value, Value> {
-        let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
         match &self.args.command {
             MetadataCommand::PredefinedMoveTargets(args) => {
                 renaming::move_input(project, &args.input, "targets")
@@ -93,6 +92,11 @@ impl MetadataHandler<'_> {
             | MetadataCommand::CommonTextTemplateApply(_) => {
                 common_text_template_command(project, &self.args.command)
             }
+            MetadataCommand::CommonHtmlTemplate(_)
+            | MetadataCommand::CommonHtmlTemplatePreview(_)
+            | MetadataCommand::CommonHtmlTemplateApply(_) => {
+                common_html_template_command(project, &self.args.command)
+            }
             MetadataCommand::CommonPicture(_)
             | MetadataCommand::CommonPicturePreview(_)
             | MetadataCommand::CommonPictureApply(_) => {
@@ -103,6 +107,13 @@ impl MetadataHandler<'_> {
             | MetadataCommand::WsReferenceApply(_) => {
                 ws_reference_command(project, &self.args.command)
             }
+            _ => self.execute_property(project),
+        }
+    }
+
+    fn execute_property(&self, project: &mut ProjectSession) -> Result<Value, Value> {
+        let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
+        match &self.args.command {
             MetadataCommand::Inspect(args) => {
                 let id = args.object.as_ref().map_or_else(
                     || match project.root() {
@@ -235,6 +246,54 @@ fn common_text_template_command(
                 .replace_common_text_template(&id, snapshot, &text, output)
                 .map(|edit| json!(edit))
                 .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
+fn common_html_template_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let object_failure = crate::ide::authoring::object_failure;
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    match command {
+        MetadataCommand::CommonHtmlTemplate(args) => project
+            .common_html_template(&parse_id(&json!(args.object))?, &args.language)
+            .map(|state| json!(state))
+            .map_err(object_failure),
+        MetadataCommand::CommonHtmlTemplatePreview(args)
+        | MetadataCommand::CommonHtmlTemplateApply(args) => {
+            let input = read_input(
+                &args.input,
+                &[
+                    "schemaVersion",
+                    "objectId",
+                    "language",
+                    "snapshot",
+                    "outputSnapshot",
+                ],
+            )?;
+            let id = parse_id(&input["objectId"])?;
+            let required = |key| {
+                input[key]
+                    .as_str()
+                    .ok_or_else(|| failure("invalid_request"))
+            };
+            let language = required("language")?;
+            let output = if matches!(command, MetadataCommand::CommonHtmlTemplateApply(_)) {
+                Some(required("outputSnapshot")?)
+            } else {
+                None
+            };
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let edit = project
+                .replace_common_html_template(&id, language, required("snapshot")?, &html, output)
+                .map_err(object_failure)?;
+            let mut result = json!(edit);
+            result["language"] = json!(language);
+            Ok(result)
         }
         _ => Err(failure("invalid_request")),
     }

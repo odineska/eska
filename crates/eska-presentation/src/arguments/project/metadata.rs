@@ -77,6 +77,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonTextTemplateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
+    CommonHtmlTemplate(CommonHtmlTemplateArgs),
+    #[command(disable_help_flag = true)]
+    CommonHtmlTemplatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    CommonHtmlTemplateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
     WsReferencePreview(WsReferenceInput),
     #[command(disable_help_flag = true)]
     WsReferenceApply(WsReferenceInput),
@@ -148,6 +154,25 @@ pub struct CommonTextTemplateInput {
     pub help: Option<bool>,
 }
 
+#[derive(Debug, Args)]
+pub struct CommonHtmlTemplateArgs {
+    #[arg(long)]
+    pub object: String,
+    #[arg(long)]
+    pub language: String,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
+pub struct CommonHtmlTemplateInput {
+    pub input: PathBuf,
+    #[arg(long)]
+    pub html: PathBuf,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
 /// Localize help while keeping every machine response independent of --lang.
 #[must_use]
 pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command {
@@ -172,6 +197,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "common-text-template-create-apply",
         "common-text-template-preview",
         "common-text-template-apply",
+        "common-html-template",
+        "common-html-template-preview",
+        "common-html-template-apply",
         "ws-reference-preview",
         "ws-reference-apply",
         "xdto-type-preview",
@@ -203,6 +231,23 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
                 command.mut_arg("object", |arg| {
                     arg.help(locale.text("metadata-object-help"))
                 })
+            } else if name == "common-html-template" {
+                command
+                    .mut_arg("object", |arg| {
+                        arg.help(locale.text("metadata-object-help"))
+                    })
+                    .mut_arg("language", |arg| {
+                        arg.help(locale.text("metadata-template-language-help"))
+                    })
+            } else if matches!(
+                name,
+                "common-html-template-preview" | "common-html-template-apply"
+            ) {
+                command
+                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+                    .mut_arg("html", |arg| {
+                        arg.help(locale.text("metadata-template-html-help"))
+                    })
             } else if matches!(name, "common-picture-preview" | "common-picture-apply") {
                 command
                     .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))

@@ -1,6 +1,10 @@
 //! Byte-preserving replacement of declared Designer text template payloads.
 
-use std::{fs, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 
@@ -21,6 +25,38 @@ use crate::project::{
 
 pub const MAX_COMMON_TEMPLATE_TEXT_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const PAYLOAD: &str = "Ext/Template.txt";
+const HTML_MANIFEST: &str = "Ext/Template.xml";
+const HTML_PAGES: &str = "Ext/Template";
+const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
+
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Text,
+    Html(&'a str),
+}
+
+impl Target<'_> {
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::Text => "TextDocument",
+            Self::Html(_) => "HTMLDocument",
+        }
+    }
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Text => "common-text-template",
+            Self::Html(_) => "common-html-template",
+        }
+    }
+
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Html(_) => "html",
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,10 +165,21 @@ pub struct CommonTextTemplateEdit {
     pub paths: Vec<PathBuf>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonHtmlTemplateState {
+    #[serde(flatten)]
+    pub page: CommonTextTemplateState,
+    pub manifest: PathBuf,
+    pub language: String,
+    pub languages: Vec<String>,
+}
+
 struct Source {
     state: CommonTextTemplateState,
     inputs: Inputs,
     bytes: Vec<u8>,
+    manifest: Option<(PathBuf, Vec<String>)>,
 }
 
 impl ProjectSession {
@@ -144,7 +191,7 @@ impl ProjectSession {
         &self,
         id: &ObjectId,
     ) -> Result<CommonTextTemplateState, ObjectError> {
-        Ok(self.common_text_source(id)?.state)
+        Ok(self.template_source(id, Target::Text)?.state)
     }
 
     /// Preview or apply an exact replacement of the existing text payload.
@@ -154,6 +201,51 @@ impl ProjectSession {
     pub fn replace_common_text_template(
         &mut self,
         id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(id, Target::Text, expected, bytes, output)
+    }
+
+    /// Inspect one existing language page declared by a common HTML template.
+    ///
+    /// # Errors
+    /// Rejects missing or ambiguous languages and unsupported descriptor or manifest layout.
+    pub fn common_html_template(
+        &self,
+        id: &ObjectId,
+        language: &str,
+    ) -> Result<CommonHtmlTemplateState, ObjectError> {
+        let source = self.template_source(id, Target::Html(language))?;
+        let (manifest, languages) = source.manifest.ok_or(EditError::Conflict)?;
+        Ok(CommonHtmlTemplateState {
+            page: source.state,
+            manifest,
+            language: language.into(),
+            languages,
+        })
+    }
+
+    /// Preview or apply an exact UTF-8 byte replacement for one declared page.
+    ///
+    /// # Errors
+    /// Rejects unsupported layouts, stale previews, invalid encodings and protected sources.
+    pub fn replace_common_html_template(
+        &mut self,
+        id: &ObjectId,
+        language: &str,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(id, Target::Html(language), expected, bytes, output)
+    }
+
+    fn replace_template_page(
+        &mut self,
+        id: &ObjectId,
+        target: Target<'_>,
         expected: &str,
         bytes: &[u8],
         output: Option<&str>,
@@ -170,7 +262,8 @@ impl ProjectSession {
             state,
             inputs,
             bytes: previous,
-        } = self.common_text_source(id)?;
+            ..
+        } = self.template_source(id, target)?;
         if expected != state.snapshot {
             return Err(EditError::Conflict.into());
         }
@@ -179,13 +272,8 @@ impl ProjectSession {
         }
         let changed = previous != bytes;
         let reviewed = snapshot_bytes(
-            &serde_json::to_vec(&(
-                "common-text-template",
-                expected,
-                &state.path,
-                &after.snapshot,
-            ))
-            .map_err(|_| EditError::InvalidValue)?,
+            &serde_json::to_vec(&(target.key(), expected, &state.path, &after.snapshot))
+                .map_err(|_| EditError::InvalidValue)?,
         );
         if let Some(output) = output
             && output != reviewed
@@ -193,7 +281,7 @@ impl ProjectSession {
             return Err(EditError::Conflict.into());
         }
         let result_snapshot = if changed {
-            inputs.snapshot_replacing(&("common-text-template", id), &state.path, bytes)?
+            inputs.snapshot_replacing(&(target.key(), id), &state.path, bytes)?
         } else {
             state.snapshot.clone()
         };
@@ -243,7 +331,7 @@ impl ProjectSession {
         })
     }
 
-    fn common_text_source(&self, id: &ObjectId) -> Result<Source, ObjectError> {
+    fn template_source(&self, id: &ObjectId, target: Target<'_>) -> Result<Source, ObjectError> {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(id)?;
@@ -260,22 +348,48 @@ impl ProjectSession {
             .path;
         let root_descriptor = current.source.descriptor().to_owned();
         let owner = descriptor.with_extension("");
-        let path = owner.join(PAYLOAD);
         let root = current.project().source().to_owned();
         let mut inputs = Inputs::default();
         let root_xml = inputs.required(&root, &root_descriptor)?;
         let descriptor_xml = inputs.required(&root, &descriptor)?;
-        verify_descriptor(&root_xml, &descriptor_xml, &entry.name)?;
+        verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target)?;
         if !inputs.directory(&root, &owner)? {
-            return Err(invalid("text", "unsupported_layout"));
+            return Err(invalid(target.field(), "unsupported_layout"));
         }
         let inventory = Inventory::read(&root.join(&owner), &[]).map_err(EditError::Io)?;
-        if inventory.files != [PathBuf::from(PAYLOAD)]
-            || inventory.directories.len() != 1
-            || !inventory.directories.contains(&PathBuf::from("Ext"))
-        {
-            return Err(invalid("text", "unsupported_layout"));
-        }
+        let (path, manifest) = match target {
+            Target::Text => {
+                if inventory.files != [PathBuf::from(PAYLOAD)]
+                    || inventory.directories.len() != 1
+                    || !inventory.directories.contains(Path::new("Ext"))
+                {
+                    return Err(invalid("text", "unsupported_layout"));
+                }
+                (owner.join(PAYLOAD), None)
+            }
+            Target::Html(language) => {
+                let manifest = owner.join(HTML_MANIFEST);
+                let bytes = inputs
+                    .read_with_limit(&root, &manifest, 64 * 1024)?
+                    .ok_or_else(|| invalid("html", "unsupported_layout"))?;
+                let languages = html_languages(&bytes)?;
+                if !languages.iter().any(|entry| entry == language) {
+                    return Err(invalid("language", "undeclared_language"));
+                }
+                let mut expected = Vec::with_capacity(languages.len() + 1);
+                expected.push(PathBuf::from(HTML_MANIFEST));
+                expected.extend(languages.iter().map(|lang| html_path(lang)));
+                expected.sort();
+                if inventory.files != expected
+                    || inventory.directories.len() != 2
+                    || !inventory.directories.contains(Path::new("Ext"))
+                    || !inventory.directories.contains(Path::new(HTML_PAGES))
+                {
+                    return Err(invalid("html", "unsupported_layout"));
+                }
+                (owner.join(html_path(language)), Some((manifest, languages)))
+            }
+        };
         inputs.observe_inventory(&owner, &[], &inventory);
         let bytes = inputs
             .read_with_limit(&root, &path, MAX_COMMON_TEMPLATE_TEXT_BYTES as u64)?
@@ -293,7 +407,7 @@ impl ProjectSession {
                             .readonly(),
                 )
             })?;
-        let snapshot = inputs.snapshot(&("common-text-template", id))?;
+        let snapshot = inputs.snapshot(&(target.key(), id))?;
         let state = CommonTextTemplateState {
             snapshot,
             writable,
@@ -305,18 +419,28 @@ impl ProjectSession {
             state,
             inputs,
             bytes,
+            manifest,
         })
     }
 }
 
-fn verify_descriptor(root: &[u8], descriptor: &[u8], name: &str) -> Result<(), ObjectError> {
+fn verify_descriptor(
+    root: &[u8],
+    descriptor: &[u8],
+    name: &str,
+    target: Target<'_>,
+) -> Result<(), ObjectError> {
     let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
     let descriptor =
         xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
-    if !matches!(version, Some("2.20" | "2.22")) || body.attribute("version") != version {
-        return Err(invalid("text", "unsupported_version"));
+    let supported = match target {
+        Target::Text => matches!(version, Some("2.20" | "2.22")),
+        Target::Html(_) => version == Some("2.20"),
+    };
+    if !supported || body.attribute("version") != version {
+        return Err(invalid(target.field(), "unsupported_version"));
     }
     let mut declared = root
         .root_element()
@@ -354,8 +478,8 @@ fn verify_descriptor(root: &[u8], descriptor: &[u8], name: &str) -> Result<(), O
         fields.next().and_then(|node| node.text()).map(str::trim) == Some(value)
             && fields.next().is_none()
     };
-    if !field("TemplateType", "TextDocument") || !field("Name", name) {
-        return Err(invalid("text", "unsupported_type"));
+    if !field("TemplateType", target.kind()) || !field("Name", name) {
+        return Err(invalid(target.field(), "unsupported_type"));
     }
     if object.descendants().any(|node| {
         node.has_tag_name((MD, "ObjectBelonging")) && node.text().map(str::trim) == Some("Adopted")
@@ -363,4 +487,67 @@ fn verify_descriptor(root: &[u8], descriptor: &[u8], name: &str) -> Result<(), O
         return Err(EditError::ReadOnly.into());
     }
     Ok(())
+}
+
+fn html_path(language: &str) -> PathBuf {
+    Path::new(HTML_PAGES).join(format!("{language}.html"))
+}
+
+fn html_languages(bytes: &[u8]) -> Result<Vec<String>, ObjectError> {
+    let bad = || invalid("html", "unsupported_layout");
+    let source = std::str::from_utf8(bytes).map_err(|_| bad())?;
+    let document = xml::document(source).map_err(|_| bad())?;
+    let root = document.root_element();
+    if !root.has_tag_name((EXTRNPROPS, "Help"))
+        || root.attribute("version") != Some("2.20")
+        || root.attributes().len() != 1
+    {
+        return Err(bad());
+    }
+    let mut languages = Vec::new();
+    let mut normalized = BTreeSet::new();
+    for entry in root.children() {
+        if entry.is_comment()
+            || entry.is_text() && entry.text().is_some_and(|text| text.trim().is_empty())
+        {
+            continue;
+        }
+        if !entry.has_tag_name((EXTRNPROPS, "Page"))
+            || entry.attributes().len() != 0
+            || entry.children().count() != 1
+            || languages.len() == 32
+        {
+            return Err(bad());
+        }
+        let language = entry.text().ok_or_else(bad)?;
+        if !portable_language(language) || !normalized.insert(language.to_ascii_lowercase()) {
+            return Err(bad());
+        }
+        languages.push(language.to_owned());
+    }
+    if languages.is_empty() {
+        return Err(bad());
+    }
+    Ok(languages)
+}
+
+// The first slice accepts portable stems only, not a path and not a locale
+// inferred from the host UI. Preserve the exact case of accepted codes.
+fn portable_language(language: &str) -> bool {
+    if language.len() > 32 {
+        return false;
+    }
+    let mut parts = language.split(['-', '_']);
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    (2..=3).contains(&primary.len())
+        && primary.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && !matches!(
+            language.to_ascii_lowercase().as_str(),
+            "con" | "prn" | "aux" | "nul"
+        )
+        && parts.all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
 }

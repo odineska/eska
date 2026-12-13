@@ -346,6 +346,174 @@ fn setup(
     (configuration, descriptor, body, neighbor)
 }
 
+const HTML_NS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
+
+fn html_manifest(pages: &str) -> String {
+    format!(
+        "\u{feff}<?xml version='1.0' encoding='UTF-8'?><Help xmlns='{HTML_NS}' version='2.20'>{pages}</Help>"
+    )
+}
+
+fn html_fixture(root: &Path, version: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (_, descriptor, text, _) = setup(root, version);
+    let ext = text.parent().unwrap();
+    fs::remove_file(&text).unwrap();
+    let xml = fs::read_to_string(&descriptor)
+        .unwrap()
+        .replace("TextDocument", "HTMLDocument");
+    fs::write(&descriptor, xml).unwrap();
+    let manifest = ext.join("Template.xml");
+    let pages = ext.join("Template");
+    fs::create_dir(&pages).unwrap();
+    fs::write(&manifest, html_manifest("<Page>ru</Page><Page>en</Page>")).unwrap();
+    fs::write(pages.join("ru.html"), "\u{feff}<p>Соседняя страница</p>").unwrap();
+    fs::write(pages.join("en.html"), "<p>Before</p>\r\n").unwrap();
+    (manifest, pages)
+}
+
+fn html_inspect(root: &Path, language: &str) -> Output {
+    command(root, "en")
+        .args([
+            "metadata",
+            "common-html-template",
+            "--object",
+            OBJECT,
+            "--language",
+            language,
+        ])
+        .output()
+        .unwrap()
+}
+
+fn html_edit(root: &Path, action: &str, request: &Value) -> Output {
+    let path = root.join("html-request.json");
+    fs::write(&path, request.to_string()).unwrap();
+    command(root, "ru")
+        .args(["metadata", &format!("common-html-template-{action}")])
+        .arg(path)
+        .arg("--html")
+        .arg(root.join("input.html"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes() {
+    let stand = TestDir::new();
+    let root = stand.0.as_path();
+    let (manifest, pages) = html_fixture(root, "2.20");
+    let manifest_bytes = fs::read(&manifest).unwrap();
+    let english = pages.join("en.html");
+    let russian = pages.join("ru.html");
+    let retained = fs::read(&russian).unwrap();
+    let original = fs::read(&english).unwrap();
+    let state = success(&html_inspect(root, "en"))["result"].clone();
+    assert_eq!(state["languages"], json!(["ru", "en"]));
+    assert_eq!(state["language"], "en");
+    assert_eq!(state["writable"], true);
+    assert_eq!(
+        Path::new(state["path"].as_str().unwrap()),
+        Path::new("CommonTemplates/Пример/Ext/Template/en.html")
+    );
+    assert!(!html_inspect(root, "EN").status.success());
+
+    // These are literal source bytes, not a document to render or transcode.
+    let candidate = format!(
+        "\u{feff}<!DOCTYPE html>\r\n<link href='v8help://service_book/service_style'><img src='data:image/png;base64,{}'>\n<p>__STYLE__: Обновлено</p>",
+        "A".repeat(32_000)
+    );
+    let input = root.join("input.html");
+    fs::write(&input, &candidate).unwrap();
+    let mut request =
+        json!({"schemaVersion":1,"objectId":OBJECT,"language":"en","snapshot":state["snapshot"]});
+    let preview = success(&html_edit(root, "preview", &request))["result"].clone();
+    assert_eq!(preview["language"], "en");
+    assert_eq!(preview["paths"], json!([state["path"]]));
+    assert_eq!(preview["after"]["bom"], true);
+    assert_eq!(preview["after"]["lineEndings"]["crLf"], 1);
+    assert_eq!(fs::read(&english).unwrap(), original);
+    request["outputSnapshot"] = preview["outputSnapshot"].clone();
+
+    let mut wrong = request.clone();
+    wrong["language"] = json!("ru");
+    wrong["snapshot"] = success(&html_inspect(root, "ru"))["result"]["snapshot"].clone();
+    assert!(!html_edit(root, "apply", &wrong).status.success());
+    assert_eq!(fs::read(&russian).unwrap(), retained);
+
+    let mut edited_manifest = manifest_bytes.clone();
+    edited_manifest.push(b'\n');
+    fs::write(&manifest, &edited_manifest).unwrap();
+    assert!(!html_edit(root, "apply", &request).status.success());
+    assert_eq!(fs::read(&manifest).unwrap(), edited_manifest);
+    fs::write(&manifest, &manifest_bytes).unwrap();
+
+    let extra = pages.join("de.html");
+    fs::write(&extra, "unlisted").unwrap();
+    assert!(!html_edit(root, "apply", &request).status.success());
+    assert_eq!(fs::read(&extra).unwrap(), b"unlisted");
+    fs::remove_file(&extra).unwrap();
+
+    fs::write(&input, b"changed").unwrap();
+    assert!(!html_edit(root, "apply", &request).status.success());
+    fs::write(&input, &candidate).unwrap();
+    let saved = success(&html_edit(root, "apply", &request))["result"].clone();
+    assert_eq!(saved["resultSnapshot"], preview["resultSnapshot"]);
+    assert_eq!(
+        success(&html_inspect(root, "en"))["result"]["snapshot"],
+        saved["resultSnapshot"]
+    );
+    assert_eq!(fs::read(&english).unwrap(), candidate.as_bytes());
+    assert_eq!(fs::read(&russian).unwrap(), retained);
+    assert_eq!(fs::read(&manifest).unwrap(), manifest_bytes);
+    assert!(!html_edit(root, "apply", &request).status.success());
+
+    let mut restore = json!({"schemaVersion":1,"objectId":OBJECT,"language":"en","snapshot":saved["resultSnapshot"]});
+    fs::write(&input, &original).unwrap();
+    let old = success(&html_edit(root, "preview", &restore))["result"].clone();
+    restore["outputSnapshot"] = old["outputSnapshot"].clone();
+    success(&html_edit(root, "apply", &restore));
+    assert_eq!(fs::read(&english).unwrap(), original);
+}
+
+#[test]
+fn html_template_rejects_ambiguous_or_unverified_layouts() {
+    let stand = TestDir::new();
+    let root = stand.0.as_path();
+    let (manifest, pages) = html_fixture(root, "2.20");
+    for invalid in [
+        "",
+        "<Page>en</Page><Page>en</Page>",
+        "<Page>en</Page><Page>EN</Page>",
+        "<Page>en</Page><Page>../ru</Page>",
+        "<Page>en</Page><Page>con</Page>",
+        "<Page>en</Page><Page>ru.html</Page>",
+        "<Page xmlns='urn:unknown'>en</Page><Page>ru</Page>",
+        "<Page>en<i/></Page><Page>ru</Page>",
+        "<Page>en</Page><Page>de</Page>",
+    ] {
+        fs::write(&manifest, html_manifest(invalid)).unwrap();
+        assert!(!html_inspect(root, "en").status.success(), "{invalid}");
+    }
+    fs::write(
+        &manifest,
+        html_manifest("<Page>en</Page><Page>ru</Page>").replace(HTML_NS, "urn:unknown"),
+    )
+    .unwrap();
+    assert!(!html_inspect(root, "en").status.success());
+    fs::write(&manifest, html_manifest("<Page>en</Page><Page>ru</Page>")).unwrap();
+    fs::remove_file(pages.join("ru.html")).unwrap();
+    assert!(!html_inspect(root, "en").status.success());
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(pages.join("en.html"), pages.join("ru.html")).unwrap();
+        assert!(!html_inspect(root, "en").status.success());
+    }
+    let unsupported = TestDir::new();
+    html_fixture(&unsupported.0, "2.22");
+    assert!(!html_inspect(&unsupported.0, "en").status.success());
+}
+
 fn inspect(root: &Path) -> Output {
     command(root, "ru")
         .args(["metadata", "common-text-template", "--object", OBJECT])
