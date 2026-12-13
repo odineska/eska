@@ -116,6 +116,7 @@ pub struct CommonTextTemplateState {
 pub struct CommonTextTemplateEdit {
     pub snapshot: String,
     pub output_snapshot: String,
+    pub result_snapshot: String,
     pub changed: bool,
     pub before: TemplateText,
     pub after: TemplateText,
@@ -185,6 +186,11 @@ impl ProjectSession {
         {
             return Err(EditError::Conflict.into());
         }
+        let result_snapshot = if changed {
+            inputs.snapshot_replacing(&("common-text-template", id), &state.path, bytes)?
+        } else {
+            state.snapshot.clone()
+        };
         let paths = if changed {
             vec![state.path.clone()]
         } else {
@@ -223,6 +229,7 @@ impl ProjectSession {
         Ok(CommonTextTemplateEdit {
             snapshot: state.snapshot,
             output_snapshot: reviewed,
+            result_snapshot,
             changed,
             before: state.text,
             after,

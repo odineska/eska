@@ -96,6 +96,7 @@ fn template_text_replacement_pins_both_sides_and_preserves_non_target_files() {
         let no_op = success(&run(root, "preview", &request))["result"].clone();
         assert_eq!(no_op["changed"], false);
         assert_eq!(no_op["paths"], json!([]));
+        assert_eq!(no_op["resultSnapshot"], request["snapshot"]);
         request["outputSnapshot"] = no_op["outputSnapshot"].clone();
         success(&run(root, "apply", &request));
 
@@ -162,7 +163,12 @@ fn template_byte_only_changes_have_distinct_preview_facts_and_reversible_bytes()
             assert_eq!(preview["changed"], true);
             assert_ne!(preview["before"]["snapshot"], preview["after"]["snapshot"]);
             request["outputSnapshot"] = preview["outputSnapshot"].clone();
-            success(&run(root, "apply", &request));
+            let applied = success(&run(root, "apply", &request));
+            assert_eq!(
+                preview["resultSnapshot"],
+                applied["result"]["resultSnapshot"]
+            );
+            assert_eq!(preview["resultSnapshot"], state(root)["snapshot"]);
             assert_eq!(fs::read(&body).unwrap(), data);
             preview
         };

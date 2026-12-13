@@ -211,11 +211,37 @@ impl Inputs {
     }
 
     pub fn snapshot(&self, request: &impl Serialize) -> Result<String, ObjectError> {
+        self.snapshot_with(request, None)
+    }
+
+    /// Predict the next token without blessing bytes read after publication.
+    pub fn snapshot_replacing(
+        &self,
+        request: &impl Serialize,
+        existing: &Path,
+        replacement: &[u8],
+    ) -> Result<String, ObjectError> {
+        if self.files.get(existing).is_none_or(Option::is_none)
+            || self.observed.contains_key(existing)
+        {
+            return Err(EditError::Conflict.into());
+        }
+        self.snapshot_with(request, Some((existing, replacement)))
+    }
+
+    fn snapshot_with(
+        &self,
+        request: &impl Serialize,
+        replacement: Option<(&Path, &[u8])>,
+    ) -> Result<String, ObjectError> {
         let mut digest = Sha256::new();
         digest
             .update(serde_json::to_vec(request).map_err(|_| invalid("request", "serialization"))?);
         for (path, contents) in &self.files {
-            hash_file(&mut digest, path, contents.as_deref());
+            let bytes = replacement
+                .filter(|(target, _)| path == target)
+                .map_or_else(|| contents.as_deref(), |(_, bytes)| Some(bytes));
+            hash_file(&mut digest, path, bytes);
         }
         for (path, exists) in &self.directories {
             hash_directory(&mut digest, path, *exists);
