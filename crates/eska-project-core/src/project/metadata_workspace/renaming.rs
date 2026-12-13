@@ -3,6 +3,8 @@
 pub(super) mod bsl;
 pub(super) mod context;
 mod history;
+mod predefined_move;
+pub use predefined_move::{PredefinedMovePlan, PredefinedMoveTarget};
 
 use std::{collections::BTreeMap, fmt::Write, path::PathBuf};
 
@@ -11,7 +13,7 @@ use sha2::{Digest, Sha256};
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     metadata_edit::EditError,
-    metadata_model::ObjectId,
+    metadata_model::{MetadataKind, ObjectId},
     metadata_rename::{
         NameError, RenameIssue, RenamePlan,
         inventory::{Inventory, MAX_TEXT_BYTES, MAX_XML_BYTES, file_hash, read_text},
@@ -56,7 +58,9 @@ impl ProjectSession {
         let Ok(object) = self.reveal_declared_object(id) else {
             return false;
         };
-        self.rename_context(id, &object.name).is_ok()
+        object.kind != MetadataKind::PaletteColor
+            && !id.as_str().starts_with("queue:")
+            && self.rename_context(id, &object.name).is_ok()
     }
 
     /// Rebuild a reviewed source-wide plan and publish its confirmed references as one recoverable operation.
@@ -78,6 +82,15 @@ impl ProjectSession {
         if plan.snapshot != expected {
             return Err(EditError::Conflict.into());
         }
+        self.publish_identity_change(&guard, plan, reviewed)
+    }
+
+    fn publish_identity_change(
+        &mut self,
+        guard: &crate::project::metadata_rename::transaction::Guard,
+        plan: RenamePlan,
+        reviewed: bool,
+    ) -> Result<RenamePlan, RenameError> {
         if !plan.issues.is_empty() {
             return Err(RenameError::Blocked(plan.issues));
         }
@@ -153,6 +166,12 @@ impl ProjectSession {
 
     /// Resolve from fresh declarations even if the visible tree has not received a file event yet.
     fn build_rename(&mut self, id: &ObjectId, new_name: &str) -> Result<RenamePlan, RenameError> {
+        // A palette color may be referenced in forms, outside the generic rename codec.
+        if id.as_str().starts_with("queue:")
+            || self.reveal_declared_object(id)?.kind == MetadataKind::PaletteColor
+        {
+            return Err(EditError::UnsupportedValue.into());
+        }
         let context = self.rename_context(id, new_name)?;
         let root = self.project().source().to_path_buf();
         let inventory = Inventory::read(&root, &self.rename_exclusions()).map_err(|source| {
@@ -269,6 +288,7 @@ fn scan_sources(
         files: Vec::new(),
         moves: context.moves(&inventory)?,
         issues: Vec::new(),
+        scope: None,
     };
     let mut digest = Sha256::new();
     digest.update(id.as_str());

@@ -1,7 +1,7 @@
 //! One explicit order shared with semantic diff; no CLI dependency.
 use crate::project::metadata_model::MetadataKind;
 
-/// Flattened Configurator class order, verified against Configurator 8.3.27.2325 screenshots.
+/// Flattened Configurator class order. Legacy order follows 8.3.27.2325; later kinds extend it.
 pub const METADATA_ORDER: &[MetadataKind] = &[
     MetadataKind::Configuration,
     MetadataKind::Subsystem,
@@ -31,6 +31,8 @@ pub const METADATA_ORDER: &[MetadataKind] = &[
     MetadataKind::IntegrationService,
     MetadataKind::StyleItem,
     MetadataKind::Style,
+    MetadataKind::PaletteColor,
+    MetadataKind::Queue,
     MetadataKind::Language,
     MetadataKind::Constant,
     MetadataKind::Catalog,

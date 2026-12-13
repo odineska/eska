@@ -34,12 +34,31 @@ pub(super) fn preview(project: &mut ProjectSession, args: &Value) -> Result<Valu
     Ok(json!({"applyAvailable":plan.issues.is_empty(),"plan":plan}))
 }
 
+pub(super) fn move_query(
+    project: &mut ProjectSession,
+    method: &str,
+    args: &Value,
+) -> Result<Value, Value> {
+    let id = params::decode(&args["objectId"])?;
+    if method == "metadata/predefinedMoveTargets" {
+        return Ok(json!({"targets":project.predefined_move_targets(&id).map_err(failure)?}));
+    }
+    let parent = params::decode(&args["parent"])?;
+    let preview = project
+        .preview_predefined_move(&id, &parent)
+        .map_err(failure)?;
+    Ok(
+        json!({"applyAvailable":preview.plan.issues.is_empty(),"plan":preview.plan,"token":preview.token}),
+    )
+}
+
 /// Publish a reviewed plan, notify every tab of the identity change and return the fresh property sheet.
 pub(super) fn apply(
     labels: &dto::Labels,
     session: &str,
     state: &mut ProjectState,
     project: &mut ProjectSession,
+    method: &str,
     args: &Value,
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
@@ -47,13 +66,19 @@ pub(super) fn apply(
         return Err(domain("generation_exhausted", json!({})));
     }
     let id: ObjectId = params::decode(&args["objectId"])?;
-    let name = args["newName"].as_str().ok_or_else(|| error(-32602))?;
-    let expected = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
-    let reviewed = args["reviewedUncertain"]
-        .as_bool()
-        .ok_or_else(|| error(-32602))?;
     let generation = project.generation();
-    let result = project.apply_rename(&id, name, expected, reviewed);
+    let result = if method == "metadata/predefinedMoveApply" {
+        let parent = params::decode(&args["parent"])?;
+        let token = args["token"].as_str().ok_or_else(|| error(-32602))?;
+        project.apply_predefined_move(&id, &parent, token)
+    } else {
+        let name = args["newName"].as_str().ok_or_else(|| error(-32602))?;
+        let expected = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+        let reviewed = args["reviewedUncertain"]
+            .as_bool()
+            .ok_or_else(|| error(-32602))?;
+        project.apply_rename(&id, name, expected, reviewed)
+    };
     if project.generation() != generation {
         state.refresh = result.is_err();
         metadata::changed(session, state, project, Value::Null, events)?;

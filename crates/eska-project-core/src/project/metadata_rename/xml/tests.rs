@@ -341,3 +341,98 @@ fn large_xml_keeps_exact_ranges_without_allocating_a_dom_for_every_cell() {
         input.replace("Catalog.Old", "Catalog.Новый")
     );
 }
+
+#[test]
+fn external_table_rename_keeps_typed_bindings_and_ignores_homonyms() {
+    let parts = [
+        ("ExternalDataSource", "Remote"),
+        ("Table", "Orders"),
+        ("Field", "Token"),
+    ]
+    .map(|(kind, name)| (kind.to_owned(), name.to_owned()));
+    let rename = ReferenceRename::new(&parts, "Revision", &[]).unwrap();
+    let path = "ExternalDataSource.Remote.Table.Orders.Field.Token";
+    for padding in [String::new(), " ".repeat(600_000)] {
+        let input = format!(
+            "<MetaDataObject xmlns='{MD}' xmlns:xr='{XR}'><Table><Properties><PresentationField>{path}</PresentationField><DataVersionField>{path}</DataVersionField><InputByString><xr:Field>{path}</xr:Field></InputByString><Comment>{path}{padding}</Comment></Properties></Table></MetaDataObject>"
+        );
+        let analysis = rename.analyze_xml(&input, &[]).unwrap();
+        assert_eq!(analysis.replacements.len(), 3);
+        assert_eq!(
+            apply(&input, &analysis),
+            input
+                .replace(
+                    &format!("{path}<"),
+                    "ExternalDataSource.Remote.Table.Orders.Field.Revision<"
+                )
+                .replace(
+                    &format!(
+                        "<Comment>ExternalDataSource.Remote.Table.Orders.Field.Revision{padding}"
+                    ),
+                    &format!("<Comment>{path}{padding}")
+                )
+        );
+    }
+}
+
+#[test]
+fn predefined_characteristic_references_require_the_exact_named_account_dimension() {
+    use crate::project::metadata_edit::predefined::NS;
+    let rename = ReferenceRename::new(
+        &[
+            ("ChartOfCharacteristicTypes".into(), "Options".into()),
+            ("PredefinedItem".into(), "Color".into()),
+        ],
+        "Shade",
+        &[],
+    )
+    .unwrap();
+    let value = "ChartOfCharacteristicTypes.OPTIONS.Color";
+    for padding in [String::new(), " ".repeat(600_000)] {
+        let input = format!(
+            "<PredefinedData xmlns='{NS}' xmlns:xsi='{XSI}' xsi:type='ChartOfAccountsPredefinedItems'><Item><ChildItems><Item><ExtDimensionTypes><ExtDimensionType name='{value}'/></ExtDimensionTypes></Item></ChildItems><Note><ExtDimensionTypes><ExtDimensionType name='{value}'/></ExtDimensionTypes></Note><ExtDimensionTypes xmlns='urn:unknown'><ExtDimensionType name='{value}'/></ExtDimensionTypes></Item>{padding}</PredefinedData>"
+        );
+        let report = rename.analyze_xml(&input, &[]).unwrap();
+        assert_eq!(report.replacements.len(), 1);
+        assert_eq!(report.uncertain.len(), 2);
+        assert_eq!(
+            apply(&input, &report),
+            input.replacen(value, "ChartOfCharacteristicTypes.OPTIONS.Shade", 1)
+        );
+    }
+}
+
+#[test]
+fn predefined_calculation_links_require_native_list_container_and_resolved_namespaces() {
+    use crate::project::metadata_edit::predefined::NS;
+    let rename = ReferenceRename::new(
+        &[
+            ("ChartOfCalculationTypes".into(), "Time".into()),
+            ("PredefinedItem".into(), "Salary".into()),
+        ],
+        "Monthly",
+        &[],
+    )
+    .unwrap();
+    let value = "ChartOfCalculationTypes.Time.Salary";
+    for padding in [String::new(), " ".repeat(600_000)] {
+        let input = format!(
+            "<PredefinedData xmlns='{NS}' xmlns:xsi='{XSI}' xsi:type='CalculationTypePredefinedItems'><Item><Base><CalculationType>{value}</CalculationType></Base><Leading><CalculationType>{value}</CalculationType></Leading><Displaced><CalculationType>{value}</CalculationType></Displaced><Note><Leading><CalculationType>{value}</CalculationType></Leading></Note><Leading xmlns='urn:unknown'><CalculationType>{value}</CalculationType></Leading></Item>{padding}</PredefinedData>"
+        );
+        let report = rename.analyze_xml(&input, &[]).unwrap();
+        assert_eq!(report.replacements.len(), 3);
+        assert_eq!(report.uncertain.len(), 2);
+        assert_eq!(
+            apply(&input, &report),
+            input.replacen(value, "ChartOfCalculationTypes.Time.Monthly", 3)
+        );
+        let untyped = rename
+            .analyze_xml(
+                &input.replace("xsi:type='CalculationTypePredefinedItems'", ""),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(untyped.replacements.len(), 0);
+        assert_eq!(untyped.uncertain.len(), 5);
+    }
+}

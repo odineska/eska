@@ -129,6 +129,35 @@ pub fn is_object_descriptor(project_type: ProjectType, path: &BStr) -> bool {
             {
                 true
             }
+            [
+                "ExternalDataSources",
+                _owner,
+                "Cubes",
+                _cube,
+                "DimensionTables",
+                file,
+            ] if has_extension(file, "xml") => true,
+            [
+                "ExternalDataSources",
+                _owner,
+                "Cubes",
+                _cube,
+                "DimensionTables",
+                _table,
+                nested @ ..,
+            ] => is_nested_descriptor(nested),
+            ["ExternalDataSources", _owner, "Tables" | "Cubes", file]
+                if has_extension(file, "xml") =>
+            {
+                true
+            }
+            [
+                "ExternalDataSources",
+                _owner,
+                "Tables" | "Cubes",
+                _table,
+                nested @ ..,
+            ] => is_nested_descriptor(nested),
             [collection, _owner, nested @ ..] if top_level_kind(collection).is_some() => {
                 is_nested_descriptor(nested)
             }
@@ -238,7 +267,7 @@ fn nested_path(mut base: MetadataPath, tail: Option<&str>) -> Option<MetadataSou
     let tail = tail.strip_prefix("Ext/").unwrap_or(tail);
     let (first, rest) = split_component(tail);
     if let Some(rest) = rest
-        && let Some(kind) = nested_collection_kind(base.group, first)
+        && let Some(kind) = nested_collection_kind(base.parts.last()?.kind, first)
     {
         let (item, rest) = split_component(rest);
         base.parts.push(MetadataPart {
@@ -281,6 +310,9 @@ fn nested_collection_kind(owner: &str, collection: &str) -> Option<&'static str>
         "Commands" => "command",
         "Subsystems" if owner == "subsystem" => "subsystem",
         "Recalculations" if owner == "calculation-register" => "recalculation",
+        "Tables" if owner == "external-data-source" => "external-data-table",
+        "Cubes" if owner == "external-data-source" => "external-data-cube",
+        "DimensionTables" if owner == "external-data-cube" => "external-dimension-table",
         _ => return None,
     })
 }
@@ -482,6 +514,8 @@ fn child_kind(tag: &str) -> Option<&'static str> {
         "AccountingFlag" => "accounting-flag",
         "ExtDimensionAccountingFlag" => "ext-dimension-accounting-flag",
         "Recalculation" => "recalculation",
+        "Field" => "external-data-field",
+        "Function" => "external-data-function",
         "Column" => "column",
         _ => return None,
     })

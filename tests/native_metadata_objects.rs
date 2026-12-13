@@ -37,3 +37,9 @@ fn managed_forms_survive_semantic_cli_edits_and_native_roundtrip() {
 fn new_configuration_survives_cli_bootstrap_and_native_roundtrip() {
     native::bootstrap();
 }
+
+#[test]
+#[ignore = "requires ESKA_NATIVE_IBCMD and a licensed 1C platform"]
+fn predefined_catalog_items_survive_cli_and_native_roundtrip() {
+    native::predefined::run();
+}

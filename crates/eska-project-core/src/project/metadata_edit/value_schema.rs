@@ -225,7 +225,7 @@ pub(super) fn annotation(node: Node<'_, '_>) -> Option<PropertyKey> {
 }
 
 /// Only reviewed primitive writers and declared generated reference types are value editors.
-fn value_type(key: PropertyKey, description: Node<'_, '_>) -> Option<EditableValueType> {
+pub(super) fn value_type(key: PropertyKey, description: Node<'_, '_>) -> Option<EditableValueType> {
     let child_text = |group, name| {
         description
             .children()

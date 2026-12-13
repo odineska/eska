@@ -45,13 +45,8 @@ impl ProjectSession {
             .checked_add(1)
             .ok_or(WorkspaceError::GenerationExhausted)?;
         let exclusions = self.rename_exclusions();
-        if inventory::snapshot(
-            self.project().source(),
-            &exclusions,
-            id.as_str(),
-            &plan.new_name,
-        )
-        .map_err(EditError::Io)?
+        if inventory::snapshot_for_plan(self.project().source(), &exclusions, plan)
+            .map_err(EditError::Io)?
             != plan.snapshot
         {
             return Err(EditError::Conflict.into());

@@ -21,7 +21,25 @@ pub const fn required_properties(kind: MetadataKind) -> &'static [&'static str] 
         K::Operation => &["ProcedureName"],
         K::Method => &["Handler"],
         K::Column => &["References"],
+        K::ExternalDataFunction => &["ExpressionInDataSource"],
+        K::ExternalDataTable
+        | K::ExternalDataField
+        | K::ExternalDataCube
+        | K::ExternalDimensionTable => &["NameInDataSource"],
         _ => &[],
+    }
+}
+
+pub fn required_properties_at(
+    kind: MetadataKind,
+    id: &crate::project::metadata_model::ObjectId,
+) -> &'static [&'static str] {
+    if crate::project::metadata_edit::type_sets::scoped_domain(id)
+        == Some(crate::project::metadata_edit::TypeDomain::CubeDimension)
+    {
+        &["Type"]
+    } else {
+        required_properties(kind)
     }
 }
 
@@ -31,8 +49,63 @@ pub const fn unique_property(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::WebService => Some("DescriptorFileName"),
         MetadataKind::URLTemplate => Some("Template"),
         MetadataKind::Method => Some("HTTPMethod"),
+        MetadataKind::XDTOPackage => Some("Namespace"),
         _ => None,
     }
+}
+
+const EXTERNAL_TABLE_CATEGORIES: &[&str] = &[
+    "Manager",
+    "Object",
+    "Ref",
+    "List",
+    "Record",
+    "RecordSet",
+    "RecordKey",
+    "RecordManager",
+];
+
+fn cube_types() -> Vec<(String, &'static str)> {
+    let mut families = named_families(
+        "ExternalDataSourceCube",
+        &[
+            "Manager",
+            "List",
+            "RecordSet",
+            "Record",
+            "RecordKey",
+            "RecordManager",
+        ],
+    );
+    families.push((
+        "ExternalDataSourceCubeDimensionsTablesManager".to_owned(),
+        "DimensionTables",
+    ));
+    families
+}
+
+fn named_families(prefix: &str, categories: &[&'static str]) -> Vec<(String, &'static str)> {
+    categories
+        .iter()
+        .map(|category| (format!("{prefix}{category}"), *category))
+        .collect()
+}
+
+const INFORMATION_REGISTER_CATEGORIES: &[&str] = &[
+    "Record",
+    "Manager",
+    "Selection",
+    "List",
+    "RecordSet",
+    "RecordKey",
+    "RecordManager",
+];
+
+fn queue_types() -> Vec<(String, &'static str)> {
+    vec![
+        ("QueueMessage".to_owned(), "Record"),
+        ("QueueManager".to_owned(), "Manager"),
+    ]
 }
 
 pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
@@ -71,15 +144,7 @@ pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
         K::Enum => &["Ref", "Manager", "List"],
         K::Constant => &["Manager", "ValueManager", "ValueKey"],
         K::DocumentJournal => &["Selection", "List", "Manager"],
-        K::InformationRegister => &[
-            "Record",
-            "Manager",
-            "Selection",
-            "List",
-            "RecordSet",
-            "RecordKey",
-            "RecordManager",
-        ],
+        K::InformationRegister => INFORMATION_REGISTER_CATEGORIES,
         K::AccumulationRegister | K::CalculationRegister => &[
             "Record",
             "Manager",
@@ -97,12 +162,23 @@ pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
             "List",
             "Manager",
         ],
+        K::Queue => return queue_types(),
         K::Sequence | K::Recalculation => &["Record", "Manager", "RecordSet"],
         K::FilterCriterion => &["Manager", "List"],
         K::IntegrationService
         | K::IntegrationServiceChannel
         | K::SettingsStorage
         | K::WSReference => &["Manager"],
+        K::ExternalDataTable => {
+            return named_families("ExternalDataSourceTable", EXTERNAL_TABLE_CATEGORIES);
+        }
+        K::ExternalDataCube => return cube_types(),
+        K::ExternalDimensionTable => {
+            return named_families(
+                "ExternalDataSourceCubeDimensionTable",
+                &["Manager", "Object", "Ref", "List"],
+            );
+        }
         K::ExternalDataSource => &["Manager", "TablesManager", "CubesManager"],
         _ => &[],
     };
@@ -183,6 +259,8 @@ pub fn descriptor(
     identities: &BTreeMap<String, String>,
     parent_kind: MetadataKind,
     ancestry: &[(String, String)],
+    creation_variant: Option<&str>,
+    owner_version: Option<&str>,
 ) -> Result<String, ObjectError> {
     let get = |key: &str| {
         identities
@@ -226,7 +304,17 @@ pub fn descriptor(
     if !internal.is_empty() {
         internal = format!("<InternalInfo>{internal}</InternalInfo>");
     }
-    let properties = defaults(kind, &name);
+    let properties = if kind == MetadataKind::Dimension
+        && parent_kind == MetadataKind::ExternalDataCube
+    {
+        "<Type/>".to_owned()
+    } else if parent_kind == MetadataKind::Queue
+        && matches!(kind, MetadataKind::Dimension | MetadataKind::Attribute)
+    {
+        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned()
+    } else {
+        defaults(kind, &name, creation_variant)
+    };
     let children = if !crate::project::configurator::ConfiguratorSchema::collections(kind)
         .is_empty()
         || kind == MetadataKind::ExternalDataSource
@@ -235,14 +323,21 @@ pub fn descriptor(
     } else {
         ""
     };
+    let version = owner_version
+        .filter(|value| {
+            value.strip_prefix("2.").is_some_and(|minor| {
+                (1..=2).contains(&minor.len()) && minor.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        .unwrap_or("2.20");
     Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MetaDataObject xmlns=\"{}\" xmlns:xr=\"{}\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" version=\"2.20\">\n\t<{tag} uuid=\"{uuid}\">{internal}<Properties><Name>{name}</Name><Synonym/><Comment/>{properties}</Properties>{children}</{tag}>\n</MetaDataObject>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<MetaDataObject xmlns=\"{}\" xmlns:xr=\"{}\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" version=\"{version}\">\n\t<{tag} uuid=\"{uuid}\">{internal}<Properties><Name>{name}</Name><Synonym/><Comment/>{properties}</Properties>{children}</{tag}>\n</MetaDataObject>\n",
         xml::MD,
         xml::XR
     ))
 }
 
-fn defaults(kind: MetadataKind, name: &str) -> String {
+fn defaults(kind: MetadataKind, name: &str, creation_variant: Option<&str>) -> String {
     use MetadataKind as K;
     match kind {
         K::CommonForm | K::Form => "<FormType>Managed</FormType>".to_owned(),
@@ -250,7 +345,19 @@ fn defaults(kind: MetadataKind, name: &str) -> String {
         K::HTTPService => format!("<RootURL>{name}</RootURL>"),
         K::WebService => format!("<Namespace>urn:eska:{name}</Namespace><DescriptorFileName>{name}.1cws</DescriptorFileName>"),
         K::Language => format!("<LanguageCode>{name}</LanguageCode>"),
+        K::WSReference => "<LocationURL/>".to_owned(),
+        K::Queue => "<Transactioned>true</Transactioned><ProcessingPortionSize>1000</ProcessingPortionSize><AutoProcessing>true</AutoProcessing>".to_owned(),
+        K::PaletteColor => "<Color>#000000</Color>".to_owned(),
+        K::CommonTemplate if creation_variant == Some("TextDocument") => "<TemplateType>TextDocument</TemplateType>".to_owned(),
+        K::CommonTemplate if creation_variant == Some("HTMLDocument") => "<TemplateType>HTMLDocument</TemplateType>".to_owned(),
+        K::CommonPicture => "<AvailabilityForChoice>false</AvailabilityForChoice><AvailabilityForAppearance>false</AvailabilityForAppearance>".to_owned(),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
+        K::ExternalDataTable if creation_variant == Some("Expression") => "<TableType>Expression</TableType><NameInDataSource/><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><ReadOnly>true</ReadOnly>".to_owned(),
+        K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
+        K::ExternalDataCube => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultRecordForm/><DefaultListForm/>"),
+        K::ExternalDimensionTable => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultObjectForm/><DefaultListForm/><DefaultChoiceForm/>"),
+        K::ExternalDataFunction => "<ReturnValue>false</ReturnValue><Type/><ExpressionInDataSource/>".to_owned(),
+        K::ExternalDataField => format!("<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><NameInDataSource>{name}</NameInDataSource><ReadOnly>false</ReadOnly><AllowNull>false</AllowNull>"),
         K::Parameter => "<XDTOValueType>xs:string</XDTOValueType>".to_owned(),
         K::Constant | K::SessionParameter | K::DefinedType | K::CommonAttribute | K::Attribute | K::Dimension | K::Resource | K::AddressingAttribute | K::AccountingFlag | K::ExtDimensionAccountingFlag => "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),
         _ => String::new(),

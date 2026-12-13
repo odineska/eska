@@ -29,6 +29,7 @@ pub(super) struct Session {
     pub workspace: MetadataWorkspace,
     pub activity: Option<super::activity::WorkspaceActivity>,
     pub projects: Vec<ProjectState>,
+    pub resource_import: super::resource_import::State,
 }
 /// A compatibility entry and a standalone component expose different executable identities.
 #[derive(Clone, Copy)]
@@ -300,6 +301,12 @@ impl Server {
         self.property_editing =
             input.api_version.minor >= 6 && input.allow_property_edits == Some(true);
         let mut result = json!({"apiVersion":{"major":1,"minor":super::API_MINOR},"server":{"name":self.identity.name(),"version":env!("CARGO_PKG_VERSION")},"capabilities":{"analyzerConfiguration":self.client_minor>=12,"propertyEditing":self.property_editing,"unsignedIntegerProperties":self.property_editing && self.client_minor >= 11,"linkedPropertyEdits":self.property_editing && self.client_minor >= 10,"metadataRename":self.property_editing && self.client_minor >= 9,"propertyPresentation":true,"picturePreview":true,"supportFiles":true,"supportPolicy":true,"selfUpdate":matches!(self.identity,Identity::Legacy),"designerXml":true,"readOnly":!self.property_editing,"diskCache":true,"search":true,"clientFileEvents":true,"batch":true,"multiContext":false,"supportedProjectTypes":["configuration","extension","processing","report"]},"limits":{"maxHeaderBytes":8192,"maxRequestBytes":1_048_576,"maxResponseBytes":67_108_864,"maxDepth":64,"maxBatchItems":16,"maxPendingRequests":128,"maxQueuedBytes":4_194_304}});
+        if self.property_editing {
+            super::resource_import::advertise(self.client_minor, &mut result["capabilities"]);
+        }
+        if self.client_minor >= 68 {
+            result["capabilities"]["xdtoEditing"] = json!(self.property_editing);
+        }
         if self.client_minor >= 24 {
             result["capabilities"]["sourceNavigation"] = json!(true);
         }
@@ -440,6 +447,7 @@ impl Server {
             workspace,
             projects,
             activity,
+            resource_import: super::resource_import::State::default(),
         });
         self.info()
     }

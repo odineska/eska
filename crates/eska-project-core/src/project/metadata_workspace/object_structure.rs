@@ -5,8 +5,11 @@ mod copying;
 mod creating;
 mod deleting;
 mod discovery;
+mod extension;
 mod modules;
+mod predefined;
 mod properties;
+mod template_payload;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +27,8 @@ use crate::project::{
     metadata_rename::transaction::Guard,
     source_lock::SourceLease,
 };
+pub use template_payload::HtmlCreationLanguage;
+use template_payload::InitialTemplate;
 
 impl ProjectSession {
     /// Discover valid owner/kind pairs from the existing configurator schema.
@@ -34,33 +39,52 @@ impl ProjectSession {
         &mut self,
         parent: Option<&ObjectId>,
     ) -> Result<ObjectSchema, ObjectError> {
-        if self.project().configuration().project_type() == crate::project::ProjectType::Extension {
-            return Err(ObjectError::Unsupported(MetadataKind::Configuration));
-        }
         let parent = self.canonical_parent(parent);
         let module_owner = parent
             .as_ref()
             .unwrap_or_else(|| self.source.root().id())
             .clone();
-        let module_roles = self.missing_module_roles(&module_owner)?;
-        let kinds = if let Some(parent) = parent.as_ref() {
-            let object = self.reveal_declared_object(parent)?;
-            ConfiguratorSchema::collections(object.kind).to_vec()
+        let extension = self.structural_extension();
+        let module_roles = if extension {
+            Vec::new()
         } else {
-            MetadataKind::ALL
-                .iter()
-                .copied()
-                .filter(|kind| kind.collection_folder().is_some())
-                .collect()
+            self.missing_module_roles(&module_owner)?
+        };
+        let mut kinds = if extension {
+            self.extension_creation_kinds(parent.as_ref(), &mut Inputs::default())?
+        } else if let Some(parent) = parent.as_ref() {
+            self.child_creation_kinds(parent)?
+        } else {
+            self.root_creation_kinds()?
+        };
+        let optional_properties = self.structural_optional_fields(parent.as_ref(), &mut kinds)?;
+        let name_prefix = if extension && parent.is_none() {
+            Some(self.extension_name_prefix()?)
+        } else {
+            None
+        };
+        let operations = if extension {
+            if kinds.is_empty() {
+                Vec::new()
+            } else {
+                vec!["create"]
+            }
+        } else {
+            vec!["create", "copy", "delete"]
         };
         Ok(ObjectSchema {
             schema_version: 1,
+            name_prefix,
+            optional_properties,
             required_properties: kinds
                 .iter()
                 .copied()
                 .filter_map(|kind| {
                     let required =
-                        crate::project::metadata_objects::templates::required_properties(kind);
+                        crate::project::metadata_objects::templates::required_properties_at(
+                            kind,
+                            &ObjectId::from_parts(parent.as_ref(), kind.as_str(), "Object"),
+                        );
                     (!required.is_empty()).then(|| {
                         (
                             kind.as_str().to_owned(),
@@ -75,6 +99,10 @@ impl ProjectSession {
                 .filter_map(|kind| {
                     let keys: Vec<_> =
                         crate::project::metadata_edit::reference_lists::rules(kind.designer_tag())
+                            .filter(|rule| {
+                                rule.domain
+                            != crate::project::metadata_edit::reference_lists::EXTERNAL_TABLE_FIELDS
+                            })
                             .map(|rule| rule.property.to_owned())
                             .collect();
                     (!keys.is_empty()).then(|| (kind.as_str().to_owned(), keys))
@@ -101,9 +129,143 @@ impl ProjectSession {
             kinds,
             parent,
             module_roles,
-            operations: vec!["create", "copy", "delete"],
+            operations,
             prepared_plans: true,
         })
+    }
+
+    fn child_creation_kinds(
+        &mut self,
+        parent: &ObjectId,
+    ) -> Result<Vec<MetadataKind>, ObjectError> {
+        let kind = self.reveal_declared_object(parent)?.kind;
+        if kind == MetadataKind::Queue
+            && !self.queue_writes_supported(parent, &mut Inputs::default())?
+        {
+            return Ok(Vec::new());
+        }
+        Ok(ConfiguratorSchema::collections(kind).to_vec())
+    }
+
+    fn root_creation_kinds(&mut self) -> Result<Vec<MetadataKind>, ObjectError> {
+        let root = self.source.root().id().clone();
+        let context = self.object_context(&root, &mut Inputs::default())?;
+        let (palette, queue) = self.modern_root_creation(&context)?;
+        Ok(MetadataKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| {
+                kind.collection_folder().is_some()
+                    && (*kind != MetadataKind::PaletteColor || palette)
+                    && (*kind != MetadataKind::Queue || queue)
+            })
+            .collect())
+    }
+
+    fn structural_optional_fields(
+        &mut self,
+        parent: Option<&ObjectId>,
+        kinds: &mut Vec<MetadataKind>,
+    ) -> Result<BTreeMap<String, Vec<String>>, ObjectError> {
+        if kinds.contains(&MetadataKind::ExternalDataFunction) {
+            return Ok(BTreeMap::from([(
+                MetadataKind::ExternalDataFunction.as_str().to_owned(),
+                vec!["Type".to_owned()],
+            )]));
+        }
+        let root_options: BTreeMap<_, _> = [
+            (MetadataKind::XDTOPackage, "Namespace"),
+            (MetadataKind::PaletteColor, "Color"),
+        ]
+        .into_iter()
+        .filter(|(kind, _)| kinds.contains(kind))
+        .map(|(kind, field)| (kind.as_str().to_owned(), vec![field.to_owned()]))
+        .collect();
+        if !root_options.is_empty() {
+            return Ok(root_options);
+        }
+        if kinds.contains(&MetadataKind::PredefinedItem) {
+            if let Some(parent) = parent
+                && let Some(fields) = self.predefined_creation_fields(parent)?
+            {
+                return Ok(BTreeMap::from([(
+                    MetadataKind::PredefinedItem.as_str().to_owned(),
+                    fields,
+                )]));
+            }
+            kinds.retain(|kind| *kind != MetadataKind::PredefinedItem);
+        }
+        Ok(BTreeMap::new())
+    }
+
+    /// Prepare registration, descriptor and exact initial contents in one plan.
+    ///
+    /// # Errors
+    /// Rejects invalid contents, unsupported Designer profiles, or ordinary creation conflicts.
+    pub fn preview_create_common_text_template(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_template(name, InitialTemplate::Text(bytes))
+    }
+
+    /// Prepare a one-language HTML template creation from exact local bytes.
+    ///
+    /// # Errors
+    /// Rejects unregistered languages, unsafe page names and unsupported sources.
+    pub fn preview_create_common_html_template(
+        &self,
+        name: &str,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_template(name, InitialTemplate::Html { language, bytes })
+    }
+
+    fn preview_create_template(
+        &self,
+        name: &str,
+        initial: InitialTemplate<'_>,
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.object_plan(
+            &ObjectRequest::Create {
+                kind: MetadataKind::CommonTemplate,
+                name: name.to_owned(),
+                parent: None,
+                template: None,
+                property_values: BTreeMap::new(),
+                property_references: BTreeMap::new(),
+                property_types: BTreeMap::new(),
+            },
+            None,
+            Some(initial),
+        )
+    }
+
+    /// Apply a reviewed creation with the same initial text bytes.
+    ///
+    /// # Errors
+    /// Rejects unexpected operations, stale inputs, mismatched contents, or protected files.
+    pub fn apply_create_common_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, Some(InitialTemplate::Text(bytes)))
+    }
+
+    /// Apply a reviewed HTML template creation with the same language and bytes.
+    ///
+    /// # Errors
+    /// Rejects stale source or different bytes, language, identities or destinations.
+    pub fn apply_create_common_html_template(
+        &mut self,
+        prepared: &PreparedObject,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, Some(InitialTemplate::Html { language, bytes }))
     }
 
     /// Allocate all new identities once and compute a source-only structural preview.
@@ -111,7 +273,7 @@ impl ProjectSession {
     /// # Errors
     /// Rejects unsupported ownership, invalid identities, collisions and protected source paths.
     pub fn preview_object(&mut self, request: &ObjectRequest) -> Result<ObjectPlan, ObjectError> {
-        self.object_plan(request, None)
+        self.object_plan(request, None, None)
     }
 
     /// Rebuild an exact saved plan without trusting its serialized display-only file diffs.
@@ -122,7 +284,19 @@ impl ProjectSession {
         &mut self,
         prepared: &PreparedObject,
     ) -> Result<ObjectPlan, ObjectError> {
-        let plan = self.object_plan(&prepared.request, Some(&prepared.identities))?;
+        self.preview_prepared_object_with_payload(prepared, None)
+    }
+
+    fn preview_prepared_object_with_payload(
+        &self,
+        prepared: &PreparedObject,
+        initial_template: Option<InitialTemplate<'_>>,
+    ) -> Result<ObjectPlan, ObjectError> {
+        let plan = self.object_plan(
+            &prepared.request,
+            Some(&prepared.identities),
+            initial_template,
+        )?;
         if plan.prepared.source_snapshot != prepared.source_snapshot
             || plan.prepared.expected_output_snapshot != prepared.expected_output_snapshot
         {
@@ -136,9 +310,17 @@ impl ProjectSession {
     /// # Errors
     /// Incoming references require explicit force; conflicts or protected files prevent any write.
     pub fn apply_object(&mut self, prepared: &PreparedObject) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, None)
+    }
+
+    fn publish_object_plan(
+        &mut self,
+        prepared: &PreparedObject,
+        initial_template: Option<InitialTemplate<'_>>,
+    ) -> Result<ObjectResult, ObjectError> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
-        let plan = self.preview_prepared_object(prepared)?;
+        let plan = self.preview_prepared_object_with_payload(prepared, initial_template)?;
         if matches!(prepared.request, ObjectRequest::Delete { force: false, .. })
             && !plan.references.is_empty()
         {
@@ -192,16 +374,19 @@ impl ProjectSession {
         &self,
         request: &ObjectRequest,
         identities: Option<&BTreeMap<String, String>>,
+        initial_template: Option<InitialTemplate<'_>>,
     ) -> Result<ObjectPlan, ObjectError> {
         let source = self.source.reopen().map_err(WorkspaceError::Source)?;
         let mut current = Self::open(source)?;
         current.source_protections = self.source_protections.clone();
-        if current.project().configuration().project_type()
-            == crate::project::ProjectType::Extension
-        {
-            return Err(ObjectError::Unsupported(MetadataKind::Configuration));
-        }
         let mut inputs = Inputs::default();
+        let payload = if let Some(initial) = initial_template {
+            current.validate_template_creation(request)?;
+            Some(initial.resolve(&current, &mut inputs)?)
+        } else {
+            None
+        };
+        current.validate_structural_request(request, &mut inputs)?;
         let mut plan = match request {
             ObjectRequest::CreateModule { owner, role } => {
                 current.create_module(owner, *role, request, &mut inputs)?
@@ -226,7 +411,15 @@ impl ProjectSession {
                 template,
                 ..
             } => {
-                if let Some(template) = template {
+                if *kind == MetadataKind::PredefinedItem && template.is_none() {
+                    current.create_predefined(
+                        name,
+                        parent.as_ref(),
+                        request,
+                        identities,
+                        &mut inputs,
+                    )?
+                } else if let Some(template) = template {
                     if current.reveal_declared_object(template)?.kind != *kind {
                         return Err(crate::project::metadata_objects::invalid(
                             "template",
@@ -247,7 +440,10 @@ impl ProjectSession {
                         name,
                         parent.as_ref(),
                         request,
-                        identities,
+                        creating::CreationData {
+                            identities,
+                            payload: payload.as_ref(),
+                        },
                         &mut inputs,
                     )?
                 }
@@ -256,7 +452,25 @@ impl ProjectSession {
                 current.delete_object(object, request, identities, &mut inputs)?
             }
         };
-        current.object_properties(&mut plan, &mut inputs)?;
+        if !matches!(
+            request,
+            ObjectRequest::Create {
+                kind: MetadataKind::PredefinedItem,
+                template: None,
+                ..
+            }
+        ) {
+            current.object_properties(&mut plan, &mut inputs)?;
+        }
+        current.finalize_object_plan(plan, &inputs, payload.is_some())
+    }
+
+    fn finalize_object_plan(
+        &mut self,
+        mut plan: ObjectPlan,
+        inputs: &Inputs,
+        has_payload: bool,
+    ) -> Result<ObjectPlan, ObjectError> {
         plan.inputs = inputs
             .files
             .iter()
@@ -266,14 +480,63 @@ impl ProjectSession {
             .collect();
         plan.inputs.sort();
         plan.inputs.dedup();
-        plan.input_checks = InputChecks::capture(&inputs)?;
+        plan.input_checks = InputChecks::capture(inputs)?;
         plan.files.sort_by(|left, right| left.path.cmp(&right.path));
         plan.directories
             .sort_by(|left, right| left.path.cmp(&right.path));
-        plan.prepared.source_snapshot = inputs.snapshot(request)?;
+        plan.prepared.source_snapshot = inputs.snapshot(&plan.prepared.request)?;
         plan.prepared.expected_output_snapshot = output_snapshot(&plan);
-        current.object_support(&plan)?;
+        if has_payload
+            && plan
+                .files
+                .iter()
+                .any(|file| self.source_protections.blocks(&file.path, None))
+        {
+            return Err(EditError::ReadOnly.into());
+        }
+        self.object_support(&plan)?;
         Ok(plan)
+    }
+
+    fn validate_template_creation(&self, request: &ObjectRequest) -> Result<(), ObjectError> {
+        if self.structural_extension()
+            || !matches!(
+                request,
+                ObjectRequest::Create {
+                    kind: MetadataKind::CommonTemplate,
+                    parent: None,
+                    template: None,
+                    property_values,
+                    property_references,
+                    property_types,
+                    ..
+                } if property_values.is_empty() && property_references.is_empty() && property_types.is_empty()
+            )
+        {
+            return Err(EditError::UnsupportedValue.into());
+        }
+        Ok(())
+    }
+
+    fn validate_structural_request(
+        &mut self,
+        request: &ObjectRequest,
+        inputs: &mut Inputs,
+    ) -> Result<(), ObjectError> {
+        if self.structural_extension() {
+            let ObjectRequest::Create {
+                kind,
+                name,
+                parent,
+                template: None,
+                ..
+            } = request
+            else {
+                return Err(EditError::ReadOnly.into());
+            };
+            self.validate_extension_create(*kind, name, parent.as_ref(), inputs)?;
+        }
+        Ok(())
     }
 
     fn object_support(&mut self, plan: &ObjectPlan) -> Result<(), ObjectError> {

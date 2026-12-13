@@ -42,6 +42,8 @@ tree-collection-sequence = Последовательности
 tree-collection-session-parameter = Параметры сеанса
 tree-collection-settings-storage = Хранилища настроек
 tree-collection-style-item = Элементы стиля
+tree-collection-palette-color = Цвета палитры
+tree-collection-queue = Очереди
 tree-collection-style = Стили
 tree-collection-subsystem = Подсистемы
 tree-collection-task = Задачи
@@ -83,6 +85,11 @@ tree-module-external-connection = Модуль внешнего соединен
 tree-module-command = Модуль команды
 tree-collection-web-socket-client = WebSocket-клиенты
 tree-collection-predefined-item = Предопределённые данные
+tree-collection-external-data-table = Таблицы
+tree-collection-external-data-field = Поля
+tree-collection-external-data-cube = Кубы
+tree-collection-external-data-function = Функции
+tree-collection-external-dimension-table = Таблицы измерений
 
 ## Properties and structured fields
 
@@ -1116,7 +1123,7 @@ platform-property-predef-AccountingFlags = Признаки учета
 platform-property-predef-ActionPeriodIsBase = Период действия является базовым периодом
 
 # ChartOfCalculationTypesPredefinedItem|base
-platform-property-predef-Base = Базовые
+platform-property-predef-Base = Базовые виды расчёта
 
 # ChartOfCalculationTypesPredefinedItem|code
 platform-property-predef-Code = Код
@@ -1125,7 +1132,7 @@ platform-property-predef-Code = Код
 platform-property-predef-Description = Наименование
 
 # ChartOfCalculationTypesPredefinedItem|displaced
-platform-property-predef-Displaced = Вытесняющие
+platform-property-predef-Displaced = Вытесняющие виды расчёта
 
 # Reviewed Designer XML structural field
 platform-property-predef-ExtDimensionAccountingFlag = Признак учета субконто
@@ -1143,7 +1150,7 @@ platform-property-predef-IsFolder = Это группа
 platform-property-predef-Item = Элемент
 
 # ChartOfCalculationTypesPredefinedItem|leading
-platform-property-predef-Leading = Ведущие
+platform-property-predef-Leading = Ведущие виды расчёта
 
 # PredefinedItem|name
 platform-property-predef-Name = Имя
@@ -2022,3 +2029,6 @@ platform-property-form-DetailProcessing = Обработка расшифров�
 platform-property-form-OnClick = При нажатии
 platform-property-form-DocumentComplete = Документ сформирован
 platform-property-form-OnPeriodOutput = При выводе периода
+
+platform-property-md-AutoProcessing = Автоматическая обработка
+platform-property-md-ProcessingPortionSize = Размер порции обработки

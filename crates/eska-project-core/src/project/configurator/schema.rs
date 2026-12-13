@@ -24,6 +24,37 @@ const CATALOG_COLLECTIONS: &[MetadataKind] = &[
     MetadataKind::Template,
 ];
 
+const CALCULATION_REGISTER_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::Dimension,
+    MetadataKind::Resource,
+    MetadataKind::Attribute,
+    MetadataKind::Recalculation,
+    MetadataKind::Form,
+    MetadataKind::Command,
+    MetadataKind::Template,
+];
+
+const EXTERNAL_SOURCE_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::ExternalDataTable,
+    MetadataKind::ExternalDataCube,
+    MetadataKind::ExternalDataFunction,
+];
+const CUBE_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::ExternalDimensionTable,
+    MetadataKind::Dimension,
+    MetadataKind::Resource,
+    MetadataKind::Form,
+    MetadataKind::Command,
+    MetadataKind::Template,
+];
+
+const EXTERNAL_TABLE_COLLECTIONS: &[MetadataKind] = &[
+    MetadataKind::ExternalDataField,
+    MetadataKind::Form,
+    MetadataKind::Command,
+    MetadataKind::Template,
+];
+
 impl ConfiguratorSchema {
     /// Single-kind structural subtrees are displayed directly, without an extra virtual level.
     #[must_use]
@@ -166,15 +197,7 @@ impl ConfiguratorSchema {
             | MetadataKind::AccountingRegister => {
                 &[Dimension, Resource, Attribute, Form, Command, Template]
             }
-            MetadataKind::CalculationRegister => &[
-                Dimension,
-                Resource,
-                Attribute,
-                MetadataKind::Recalculation,
-                Form,
-                Command,
-                Template,
-            ],
+            MetadataKind::CalculationRegister => CALCULATION_REGISTER_COLLECTIONS,
             MetadataKind::Enum => &[MetadataKind::EnumValue, Form, Command, Template],
             MetadataKind::DocumentJournal => &[MetadataKind::Column, Form, Command, Template],
             MetadataKind::FilterCriterion => &[Form, Command],
@@ -186,11 +209,16 @@ impl ConfiguratorSchema {
             MetadataKind::URLTemplate => &[MetadataKind::Method],
             MetadataKind::WebService => &[MetadataKind::Operation],
             MetadataKind::Operation => &[MetadataKind::Parameter],
+            MetadataKind::ExternalDataSource => EXTERNAL_SOURCE_COLLECTIONS,
+            MetadataKind::ExternalDataCube => CUBE_COLLECTIONS,
+            MetadataKind::ExternalDataTable | MetadataKind::ExternalDimensionTable => {
+                EXTERNAL_TABLE_COLLECTIONS
+            }
+            MetadataKind::Queue => &[Dimension, Attribute],
             MetadataKind::IntegrationService => &[MetadataKind::IntegrationServiceChannel],
-            // External-source table/cube/function tags are outside the current vocabulary;
-            // their parser diagnostics remain visible in the unsupported-fragments branch.
             MetadataKind::Configuration
-            | MetadataKind::ExternalDataSource
+            | MetadataKind::ExternalDataFunction
+            | MetadataKind::ExternalDataField
             | MetadataKind::Bot
             | MetadataKind::CommandGroup
             | MetadataKind::CommonAttribute
@@ -211,6 +239,7 @@ impl ConfiguratorSchema {
             | MetadataKind::SessionParameter
             | MetadataKind::Style
             | MetadataKind::StyleItem
+            | MetadataKind::PaletteColor
             | MetadataKind::WebSocketClient
             | MetadataKind::WSReference
             | MetadataKind::XDTOPackage
@@ -265,7 +294,10 @@ impl ConfiguratorSchema {
             MetadataKind::Enum
             | MetadataKind::DocumentJournal
             | MetadataKind::FilterCriterion
-            | MetadataKind::SettingsStorage => &[Manager],
+            | MetadataKind::SettingsStorage
+            | MetadataKind::ExternalDataTable
+            | MetadataKind::ExternalDataCube
+            | MetadataKind::ExternalDimensionTable => &[Manager],
             MetadataKind::CommonModule
             | MetadataKind::CommonForm
             | MetadataKind::Form

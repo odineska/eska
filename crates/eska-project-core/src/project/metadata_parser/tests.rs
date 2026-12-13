@@ -247,9 +247,8 @@ fn rejects_excessive_depth_size_nodes_and_dtd() {
 #[test]
 fn all_metadata_kinds_share_the_descriptor_identity_contract() {
     for &kind in MetadataKind::ALL {
-        let tag = format!("{kind:?}");
         let parsed = parse(
-            &descriptor(&object(&tag, "Пример", "")),
+            &descriptor(&object(kind.designer_tag(), "Пример", "")),
             None,
             PropertiesMode::All,
         )

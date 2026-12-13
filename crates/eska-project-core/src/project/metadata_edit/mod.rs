@@ -6,10 +6,15 @@ mod choice_links;
 pub(crate) mod choice_parameters;
 mod document;
 pub(crate) mod ext_dimensions;
+pub(crate) mod external_hierarchy;
 mod hierarchy;
 pub(crate) mod lengths;
 pub(crate) mod numbering;
 mod patch;
+pub(crate) mod predefined;
+pub(crate) mod predefined_calculation_links;
+pub(crate) mod predefined_characteristic;
+pub(crate) mod predefined_dimensions;
 pub(crate) use patch::{
     escape as escape_xml, escape_attribute, replacements_plan as xml_replacements, text_plan,
     text_replacement,
@@ -95,6 +100,12 @@ pub fn snapshot(input: &str) -> String {
 #[must_use]
 pub fn snapshot_bytes(input: &[u8]) -> String {
     snapshot_digest(&Sha256::digest(input))
+}
+
+/// Bind a reviewed output to its operation family and observed source snapshot.
+#[must_use]
+pub fn reviewed_resource_output(family: &str, source: &str, content: &str) -> String {
+    snapshot(&format!("{family}\n{source}\n{}", snapshot(content)))
 }
 
 pub(crate) fn snapshot_digest(digest: &[u8]) -> String {

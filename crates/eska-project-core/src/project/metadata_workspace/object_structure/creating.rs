@@ -1,6 +1,6 @@
 //! Empty objects and deep copies publish through the same ownership and transaction path.
 
-use super::{ProjectSession, empty_plan};
+use super::{ProjectSession, empty_plan, template_payload::TemplatePayload};
 use crate::project::{
     metadata_edit::EditError,
     metadata_model::{MetadataKind, ObjectId},
@@ -12,6 +12,12 @@ use crate::project::{
     metadata_write::FileChange,
 };
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub(super) struct CreationData<'a> {
+    pub identities: Option<&'a BTreeMap<String, String>>,
+    pub payload: Option<&'a TemplatePayload<'a>>,
+}
 
 impl ProjectSession {
     // Read only the root descriptor and retain it as a prepared-plan dependency.
@@ -56,13 +62,19 @@ impl ProjectSession {
         name: &str,
         parent: Option<&ObjectId>,
         request: &ObjectRequest,
-        saved: Option<&BTreeMap<String, String>>,
+        data: CreationData<'_>,
         inputs: &mut Inputs,
     ) -> Result<ObjectPlan, ObjectError> {
         let (id, owner) = self.target_identity(kind, name, parent, inputs)?;
-        let identities = templates::allocate(kind, saved)?;
-        let descriptor =
-            templates::descriptor(kind, name, &identities, owner.kind, &owner.ancestry)?;
+        let identities = templates::allocate(kind, data.identities)?;
+        let descriptor = object_descriptor(
+            kind,
+            name,
+            request,
+            &owner,
+            &identities,
+            data.payload.map(TemplatePayload::kind),
+        )?;
         let mut plan = empty_plan(request, Some(id.clone()), identities);
         let root = self.project().source().to_path_buf();
         let after = if let Some(path) = self.new_descriptor(&id, &owner)? {
@@ -73,6 +85,17 @@ impl ProjectSession {
                 before: None,
                 after: Some(descriptor.into_bytes()),
             });
+            if let Some(payload) = data.payload {
+                for (relative, bytes) in payload.files() {
+                    let path = path.with_extension("").join(relative);
+                    super::copying::ensure_absent(&root, inputs, &path, &id)?;
+                    plan.files.push(FileChange {
+                        path,
+                        before: None,
+                        after: Some(bytes),
+                    });
+                }
+            }
             if matches!(kind, MetadataKind::Form | MetadataKind::CommonForm) {
                 let payload = path.with_extension("").join("Ext/Form.xml");
                 super::copying::ensure_absent(&root, inputs, &payload, &id)?;
@@ -119,4 +142,67 @@ impl ProjectSession {
         plan.directories = target_directories(&root, inputs, &plan.files, Vec::new())?;
         Ok(plan)
     }
+}
+
+fn object_descriptor(
+    kind: MetadataKind,
+    name: &str,
+    request: &ObjectRequest,
+    owner: &super::context::Context,
+    identities: &BTreeMap<String, String>,
+    template_type: Option<&str>,
+) -> Result<String, ObjectError> {
+    let table_mode = match request {
+        ObjectRequest::Create {
+            property_values, ..
+        } if kind == MetadataKind::ExternalDataTable => {
+            let mode = property_values.get("TableType").map(String::as_str);
+            if mode.is_some_and(|mode| {
+                !crate::project::metadata_objects::EXTERNAL_TABLE_BINDINGS
+                    .iter()
+                    .any(|(key, _)| *key == mode)
+            }) {
+                return Err(crate::project::metadata_objects::invalid(
+                    "TableType",
+                    "unsupported_property",
+                ));
+            }
+            mode
+        }
+        _ => None,
+    };
+    let owner_document = (template_type.is_some()
+        || matches!(
+            kind,
+            MetadataKind::ExternalDataTable
+                | MetadataKind::XDTOPackage
+                | MetadataKind::WSReference
+                | MetadataKind::CommonPicture
+                | MetadataKind::PaletteColor
+                | MetadataKind::Queue
+        ))
+    .then(|| xml::document(&owner.input))
+    .transpose()?;
+    let owner_version = owner_document
+        .as_ref()
+        .and_then(|document| document.root_element().attribute("version"));
+    if let Some(template_type) = template_type
+        && (owner.kind != MetadataKind::Configuration
+            || !matches!(owner_version, Some("2.20" | "2.22"))
+            || template_type == "HTMLDocument" && owner_version != Some("2.20"))
+    {
+        return Err(crate::project::metadata_objects::invalid(
+            "text",
+            "unsupported_version",
+        ));
+    }
+    templates::descriptor(
+        kind,
+        name,
+        identities,
+        owner.kind,
+        &owner.ancestry,
+        template_type.or(table_mode),
+        owner_version,
+    )
 }

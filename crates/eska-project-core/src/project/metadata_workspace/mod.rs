@@ -2,9 +2,14 @@
 
 mod activity;
 mod cache;
+mod common_picture;
+mod common_text_template;
 mod creation;
 mod editing;
+mod editing_calculation_links;
+mod editing_characteristic;
 mod editing_choice_fields;
+mod editing_dimensions;
 mod editing_history;
 mod editing_linked;
 mod editing_references;
@@ -24,25 +29,33 @@ mod source_protection;
 mod source_view;
 mod standard_attributes;
 mod support;
+mod ws_reference;
+mod xdto;
 pub use super::metadata_disk_cache::DiskCacheStats;
 pub use super::metadata_rename::transaction::RecoveryStatus as RenameRecovery;
 pub use activity::{
     ActivityProject, ActivityWorkspace, PreparedResume, ResumeFailure, SuspendedProject,
 };
 pub use cache::{CacheLimits, CacheStats};
+pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_COMMON_PNG_BYTES};
+pub use common_text_template::{
+    CommonHtmlTemplateState, CommonTextTemplateEdit, CommonTextTemplateState,
+    MAX_COMMON_TEMPLATE_TEXT_BYTES, TemplateFinalEol, TemplateLineEndings, TemplateText,
+};
 pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
 pub use editing_history::{HistoryOperation, PropertyReplay};
 pub use editing_linked::PropertyEditPlan;
 pub use editing_references::PropertyReferenceChoice;
 pub use editing_values::PropertyValueChoice;
 pub use forms::FormPreviewError;
+pub use object_structure::HtmlCreationLanguage;
 pub use query::{
     QueryApplyPlan, QueryDocument, QueryDocumentError, QueryDocumentKind, QueryEditorState,
     QueryOwnerFormat, QueryOwnerRestrictions, QueryProjection, QueryProjectionTarget,
     QueryRevision, QuerySession, QuerySessionError, QuerySessionRestore,
 };
 pub use refresh::RefreshReport;
-pub use renaming::RenameError;
+pub use renaming::{PredefinedMovePlan, PredefinedMoveTarget, RenameError};
 pub use source_navigation::SourceNavigation;
 pub use source_protection::SourceRestrictionInfo;
 pub use source_view::{
@@ -50,6 +63,10 @@ pub use source_view::{
     SourceProtection, SourceSnapshot, SourceSnapshotError, SourceSnapshotOrigin,
 };
 pub use support::{FileReason, FileSupport, ObjectSupport, ObjectSupportSnapshot, SupportSnapshot};
+pub use ws_reference::{
+    MAX_WSDL_BYTES, WsContract, WsPort, WsReference, WsReferenceError, WsReplacement,
+};
+pub use xdto::{XdtoElementEdit, XdtoProperty, XdtoType, XdtoTypeOperation, XdtoTypes};
 
 use std::path::Path;
 

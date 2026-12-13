@@ -14,6 +14,23 @@ pub(super) fn preview(project: &mut ProjectSession, request: &Value) -> Result<V
     Ok(json!({"applyAvailable":plan.issues.is_empty(),"plan":plan}))
 }
 
+pub(super) fn apply_input(
+    project: &mut ProjectSession,
+    input: &std::path::Path,
+) -> Result<Value, Value> {
+    let request = super::read_input(
+        input,
+        &[
+            "schemaVersion",
+            "objectId",
+            "newName",
+            "snapshot",
+            "reviewedUncertain",
+        ],
+    )?;
+    apply(project, &request)
+}
+
 /// Applying requires the precise preview token and an explicit acknowledgement of uncertain matches.
 pub(super) fn apply(project: &mut ProjectSession, request: &Value) -> Result<Value, Value> {
     let id = serde_json::from_value(request["objectId"].clone())
@@ -50,4 +67,48 @@ pub(super) fn recovery(project: &mut ProjectSession, request: &Value) -> Result<
         }
         _ => Err(failure("invalid_request")),
     }
+}
+
+pub(super) fn move_input(
+    project: &mut ProjectSession,
+    input: &std::path::Path,
+    action: &str,
+) -> Result<Value, Value> {
+    let keys: &[&str] = match action {
+        "targets" => &["schemaVersion", "objectId"],
+        "preview" => &["schemaVersion", "objectId", "parent"],
+        _ => &["schemaVersion", "objectId", "parent", "token"],
+    };
+    move_action(project, &super::read_input(input, keys)?, action)
+}
+
+fn move_action(
+    project: &mut ProjectSession,
+    request: &Value,
+    action: &str,
+) -> Result<Value, Value> {
+    let id = serde_json::from_value(request["objectId"].clone())
+        .map_err(|_| failure("invalid_request"))?;
+    if action == "targets" {
+        return Ok(
+            json!({"targets":project.predefined_move_targets(&id).map_err(failure_rename)?}),
+        );
+    }
+    let parent = serde_json::from_value(request["parent"].clone())
+        .map_err(|_| failure("invalid_request"))?;
+    if action == "preview" {
+        let preview = project
+            .preview_predefined_move(&id, &parent)
+            .map_err(failure_rename)?;
+        return Ok(
+            json!({"applyAvailable":preview.plan.issues.is_empty(),"plan":preview.plan,"token":preview.token}),
+        );
+    }
+    let token = request["token"]
+        .as_str()
+        .ok_or_else(|| failure("invalid_request"))?;
+    let plan = project
+        .apply_predefined_move(&id, &parent, token)
+        .map_err(failure_rename)?;
+    Ok(json!({"applied":true,"objectId":plan.new_object_id,"uuid":plan.uuid}))
 }

@@ -20,21 +20,48 @@ impl ProjectSession {
         parent: Option<&ObjectId>,
         kind: MetadataKind,
     ) -> Result<Vec<ObjectInitialField>, ObjectError> {
-        if !self.object_schema(parent)?.kinds.contains(&kind) {
+        let schema = self.object_schema(parent)?;
+        if !schema.kinds.contains(&kind) {
             return Err(ObjectError::Unsupported(kind));
+        }
+        if let Some(fields) = schema.optional_properties.get(kind.as_str())
+            && kind == MetadataKind::PredefinedItem
+        {
+            return Ok(fields
+                .iter()
+                .filter_map(|field| {
+                    let (domain, values) = match field.as_str() {
+                        "IsFolder" => ("PredefinedRecordKind", &["false", "true"][..]),
+                        "AccountType" => (
+                            "AccountType",
+                            crate::project::metadata_edit::predefined::ACCOUNT_TYPES,
+                        ),
+                        "OffBalance" | "ActionPeriodIsBase" => {
+                            ("PredefinedBoolean", &["false", "true"][..])
+                        }
+                        name if name.starts_with("AccountingFlag.") => {
+                            ("PredefinedBoolean", &["false", "true"][..])
+                        }
+                        _ => return None,
+                    };
+                    Some(ObjectInitialField {
+                        property: field.clone(),
+                        choices: ObjectInitialChoices::Values {
+                            domain: domain.to_owned(),
+                            values: values.iter().map(|value| (*value).to_owned()).collect(),
+                        },
+                    })
+                })
+                .collect());
         }
         let id = ObjectId::from_parts(parent, kind.as_str(), "Object");
         let mut result = Vec::new();
-        let mut properties = templates::required_properties(kind).to_vec();
-        if let Some(property) = templates::unique_property(kind)
-            && !properties.contains(&property)
-        {
-            properties.push(property);
-        }
+        let properties = initial_properties(kind, &id);
         for property in properties {
             let choices = if let Some(rule) = type_sets::rule(&id, property) {
                 ObjectInitialChoices::Types(
-                    self.type_set_choices(rule.domain).map_err(property_error)?,
+                    self.type_set_choices(rule.domain, &id)
+                        .map_err(property_error)?,
                 )
             } else if let Some(rule) = reference_lists::rule(kind.designer_tag(), property) {
                 ObjectInitialChoices::References {
@@ -87,6 +114,19 @@ impl ProjectSession {
         }
         Ok(result)
     }
+}
+
+fn initial_properties(kind: MetadataKind, id: &ObjectId) -> Vec<&'static str> {
+    let mut properties = templates::required_properties_at(kind, id).to_vec();
+    if kind == MetadataKind::ExternalDataFunction {
+        properties.push("Type");
+    }
+    if let Some(property) = templates::unique_property(kind)
+        && !properties.contains(&property)
+    {
+        properties.push(property);
+    }
+    properties
 }
 
 fn property_error(error: PropertyEditError) -> ObjectError {

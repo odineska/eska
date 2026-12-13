@@ -15,7 +15,26 @@ pub struct Rule {
     pub domain: &'static str,
 }
 
+impl Rule {
+    pub(super) fn applicable(self, properties: Node<'_, '_>) -> bool {
+        (self.owner, self.property) != ("Table", "InputByString")
+            || super::schema::object_data_table(properties)
+    }
+}
+
+pub const EXTERNAL_TABLE_FIELDS: &str = "ExternalTableFields";
+
 const RULES: &[Rule] = &[
+    Rule {
+        owner: "Table",
+        property: "KeyFields",
+        domain: EXTERNAL_TABLE_FIELDS,
+    },
+    Rule {
+        owner: "Table",
+        property: "InputByString",
+        domain: EXTERNAL_TABLE_FIELDS,
+    },
     Rule {
         owner: "Document",
         property: "RegisterRecords",
@@ -113,6 +132,16 @@ pub fn schema(rule: Rule, node: Option<Node<'_, '_>>) -> Result<ScalarSchema, Ed
             if child.is_text() && child.text().is_some_and(|value| value.trim().is_empty()) {
                 continue;
             }
+            if rule.domain == EXTERNAL_TABLE_FIELDS {
+                if !child.has_tag_name((READABLE, "Field"))
+                    || child.attributes().len() != 0
+                    || child.children().any(|node| !node.is_text())
+                {
+                    return Err(EditError::UnsupportedValue);
+                }
+                values.push(child.text().ok_or(EditError::InvalidValue)?.to_owned());
+                continue;
+            }
             if !child.has_tag_name((READABLE, "Item"))
                 || child.children().any(|node| !node.is_text())
                 || child.attributes().len() != 1
@@ -152,7 +181,7 @@ pub fn replace(
     {
         return EditPlan::from_replacements(input, Vec::new());
     }
-    let content = items(node, values)?;
+    let content = items(node, domain, values)?;
     let replacement = if let Some(first) = node.first_child() {
         let last = node.last_child().ok_or(EditError::InvalidXml)?;
         Replacement {
@@ -175,6 +204,16 @@ pub fn insert(
     if values.is_empty() {
         return EditPlan::from_replacements(input, Vec::new());
     }
+    let content = items(properties, rule.domain, values)?;
+    insert_fragment(input, properties, rule.property, &content)
+}
+
+pub(super) fn insert_fragment(
+    input: &str,
+    properties: Node<'_, '_>,
+    property: &str,
+    content: &str,
+) -> Result<EditPlan, EditError> {
     let prefix = if properties.default_namespace() == Some(MD) {
         String::new()
     } else {
@@ -183,32 +222,57 @@ pub fn insert(
             .map(|prefix| format!("{prefix}:"))
             .ok_or(EditError::InvalidXml)?
     };
-    let tag = format!("{prefix}{}", rule.property);
-    let content = items(properties, values)?;
+    let tag = format!("{prefix}{property}");
     let fragment = format!("<{tag}>{content}</{tag}>");
+    insert_xml_fragment(input, properties, &fragment)
+}
+
+pub(super) fn insert_xml_fragment(
+    input: &str,
+    properties: Node<'_, '_>,
+    fragment: &str,
+) -> Result<EditPlan, EditError> {
     let source = &input[properties.range()];
     let offset = properties.range().start + source.rfind("</").ok_or(EditError::InvalidXml)?;
-    let (range, text) = if let Some(indent) = indentation(input, properties.range().start) {
-        let start = input[..offset].rfind('\n').map_or(0, |index| index + 1);
-        if input[start..offset]
-            .chars()
-            .all(|character| matches!(character, ' ' | '\t'))
-        {
-            (
-                start..offset,
-                format!("{indent}\t{fragment}{}{indent}", newline(input)),
-            )
-        } else {
-            (offset..offset, fragment)
-        }
-    } else {
-        (offset..offset, fragment)
-    };
+    let (range, text) = indentation(input, properties.range().start).map_or_else(
+        || (offset..offset, fragment.to_owned()),
+        |indent| {
+            let start = input[..offset].rfind('\n').map_or(0, |index| index + 1);
+            if input[start..offset]
+                .chars()
+                .all(|character| matches!(character, ' ' | '\t'))
+            {
+                (
+                    start..offset,
+                    format!("{indent}\t{fragment}{}{indent}", newline(input)),
+                )
+            } else {
+                (offset..offset, fragment.to_owned())
+            }
+        },
+    );
     patch::replacements_plan(input, vec![Replacement { range, text }])
 }
 
-fn items(scope: Node<'_, '_>, values: &[String]) -> Result<String, EditError> {
+fn items(scope: Node<'_, '_>, domain: &str, values: &[String]) -> Result<String, EditError> {
     let xr = scope.lookup_prefix(READABLE).unwrap_or("eskaRef");
+    if domain == EXTERNAL_TABLE_FIELDS {
+        let declaration = if scope.lookup_namespace_uri(Some(xr)) == Some(READABLE) {
+            String::new()
+        } else {
+            // Reserve a fresh prefix; a foreign binding must not shadow the list wrapper.
+            format!(" xmlns:{xr}=\"{READABLE}\"")
+        };
+        return values
+            .iter()
+            .map(|value| {
+                Ok(format!(
+                    "<{xr}:Field{declaration}>{}</{xr}:Field>",
+                    patch::escape(value)?
+                ))
+            })
+            .collect();
+    }
     let xsi = scope.lookup_prefix(XSI).unwrap_or("eskaType");
     let declarations = format!(
         "{}{}",

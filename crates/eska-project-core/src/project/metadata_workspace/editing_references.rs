@@ -34,8 +34,8 @@ impl ProjectSession {
             .iter()
             .find(|field| field.path == path)
             .ok_or(EditError::UnsupportedValue)?;
-        if let ScalarSchema::References { domain, .. } = &field.schema {
-            return self.reference_list_choices(domain);
+        if let ScalarSchema::References { domain, values } = &field.schema {
+            return self.scoped_list_choices(id, domain, values);
         }
         let ScalarSchema::Reference {
             domain,
@@ -45,6 +45,16 @@ impl ProjectSession {
         else {
             return Err(EditError::UnsupportedValue.into());
         };
+        if domain == crate::project::metadata_edit::external_hierarchy::PARENT_DOMAIN {
+            let (_, input) = self.editing_source(id)?;
+            let valid =
+                crate::project::metadata_edit::external_hierarchy::parent_choices(&input, id)?;
+            return Ok(self
+                .external_table_field_choices(id)?
+                .into_iter()
+                .filter(|target| valid.contains(&target.value))
+                .collect());
+        }
         if domain == "FunctionalOptionLocation" {
             return self.reference_list_choices(domain);
         }
@@ -64,7 +74,10 @@ impl ProjectSession {
                 owner = target;
             } else if !matches!(
                 owner.kind,
-                MetadataKind::Report | MetadataKind::DataProcessor
+                MetadataKind::Report
+                    | MetadataKind::DataProcessor
+                    | MetadataKind::ExternalDataCube
+                    | MetadataKind::ExternalDimensionTable
             ) {
                 return Err(EditError::UnsupportedValue.into());
             }
@@ -79,32 +92,20 @@ impl ProjectSession {
         } else {
             None
         };
+        let prefix = parent
+            .as_ref()
+            .map(|_| self.property_child_reference_prefix(&owner))
+            .transpose()?;
         let mut result = Vec::new();
         for candidate in self
             .objects
             .values()
             .filter(|object| object.kind == kind && object.parent == parent)
         {
-            let value = if parent.is_some() {
-                let owner_tag = if &owner.id == self.source.root().id() {
-                    match self.project().configuration().project_type() {
-                        crate::project::ProjectType::Processing => "ExternalDataProcessor",
-                        crate::project::ProjectType::Report => "ExternalReport",
-                        _ => owner.kind.designer_tag(),
-                    }
-                } else {
-                    owner.kind.designer_tag()
-                };
-                format!(
-                    "{}.{}.{}.{}",
-                    owner_tag,
-                    owner.name,
-                    kind.designer_tag(),
-                    candidate.name
-                )
-            } else {
-                format!("{}.{}", kind.designer_tag(), candidate.name)
-            };
+            let suffix = format!("{}.{}", kind.designer_tag(), candidate.name);
+            let value = prefix
+                .as_ref()
+                .map_or_else(|| suffix.clone(), |prefix| format!("{prefix}.{suffix}"));
             let duplicate = !matches!(field.schema, ScalarSchema::Reference { nullable: true, .. })
                 && editing.properties.fields.iter().any(|other| {
                     other.path != field.path
@@ -122,6 +123,27 @@ impl ProjectSession {
         }
         result.sort_by(|left, right| left.value.cmp(&right.value));
         Ok(result)
+    }
+
+    fn property_child_reference_prefix(
+        &self,
+        owner: &ObjectSummary,
+    ) -> Result<String, PropertyEditError> {
+        let parts = crate::project::designer_source::identity_parts(&owner.id)
+            .map_err(super::WorkspaceError::Source)?;
+        if &owner.id == self.source.root().id() {
+            let tag = match self.project().configuration().project_type() {
+                crate::project::ProjectType::Processing => "ExternalDataProcessor",
+                crate::project::ProjectType::Report => "ExternalReport",
+                _ => owner.kind.designer_tag(),
+            };
+            return Ok(format!("{tag}.{}", owner.name));
+        }
+        Ok(parts
+            .iter()
+            .flat_map(|part| [part.kind.designer_tag(), part.name.as_str()])
+            .collect::<Vec<_>>()
+            .join("."))
     }
 
     /// Follow the field's single generated reference type instead of offering unrelated forms.
@@ -142,6 +164,39 @@ impl ProjectSession {
             .ok_or(EditError::UnsupportedValue)?;
         let kind = MetadataKind::from_xml_tag(tag).map_err(|_| EditError::UnsupportedValue)?;
         Ok(Some(self.property_reference(&[(kind, name)])?))
+    }
+
+    fn scoped_list_choices(
+        &mut self,
+        id: &ObjectId,
+        domain: &str,
+        values: &[String],
+    ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
+        match domain {
+            crate::project::metadata_edit::predefined_dimensions::DOMAIN => {
+                self.account_dimension_choices(id, values)
+            }
+            crate::project::metadata_edit::predefined_calculation_links::DOMAIN => self
+                .calculation_choices(
+                    id,
+                    crate::project::metadata_edit::predefined_calculation_links::List::Base,
+                    values,
+                ),
+            crate::project::metadata_edit::predefined_calculation_links::LEADING_DOMAIN => self
+                .calculation_choices(
+                    id,
+                    crate::project::metadata_edit::predefined_calculation_links::List::Leading,
+                    values,
+                ),
+            crate::project::metadata_edit::predefined_calculation_links::DISPLACED_DOMAIN => self
+                .calculation_choices(
+                    id,
+                    crate::project::metadata_edit::predefined_calculation_links::List::Displaced,
+                    values,
+                ),
+            reference_lists::EXTERNAL_TABLE_FIELDS => self.external_table_field_choices(id),
+            _ => self.reference_list_choices(domain),
+        }
     }
 
     /// Both CLI and IDE writes must select an existing object of the exact permitted class and scope.
@@ -165,7 +220,12 @@ impl ProjectSession {
             reference_lists::validate(domain, values)?;
             for value in values {
                 let parts = references::parts(value).ok_or(EditError::InvalidValue)?;
-                self.property_reference(&parts)?;
+                let target = self.property_reference(&parts)?;
+                if domain == reference_lists::EXTERNAL_TABLE_FIELDS
+                    && target.parent.as_ref() != Some(id)
+                {
+                    return Err(EditError::InvalidValue.into());
+                }
             }
             return Ok(());
         }
@@ -220,6 +280,36 @@ impl ProjectSession {
             self.property_reference(&parts)?;
         }
         Ok(())
+    }
+
+    fn external_table_field_choices(
+        &mut self,
+        id: &ObjectId,
+    ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
+        if self.reveal_declared_object(id)?.kind != MetadataKind::ExternalDataTable {
+            return Err(EditError::UnsupportedValue.into());
+        }
+        self.children(&NodeId::Object(id.clone()), TreeOptions::default())?;
+        let prefix = crate::project::designer_source::identity_parts(id)
+            .map_err(super::WorkspaceError::Source)?
+            .iter()
+            .flat_map(|part| [part.kind.designer_tag(), part.name.as_str()])
+            .collect::<Vec<_>>()
+            .join(".");
+        let mut choices: Vec<_> = self
+            .objects
+            .values()
+            .filter(|object| {
+                object.kind == MetadataKind::ExternalDataField && object.parent.as_ref() == Some(id)
+            })
+            .map(|object| PropertyReferenceChoice {
+                value: format!("{prefix}.Field.{}", object.name),
+                object: object.clone(),
+                standard_attribute: None,
+            })
+            .collect();
+        choices.sort_by(|left, right| left.value.cmp(&right.value));
+        Ok(choices)
     }
 
     pub(super) fn reference_list_choices(

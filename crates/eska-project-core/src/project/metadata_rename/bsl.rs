@@ -142,7 +142,16 @@ impl BslRename {
                 root,
                 code[root].word(&aliases) && code[root + 1].kind == Kind::Symbol('.'),
             )
-        } else if self.ancestry.len() == 2 && class == "Enum" && self.ancestry[1].0 == "EnumValue" {
+        } else if self.ancestry.len() == 2
+            && (class == "Enum" && self.ancestry[1].0 == "EnumValue"
+                || matches!(
+                    class.as_str(),
+                    "Catalog"
+                        | "ChartOfAccounts"
+                        | "ChartOfCharacteristicTypes"
+                        | "ChartOfCalculationTypes"
+                ) && self.ancestry[1].0 == "PredefinedItem")
+        {
             let root = index.checked_sub(4)?;
             (
                 root,

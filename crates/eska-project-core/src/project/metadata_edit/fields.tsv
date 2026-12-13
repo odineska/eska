@@ -3654,3 +3654,16 @@ XDTOPackage	http://v8.1c.ru/8.3/MDClasses	Namespace	EString	1	8.3.27
 XDTOPackage	http://v8.1c.ru/8.3/MDClasses	ObjectBelonging	ObjectBelonging	1	8.3.27
 XDTOPackage	http://v8.1c.ru/8.3/MDClasses	Synonym	LocalStringMapEntry	1	8.3.27
 XDTOPackage	http://v8.1c.ru/8.3/MDClasses	Uuid	Uuid	0	8.3.27
+Configuration	http://v8.1c.ru/8.3/MDClasses	Queue	Queue	0	8.5.4
+Queue	http://v8.1c.ru/8.3/MDClasses	Name	EString	1	8.5.4
+Queue	http://v8.1c.ru/8.3/MDClasses	Synonym	LocalStringMapEntry	1	8.5.4
+Queue	http://v8.1c.ru/8.3/MDClasses	Comment	EString	1	8.5.4
+Queue	http://v8.1c.ru/8.3/MDClasses	Transactioned	EBoolean	1	8.5.4
+Queue	http://v8.1c.ru/8.3/MDClasses	AutoProcessing	EBoolean	1	8.5.4
+Queue	http://v8.1c.ru/8.3/MDClasses	ProcessingPortionSize	EInt	1	8.5.4
+QueueDimension	http://v8.1c.ru/8.3/MDClasses	Name	EString	1	8.5.4
+QueueDimension	http://v8.1c.ru/8.3/MDClasses	Synonym	LocalStringMapEntry	1	8.5.4
+QueueDimension	http://v8.1c.ru/8.3/MDClasses	Comment	EString	1	8.5.4
+QueueAttribute	http://v8.1c.ru/8.3/MDClasses	Name	EString	1	8.5.4
+QueueAttribute	http://v8.1c.ru/8.3/MDClasses	Synonym	LocalStringMapEntry	1	8.5.4
+QueueAttribute	http://v8.1c.ru/8.3/MDClasses	Comment	EString	1	8.5.4

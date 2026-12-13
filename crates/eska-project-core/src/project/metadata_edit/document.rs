@@ -90,6 +90,9 @@ impl EditingDocument<'_> {
             .descendants()
             .find(|node| node.is_element() && node.range() == object.range)
             .ok_or(EditError::UnsupportedValue)?;
+        if self.predefined {
+            return Ok(self.inspect_predefined(node));
+        }
         let properties = node
             .children()
             .find(|node| node.has_tag_name((schema::MD, "Properties")))
@@ -114,8 +117,10 @@ impl EditingDocument<'_> {
                     language: None,
                 });
             }
-            if let Some(rule) = super::reference_lists::rule(&class, node.tag_name().name())
-                .filter(|_| node.tag_name().namespace() == Some(schema::MD))
+            if let Some(rule) =
+                super::reference_lists::rule(&class, node.tag_name().name()).filter(|rule| {
+                    node.tag_name().namespace() == Some(schema::MD) && rule.applicable(properties)
+                })
                 && let Ok(schema) = super::reference_lists::schema(rule, Some(node))
             {
                 fields.push(EditableField {
@@ -146,15 +151,18 @@ impl EditingDocument<'_> {
             }
         }
         for rule in super::reference_lists::rules(&class).filter(|rule| {
-            !properties
-                .children()
-                .any(|node| node.has_tag_name((schema::MD, rule.property)))
+            rule.applicable(properties)
+                && !properties
+                    .children()
+                    .any(|node| node.has_tag_name((schema::MD, rule.property)))
         }) {
             fields.push(container_field(
                 rule.property,
                 super::reference_lists::schema(rule, None)?,
             ));
         }
+        append_external_table_fields(properties, &mut fields);
+        append_external_root_field(properties, self.id, &mut fields, &mut read_only_properties);
         for rule in type_rules.into_iter().filter(|rule| {
             !properties
                 .children()
@@ -171,6 +179,97 @@ impl EditingDocument<'_> {
             read_only_properties,
             fields,
         })
+    }
+
+    fn inspect_predefined(&self, node: Node<'_, '_>) -> PropertyEditing {
+        use super::predefined::{NS, OwnerKind, scalar_attributes};
+        let owner = OwnerKind::from_id(self.id).map(|(kind, _)| kind);
+        let mut fields = Vec::new();
+        let mut read_only_properties = Vec::new();
+        for (field, step) in children(node) {
+            let name = step.key.name.as_str();
+            let count_before = fields.len();
+            if owner == Some(OwnerKind::Accounts) {
+                match name {
+                    "AccountingFlags" if field.has_tag_name((NS, name)) => {
+                        predefined_account_flags(field, std::slice::from_ref(&step), &mut fields);
+                    }
+                    "ExtDimensionTypes" if field.has_tag_name((NS, name)) => {
+                        predefined_dimensions(field, &step, &mut fields);
+                    }
+                    _ => {}
+                }
+            }
+            if fields.len() != count_before {
+                continue;
+            }
+            if field.has_tag_name((NS, name))
+                && scalar_attributes(field)
+                && field.children().all(|child| child.is_text())
+                && node
+                    .children()
+                    .filter(|child| child.has_tag_name((NS, name)))
+                    .count()
+                    == 1
+                && let Some(schema) = owner.and_then(|kind| kind.scalar(name))
+            {
+                fields.push(EditableField {
+                    path: vec![step],
+                    value: field.text().unwrap_or_default().to_owned(),
+                    schema,
+                    language: None,
+                });
+            } else {
+                read_only_properties.push(ReadOnlyProperty {
+                    key: step.key,
+                    reason: "unsupported_domain_or_shape",
+                });
+            }
+        }
+        if owner == Some(OwnerKind::Characteristics)
+            && let Ok(schema) = super::predefined_characteristic::schema(node)
+        {
+            let key = super::predefined_characteristic::key();
+            read_only_properties.retain(|property| property.key != key);
+            fields.push(EditableField {
+                path: vec![FieldStep { key, occurrence: 0 }],
+                value: String::new(),
+                schema,
+                language: None,
+            });
+        }
+        if owner == Some(OwnerKind::Accounts)
+            && let Ok(schema) = super::predefined_dimensions::schema(node)
+        {
+            let key = super::predefined_dimensions::key();
+            read_only_properties.retain(|property| property.key != key);
+            fields.push(EditableField {
+                path: vec![FieldStep { key, occurrence: 0 }],
+                value: String::new(),
+                schema,
+                language: None,
+            });
+        }
+        if owner == Some(OwnerKind::CalculationTypes) {
+            for list in super::predefined_calculation_links::List::ALL {
+                if let Ok(schema) = super::predefined_calculation_links::schema(node, list) {
+                    let key = list.key();
+                    read_only_properties.retain(|property| property.key != key);
+                    fields.push(EditableField {
+                        path: vec![FieldStep { key, occurrence: 0 }],
+                        value: String::new(),
+                        schema,
+                        language: None,
+                    });
+                }
+            }
+        }
+        PropertyEditing {
+            snapshot: snapshot(self.input),
+            profile: self.profile.name(),
+            read_only_properties,
+            fields,
+        }
     }
 
     /// A stale source or unadvertised address is rejected before constructing any replacement.
@@ -204,13 +303,18 @@ impl EditingDocument<'_> {
             .descendants()
             .find(|node| node.is_element() && node.range() == object.range)
             .ok_or(EditError::UnsupportedValue)?;
-        let mut node = node
-            .children()
-            .find(|node| node.has_tag_name((schema::MD, "Properties")))
-            .ok_or(EditError::UnsupportedValue)?;
-        if let Some(plan) = self.insert_missing(node, path, change)? {
-            return Ok(plan);
-        }
+        let mut node = if self.predefined {
+            node
+        } else {
+            let properties = node
+                .children()
+                .find(|node| node.has_tag_name((schema::MD, "Properties")))
+                .ok_or(EditError::UnsupportedValue)?;
+            if let Some(plan) = self.insert_missing(properties, path, change)? {
+                return Ok(plan);
+            }
+            properties
+        };
         for step in path {
             node = children(node)
                 .into_iter()
@@ -248,8 +352,35 @@ impl EditingDocument<'_> {
                 super::values::replace_value(self.input, node, key.as_ref(), value)?
             }
         };
+        super::external_hierarchy::validate_transition(
+            self.id,
+            &path[0].key.name,
+            change,
+            self.input,
+            plan.output(),
+        )?;
+        self.finish_update(&parsed, node, &field.schema, plan)
+    }
+
+    fn finish_update(
+        &self,
+        parsed: &ParsedDescriptor,
+        node: Node<'_, '_>,
+        schema: &ScalarSchema,
+        plan: EditPlan,
+    ) -> Result<EditPlan, EditError> {
         let after = self.parsed(plan.output())?;
-        if !plan.is_empty() {
+        // The function's only dependent field was already validated and placed in
+        // the plan. It precedes Type, so the latter moves when the flag changes.
+        if !plan.is_empty()
+            && !matches!(
+                schema,
+                ScalarSchema::Types {
+                    domain: super::TypeDomain::FunctionReturn,
+                    ..
+                }
+            )
+        {
             validate_dependencies(node, plan.output())?;
         }
         if parsed
@@ -272,6 +403,16 @@ impl EditingDocument<'_> {
         let Some(step) = path.first().filter(|_| path.len() == 1) else {
             return Ok(None);
         };
+        if step.key.namespace.as_deref() == Some(schema::MD)
+            && step.key.name == "ParentField"
+            && let Some(ScalarSchema::Reference { domain, .. }) =
+                schema::external_table_scalar("ParentField", properties)
+            && domain == super::external_hierarchy::PARENT_DOMAIN
+            && let PropertyChange::Text { value } = change
+        {
+            return super::external_hierarchy::write_parent(self.input, properties, self.id, value)
+                .map(Some);
+        }
         if properties
             .children()
             .any(|child| child.has_tag_name((schema::MD, step.key.name.as_str())))
@@ -284,6 +425,20 @@ impl EditingDocument<'_> {
                 let rule = super::reference_lists::rule(&class, &step.key.name)
                     .ok_or(EditError::UnsupportedValue)?;
                 super::reference_lists::insert(self.input, properties, rule, values)?
+            }
+            PropertyChange::Text { value }
+                if schema::external_table_scalar(&step.key.name, properties).is_some() =>
+            {
+                if value.is_empty() {
+                    EditPlan::from_replacements(self.input, Vec::new())?
+                } else {
+                    super::reference_lists::insert_fragment(
+                        self.input,
+                        properties,
+                        &step.key.name,
+                        &super::escape_xml(value)?,
+                    )?
+                }
             }
             PropertyChange::Types { keys } => {
                 let rule = super::type_sets::rule(self.id, &step.key.name)
@@ -322,6 +477,14 @@ impl EditingDocument<'_> {
         {
             return;
         }
+        if path.len() == 1
+            && node.has_tag_name((schema::MD, "Type"))
+            && let Some(rule) = super::type_sets::rule(self.id, "Type")
+            && rule.domain == super::TypeDomain::ExternalTableColumn
+            && super::type_sets::schema(rule, Some(node)).is_err()
+        {
+            return;
+        }
         if model_type == Some("TypeLink") {
             fields.extend(super::type_links::fields(node, path));
             return;
@@ -329,12 +492,13 @@ impl EditingDocument<'_> {
         if matches!(model_type, Some("TypeItem" | "ReferenceTypeItem"))
             && node.has_tag_name((schema::CORE, "Type"))
         {
-            if let Some(key) = super::types::key(node)
-                .filter(super::types::supported)
-                .filter(|_| {
-                    node.parent()
-                        .is_some_and(|parent| super::types::validate_shape(parent).is_ok())
-                })
+            if super::type_sets::scoped_domain(self.id).is_none()
+                && let Some(key) = super::types::key(node)
+                    .filter(super::types::supported)
+                    .filter(|_| {
+                        node.parent()
+                            .is_some_and(|parent| super::types::validate_shape(parent).is_ok())
+                    })
             {
                 fields.push(EditableField {
                     path: path.clone(),
@@ -365,6 +529,13 @@ impl EditingDocument<'_> {
                 .filter_map(|node| node.text())
                 .collect();
             if matches!(schema, ScalarSchema::Value { .. })
+                || (value.is_empty()
+                    && matches!(
+                        schema,
+                        ScalarSchema::Text {
+                            domain: Some(super::TextDomain::ExternalFunctionExpression)
+                        }
+                    ))
                 || super::choice_fields::is_path(node)
                 || schema.validate(&value).is_ok()
             {
@@ -395,6 +566,32 @@ impl EditingDocument<'_> {
             path.push(step);
             self.visit(child, kind, path, fields);
             path.pop();
+        }
+    }
+}
+
+fn append_external_root_field(
+    properties: Node<'_, '_>,
+    id: &ObjectId,
+    fields: &mut Vec<EditableField>,
+    read_only_properties: &mut Vec<ReadOnlyProperty>,
+) {
+    if let Some((schema, value)) = super::external_hierarchy::root_schema(properties, id) {
+        let mut field = container_field(super::external_hierarchy::ROOT_MARKER, schema);
+        field.value = value;
+        read_only_properties.retain(|property| property.key != field.path[0].key);
+        fields.push(field);
+    }
+}
+
+fn append_external_table_fields(properties: Node<'_, '_>, fields: &mut Vec<EditableField>) {
+    for property in schema::EXTERNAL_TABLE_SCALARS {
+        if let Some(schema) = schema::external_table_scalar(property, properties)
+            && !properties
+                .children()
+                .any(|node| node.has_tag_name((schema::MD, *property)))
+        {
+            fields.push(container_field(property, schema));
         }
     }
 }
@@ -548,6 +745,72 @@ fn validate_common_module_global(
         }));
     }
     Ok(())
+}
+
+fn predefined_account_flags(
+    node: Node<'_, '_>,
+    prefix: &[FieldStep],
+    fields: &mut Vec<EditableField>,
+) {
+    use super::predefined::NS;
+    let mut references = std::collections::BTreeSet::new();
+    let mut pending = Vec::new();
+    for (flag, step) in children(node) {
+        if !flag.has_tag_name((NS, "Flag")) || flag.attributes().len() != 1 {
+            continue;
+        }
+        let Some(reference) = flag.attribute("ref") else {
+            continue;
+        };
+        if !references.insert(reference)
+            || !reference.starts_with("ChartOfAccounts.")
+            || (!reference.contains(".AccountingFlag.")
+                && !reference.contains(".ExtDimensionAccountingFlag."))
+        {
+            return;
+        }
+        let mut path = prefix.to_vec();
+        path.push(step);
+        if let Some(field) = predefined_boolean(flag, path) {
+            pending.push(field);
+        }
+    }
+    fields.extend(pending);
+}
+
+fn predefined_dimensions(node: Node<'_, '_>, prefix: &FieldStep, fields: &mut Vec<EditableField>) {
+    use super::predefined::NS;
+    for (dimension, step) in children(node) {
+        if !dimension.has_tag_name((NS, "ExtDimensionType"))
+            || !dimension
+                .attribute("name")
+                .is_some_and(|name| name.starts_with("ChartOfCharacteristicTypes."))
+        {
+            continue;
+        }
+        for (child, leaf) in children(dimension) {
+            let path = vec![prefix.clone(), step.clone(), leaf];
+            if child.has_tag_name((NS, "Turnover"))
+                && child.attributes().len() == 0
+                && let Some(field) = predefined_boolean(child, path.clone())
+            {
+                fields.push(field);
+            } else if child.has_tag_name((NS, "AccountingFlags")) {
+                predefined_account_flags(child, &path, fields);
+            }
+        }
+    }
+}
+
+fn predefined_boolean(node: Node<'_, '_>, path: Vec<FieldStep>) -> Option<EditableField> {
+    let value = node.text()?;
+    (matches!(value, "0" | "1" | "true" | "false") && node.children().all(|node| node.is_text()))
+        .then(|| EditableField {
+            path,
+            value: value.to_owned(),
+            schema: ScalarSchema::Boolean,
+            language: None,
+        })
 }
 
 /// Each step includes the expanded XML name, including repeated siblings in collection values.

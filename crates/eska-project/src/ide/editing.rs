@@ -32,6 +32,21 @@ pub(super) fn retain_legacy_fields(schema: &mut Value, minor: u32) {
         fields.retain(|field| {
             let keep = (minor >= 10 || field["linked"] != true)
                 && (minor >= 11 || field["schema"]["kind"] != "unsignedInteger")
+                && (minor >= 67
+                    || !matches!(
+                        field["schema"]["domain"].as_str(),
+                        Some("PredefinedCalculationLeading" | "PredefinedCalculationDisplaced")
+                    ))
+                && (minor >= 66 || field["schema"]["domain"] != "PredefinedCalculationBase")
+                && (minor >= 64 || field["schema"]["domain"] != "predefinedCharacteristic")
+                && (minor >= 63 || field["schema"]["domain"] != "PredefinedAccountDimensions")
+                && (minor >= 62 || field["schema"]["domain"] != "externalTableColumn")
+                && (minor >= 61 || field["schema"]["domain"] != "functionReturn")
+                && (minor >= 60
+                    || !matches!(
+                        field["schema"]["domain"].as_str(),
+                        Some("cubeDimension" | "cubeMeasure" | "dimensionField")
+                    ))
                 && (minor >= 49
                     || !matches!(
                         field["schema"]["kind"].as_str(),
@@ -127,7 +142,8 @@ pub fn describe(
                     choice_json
                 }).collect::<Vec<_>>());
                 value["caption"] = paired(labels, |locale| if key.is_none() {
-                    locale.text("platform-presentation-unset")
+                    if field.path[0].key.name == "UnfilledParentValue" { "NULL".to_owned() }
+                    else { locale.text("platform-presentation-unset") }
                 } else if key.as_ref().is_some_and(|key| key.name == "boolean") {
                     locale.text(if matches!(field.value.as_str(), "true" | "1") { "platform-presentation-boolean-true" } else { "platform-presentation-boolean-false" })
                 } else if field.value.is_empty() { locale.text("platform-presentation-empty-string")
@@ -150,7 +166,7 @@ pub fn describe(
         "profile":state.properties.profile,"readOnlyProperties":state.properties.read_only_properties,"fields":fields,"undo":state.undo.is_some(),"redo":state.redo.is_some(),"addRemove":false,
         "referenceLists":state.properties.fields.iter().any(|field| matches!(field.schema, ScalarSchema::References { .. })),
         "typeLists":state.properties.fields.iter().any(|field| matches!(field.schema, ScalarSchema::Types { .. })),
-        "renameAvailable":rename_available,"undoRename":state.undo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename),"redoRename":state.redo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename)}),
+        "renameAvailable":rename_available,"predefinedMoveAvailable":state.writable && project.predefined_move_available(id),"undoRename":state.undo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename),"redoRename":state.redo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename)}),
     )
 }
 
@@ -226,15 +242,39 @@ pub fn preview(project: &mut ProjectSession, request: &ChangeRequest) -> Result<
     let changes = |replacements: &[eska_project_core::project::metadata_edit::Replacement]| {
         replacements.iter().map(|replacement| json!({"range":{"start":replacement.range.start,"end":replacement.range.end},"replacement":replacement.text})).collect::<Vec<_>>()
     };
-    Ok(
-        json!({"valid":true,"changed":!plan.is_empty(),"snapshot":request.snapshot,
+    let mut result = json!({"valid":true,"changed":!plan.is_empty(),"snapshot":request.snapshot,
         "changes":changes(plan.replacements()),
         "files":plan.files().filter(|file| !file.plan.is_empty()).map(|file| json!({
             "objectId":file.object_id,"source":dto::path(&file.path),
             "snapshot":eska_project_core::project::metadata_edit::snapshot(file.plan.original()),
             "changes":changes(file.plan.replacements())
-        })).collect::<Vec<_>>() }),
-    )
+        })).collect::<Vec<_>>() });
+    if let Some(impact) = characteristic_impact(&plan, request)? {
+        result["impact"] = impact;
+    }
+    Ok(result)
+}
+
+/// Machine callers see the same dropped members as the visual preview, without implying a data scan.
+fn characteristic_impact(
+    plan: &eska_project_core::project::metadata_workspace::PropertyEditPlan,
+    request: &ChangeRequest,
+) -> Result<Option<Value>, Value> {
+    if !matches!(request.change, PropertyChange::Types { .. })
+        || !matches!(request.path.as_slice(), [step] if step.key.namespace.as_deref() == Some("http://v8.1c.ru/8.3/xcf/predef") && step.key.name == "Type")
+    {
+        return Ok(None);
+    }
+    let Some([before, after]) = plan
+        .characteristic_membership()
+        .map_err(|error| failure(error.into()))?
+    else {
+        return Ok(None);
+    };
+    let removed: Vec<_> = before.iter().filter(|key| !after.contains(key)).collect();
+    Ok(Some(
+        json!({"kind":"characteristicTypeMembership","before":before,"after":after,"removed":removed,"existingValuesChecked":false}),
+    ))
 }
 
 /// Dispatch read-only editing queries through the same domain methods used by mutation.
@@ -381,4 +421,27 @@ pub(super) fn type_choice(labels: &Labels, choice: &PropertyTypeChoice) -> Value
         },
     );
     json!({"key":choice.key,"caption":caption,"metadataKind":choice.object.as_ref().map(|object| object.kind.as_str())})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_clients_keep_other_properties_without_olap_type_domains() {
+        let schema = json!({
+            "fields": [
+                {"schema":{"kind":"types","domain":"cubeDimension"},"path":[{"key":{"name":"Type"}}]},
+                {"schema":{"kind":"text"},"path":[{"key":{"name":"Comment"}}]}
+            ],
+            "readOnlyProperties": []
+        });
+        let mut legacy = schema.clone();
+        retain_legacy_fields(&mut legacy, 59);
+        assert_eq!(legacy["fields"].as_array().unwrap().len(), 1);
+        assert_eq!(legacy["readOnlyProperties"][0]["key"]["name"], "Type");
+        let mut current = schema;
+        retain_legacy_fields(&mut current, 60);
+        assert_eq!(current["fields"].as_array().unwrap().len(), 2);
+    }
 }

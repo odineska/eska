@@ -26,6 +26,7 @@ pub(super) struct RenameContext {
     references: ReferenceRename,
     code: crate::project::metadata_rename::bsl::BslRename,
     declarations: BTreeMap<PathBuf, (String, Vec<Range<usize>>)>,
+    dependencies: BTreeMap<PathBuf, String>,
     move_candidates: Vec<RenameMove>,
 }
 
@@ -39,7 +40,7 @@ impl ProjectSession {
         validate_name(new_name).map_err(RenameError::Name)?;
         let object = self.reveal_declared_object(id)?;
         if object.kind == MetadataKind::PredefinedItem {
-            return Err(EditError::UnsupportedValue.into());
+            return self.predefined_rename_context(id, new_name);
         }
         let new_id = ObjectId::from_parts(object.parent.as_ref(), object.kind.as_str(), new_name);
         if self.objects.values().any(|other| {
@@ -124,6 +125,7 @@ impl ProjectSession {
                 location.path.clone(),
                 (snapshot(&input), vec![name.range()]),
             )]),
+            dependencies: BTreeMap::new(),
             move_candidates: Vec::new(),
         };
         if location.inline.is_empty() && id != self.source.root().id() {
@@ -136,6 +138,104 @@ impl ProjectSession {
         }
         Ok(context)
     }
+    /// Predefined names are flat in runtime even when their source items are nested in groups.
+    fn predefined_rename_context(
+        &mut self,
+        id: &ObjectId,
+        new_name: &str,
+    ) -> Result<RenameContext, RenameError> {
+        use crate::project::{
+            ProjectType,
+            metadata_edit::predefined::{NS, OwnerKind},
+            metadata_objects::xml::valid_uuid,
+        };
+        use std::collections::BTreeSet;
+
+        // The base or another installed extension may supply a binding absent from this source.
+        if self.project().configuration().project_type() != ProjectType::Configuration {
+            return Err(EditError::UnsupportedValue.into());
+        }
+        let (kind, owner) = OwnerKind::from_id(id).ok_or(EditError::UnsupportedValue)?;
+        let owner_location = self
+            .source
+            .object_descriptor(&owner)
+            .map_err(WorkspaceError::Source)?
+            .ok_or(EditError::UnsupportedValue)?;
+        let owner_input = self
+            .source
+            .read_xml(&owner_location.path)
+            .map_err(WorkspaceError::Source)?
+            .ok_or(EditError::UnsupportedValue)?;
+        let owner_object = self.reveal_declared_object(&owner)?;
+        let path = owner_location
+            .path
+            .with_extension("")
+            .join("Ext/Predefined.xml");
+        let input = self
+            .source
+            .read_xml(&path)
+            .map_err(WorkspaceError::Source)?
+            .ok_or(EditError::UnsupportedValue)?;
+        let parsed = metadata_parser::parse_predefined(&input, &owner, PropertiesMode::Summary)
+            .map_err(|_| EditError::InvalidXml)?;
+        let target = parsed
+            .objects
+            .iter()
+            .find(|item| item.metadata.id() == id)
+            .ok_or(EditError::Conflict)?;
+        let old_name = target.metadata.name();
+        let new_id = ObjectId::from_parts(
+            target.metadata.parent(),
+            MetadataKind::PredefinedItem.as_str(),
+            new_name,
+        );
+        let mut uuids = BTreeSet::new();
+        for other in &parsed.objects {
+            let item = &other.metadata;
+            if !valid_uuid(item.uuid()) || !uuids.insert(item.uuid().to_ascii_lowercase()) {
+                return Err(EditError::InvalidValue.into());
+            }
+            if item.id() != id
+                && (same_name(item.name(), new_name) || same_name(item.name(), old_name))
+            {
+                return Err(RenameError::Collision(new_id));
+            }
+        }
+        if [old_name, new_name]
+            .into_iter()
+            .any(|name| same_name(name, "EmptyRef"))
+        {
+            return Err(RenameError::Name(
+                crate::project::metadata_rename::NameError::ReservedProperty,
+            ));
+        }
+        let document = roxmltree::Document::parse(&input).map_err(|_| EditError::InvalidXml)?;
+        kind.validate_payload_type(document.root_element())?;
+        let name = document
+            .descendants()
+            .find(|node| node.has_tag_name((NS, "Item")) && node.range() == target.range)
+            .and_then(|item| item.children().find(|node| node.has_tag_name((NS, "Name"))))
+            .ok_or(EditError::Conflict)?;
+        let ancestry = [
+            (
+                kind.metadata_kind().designer_tag().to_owned(),
+                owner_object.name,
+            ),
+            ("PredefinedItem".to_owned(), old_name.to_owned()),
+        ];
+        Ok(RenameContext {
+            old_name: old_name.to_owned(),
+            new_id,
+            uuid: target.metadata.uuid().to_owned(),
+            references: ReferenceRename::new(&ancestry, new_name, &[])
+                .map_err(RenameError::Name)?,
+            code: crate::project::metadata_rename::bsl::BslRename::new(&ancestry, new_name),
+            declarations: BTreeMap::from([(path, (snapshot(&input), vec![name.range()]))]),
+            dependencies: BTreeMap::from([(owner_location.path, snapshot(&owner_input))]),
+            move_candidates: Vec::new(),
+        })
+    }
+
     /// External roots retain their Designer alias in every descendant reference.
     fn rename_ancestry(
         &self,
@@ -307,6 +407,10 @@ impl RenameContext {
             .declarations
             .iter()
             .any(|(path, (expected, _))| actual.get(path) != Some(expected))
+            || self
+                .dependencies
+                .iter()
+                .any(|(path, expected)| actual.get(path) != Some(expected))
         {
             return Err(EditError::Conflict.into());
         }

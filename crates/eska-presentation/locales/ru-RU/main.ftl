@@ -623,6 +623,8 @@ diff-metadata-sequence = Последовательность
 diff-metadata-session-parameter = ПараметрСеанса
 diff-metadata-settings-storage = ХранилищеНастроек
 diff-metadata-style-item = ЭлементСтиля
+diff-metadata-palette-color = ЦветПалитры
+diff-metadata-queue = Очередь
 diff-metadata-style = Стиль
 diff-metadata-subsystem = Подсистема
 diff-metadata-task = Задача
@@ -1050,6 +1052,9 @@ metadata-check-about = Проверить изменение свойства и
 metadata-apply-about = Применить одно проверенное изменение свойства
 metadata-object-help = ID объекта из metadata inspect; по умолчанию корневой объект
 metadata-input-help = Файл запроса JSON или - для чтения stdin
+metadata-predefined-move-targets-about = Показать допустимые назначения для предопределённой записи
+metadata-predefined-move-preview-about = Показать перенос предопределённой записи без записи файлов
+metadata-predefined-move-apply-about = Применить подтверждённый перенос предопределённой записи
 metadata-rename-preview-about = Показать план переименования и сомнительные ссылки без записи файлов
 metadata-rename-apply-about = Применить проверенный план переименования по снимку источников
 metadata-rename-recovery-about = Проверить или восстановить прерванное переименование
@@ -1382,7 +1387,7 @@ metadata-authoring-property-references-help = Ссылка в свойстве-�
 metadata-authoring-property-types-help = Тип в свойстве-списке; повторяйте для составного типа, например Source=cfg:DocumentObject.Заказ или Type=xs:string.
 metadata-authoring-required-type-prompt = Укажите тип: например cfg:DocumentObject.Заказ или xs:string.
 metadata-authoring-required-reference-prompt = Укажите ссылку на существующие метаданные: например Catalog.Товары.
-metadata-authoring-force-help = Разрешить удаление с обнаруженными входящими ссылками; ссылки останутся неразрешёнными.
+metadata-authoring-force-help = Разрешить удаление с неразрешёнными ссылками. Недоступно для предопределённых элементов.
 metadata-authoring-yes-help = Подтвердить удаление без интерактивного запроса. Не заменяет проверку ссылок и --force.
 metadata-authoring-form-help = Идентификатор формы из metadata list или inspect.
 metadata-authoring-search-help = Отфильтровать объекты по части идентификатора или имени без учёта регистра.
@@ -1493,3 +1498,36 @@ op-list-extensions = Чтение списка расширений
 op-export-configuration = Выгрузка конфигурации
 op-save-configuration = Сохранение конфигурации в файл
 op-read-extension-info = Чтение метаданных расширения
+
+object-predefined-record = Элемент
+object-predefined-folder = Группа
+
+object-predefined-yes = Да
+object-predefined-no = Нет
+
+metadata-xdto-types-about = Показать типы пакета XDTO.
+metadata-xdto-type-preview-about = Подготовить изменение типа XDTO без записи.
+metadata-xdto-type-apply-about = Применить проверенное изменение типа XDTO.
+
+metadata-ws-reference-about = Показать локальный контракт WS-ссылки.
+metadata-ws-reference-preview-about = Подготовить замену WSDL без записи.
+metadata-ws-reference-apply-about = Применить проверенную замену WSDL.
+metadata-wsdl-help = Локальный самодостаточный файл WSDL 1.1 (UTF-8)
+
+metadata-common-text-template-about = Показать состояние текстового общего макета.
+metadata-common-text-template-create-preview-about = Подготовить создание общего текстового макета из файла.
+metadata-common-text-template-create-apply-about = Создать общий текстовый макет по сохранённому плану.
+metadata-common-text-template-preview-about = Проверить замену текста общего макета без записи.
+metadata-common-text-template-apply-about = Сохранить проверенный текст общего макета.
+metadata-template-text-help = Локальный файл UTF-8, не более 4 МиБ.
+metadata-common-html-template-about = Показать страницу указанного языка общего HTML-макета
+metadata-common-html-template-preview-about = Подготовить замену страницы общего HTML-макета
+metadata-common-html-template-apply-about = Применить проверенную замену страницы общего HTML-макета
+metadata-common-html-template-create-preview-about = Подготовить создание общего HTML-макета из файла
+metadata-common-html-template-create-apply-about = Создать общий HTML-макет по проверенному плану
+metadata-template-language-help = Точный код языка из манифеста макета
+metadata-template-html-help = Локальный HTML-файл в UTF-8
+metadata-common-picture-about = Показать состояние обычного PNG общей картинки.
+metadata-common-picture-preview-about = Подготовить добавление или замену PNG без записи.
+metadata-common-picture-apply-about = Применить проверенный PNG общей картинки.
+metadata-picture-png-help = Локальный статический PNG, до 4 МиБ

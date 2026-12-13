@@ -37,6 +37,15 @@ mod language;
 #[path = "server/forms.rs"]
 mod forms;
 
+#[path = "server/picture_import.rs"]
+mod picture_import;
+#[path = "server/text_template_import.rs"]
+mod text_template_import;
+#[path = "server/ws_import.rs"]
+mod ws_import;
+#[path = "server/xdto.rs"]
+mod xdto;
+
 struct Client {
     child: Child,
     input: ChildStdin,

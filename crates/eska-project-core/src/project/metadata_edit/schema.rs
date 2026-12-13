@@ -19,6 +19,9 @@ pub(super) const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 pub enum TextDomain {
     ChoiceParameterName,
     CommandGroup,
+    ExternalDataPhysicalName,
+    ExternalFunctionExpression,
+    PaletteRgb,
 }
 
 /// Broad parameter values fetch project-specific reference types only when a selector is opened.
@@ -98,6 +101,15 @@ impl ScalarSchema {
             Self::Text {
                 domain: Some(TextDomain::CommandGroup),
             } => super::references::command_group(value),
+            Self::Text {
+                domain: Some(TextDomain::ExternalDataPhysicalName),
+            } => !value.trim().is_empty() && !value.chars().any(char::is_control),
+            Self::Text {
+                domain: Some(TextDomain::ExternalFunctionExpression),
+            } => !value.trim().is_empty(),
+            Self::Text {
+                domain: Some(TextDomain::PaletteRgb),
+            } => valid_palette_rgb(value),
             Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
             Self::Integer { min, max } => value
                 .parse::<i64>()
@@ -125,6 +137,29 @@ impl ScalarSchema {
         };
         valid.then_some(()).ok_or(EditError::InvalidValue)
     }
+}
+
+fn palette_rgb_schema(node: Node<'_, '_>) -> Option<ScalarSchema> {
+    let properties = node.parent_element()?;
+    let owner = properties.parent_element()?;
+    let root = owner.parent_element()?;
+    (node.has_tag_name((MD, "Color"))
+        && properties.has_tag_name((MD, "Properties"))
+        && owner.has_tag_name((MD, "PaletteColor"))
+        && root.has_tag_name((MD, "MetaDataObject"))
+        && matches!(root.attribute("version"), Some("2.21" | "2.22"))
+        && node.attributes().len() == 0
+        && node.text().is_some_and(valid_palette_rgb)
+        && !node.children().any(|child| child.is_pi()))
+    .then_some(ScalarSchema::Text {
+        domain: Some(TextDomain::PaletteRgb),
+    })
+}
+
+fn valid_palette_rgb(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|digits| {
+        digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 /// Bounds exceed JavaScript's exact number range and must cross JSON as decimal strings.
@@ -159,7 +194,9 @@ pub(super) fn object_class(id: &ObjectId) -> String {
         .collect();
     let current = kinds.last().copied().unwrap_or_default();
     let parent = kinds.iter().rev().nth(1).copied().unwrap_or_default();
-    let prefix = if parent == "tabular-section" && current == "attribute" {
+    let prefix = if parent == "external-data-cube" && matches!(current, "dimension" | "resource") {
+        ""
+    } else if parent == "tabular-section" && current == "attribute" {
         "tabular-section"
     } else if matches!(
         current,
@@ -208,9 +245,82 @@ pub(super) fn field_type(
     profile: EditingProfile,
 ) -> Option<&'static str> {
     let tag = node.tag_name();
+    if top && class == "Table" && node.has_tag_name((MD, super::external_hierarchy::ROOT_MARKER)) {
+        return None; // The table editor derives the marker type from its bound key.
+    }
+    if top
+        && class == "Table"
+        && tag.namespace() == Some(MD)
+        && EXTERNAL_TABLE_SCALARS.contains(&tag.name())
+    {
+        let properties = node.parent_element()?;
+        return external_table_scalar(tag.name(), properties)
+            .filter(|_| unique_table_property(properties, tag.name()) == Some(node))
+            .map(|_| {
+                if tag.name() == "ParentField" {
+                    super::external_hierarchy::PARENT_DOMAIN
+                } else {
+                    super::references::EXTERNAL_TABLE_FIELD
+                }
+            });
+    }
     let field = catalog::field(class, tag.namespace().unwrap_or_default(), tag.name())?;
-    ((!top || field.property) && (profile.modern() || field.since == "8.3.27"))
-        .then_some(field.model_type)
+    ((!top || field.property)
+        && (profile.modern() || field.since == "8.3.27" || class.starts_with("Queue")))
+    .then_some(field.model_type)
+}
+
+pub(super) const EXTERNAL_TABLE_SCALARS: &[&str] =
+    &["PresentationField", "DataVersionField", "ParentField"];
+
+fn unique_table_property<'a, 'input>(
+    properties: Node<'a, 'input>,
+    property: &str,
+) -> Option<Node<'a, 'input>> {
+    let mut fields = properties
+        .children()
+        .filter(|n| n.has_tag_name((MD, property)));
+    let field = fields.next()?;
+    (fields.next().is_none()
+        && field.attributes().len() == 0
+        && field.children().all(|n| n.is_text()))
+    .then_some(field)
+}
+
+fn table_property<'a>(properties: Node<'a, '_>, property: &str) -> Option<&'a str> {
+    unique_table_property(properties, property)?.text()
+}
+
+pub(super) fn object_data_table(properties: Node<'_, '_>) -> bool {
+    properties.has_tag_name((MD, "Properties"))
+        && properties
+            .parent_element()
+            .is_some_and(|owner| owner.has_tag_name((MD, "Table")))
+        && table_property(properties, "TableDataType") == Some("ObjectData")
+}
+
+pub(super) fn external_table_scalar(
+    property: &str,
+    properties: Node<'_, '_>,
+) -> Option<ScalarSchema> {
+    let active = object_data_table(properties)
+        && match property {
+            "PresentationField" | "ParentField" => true,
+            "DataVersionField" => {
+                matches!(table_property(properties, "ReadOnly"), Some("false" | "0"))
+            }
+            _ => false,
+        };
+    active.then(|| ScalarSchema::Reference {
+        domain: (if property == "ParentField" {
+            super::external_hierarchy::PARENT_DOMAIN
+        } else {
+            super::references::EXTERNAL_TABLE_FIELD
+        })
+        .to_owned(),
+        nullable: true,
+        reference_type: None,
+    })
 }
 
 /// Creation selectors consult the exact same catalog and special domain rules as existing fields.
@@ -248,11 +358,58 @@ pub(super) fn protected(name: &str) -> bool {
             | "ConfigurationExtensionPurpose"
             | "TemplateType"
             | "FormType"
+            | "TableType"
+            | "TableDataType"
+            | "ReturnValue"
             | "LanguageCode"
     )
 }
 
 /// Use semantic annotations only from their actual namespace binding.
+fn text_domain(node: Node<'_, '_>, model_type: &str) -> Option<TextDomain> {
+    if model_type == "CommandGroup" && node.has_tag_name((MD, "Group")) {
+        return Some(TextDomain::CommandGroup);
+    }
+    (model_type == "EString"
+        && node.has_tag_name((MD, "NameInDataSource"))
+        && node
+            .parent_element()
+            .and_then(|properties| properties.parent_element())
+            .is_some_and(|owner| {
+                owner.tag_name().namespace() == Some(MD)
+                    && matches!(
+                        owner.tag_name().name(),
+                        "Table" | "Field" | "Cube" | "DimensionTable"
+                    )
+            }))
+    .then_some(TextDomain::ExternalDataPhysicalName)
+}
+
+fn external_expression(node: Node<'_, '_>) -> Option<ScalarSchema> {
+    let properties = node.parent_element()?;
+    (properties.has_tag_name((MD, "Properties"))
+        && properties.parent_element().is_some_and(|owner| {
+            owner.has_tag_name((MD, "Function"))
+                || owner.has_tag_name((MD, "Table"))
+                    && super::super::metadata_objects::external_table_binding(properties)
+                        == Some("ExpressionInDataSource")
+        }))
+    .then_some(ScalarSchema::Text {
+        domain: Some(TextDomain::ExternalFunctionExpression),
+    })
+}
+
+fn inactive_table_name(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((MD, "NameInDataSource"))
+        && node.parent_element().is_some_and(|properties| {
+            properties
+                .parent_element()
+                .is_some_and(|owner| owner.has_tag_name((MD, "Table")))
+                && super::super::metadata_objects::external_table_binding(properties)
+                    != Some("NameInDataSource")
+        })
+}
+
 pub(super) fn scalar(
     node: Node<'_, '_>,
     model_type: Option<&str>,
@@ -286,9 +443,15 @@ pub(super) fn scalar(
             domain: Some(TextDomain::ChoiceParameterName),
         });
     }
-    if model_type == "CommandGroup" && node.has_tag_name((MD, "Group")) {
+    if node.has_tag_name((MD, "ExpressionInDataSource")) {
+        return external_expression(node);
+    }
+    if inactive_table_name(node) {
+        return None;
+    }
+    if let Some(domain) = text_domain(node, model_type) {
         return Some(ScalarSchema::Text {
-            domain: Some(TextDomain::CommandGroup),
+            domain: Some(domain),
         });
     }
     if model_type == "MdObject"
@@ -343,8 +506,10 @@ pub(super) fn scalar(
     if node.attribute((XSI, "type")).is_some() {
         return annotated_scalar(node, model_type);
     }
-    if model_type == "ELong" {
-        return session_age(node);
+    match model_type {
+        "Color" => return palette_rgb_schema(node),
+        "ELong" => return session_age(node),
+        _ => {}
     }
     let mut result = schema(model_type, profile)?;
     if let ScalarSchema::Integer { min, max } = &mut result {
@@ -366,9 +531,8 @@ fn integer_bounds(node: Node<'_, '_>) -> Option<(i64, i64)> {
         (Some(CORE), Some("NumberQualifiers"), "FractionDigits") => {
             Some((0, sibling_number(node, "Digits")?))
         }
-        (Some(CORE), Some("StringQualifiers" | "BinaryDataQualifiers"), "Length") => {
-            Some((0, i64::from(i32::MAX)))
-        }
+        (Some(CORE), Some("StringQualifiers"), "Length") => Some((0, i64::from(i32::MAX))),
+        (Some(CORE), Some("BinaryDataQualifiers"), "Length") => Some((0, 4_294_967_292)),
         (Some(MD), Some("Properties"), name) => metadata_integer(node, name),
         _ => None,
     }

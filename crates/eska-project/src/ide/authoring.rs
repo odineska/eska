@@ -51,6 +51,7 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
         schema
             .required_properties
             .values()
+            .chain(schema.optional_properties.values())
             .chain(schema.reference_properties.values())
             .chain(schema.type_properties.values())
             .chain(schema.unique_properties.values())
@@ -58,7 +59,23 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
             .map(|key| {
                 (
                     key.clone(),
-                    labels.caption(&format!("platform-property-md-{key}")),
+                    key.strip_prefix("AccountingFlag.").map_or_else(
+                        || {
+                            labels.caption(&format!(
+                                "platform-property-{}-{key}",
+                                if schema
+                                    .optional_properties
+                                    .get("predefined-item")
+                                    .is_some_and(|fields| fields.contains(key))
+                                {
+                                    "predef"
+                                } else {
+                                    "md"
+                                }
+                            ))
+                        },
+                        |name| json!({"ru-RU":name, "en-US":name}),
+                    ),
                 )
             })
             .collect(),
@@ -79,12 +96,35 @@ pub fn object_schema_for(
         let fields = project
             .object_initial_fields(parent, kind)
             .map_err(object_failure)?;
+        if let Some(variant) =
+            eska_project_core::project::metadata_objects::object_creation_variant(kind)
+        {
+            let caption = |key| labels.caption(&format!("platform-property-md-{key}"));
+            result["creationVariant"] = json!({
+                "property": variant.property, "caption": caption(variant.property),
+                "options": variant.alternatives.iter().map(|(value, binding)| json!({
+                    "value": value,
+                    "caption": editing::paired(labels, |locale| locale.enum_caption(variant.domain, value)
+                        .unwrap_or_else(|| editing::reference_caption(locale, value))),
+                    "binding": binding,
+                })).collect::<Vec<_>>(),
+            });
+            for (_, binding) in variant.alternatives {
+                result["propertyCaptions"][binding] = caption(binding);
+            }
+        }
         result["selectedKind"] = json!(kind);
         result["initialFields"] = json!(fields.into_iter().map(|field| {
             let mut value = match field.choices {
                 ObjectInitialChoices::Types(choices) => json!({"kind":"types","multiple":true,"options":choices.iter().map(|choice| editing::type_choice(labels,choice)).collect::<Vec<_>>()}),
                 ObjectInitialChoices::References { multiple, choices } => json!({"kind":"references","multiple":multiple,"options":choices.iter().map(|choice| editing::reference_choice(labels,choice)).collect::<Vec<_>>()}),
-                ObjectInitialChoices::Values { domain, values } => json!({"kind":"values","multiple":false,"options":values.into_iter().map(|value| json!({"caption":editing::paired(labels,|locale| locale.enum_caption(&domain,&value).unwrap_or_else(|| editing::reference_caption(locale,&value))),"value":value})).collect::<Vec<_>>()}),
+                ObjectInitialChoices::Values { domain, values } => json!({"kind":"values","multiple":false,"options":values.into_iter().map(|value| json!({"caption":editing::paired(labels,|locale| if domain == "PredefinedRecordKind" {
+                    locale.text(if value == "true" { "object-predefined-folder" } else { "object-predefined-record" })
+                } else if domain == "PredefinedBoolean" {
+                    locale.text(if value == "true" { "object-predefined-yes" } else { "object-predefined-no" })
+                } else {
+                    locale.enum_caption(&domain,&value).unwrap_or_else(|| editing::reference_caption(locale,&value))
+                }),"value":value})).collect::<Vec<_>>()}),
             };
             value["property"] = json!(field.property);
             value

@@ -228,6 +228,29 @@ fn designer_palette_colors_keep_their_theme_role_through_style_references() {
     );
 }
 
+#[test]
+fn palette_namespace_does_not_resolve_homonymous_style_item() {
+    let resources = [resource("ProbeAccent", "<Value>#2360B6</Value>")];
+    let result = view(
+        &format!(
+            "<BackColor>s:ProbeAccent</BackColor><TextColor xmlns:p=\"{}\">p:ProbeAccent</TextColor>",
+            references::PALETTE_COLOR,
+        ),
+        &resources,
+    );
+    assert_eq!(
+        result.elements[1].background,
+        ResolvedColor::Rgb("#2360b6".into())
+    );
+    // No custom palette descriptor is supplied. A same-named style item is
+    // not a substitute, even though its XML value has the expected type.
+    assert_ne!(
+        result.elements[1].foreground,
+        ResolvedColor::Rgb("#2360b6".into())
+    );
+    assert!(!result.diagnostics.is_empty());
+}
+
 fn descriptor(kind: &str, name: &str, properties: &str) -> FormResource {
     let xml = format!(
         "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\"><{kind} uuid=\"11111111-1111-1111-1111-111111111111\"><Properties><Name>{name}</Name>{properties}</Properties></{kind}></MetaDataObject>"

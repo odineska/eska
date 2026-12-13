@@ -623,6 +623,8 @@ diff-metadata-sequence = Sequence
 diff-metadata-session-parameter = SessionParameter
 diff-metadata-settings-storage = SettingsStorage
 diff-metadata-style-item = StyleItem
+diff-metadata-palette-color = PaletteColor
+diff-metadata-queue = Queue
 diff-metadata-style = Style
 diff-metadata-subsystem = Subsystem
 diff-metadata-task = Task
@@ -1050,6 +1052,9 @@ metadata-check-about = Validate a property change and preview its byte replaceme
 metadata-apply-about = Apply one validated property change
 metadata-object-help = Object ID returned by metadata inspect; defaults to the root object
 metadata-input-help = JSON request file, or - to read stdin
+metadata-predefined-move-targets-about = List valid destinations for a predefined item
+metadata-predefined-move-preview-about = Preview moving a predefined item without writing files
+metadata-predefined-move-apply-about = Apply the reviewed predefined-item move
 metadata-rename-preview-about = Preview a rename and uncertain references without writing files
 metadata-rename-apply-about = Apply a reviewed rename plan against its source snapshot
 metadata-rename-recovery-about = Inspect or recover an interrupted rename
@@ -1382,7 +1387,7 @@ metadata-authoring-property-references-help = Reference in a collection property
 metadata-authoring-property-types-help = Type in a collection property; repeat for a composite type, for example Source=cfg:DocumentObject.Order or Type=xs:string.
 metadata-authoring-required-type-prompt = Enter a type, for example cfg:DocumentObject.Order or xs:string.
 metadata-authoring-required-reference-prompt = Enter a reference to existing metadata, for example Catalog.Items.
-metadata-authoring-force-help = Allow deletion with incoming references; those references will remain unresolved.
+metadata-authoring-force-help = Allow deletion with unresolved references. Not supported for predefined items.
 metadata-authoring-yes-help = Confirm deletion without prompting. Does not bypass reference checks or replace --force.
 metadata-authoring-form-help = Form identity from metadata list or inspect.
 metadata-authoring-search-help = Filter objects by a case-insensitive identity or name substring.
@@ -1493,3 +1498,36 @@ op-list-extensions = Reading the list of extensions
 op-export-configuration = Exporting the configuration
 op-save-configuration = Saving the configuration to a file
 op-read-extension-info = Reading extension metadata
+
+object-predefined-record = Item
+object-predefined-folder = Folder
+
+object-predefined-yes = Yes
+object-predefined-no = No
+
+metadata-xdto-types-about = List XDTO package types.
+metadata-xdto-type-preview-about = Preview an XDTO type change without writing.
+metadata-xdto-type-apply-about = Apply a reviewed XDTO type change.
+
+metadata-ws-reference-about = Show the local WS reference contract.
+metadata-ws-reference-preview-about = Preview WSDL replacement without writing.
+metadata-ws-reference-apply-about = Apply the reviewed WSDL replacement.
+metadata-wsdl-help = Local self-contained WSDL 1.1 file (UTF-8)
+
+metadata-common-text-template-about = Inspect an existing common text template.
+metadata-common-text-template-create-preview-about = Preview creating a common text template from a file.
+metadata-common-text-template-create-apply-about = Create a common text template using the saved plan.
+metadata-common-text-template-preview-about = Preview exact replacement of common template text without writing.
+metadata-common-text-template-apply-about = Apply the reviewed common template text.
+metadata-template-text-help = Local UTF-8 file, at most 4 MiB.
+metadata-common-html-template-about = Inspect one declared language page of a common HTML template
+metadata-common-html-template-preview-about = Preview replacement of a common HTML template page
+metadata-common-html-template-apply-about = Apply the reviewed common HTML template page replacement
+metadata-common-html-template-create-preview-about = Preview creation of a common HTML template from a file
+metadata-common-html-template-create-apply-about = Create a common HTML template from the reviewed plan
+metadata-template-language-help = Exact language code from the template manifest
+metadata-template-html-help = Local UTF-8 HTML file
+metadata-common-picture-about = Show the state of a static PNG common picture.
+metadata-common-picture-preview-about = Preview adding or replacing a PNG without writing.
+metadata-common-picture-apply-about = Apply the reviewed PNG for a common picture.
+metadata-picture-png-help = Local static PNG file, up to 4 MiB

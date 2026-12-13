@@ -326,5 +326,33 @@
   "tree-collection-standard-attributes": {
     "ru-RU": "Стандартные реквизиты",
     "en-US": "Standard attributes"
+  },
+  "tree-collection-external-data-table": {
+    "ru-RU": "Таблицы",
+    "en-US": "Tables"
+  },
+  "tree-collection-external-data-field": {
+    "ru-RU": "Поля",
+    "en-US": "Fields"
+  },
+  "tree-collection-external-data-cube": {
+    "ru-RU": "Кубы",
+    "en-US": "Cubes"
+  },
+  "tree-collection-external-data-function": {
+    "ru-RU": "Функции",
+    "en-US": "Functions"
+  },
+  "tree-collection-external-dimension-table": {
+    "ru-RU": "Таблицы измерений",
+    "en-US": "Dimension Tables"
+  },
+  "tree-collection-palette-color": {
+    "ru-RU": "Цвета палитры",
+    "en-US": "Palette colors"
+  },
+  "tree-collection-queue": {
+    "ru-RU": "Очереди",
+    "en-US": "Queues"
   }
 }

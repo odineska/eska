@@ -87,7 +87,10 @@ impl ProjectSession {
             .find(|field| field.path == path)
             .ok_or(EditError::UnsupportedValue)?;
         if let ScalarSchema::Types { domain, .. } = field.schema {
-            return self.type_set_choices(domain);
+            if domain == crate::project::metadata_edit::TypeDomain::PredefinedCharacteristic {
+                return self.characteristic_type_choices(id, path);
+            }
+            return self.type_set_choices(domain, id);
         }
         let (reference_only, parameter) = match field.schema {
             ScalarSchema::DataType { reference_only, .. } => (reference_only, false),
@@ -151,9 +154,13 @@ impl ProjectSession {
     pub(super) fn type_set_choices(
         &mut self,
         domain: crate::project::metadata_edit::TypeDomain,
+        owner: &ObjectId,
     ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
         use crate::project::metadata_edit::{TypeDomain, type_sets, types};
         use crate::project::metadata_model::PropertyKey;
+        if domain == TypeDomain::CubeDimension {
+            return self.cube_dimension_choices(owner);
+        }
         if domain == TypeDomain::EventSource {
             let owners: Vec<_> = self
                 .objects
@@ -172,7 +179,11 @@ impl ProjectSession {
         }
         let mut choices: Vec<_> = types::PRIMITIVES
             .iter()
-            .filter(|_| domain == TypeDomain::Value)
+            .chain(std::iter::once(&(
+                "http://www.w3.org/2001/XMLSchema",
+                "base64Binary",
+            )))
+            .filter(|(namespace, name)| type_sets::primitive(domain, namespace, name))
             .map(|(namespace, name)| PropertyTypeChoice {
                 key: PropertyKey {
                     namespace: Some((*namespace).to_owned()),
@@ -181,6 +192,9 @@ impl ProjectSession {
                 object: None,
             })
             .collect();
+        if domain == TypeDomain::ExternalTableColumn {
+            choices.extend(self.external_table_type_choices(owner)?);
+        }
         for (family, kind) in type_sets::families(domain) {
             if domain == TypeDomain::EventSource && kind != MetadataKind::DefinedType {
                 choices.push(PropertyTypeChoice {
@@ -218,6 +232,66 @@ impl ProjectSession {
         Ok(choices)
     }
 
+    fn external_table_type_choices(
+        &mut self,
+        owner: &ObjectId,
+    ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
+        use crate::project::metadata_edit::type_sets;
+        let source = owner
+            .parent()
+            .and_then(|table| table.parent())
+            .ok_or(EditError::UnsupportedValue)?;
+        self.children(
+            &super::NodeId::Object(source.clone()),
+            crate::project::configurator::TreeOptions::default(),
+        )?;
+        let mut choices = Vec::new();
+        for object in self.objects.values().filter(|object| {
+            object.kind == MetadataKind::ExternalDataTable
+                && object.parent.as_ref() == Some(&source)
+        }) {
+            let Some(key) = type_sets::external_table_key(&object.id) else {
+                continue;
+            };
+            let (_, input) = self.editing_source(&object.id)?;
+            if type_sets::external_object_table(&input, &key.name)? {
+                choices.push(PropertyTypeChoice {
+                    key,
+                    object: Some(object.clone()),
+                });
+            }
+        }
+        choices.sort_by(|left, right| left.key.name.cmp(&right.key.name));
+        Ok(choices)
+    }
+
+    fn cube_dimension_choices(
+        &mut self,
+        owner: &ObjectId,
+    ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
+        let cube = owner.parent().ok_or(EditError::UnsupportedValue)?;
+        self.children(
+            &super::NodeId::Object(cube.clone()),
+            crate::project::configurator::TreeOptions::default(),
+        )?;
+        let mut choices: Vec<_> = self
+            .objects
+            .values()
+            .filter(|object| {
+                object.parent.as_ref() == Some(&cube)
+                    && object.kind == MetadataKind::ExternalDimensionTable
+            })
+            .filter_map(|object| {
+                Some(PropertyTypeChoice {
+                    key: crate::project::metadata_edit::type_sets::dimension_key(&object.id)?,
+                    object: Some(object.clone()),
+                })
+            })
+            .collect();
+        choices.sort_by(|left, right| left.key.name.cmp(&right.key.name));
+        Ok(choices)
+    }
+
     /// Validate and preview using precisely the same planner as mutation, with no writes.
     ///
     /// # Errors
@@ -250,6 +324,29 @@ impl ProjectSession {
         if let PropertyChange::DataType { key } = change {
             self.validate_property_type(key)?;
         }
+        if super::editing_characteristic::path_is_characteristic_type(path)
+            && let PropertyChange::Types { keys } = change
+        {
+            if crate::project::metadata_edit::snapshot(&input) != expected {
+                return Err(EditError::Conflict.into());
+            }
+            let plan = self.plan_characteristic_types(id, &input, keys, context)?;
+            return Ok(Self::scalar_property_plan(id, location.path, plan));
+        }
+        let calculation = super::editing_calculation_links::calculation_list(path);
+        if (calculation.is_some() || super::editing_dimensions::path_is_dimensions(path))
+            && let PropertyChange::References { values } = change
+        {
+            if crate::project::metadata_edit::snapshot(&input) != expected {
+                return Err(EditError::Conflict.into());
+            }
+            let plan = if let Some(list) = calculation {
+                self.plan_calculation_list(id, &input, list, values, context)?
+            } else {
+                self.plan_account_dimensions(id, &input, values, context)?
+            };
+            return Ok(Self::scalar_property_plan(id, location.path, plan));
+        }
         self.validate_property_reference(id, path, change)?;
         self.validate_property_value(id, path, change)?;
         let document = self.editing_document(id, &location, &input)?;
@@ -267,11 +364,37 @@ impl ProjectSession {
             crate::project::metadata_edit::type_sets::validate(domain, keys)?;
             for key in keys {
                 if let Some(parts) = crate::project::metadata_edit::type_sets::target(domain, key) {
-                    self.property_reference(&parts)?;
+                    let target = self.property_reference(&parts)?;
+                    if domain == crate::project::metadata_edit::TypeDomain::CubeDimension
+                        && target.parent != id.parent()
+                    {
+                        return Err(EditError::InvalidValue.into());
+                    }
+                    if domain == crate::project::metadata_edit::TypeDomain::ExternalTableColumn {
+                        let (_, input) = self.editing_source(&target.id)?;
+                        if target.parent != id.parent().and_then(|table| table.parent())
+                            || !crate::project::metadata_edit::type_sets::external_object_table(
+                                &input, &key.name,
+                            )?
+                        {
+                            return Err(EditError::InvalidValue.into());
+                        }
+                    }
                 }
             }
         }
         let plan = document.update(expected, path, change)?;
+        let plan = if document.predefined && path.len() == 1 && path[0].key.name == "Code" {
+            let (kind, owner) = crate::project::metadata_edit::predefined::OwnerKind::from_id(id)
+                .ok_or(EditError::UnsupportedValue)?;
+            let (_, definition) = self.editing_source(&owner)?;
+            let definition =
+                roxmltree::Document::parse(&definition).map_err(|_| EditError::InvalidXml)?;
+            let numeric = predefined_owner_fields(kind, &definition)?.numeric;
+            crate::project::metadata_edit::predefined::code_type_plan(plan, id, &owner, numeric)?
+        } else {
+            plan
+        };
         let profile = document.profile;
         self.validate_predefined_constraints(id, &plan)?;
         let kind = self.object(id)?.kind;
@@ -304,6 +427,58 @@ impl ProjectSession {
     ) -> Result<EditingSnapshot, PropertyEditError> {
         let mut state = self.property_fields(id)?;
         let kind = self.object(id)?.kind;
+        if kind == MetadataKind::XDTOPackage {
+            state
+                .properties
+                .fields
+                .retain(|field| !super::editing_values::xdto_namespace(&field.path));
+        }
+        let calculation =
+            |path: &[FieldStep]| super::editing_calculation_links::calculation_list(path);
+        if state
+            .properties
+            .fields
+            .iter()
+            .any(|field| calculation(&field.path).is_some())
+        {
+            let scope = self.calculation_scope(id).ok();
+            state.properties.fields.retain(|field| {
+                calculation(&field.path)
+                    .is_none_or(|list| scope.as_ref().is_some_and(|scope| scope.available(list)))
+            });
+            if let Some(scope) = scope {
+                state.context_snapshot = Some(scope.token);
+            }
+        }
+        if state
+            .properties
+            .fields
+            .iter()
+            .any(|field| super::editing_dimensions::path_is_dimensions(&field.path))
+        {
+            if let Ok(scope) = self.account_dimension_scope(id) {
+                state.context_snapshot = Some(scope.token().to_owned());
+            } else {
+                state
+                    .properties
+                    .fields
+                    .retain(|field| !super::editing_dimensions::path_is_dimensions(&field.path));
+            }
+        }
+        if state
+            .properties
+            .fields
+            .iter()
+            .any(|field| super::editing_characteristic::path_is_characteristic_type(&field.path))
+        {
+            if let Ok((_, _, token)) = self.characteristic_chart_source(id) {
+                state.context_snapshot = Some(token);
+            } else {
+                state.properties.fields.retain(|field| {
+                    !super::editing_characteristic::path_is_characteristic_type(&field.path)
+                });
+            }
+        }
         match self.property_context(id, kind) {
             Ok(Some((snapshot, count))) => {
                 state.context_snapshot = Some(snapshot);
@@ -510,15 +685,54 @@ impl ProjectSession {
         if self.source_protections.blocks(path, None) {
             return Ok(false);
         }
+        if id.as_str().starts_with("queue:")
+            && !self
+                .queue_writes_supported(
+                    &id.parent().unwrap_or_else(|| id.clone()),
+                    &mut crate::project::metadata_objects::inventory::Inputs::default(),
+                )
+                .unwrap_or(false)
+        {
+            return Ok(false);
+        }
         let policy = self.support_files(&[path.to_path_buf()])?;
-        Ok(policy.diagnostics.is_empty()
-            && policy.objects.iter().any(|object| {
+        let editable = |id: &ObjectId| {
+            policy.objects.iter().any(|object| {
                 &object.object_id == id
                     && matches!(
                         object.state,
                         State::Unrestricted | State::EditableWithSupport
                     )
-            }))
+            })
+        };
+        if id
+            .as_str()
+            .rsplit('/')
+            .next()
+            .is_some_and(|part| part.starts_with("predefined-item:"))
+        {
+            if self.project().configuration().project_type()
+                != crate::project::ProjectType::Configuration
+            {
+                return Ok(false);
+            }
+            let Some((_, owner)) =
+                crate::project::metadata_edit::predefined::OwnerKind::from_id(id)
+            else {
+                return Ok(false);
+            };
+            let Some(location) = self
+                .source
+                .object_descriptor(&owner)
+                .map_err(WorkspaceError::Source)?
+            else {
+                return Ok(false);
+            };
+            if self.source_protections.blocks(&location.path, None) || !editable(&owner) {
+                return Ok(false);
+            }
+        }
+        Ok(policy.diagnostics.is_empty() && editable(id))
     }
 
     /// Generated reference types must name a declared object in this project.
@@ -601,6 +815,14 @@ impl ProjectSession {
         if plan.is_empty() {
             return Ok(());
         }
+        if id
+            .as_str()
+            .rsplit('/')
+            .next()
+            .is_some_and(|part| part.starts_with("predefined-item:"))
+        {
+            return self.validate_predefined_item_fields(id, plan);
+        }
         let lengths = PredefinedLengths::changed(plan.original(), plan.output())?;
         let dimensions = PredefinedDimensions::changed(plan.original(), plan.output())?;
         if lengths.is_none() && dimensions.is_none() {
@@ -624,4 +846,74 @@ impl ProjectSession {
         }
         Ok(())
     }
+    /// Recheck current owner constraints on preview, save and exact-byte undo/redo.
+    fn validate_predefined_item_fields(
+        &self,
+        id: &ObjectId,
+        plan: &EditPlan,
+    ) -> Result<(), PropertyEditError> {
+        use crate::project::metadata_edit::predefined::{NS, OwnerKind, SCALARS};
+        use crate::project::metadata_parser::{self, PropertiesMode};
+        let (kind, owner) = OwnerKind::from_id(id).ok_or(EditError::UnsupportedValue)?;
+        let (_, definition) = self.editing_source(&owner)?;
+        let descriptor =
+            roxmltree::Document::parse(&definition).map_err(|_| EditError::InvalidXml)?;
+        let constraints = predefined_owner_fields(kind, &descriptor)?;
+        if kind == OwnerKind::Accounts {
+            self.validate_account_dimension_replay(id, plan)?;
+        } else if kind == OwnerKind::Characteristics {
+            self.validate_characteristic_replay(id, plan)?;
+        } else if kind == OwnerKind::CalculationTypes {
+            self.validate_calculation_replay(id, plan)?;
+        }
+        let read = |input| {
+            let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)
+                .map_err(|_| EditError::InvalidXml)?;
+            let target = parsed
+                .objects
+                .iter()
+                .find(|item| item.metadata.id() == id)
+                .ok_or(EditError::Conflict)?;
+            let document = roxmltree::Document::parse(input).map_err(|_| EditError::InvalidXml)?;
+            let item = document
+                .descendants()
+                .find(|node| node.is_element() && node.range() == target.range)
+                .ok_or(EditError::Conflict)?;
+            let field = |key| {
+                item.children()
+                    .find(|node| node.has_tag_name((NS, key)))
+                    .and_then(|node| node.text())
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            Ok::<_, EditError>(SCALARS.iter().map(|key| field(*key)).collect::<Vec<_>>())
+        };
+        let before = read(plan.original())?;
+        let after = read(plan.output())?;
+        for ((key, before), after) in SCALARS.iter().zip(before).zip(after) {
+            if before != after {
+                constraints.validate(key, &after)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn predefined_owner_fields(
+    kind: crate::project::metadata_edit::predefined::OwnerKind,
+    descriptor: &roxmltree::Document<'_>,
+) -> Result<crate::project::metadata_edit::predefined::OwnerFields, EditError> {
+    use crate::project::metadata_edit::predefined::OwnerFields;
+    const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
+    let properties = descriptor
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name((MD, kind.metadata_kind().designer_tag())))
+        .and_then(|owner| {
+            owner
+                .children()
+                .find(|node| node.has_tag_name((MD, "Properties")))
+        })
+        .ok_or(EditError::InvalidXml)?;
+    OwnerFields::read(kind, properties)
 }

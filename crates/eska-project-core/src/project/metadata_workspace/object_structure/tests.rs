@@ -1566,3 +1566,2197 @@ fn external_modules_preserve_direct_and_wrapped_layouts() {
 
 #[cfg(windows)]
 mod windows;
+
+#[test]
+fn predefined_catalog_creation_edit_and_replay_are_checked() {
+    use crate::project::metadata_edit::EditError;
+
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor(
+            "Configuration",
+            "Demo",
+            1,
+            "",
+            "<Catalog>Goods</Catalog><ChartOfAccounts>Accounts</ChartOfAccounts>",
+        ),
+    );
+    let owner = descriptor(
+        "Catalog",
+        "Goods",
+        2,
+        "<Hierarchical>true</Hierarchical><CodeLength>2</CodeLength><DescriptionLength>8</DescriptionLength><CodeType>Number</CodeType>",
+        "",
+    );
+    stand.write("Catalogs/Goods.xml", &owner);
+    stand.write(
+        "ChartsOfAccounts/Accounts.xml",
+        &descriptor("ChartOfAccounts", "Accounts", 3, "", ""),
+    );
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let catalog = id(MetadataKind::Catalog, "Goods", None);
+    let account = id(MetadataKind::ChartOfAccounts, "Accounts", None);
+    let kind = MetadataKind::PredefinedItem;
+    assert!(
+        project
+            .object_schema(Some(&catalog))
+            .unwrap()
+            .kinds
+            .contains(&kind)
+    );
+    assert!(
+        project
+            .object_schema(Some(&account))
+            .unwrap()
+            .kinds
+            .contains(&kind)
+    );
+
+    let request = property_values(
+        create_request(kind, "Group", Some(catalog.clone())),
+        &[("Description", "Группа"), ("IsFolder", "true")],
+    );
+    let first = project.preview_object(&request).unwrap();
+    let file = stand.source().join("Catalogs/Goods/Ext/Predefined.xml");
+    assert!(!file.exists());
+    assert_eq!(first.files.len(), 1);
+    let group = project
+        .apply_object(&first.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let request = property_values(
+        create_request(kind, "Nested", Some(group.clone())),
+        &[("Code", "12"), ("Description", "Склад &")],
+    );
+    let second = project.preview_object(&request).unwrap();
+    let child = project
+        .apply_object(&second.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let original = fs::read_to_string(&file).unwrap();
+    assert!(original.contains("Склад &amp;"));
+    assert_eq!(child.parent().as_ref(), Some(&group));
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Catalogs/Goods.xml")).unwrap(),
+        owner
+    );
+    assert!(matches!(
+        project.preview_object(&create_request(kind, "nEsTeD", Some(catalog.clone()))),
+        Err(ObjectError::Collision(_))
+    ));
+    assert!(
+        project
+            .preview_object(&create_request(kind, "NotAFolder", Some(child.clone())))
+            .is_err()
+    );
+    verify_predefined_edit_and_undo(project, &child, &file, &original);
+    let stale = project
+        .preview_object(&create_request(kind, "Stale", Some(catalog)))
+        .unwrap();
+    stand.write(
+        "Catalogs/Goods.xml",
+        &owner.replace("<CodeLength>2", "<CodeLength>1"),
+    );
+    assert!(matches!(
+        project.apply_object(&stale.prepared),
+        Err(ObjectError::Edit(EditError::Conflict))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+}
+
+#[test]
+fn predefined_rename_preserves_flat_references_hierarchy_and_exact_undo() {
+    use crate::project::{metadata_edit::EditError, metadata_workspace::RenameError};
+    let (stand, owner, files) = predefined_rename_fixture();
+    let [(predefined, payload), (refs, document), (module, code)] = files
+        .each_ref()
+        .map(|(path, original)| (*path, original.as_str()));
+    let originals = [(predefined, payload), (refs, document), (module, code)];
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner_id = id(MetadataKind::Catalog, "Goods", None);
+    let group = id(MetadataKind::PredefinedItem, "Folder", Some(&owner_id));
+    let child = id(MetadataKind::PredefinedItem, "Child", Some(&group));
+    assert!(project.rename_available(&group));
+    for collision in ["cHiLd", "sIBLING"] {
+        assert!(matches!(
+            project.preview_rename(&group, collision),
+            Err(RenameError::Collision(_))
+        ));
+    }
+    assert!(matches!(
+        project.preview_rename(&group, "EmptyRef"),
+        Err(RenameError::Name(
+            crate::project::metadata_rename::NameError::ReservedProperty
+        ))
+    ));
+    let plan = project.preview_rename(&group, "Renamed").unwrap();
+    assert_eq!(plan.uuid, "aaaaaaaa-0000-4000-8000-000000000001");
+    assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+    assert!(plan.moves.is_empty());
+    assert_eq!(
+        plan.files
+            .iter()
+            .map(|file| file.replacements.len())
+            .sum::<usize>(),
+        4
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload
+    );
+    assert!(matches!(
+        project.apply_rename(&group, "Renamed", &plan.snapshot, false),
+        Err(RenameError::ReviewRequired)
+    ));
+    stand.write(
+        "Catalogs/Goods.xml",
+        &format!("{owner}<!-- changed after preview -->"),
+    );
+    assert!(matches!(
+        project.apply_rename(&group, "Renamed", &plan.snapshot, true),
+        Err(RenameError::Edit(EditError::Conflict))
+    ));
+    stand.write("Catalogs/Goods.xml", &owner);
+    project
+        .apply_rename(&group, "Renamed", &plan.snapshot, true)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload.replace(">Folder</p:Name>", ">Renamed</p:Name>")
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join(refs)).unwrap(),
+        document.replace("Goods.Folder</FillValue>", "Goods.Renamed</FillValue>")
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join(module)).unwrap(),
+        code.replace("Goods.Folder;", "Goods.Renamed;")
+    );
+    let new_child = id(
+        MetadataKind::PredefinedItem,
+        "Child",
+        Some(&plan.new_object_id),
+    );
+    assert!(project.reveal_declared_object(&child).is_err());
+    assert_eq!(
+        project
+            .reveal_declared_object(&new_child)
+            .unwrap()
+            .uuid
+            .as_deref(),
+        Some("aaaaaaaa-0000-4000-8000-000000000002")
+    );
+    verify_renamed_predefined_replay(project, &stand, &group, &plan.new_object_id, originals);
+}
+
+fn verify_renamed_predefined_replay(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    group: &ObjectId,
+    renamed: &ObjectId,
+    originals: [(&str, &str); 3],
+) {
+    let (predefined, payload) = originals[0];
+    let editing = project.property_editing(renamed).unwrap();
+    project
+        .undo_property(renamed, &editing.properties.snapshot, None, true)
+        .unwrap();
+    for (path, initial) in originals {
+        assert_eq!(
+            fs::read_to_string(stand.source().join(path)).unwrap(),
+            initial
+        );
+    }
+    let editing = project.property_editing(group).unwrap();
+    project
+        .undo_property(group, &editing.properties.snapshot, None, false)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload.replace(">Folder</p:Name>", ">Renamed</p:Name>")
+    );
+}
+
+fn predefined_rename_fixture() -> (Stand, String, [(&'static str, String); 3]) {
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor(
+            "Configuration",
+            "Demo",
+            1,
+            "",
+            "<Catalog>Goods</Catalog><Document>Origin</Document><HTTPService>Api</HTTPService>",
+        ),
+    );
+    let owner = descriptor(
+        "Catalog",
+        "Goods",
+        21,
+        "<Hierarchical>true</Hierarchical>",
+        "",
+    );
+    stand.write("Catalogs/Goods.xml", &owner);
+    let predefined = "Catalogs/Goods/Ext/Predefined.xml";
+    let payload = "\u{feff}<p:PredefinedData xmlns:p='http://v8.1c.ru/8.3/xcf/predef' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='p:CatalogPredefinedItems' version='2.22'>\r\n<p:Item id='aaaaaaaa-0000-4000-8000-000000000001'><p:Name>Folder</p:Name><p:IsFolder>true</p:IsFolder><p:ChildItems><p:Item id='aaaaaaaa-0000-4000-8000-000000000002'><p:Name>Child</p:Name></p:Item></p:ChildItems></p:Item><p:Item id='aaaaaaaa-0000-4000-8000-000000000003'><p:Name>Sibling</p:Name></p:Item>\r\n</p:PredefinedData>\r\n";
+    stand.write(predefined, payload);
+    let refs = "Documents/Origin.xml";
+    let document = descriptor(
+        "Document",
+        "Origin",
+        2,
+        "<Comment>Catalog.Goods.Folder</Comment>",
+        "<Attribute uuid='00000000-0000-4000-8000-000000000023'><Properties><Name>Reference</Name><Type><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type><FillValue xmlns:t='http://www.w3.org/2001/XMLSchema-instance' t:type='xr:DesignTimeRef'>Catalog.Goods.Folder</FillValue></Properties></Attribute>",
+    );
+    stand.write(refs, &document);
+    let module = "Ext/ManagedApplicationModule.bsl";
+    let code = "Procedure Run()\r\n A = Catalogs.Goods.Folder;\r\n B = Справочники.Goods.Folder;\r\n C = Catalogs.Goods.Child;\r\n D = PredefinedValue(\"Catalog.Goods.Folder\");\r\nEndProcedure\r\n";
+    stand.write(module, code);
+
+    (
+        stand,
+        owner,
+        [
+            (predefined, payload.to_owned()),
+            (refs, document),
+            (module, code.to_owned()),
+        ],
+    )
+}
+
+fn verify_predefined_edit_and_undo(
+    project: &mut ProjectSession,
+    child: &ObjectId,
+    file: &Path,
+    original: &str,
+) {
+    use crate::project::metadata_edit::{EditError, PropertyChange};
+    use crate::project::metadata_workspace::PropertyEditError;
+    let edit = project.property_editing(child).unwrap();
+    assert!(edit.writable);
+    assert_eq!(edit.properties.fields.len(), 2);
+    let code = edit
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key.name == "Code")
+        .unwrap()
+        .path
+        .clone();
+    let change = |value: &str| PropertyChange::Text {
+        value: value.to_owned(),
+    };
+    assert!(matches!(
+        project.update_property(
+            child,
+            &edit.properties.snapshot,
+            None,
+            &code,
+            &change("ABC")
+        ),
+        Err(PropertyEditError::Edit(EditError::InvalidValue))
+    ));
+    project
+        .update_property(child, &edit.properties.snapshot, None, &code, &change("13"))
+        .unwrap();
+    assert!(fs::read_to_string(file).unwrap().contains(">13</Code>"));
+    let updated = project.property_editing(child).unwrap();
+    project
+        .undo_property(child, &updated.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
+}
+
+#[test]
+fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
+    let stand = extension_stand("Version8_3_27");
+    let adopted_path = stand.source().join("Catalogs/ProbeOwner.xml");
+    let adopted = fs::read(&adopted_path).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let schema = project.object_schema(None).unwrap();
+    assert_eq!(schema.kinds.len(), 10);
+    assert_eq!(schema.operations, ["create"]);
+    assert!(
+        project
+            .preview_object(&create_request(MetadataKind::Catalog, "NoPrefix", None))
+            .is_err()
+    );
+
+    let new_catalog = create_with_properties(
+        project,
+        MetadataKind::Catalog,
+        "F_Items",
+        None,
+        &[("Comment", "Наши данные")],
+    );
+    let new_form =
+        create_with_properties(project, MetadataKind::Form, "Main", Some(&new_catalog), &[]);
+    assert_eq!(new_form.parent(), Some(new_catalog.clone()));
+    let table = create_with_properties(
+        project,
+        MetadataKind::TabularSection,
+        "Строки",
+        Some(&new_catalog),
+        &[],
+    );
+    let column = create_with_properties(
+        project,
+        MetadataKind::Attribute,
+        "Описание",
+        Some(&table),
+        &[],
+    );
+    assert_eq!(column.parent(), Some(table));
+    assert!(
+        stand
+            .source()
+            .join("Catalogs/F_Items/Forms/Main/Ext/Form.xml")
+            .is_file()
+    );
+    let own = id(MetadataKind::Catalog, "F_OwnCatalog", None);
+    assert!(
+        project
+            .object_schema(Some(&own))
+            .unwrap()
+            .kinds
+            .contains(&MetadataKind::Form)
+    );
+    let adopted_id = id(MetadataKind::Catalog, "ProbeOwner", None);
+    assert_eq!(
+        project.object_schema(Some(&adopted_id)).unwrap().operations,
+        [] as [&str; 0]
+    );
+    assert!(
+        project
+            .preview_object(&create_request(
+                MetadataKind::Form,
+                "Blocked",
+                Some(adopted_id)
+            ))
+            .is_err()
+    );
+    assert!(
+        project
+            .preview_object(&copy_request(new_catalog, "F_Copy"))
+            .is_err()
+    );
+    assert_eq!(fs::read(adopted_path).unwrap(), adopted);
+}
+
+#[test]
+fn predefined_charts_use_their_native_payload_types_and_checked_fields() {
+    let stand = predefined_chart_stand();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let kind = MetadataKind::PredefinedItem;
+    let accounts = id(MetadataKind::ChartOfAccounts, "Ledger", None);
+    let account = create_with_properties(
+        project,
+        kind,
+        "First",
+        Some(&accounts),
+        &[
+            ("AccountType", "Active"),
+            ("OffBalance", "false"),
+            ("Order", "01"),
+            ("AccountingFlag.Currency", "true"),
+        ],
+    );
+    let nested =
+        create_with_properties(project, kind, "Second", Some(&account), &[("Order", "02")]);
+    assert_eq!(nested.parent().as_ref(), Some(&account));
+    let payload = stand
+        .source()
+        .join("ChartsOfAccounts/Ledger/Ext/Predefined.xml");
+    let before = fs::read_to_string(&payload).unwrap();
+    assert!(before.contains("xsi:type=\"ChartOfAccountsPredefinedItems\""));
+    assert!(
+        before.contains("<Flag ref=\"ChartOfAccounts.Ledger.AccountingFlag.Currency\">true</Flag>")
+    );
+    let bad = property_values(
+        create_request(kind, "UnknownFlag", Some(accounts)),
+        &[("AccountingFlag.Missing", "true")],
+    );
+    assert!(project.preview_object(&bad).is_err());
+    let field = change_predefined_text(project, &account, "Flag", "false");
+    assert_eq!(field.path[0].key.name, "AccountingFlags");
+    assert!(
+        fs::read_to_string(&payload)
+            .unwrap()
+            .contains("<Flag ref=\"ChartOfAccounts.Ledger.AccountingFlag.Currency\">false</Flag>")
+    );
+
+    let calculation = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let rate = create_with_properties(
+        project,
+        kind,
+        "Main",
+        Some(&calculation),
+        &[("ActionPeriodIsBase", "true")],
+    );
+    let path = stand
+        .source()
+        .join("ChartsOfCalculationTypes/Rates/Ext/Predefined.xml");
+    change_predefined_text(project, &rate, "Code", "12");
+    let xml = fs::read_to_string(&path).unwrap();
+    assert!(xml.contains("xsi:type=\"CalculationTypePredefinedItems\""));
+    assert!(xml.contains("xsi:type=\"xs:decimal\">12</Code>"));
+    assert!(xml.contains("<ActionPeriodIsBase>true</ActionPeriodIsBase>"));
+    change_predefined_text(project, &rate, "Code", "");
+    assert!(!fs::read_to_string(path).unwrap().contains("xs:decimal"));
+
+    let characteristic = id(MetadataKind::ChartOfCharacteristicTypes, "Features", None);
+    create_with_properties(project, kind, "Size", Some(&characteristic), &[]);
+    let xml = fs::read_to_string(
+        stand
+            .source()
+            .join("ChartsOfCharacteristicTypes/Features/Ext/Predefined.xml"),
+    )
+    .unwrap();
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    let (key, namespace) = ("type", "http://www.w3.org/2001/XMLSchema-instance");
+    assert_eq!(
+        document.root_element().attribute((namespace, key)),
+        Some("PlanOfCharacteristicKindPredefinedItems")
+    );
+    let ty = document
+        .descendants()
+        .find(|node| node.has_tag_name(("http://v8.1c.ru/8.1/data/core", "Type")))
+        .unwrap();
+    assert_eq!(ty.text(), Some("xs:string"));
+    assert_eq!(
+        ty.lookup_namespace_uri(Some("xs")),
+        Some("http://www.w3.org/2001/XMLSchema")
+    );
+}
+
+fn change_predefined_text(
+    project: &mut ProjectSession,
+    object: &ObjectId,
+    field: &str,
+    value: &str,
+) -> crate::project::metadata_edit::EditableField {
+    use crate::project::metadata_edit::PropertyChange;
+    let snapshot = project.property_editing(object).unwrap().properties;
+    let field = snapshot
+        .fields
+        .into_iter()
+        .find(|item| item.path.last().unwrap().key.name == field)
+        .unwrap();
+    project
+        .update_property(
+            object,
+            &snapshot.snapshot,
+            None,
+            &field.path,
+            &PropertyChange::Text {
+                value: value.to_owned(),
+            },
+        )
+        .unwrap();
+    field
+}
+
+fn predefined_chart_stand() -> Stand {
+    let stand = Stand::new();
+    stand.write("Configuration.xml", &descriptor("Configuration", "Demo", 1, "",
+        "<ChartOfAccounts>Ledger</ChartOfAccounts><ChartOfCharacteristicTypes>Features</ChartOfCharacteristicTypes><ChartOfCalculationTypes>Rates</ChartOfCalculationTypes>"));
+    stand.write("ChartsOfAccounts/Ledger.xml", &descriptor("ChartOfAccounts", "Ledger", 2, "<OrderLength>4</OrderLength>",
+        "<AccountingFlag uuid=\"00000000-0000-4000-8000-000000000022\"><Properties><Name>Currency</Name></Properties></AccountingFlag>"));
+    stand.write(
+        "ChartsOfCalculationTypes/Rates.xml",
+        &descriptor(
+            "ChartOfCalculationTypes",
+            "Rates",
+            3,
+            "<CodeType>Number</CodeType>",
+            "",
+        ),
+    );
+    let charter = descriptor(
+        "ChartOfCharacteristicTypes",
+        "Features",
+        4,
+        "<Type><v8:Type>xs:string</v8:Type></Type>",
+        "",
+    )
+    .replacen(
+        " xmlns:cfg=",
+        " xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:cfg=",
+        1,
+    );
+    stand.write("ChartsOfCharacteristicTypes/Features.xml", &charter);
+    stand
+}
+
+fn extension_stand(version: &str) -> Stand {
+    let stand = Stand::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-owner-composition/first");
+    for relative in [
+        "Configuration.xml",
+        "Catalogs/F_OwnCatalog.xml",
+        "Catalogs/ProbeOwner.xml",
+    ] {
+        stand.write(
+            relative,
+            &fs::read_to_string(fixture.join(relative)).unwrap(),
+        );
+    }
+    fs::write(stand.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    let file = stand.source().join("Configuration.xml");
+    let before = fs::read_to_string(&file).unwrap();
+    fs::write(file, before.replace("Version8_3_27", version)).unwrap();
+    stand
+}
+
+#[test]
+fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
+    for (compatibility, expected) in [
+        ("Version8_3_10", 0),
+        ("Version8_3_11", 4),
+        ("Version8_3_27", 10),
+    ] {
+        let stand = extension_stand(compatibility);
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let schema = project.object_schema(None).unwrap();
+        assert_eq!(schema.kinds.len(), expected, "{compatibility}");
+        for kind in schema.kinds {
+            let name = format!("F_{}", kind.designer_tag());
+            let created = create_with_properties(project, kind, &name, None, &[]);
+            assert_eq!(created, id(kind, &name, None));
+        }
+    }
+}
+
+#[test]
+fn external_data_tables_and_inline_fields_have_distinct_ownership() {
+    use MetadataKind::{ExternalDataField, ExternalDataSource, ExternalDataTable};
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let source = create_with_properties(project, ExternalDataSource, "Remote", None, &[]);
+    let table = create_with_properties(
+        project,
+        ExternalDataTable,
+        "Orders",
+        Some(&source),
+        &[("NameInDataSource", "public.orders")],
+    );
+    let table_path = stand
+        .source()
+        .join("ExternalDataSources/Remote/Tables/Orders.xml");
+    let descriptor = fs::read_to_string(&table_path).unwrap();
+    assert!(descriptor.contains("ExternalDataSourceTableObject.Remote.Orders"));
+    assert!(descriptor.contains("<NameInDataSource>public.orders</NameInDataSource>"));
+    let source_path = stand.source().join("ExternalDataSources/Remote.xml");
+    let owner = fs::read(&source_path).unwrap();
+    assert!(
+        str::from_utf8(&owner)
+            .unwrap()
+            .contains("<Table>Orders</Table>")
+    );
+
+    let field = create_with_properties(
+        project,
+        ExternalDataField,
+        "Title",
+        Some(&table),
+        &[("NameInDataSource", "display_name"), ("AllowNull", "true")],
+    );
+    assert_eq!(
+        field.as_str(),
+        "external-data-source:Remote/external-data-table:Orders/external-data-field:Title"
+    );
+    let xml = fs::read_to_string(table_path).unwrap();
+    assert!(xml.contains("<NameInDataSource>display_name</NameInDataSource>"));
+    assert!(xml.contains("<AllowNull>true</AllowNull>"));
+    assert_eq!(fs::read(source_path).unwrap(), owner);
+    assert!(matches!(
+        project.preview_object(&create_request(ExternalDataField, "title", Some(table))),
+        Err(ObjectError::Collision(_))
+    ));
+    assert!(matches!(
+        project.preview_object(&create_request(ExternalDataField, "Other", Some(source))),
+        Err(ObjectError::Unsupported(ExternalDataField))
+    ));
+}
+
+#[test]
+fn external_cube_and_dimension_table_own_their_descriptors_and_managers() {
+    use crate::project::metadata_model::ModuleRole;
+    use MetadataKind::{
+        ExternalDataCube, ExternalDataField, ExternalDataSource, ExternalDimensionTable,
+    };
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let remote = create_with_properties(project, ExternalDataSource, "Remote", None, &[]);
+    let cube = create_with_properties(
+        project,
+        ExternalDataCube,
+        "Sales",
+        Some(&remote),
+        &[("NameInDataSource", "WarehouseCube")],
+    );
+    let dim = create_with_properties(
+        project,
+        ExternalDimensionTable,
+        "Markets",
+        Some(&cube),
+        &[("NameInDataSource", "market")],
+    );
+    create_with_properties(project, ExternalDataField, "Title", Some(&dim), &[]);
+    assert!(matches!(
+        project.preview_object(&create_request(
+            ExternalDimensionTable,
+            "Wrong",
+            Some(remote)
+        )),
+        Err(ObjectError::Unsupported(ExternalDimensionTable))
+    ));
+    let dir = stand.source().join("ExternalDataSources/Remote/Cubes");
+    let descriptor = fs::read_to_string(dir.join("Sales.xml")).unwrap();
+    assert!(descriptor.contains("<DimensionTable>Markets</DimensionTable>"));
+    assert!(descriptor.contains("ExternalDataSourceCubeDimensionsTablesManager.Remote.Sales"));
+    let descriptor = fs::read_to_string(dir.join("Sales/DimensionTables/Markets.xml")).unwrap();
+    assert!(descriptor.contains("ExternalDataSourceCubeDimensionTableRef.Remote.Sales.Markets"));
+    assert!(descriptor.contains("<Field uuid="));
+    for (item, path) in [(cube, "Sales"), (dim, "Sales/DimensionTables/Markets")] {
+        assert_eq!(
+            project.object_schema(Some(&item)).unwrap().module_roles,
+            [ModuleRole::Manager]
+        );
+        let plan = project
+            .preview_object(&ObjectRequest::CreateModule {
+                owner: item.clone(),
+                role: ModuleRole::Manager,
+            })
+            .unwrap();
+        project.apply_object(&plan.prepared).unwrap();
+        assert!(dir.join(path).join("Ext/ManagerModule.bsl").is_file());
+        assert_eq!(
+            project.object_schema(Some(&item)).unwrap().module_roles,
+            [] as [ModuleRole; 0]
+        );
+    }
+}
+
+#[test]
+fn external_tables_choose_one_binding_without_executing_or_touching_other_tables() {
+    use crate::project::metadata_edit::EditingDocument;
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let source = create_request(MetadataKind::ExternalDataSource, "Remote", None);
+    let plan = project.preview_object(&source).unwrap();
+    let source = project
+        .apply_object(&plan.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let owner = stand.source().join("ExternalDataSources/Remote.xml");
+    let owner_before = fs::read_to_string(&owner)
+        .unwrap()
+        .replace("version=\"2.20\"", "version=\"2.22\"");
+    fs::write(&owner, &owner_before).unwrap();
+    let request = |name: &str, entries: &[(&str, &str)]| {
+        let mut request =
+            create_request(MetadataKind::ExternalDataTable, name, Some(source.clone()));
+        if let ObjectRequest::Create {
+            property_values, ..
+        } = &mut request
+        {
+            *property_values = entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect();
+        }
+        request
+    };
+    verify_external_table_creation_rejects_mixed_bindings(project, &request, &owner, &owner_before);
+    let physical = request("Physical", &[("NameInDataSource", "public.source")]);
+    let plan = project.preview_object(&physical).unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    let physical_file = stand
+        .source()
+        .join("ExternalDataSources/Remote/Tables/Physical.xml");
+    let physical_bytes = fs::read(&physical_file).unwrap();
+    let value = " public.f(&1)\n -- <preserve> ";
+    let expression = request(
+        "Expression",
+        &[
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", value),
+        ],
+    );
+    let plan = project.preview_object(&expression).unwrap();
+    let path = stand
+        .source()
+        .join("ExternalDataSources/Remote/Tables/Expression.xml");
+    assert!(!path.exists());
+    let object = project
+        .apply_object(&plan.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let input = fs::read_to_string(&path).unwrap();
+    let md = xml::document(&input).unwrap();
+    assert_eq!(md.root_element().attribute("version"), Some("2.22"));
+    let find = |name| {
+        md.descendants()
+            .find(|node| node.has_tag_name((xml::MD, name)))
+            .unwrap()
+            .text()
+    };
+    assert_eq!(find("TableType"), Some("Expression"));
+    assert_eq!(find("TableDataType"), Some("NonobjectData"));
+    assert_eq!(find("NameInDataSource"), None);
+    assert_eq!(find("ExpressionInDataSource"), Some(value));
+    let editing = EditingDocument {
+        input: &input,
+        id: &object,
+        parent: Some(source.clone()),
+        predefined: false,
+        profile: crate::project::metadata_edit::EditingProfile::Base,
+    };
+    let schema = editing.inspect().unwrap();
+    assert!(schema.fields.iter().any(|field| field.path[0].key.name == "ExpressionInDataSource" && field.value == value));
+    assert!(!schema.fields.iter().any(|field| matches!(
+        field.path[0].key.name.as_str(),
+        "NameInDataSource" | "TableType" | "TableDataType"
+    )));
+    let mut copy = copy_request(object, "AnotherExpression");
+    if let ObjectRequest::Copy {
+        property_values, ..
+    } = &mut copy
+    {
+        property_values.insert("TableType".into(), "Table".into());
+    }
+    assert!(project.preview_object(&copy).is_err());
+    assert_eq!(fs::read(&physical_file).unwrap(), physical_bytes);
+}
+
+fn verify_external_table_creation_rejects_mixed_bindings(
+    project: &mut ProjectSession,
+    request: &impl Fn(&str, &[(&str, &str)]) -> ObjectRequest,
+    owner: &Path,
+    owner_before: &str,
+) {
+    for entries in [
+        vec![("TableType", "View")],
+        vec![("TableType", "Expression")],
+        vec![
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", " \t "),
+        ],
+        vec![
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", "f(&1)"),
+            ("NameInDataSource", "legacy"),
+        ],
+        vec![("TableType", "Table"), ("ExpressionInDataSource", "f(&1)")],
+        vec![("ExpressionInDataSource", "f(&1)")],
+        vec![
+            ("TableType", "Expression"),
+            ("ExpressionInDataSource", "f(&1)"),
+            ("TableDataType", "ObjectData"),
+        ],
+    ] {
+        assert!(
+            project
+                .preview_object(&request("Invalid", &entries))
+                .is_err(),
+            "{entries:?}"
+        );
+        assert_eq!(fs::read_to_string(owner).unwrap(), owner_before);
+    }
+}
+
+#[test]
+fn predefined_account_dimension_membership_checks_dependencies_and_replays() {
+    use crate::project::metadata_edit::{
+        EditError, PropertyChange, ScalarSchema, predefined_dimensions::DOMAIN,
+    };
+    use crate::project::metadata_workspace::PropertyEditError;
+    let (stand, original) = subkonto_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let ledger = id(MetadataKind::ChartOfAccounts, "Ledger", None);
+    let account = id(MetadataKind::PredefinedItem, "Stock", Some(&ledger));
+    let editing = project.property_editing(&account).unwrap();
+    let field = editing
+        .properties
+        .fields
+        .iter()
+        .find(|field| {
+            matches!(&field.schema,
+                ScalarSchema::References { domain, .. } if domain == DOMAIN
+            )
+        })
+        .unwrap();
+    let path = &field.path;
+    let scope = editing.context_snapshot.as_deref();
+    let material = "ChartOfCharacteristicTypes.Analytics.Material";
+    let warehouse = "ChartOfCharacteristicTypes.Analytics.Warehouse";
+    let group = "ChartOfCharacteristicTypes.Analytics.Folder";
+    let foreign = "ChartOfCharacteristicTypes.Other.Warehouse";
+    let choices = project.property_reference_choices(&account, path).unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>(),
+        [material, warehouse]
+    );
+    let change = |items: &[&str]| PropertyChange::References {
+        values: items.iter().map(|item| (*item).to_owned()).collect(),
+    };
+    let preview = |project: &mut ProjectSession, items: &[&str], scope| {
+        project.preview_property(
+            &account,
+            &editing.properties.snapshot,
+            scope,
+            path,
+            &change(items),
+        )
+    };
+    for values in [
+        vec![group],
+        vec![foreign],
+        vec![material, material],
+        vec![material, warehouse, group],
+    ] {
+        assert!(matches!(
+            preview(project, &values, scope),
+            Err(PropertyEditError::Edit(EditError::InvalidValue))
+        ));
+    }
+    assert!(matches!(
+        preview(project, &[warehouse], None),
+        Err(PropertyEditError::Edit(EditError::ContextRequired))
+    ));
+    verify_subkonto_stale_scope(&stand, || {
+        assert!(matches!(
+            preview(project, &[warehouse], scope),
+            Err(PropertyEditError::Edit(EditError::Conflict))
+        ));
+    });
+    let target = stand
+        .source()
+        .join("ChartsOfAccounts/Ledger/Ext/Predefined.xml");
+    let proposed = preview(project, &[warehouse, material], scope).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    assert!(
+        proposed
+            .output()
+            .contains("ExtDimensionAccountingFlag.Quantity\">false")
+    );
+    assert!(proposed.output().contains(&format!(
+        "<ExtDimensionType name='{material}'><Turnover>1</Turnover>"
+    )));
+    project
+        .update_property(
+            &account,
+            &editing.properties.snapshot,
+            scope,
+            path,
+            &change(&[warehouse, material]),
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), proposed.output());
+    verify_subkonto_removal_and_undo(
+        project,
+        &account,
+        path,
+        &target,
+        &original,
+        proposed.output(),
+    );
+}
+
+fn verify_subkonto_removal_and_undo(
+    project: &mut ProjectSession,
+    account: &ObjectId,
+    path: &[crate::project::metadata_edit::FieldStep],
+    target: &Path,
+    original: &str,
+    proposed: &str,
+) {
+    use crate::project::metadata_edit::PropertyChange;
+    let current = project.property_editing(account).unwrap();
+    project
+        .update_property(
+            account,
+            &current.properties.snapshot,
+            current.context_snapshot.as_deref(),
+            path,
+            &PropertyChange::References {
+                values: vec!["ChartOfCharacteristicTypes.Analytics.Material".to_owned()],
+            },
+        )
+        .unwrap();
+    let removed = project.property_editing(account).unwrap();
+    project
+        .undo_property(account, &removed.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(target).unwrap(), proposed);
+    let added = project.property_editing(account).unwrap();
+    project
+        .undo_property(account, &added.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(target).unwrap(), original);
+}
+
+fn verify_subkonto_stale_scope(stand: &Stand, verify: impl FnOnce()) {
+    let changed_chart = stand
+        .source()
+        .join("ChartsOfCharacteristicTypes/Analytics.xml");
+    let chart_bytes = fs::read(&changed_chart).unwrap();
+    let mut bytes = chart_bytes.clone();
+    bytes.extend_from_slice(b"<!-- descriptor changed -->");
+    fs::write(&changed_chart, bytes).unwrap();
+    verify();
+    fs::write(changed_chart, chart_bytes).unwrap();
+}
+
+fn subkonto_fixture() -> (Stand, String) {
+    let stand = Stand::new();
+    stand.write("Configuration.xml", &descriptor("Configuration", "Demo", 1, "",
+        "<ChartOfAccounts>Ledger</ChartOfAccounts><ChartOfCharacteristicTypes>Analytics</ChartOfCharacteristicTypes>"));
+    stand.write("ChartsOfAccounts/Ledger.xml", &descriptor("ChartOfAccounts", "Ledger", 11,
+        "<ExtDimensionTypes>ChartOfCharacteristicTypes.Analytics</ExtDimensionTypes><MaxExtDimensionCount>2</MaxExtDimensionCount>",
+        "<ExtDimensionAccountingFlag uuid='10000000-0000-4000-8000-000000000001'><Properties><Name>Quantity</Name></Properties></ExtDimensionAccountingFlag>"));
+    stand.write(
+        "ChartsOfCharacteristicTypes/Analytics.xml",
+        &descriptor(
+            "ChartOfCharacteristicTypes",
+            "Analytics",
+            12,
+            "<Hierarchical>true</Hierarchical>",
+            "",
+        ),
+    );
+    let ns = crate::project::metadata_edit::predefined::NS;
+    stand.write("ChartsOfCharacteristicTypes/Analytics/Ext/Predefined.xml", &format!(
+        "<PredefinedData xmlns='{ns}' version='2.22'><Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Material</Name><IsFolder>false</IsFolder></Item><Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Folder</Name><IsFolder>true</IsFolder><ChildItems><Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Warehouse</Name><IsFolder>false</IsFolder></Item></ChildItems></Item></PredefinedData>"));
+    let account = format!(
+        "\u{feff}<PredefinedData xmlns='{ns}' version='2.22'>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000004'><Name>Stock</Name><ExtDimensionTypes><ExtDimensionType name='ChartOfCharacteristicTypes.Analytics.Material'><Turnover>1</Turnover><AccountingFlags><Flag ref='ChartOfAccounts.Ledger.ExtDimensionAccountingFlag.Quantity'>true</Flag></AccountingFlags></ExtDimensionType></ExtDimensionTypes></Item><Item id='aaaaaaaa-0000-4000-8000-000000000005'><Name>Other</Name><ExtDimensionTypes/></Item>\r\n</PredefinedData>"
+    );
+    stand.write("ChartsOfAccounts/Ledger/Ext/Predefined.xml", &account);
+    (stand, account)
+}
+
+#[test]
+fn predefined_characteristic_types_respect_owner_qualifiers_and_restore_exact_bytes() {
+    use crate::project::metadata_edit::{EditError, PropertyChange, ScalarSchema, TypeDomain};
+    use crate::project::metadata_workspace::PropertyEditError;
+    let (stand, owner, payload) = characteristic_type_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let chart = id(MetadataKind::ChartOfCharacteristicTypes, "Analytics", None);
+    let item = id(MetadataKind::PredefinedItem, "Mixed", Some(&chart));
+    let folder = id(MetadataKind::PredefinedItem, "Group", Some(&chart));
+    let type_key = |name: &str| crate::project::metadata_model::PropertyKey {
+        namespace: Some("http://www.w3.org/2001/XMLSchema".into()),
+        name: name.into(),
+    };
+    let (number, string, other) = (type_key("decimal"), type_key("string"), type_key("boolean"));
+    let editing = project.property_editing(&item).unwrap();
+    let field = editing
+        .properties
+        .fields
+        .iter()
+        .find(|field| {
+            matches!(
+                field.schema,
+                ScalarSchema::Types {
+                    domain: TypeDomain::PredefinedCharacteristic,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let scope = editing.context_snapshot.as_deref();
+    assert!(
+        project
+            .property_editing(&folder)
+            .unwrap()
+            .properties
+            .fields
+            .iter()
+            .all(|field| field.path[0].key.name != "Type")
+    );
+    assert_eq!(
+        project
+            .property_type_choices(&item, &field.path)
+            .unwrap()
+            .into_iter()
+            .map(|choice| choice.key)
+            .collect::<Vec<_>>(),
+        [string.clone(), number.clone()]
+    );
+    let change = |keys| PropertyChange::Types { keys };
+    for bad in [vec![], vec![other], vec![number.clone(), number.clone()]] {
+        assert!(matches!(
+            project.preview_property(
+                &item,
+                &editing.properties.snapshot,
+                scope,
+                &field.path,
+                &change(bad)
+            ),
+            Err(PropertyEditError::Edit(EditError::InvalidValue))
+        ));
+    }
+    stand.write(
+        "ChartsOfCharacteristicTypes/Analytics.xml",
+        &format!("{owner}<!-- changed -->"),
+    );
+    assert!(matches!(
+        project.preview_property(
+            &item,
+            &editing.properties.snapshot,
+            scope,
+            &field.path,
+            &change(vec![number.clone()])
+        ),
+        Err(PropertyEditError::Edit(EditError::Conflict))
+    ));
+    stand.write("ChartsOfCharacteristicTypes/Analytics.xml", &owner);
+    let edit = |project: &mut ProjectSession, keys| {
+        let now = project.property_editing(&item).unwrap();
+        project
+            .update_property(
+                &item,
+                &now.properties.snapshot,
+                now.context_snapshot.as_deref(),
+                &field.path,
+                &change(keys),
+            )
+            .unwrap();
+    };
+    let file = stand
+        .source()
+        .join("ChartsOfCharacteristicTypes/Analytics/Ext/Predefined.xml");
+    edit(project, vec![number.clone()]);
+    let narrowed = fs::read_to_string(&file).unwrap();
+    assert_eq!(narrowed, payload.replace("<c:Type>v:string</c:Type>", "").replace("<c:StringQualifiers><c:Length>12</c:Length><c:AllowedLength>Variable</c:AllowedLength></c:StringQualifiers>",""));
+    edit(project, vec![number, string]);
+    let expanded = fs::read_to_string(&file).unwrap();
+    assert!(expanded.contains("<eskaCore:Length>60</eskaCore:Length>"));
+    assert!(expanded.contains("<c:Digits>8</c:Digits>"));
+    verify_characteristic_undo(project, &item, &file, [narrowed.as_str(), &payload]);
+}
+
+fn verify_characteristic_undo(
+    project: &mut ProjectSession,
+    item: &ObjectId,
+    file: &Path,
+    versions: [&str; 2],
+) {
+    for expected in versions {
+        let now = project.property_editing(item).unwrap();
+        project
+            .undo_property(item, &now.properties.snapshot, None, true)
+            .unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), expected);
+    }
+}
+
+fn characteristic_type_fixture() -> (Stand, String, String) {
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor(
+            "Configuration",
+            "Demo",
+            1,
+            "",
+            "<ChartOfCharacteristicTypes>Analytics</ChartOfCharacteristicTypes>",
+        ),
+    );
+    let rule = "<Type xmlns:xs='http://www.w3.org/2001/XMLSchema'><v8:Type>xs:string</v8:Type><v8:Type>xs:decimal</v8:Type><v8:StringQualifiers><v8:Length>60</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers><v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type>";
+    let owner = descriptor("ChartOfCharacteristicTypes", "Analytics", 8, rule, "");
+    stand.write("ChartsOfCharacteristicTypes/Analytics.xml", &owner);
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let payload = format!(
+        "\u{feff}<PredefinedData xmlns='{ns}' xmlns:c='http://v8.1c.ru/8.1/data/core' xmlns:v='http://www.w3.org/2001/XMLSchema' xmlns:eskaValue='urn:shadowed' version='2.22'>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Mixed</Name><Type><c:Type>v:string</c:Type><c:Type>v:decimal</c:Type><c:StringQualifiers><c:Length>12</c:Length><c:AllowedLength>Variable</c:AllowedLength></c:StringQualifiers><c:NumberQualifiers><c:Digits>8</c:Digits><c:FractionDigits>2</c:FractionDigits><c:AllowedSign>Any</c:AllowedSign></c:NumberQualifiers></Type><IsFolder>false</IsFolder></Item>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Group</Name><Type/><IsFolder>true</IsFolder></Item>\r\n</PredefinedData>"
+    );
+    stand.write(
+        "ChartsOfCharacteristicTypes/Analytics/Ext/Predefined.xml",
+        &payload,
+    );
+    (stand, owner, payload)
+}
+
+#[test]
+fn predefined_move_preserves_subtree_bytes_and_binds_the_destination() {
+    use crate::project::{metadata_edit::EditError, metadata_workspace::RenameError};
+    let (stand, owner, payload, subtree) = movable_predefined_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let catalog = id(MetadataKind::Catalog, "Goods", None);
+    let predefined = MetadataKind::PredefinedItem;
+    let old_group = id(predefined, "Old", Some(&catalog));
+    let source = id(predefined, "Nested", Some(&old_group));
+    let child = id(predefined, "Leaf", Some(&source));
+    let target = id(predefined, "New", Some(&catalog));
+    let wrong = id(predefined, "Scoped", Some(&catalog));
+    let new_id = id(predefined, "Nested", Some(&target));
+    let file = stand.source().join("Catalogs/Goods/Ext/Predefined.xml");
+
+    let targets = project.predefined_move_targets(&source).unwrap();
+    assert_eq!(
+        targets
+            .into_iter()
+            .map(|target| target.id)
+            .collect::<Vec<_>>(),
+        [catalog.clone(), target.clone()]
+    );
+    assert!(matches!(
+        project.preview_predefined_move(&source, &child),
+        Err(RenameError::Edit(EditError::InvalidValue))
+    ));
+    assert!(matches!(
+        project.preview_predefined_move(&source, &wrong),
+        Err(RenameError::Edit(EditError::UnsupportedValue))
+    ));
+    let preview = project.preview_predefined_move(&source, &target).unwrap();
+    assert!(preview.plan.moves.is_empty() && preview.plan.issues.is_empty());
+    assert_eq!(preview.plan.new_object_id, new_id);
+    assert_eq!(preview.plan.uuid, "aaaaaaaa-0000-4000-8000-000000000002");
+    assert_eq!(fs::read_to_string(&file).unwrap(), payload);
+    assert!(matches!(
+        project.apply_predefined_move(&source, &catalog, &preview.token),
+        Err(RenameError::Edit(EditError::Conflict))
+    ));
+    stand.write(
+        "Catalogs/Goods.xml",
+        &format!("{owner}<!-- changed after preview -->"),
+    );
+    assert!(matches!(
+        project.apply_predefined_move(&source, &target, &preview.token),
+        Err(RenameError::Edit(EditError::Conflict))
+    ));
+    stand.write("Catalogs/Goods.xml", &owner);
+    // Unrelated project changes no longer force a scan or invalidate this local move's replay.
+    stand.write(
+        "Ext/ManagedApplicationModule.bsl",
+        "Result = Catalogs.Goods.Nested;",
+    );
+    project
+        .apply_predefined_move(&source, &target, &preview.token)
+        .unwrap();
+    let moved = payload.replacen(&subtree, "", 1).replace(
+        "<ChildItems />",
+        &format!("<ChildItems >{subtree}</ChildItems>"),
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), moved);
+    assert_eq!(
+        project
+            .reveal_declared_object(&id(predefined, "Leaf", Some(&new_id)))
+            .unwrap()
+            .uuid
+            .as_deref(),
+        Some("aaaaaaaa-0000-4000-8000-000000000003")
+    );
+    assert!(project.reveal_declared_object(&child).is_err());
+    verify_predefined_move_replay(project, &stand, &source, &new_id, [&payload, &moved]);
+}
+
+fn verify_predefined_move_replay(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    source: &ObjectId,
+    new_id: &ObjectId,
+    bytes: [&str; 2],
+) {
+    let path = stand.source().join("Catalogs/Goods/Ext/Predefined.xml");
+    let new = project.property_editing(new_id).unwrap();
+    stand.write(
+        "Ext/ManagedApplicationModule.bsl",
+        "Result = Catalogs.Goods.Leaf;",
+    );
+    let replay = project
+        .undo_property(new_id, &new.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(&replay.object_id, source);
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes[0]);
+    let old = project.property_editing(source).unwrap();
+    project
+        .undo_property(source, &old.properties.snapshot, None, false)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes[1]);
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Ext/ManagedApplicationModule.bsl")).unwrap(),
+        "Result = Catalogs.Goods.Leaf;"
+    );
+}
+
+fn movable_predefined_fixture() -> (Stand, String, String, String) {
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor("Configuration", "Demo", 1, "", "<Catalog>Goods</Catalog>"),
+    );
+    let owner = descriptor(
+        "Catalog",
+        "Goods",
+        5,
+        "<Hierarchical>true</Hierarchical>",
+        "",
+    );
+    stand.write("Catalogs/Goods.xml", &owner);
+    let subtree = "<Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Nested</Name><IsFolder>true</IsFolder><ChildItems><Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Leaf</Name><Code>01</Code><IsFolder>false</IsFolder></Item></ChildItems></Item>".to_owned();
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let payload = format!(
+        "\u{feff}<PredefinedData xmlns='{ns}' version='2.22'>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Old</Name><IsFolder>true</IsFolder><ChildItems>{subtree}</ChildItems></Item>\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000004'><Name>New</Name><IsFolder>true</IsFolder><ChildItems /></Item>\r\n<Item xmlns:alias='urn:other' id='aaaaaaaa-0000-4000-8000-000000000005'><Name>Scoped</Name><IsFolder>true</IsFolder></Item>\r\n</PredefinedData>"
+    );
+    stand.write("Catalogs/Goods/Ext/Predefined.xml", &payload);
+    (stand, owner, payload, subtree)
+}
+
+#[test]
+fn predefined_delete_blocks_groups_references_and_force() {
+    let (stand, _, [(predefined, payload), (refs, document), (module, code)]) =
+        predefined_rename_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Catalog, "Goods", None);
+    let kind = MetadataKind::PredefinedItem;
+    let group = id(kind, "Folder", Some(&owner));
+    let child = id(kind, "Child", Some(&group));
+    let request = |object, force| ObjectRequest::Delete { object, force };
+    assert!(matches!(
+        project.preview_object(&request(group, false)),
+        Err(ObjectError::Invalid {
+            reason: "predefined_has_children",
+            ..
+        })
+    ));
+    assert!(matches!(
+        project.preview_object(&request(child.clone(), true)),
+        Err(ObjectError::Invalid {
+            reason: "predefined_force_not_allowed",
+            ..
+        })
+    ));
+    stand.write(
+        refs,
+        &document.replace(
+            ">Catalog.Goods.Folder</FillValue>",
+            ">Catalog.Goods.Child</FillValue>",
+        ),
+    );
+    let plan = project.preview_object(&request(child, false)).unwrap();
+    assert!(
+        plan.references
+            .iter()
+            .any(|item| item.path == Path::new(refs) && item.confirmed)
+    );
+    assert!(
+        plan.references
+            .iter()
+            .any(|item| item.path == Path::new(module) && item.confirmed)
+    );
+    assert!(matches!(
+        project.apply_object(&plan.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    for (path, expected) in [
+        (predefined, payload),
+        (
+            refs,
+            document.replace(
+                ">Catalog.Goods.Folder</FillValue>",
+                ">Catalog.Goods.Child</FillValue>",
+            ),
+        ),
+        (module, code),
+    ] {
+        assert_eq!(
+            fs::read_to_string(stand.source().join(path)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn predefined_delete_changes_only_the_exact_item_and_refuses_new_opaque_inputs() {
+    let (stand, owner_xml, [(predefined, payload), _, _]) = predefined_rename_fixture();
+    let original_config = fs::read(stand.source().join("Configuration.xml")).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Catalog, "Goods", None);
+    let item = id(MetadataKind::PredefinedItem, "Sibling", Some(&owner));
+    let request = ObjectRequest::Delete {
+        object: item,
+        force: false,
+    };
+    let plan = project.preview_object(&request).unwrap();
+    assert!(plan.references.is_empty(), "{:?}", plan.references);
+    assert_eq!(plan.files.len(), 1);
+    let opaque = "Documents/Origin/Forms/Main/Ext/Form.bin";
+    stand.write(opaque, "synthetic opaque content");
+    assert!(matches!(
+        project.apply_object(&plan.prepared),
+        Err(ObjectError::Edit(EditError::Conflict))
+    ));
+    let blocked = project.preview_object(&request).unwrap();
+    assert!(
+        blocked
+            .references
+            .iter()
+            .any(|item| item.path == Path::new(opaque)
+                && !item.confirmed
+                && item.reason == "opaque_binary")
+    );
+    assert!(matches!(
+        project.apply_object(&blocked.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    fs::remove_file(stand.source().join(opaque)).unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(predefined)).unwrap(),
+        payload.replace(
+            "<p:Item id='aaaaaaaa-0000-4000-8000-000000000003'><p:Name>Sibling</p:Name></p:Item>",
+            ""
+        )
+    );
+    assert_eq!(
+        fs::read(stand.source().join("Configuration.xml")).unwrap(),
+        original_config
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Catalogs/Goods.xml")).unwrap(),
+        owner_xml
+    );
+}
+
+#[test]
+fn predefined_delete_reports_native_subkonto_as_a_confirmed_reference() {
+    let (stand, account) = subkonto_fixture();
+    let account_path = "ChartsOfAccounts/Ledger/Ext/Predefined.xml";
+    stand.write(account_path, &account.replacen(
+        " version='2.22'",
+        " xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='ChartOfAccountsPredefinedItems' version='2.22'",
+        1,
+    ));
+    let owner = id(MetadataKind::ChartOfCharacteristicTypes, "Analytics", None);
+    let item = id(MetadataKind::PredefinedItem, "Material", Some(&owner));
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let request = ObjectRequest::Delete {
+        object: item,
+        force: false,
+    };
+    let plan = project.preview_object(&request).unwrap();
+    assert!(
+        plan.references
+            .iter()
+            .any(|item| item.confirmed && item.path == Path::new(account_path))
+    );
+    assert!(matches!(
+        project.apply_object(&plan.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    stand.write(account_path, &account);
+    let untyped = project.preview_object(&request).unwrap();
+    assert!(
+        untyped
+            .references
+            .iter()
+            .any(|item| !item.confirmed && item.path == Path::new(account_path))
+    );
+    assert!(matches!(
+        project.apply_object(&untyped.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+}
+
+#[test]
+fn calculation_rename_updates_relations_and_delete_refuses_links_in_other_plans() {
+    let stand = predefined_chart_stand();
+    let config = fs::read_to_string(stand.source().join("Configuration.xml")).unwrap();
+    stand.write(
+        "Configuration.xml",
+        &config.replace(
+            "</ChildObjects>",
+            "<ChartOfCalculationTypes>Bonus</ChartOfCalculationTypes></ChildObjects>",
+        ),
+    );
+    stand.write(
+        "ChartsOfCalculationTypes/Bonus.xml",
+        &descriptor("ChartOfCalculationTypes", "Bonus", 30, "", ""),
+    );
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let header = format!(
+        "<PredefinedData xmlns='{ns}' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='CalculationTypePredefinedItems' version='2.20'>"
+    );
+    let linked = "<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Salary</Name></Item>";
+    let spare = "<Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Spare</Name></Item>";
+    let rate_path = "ChartsOfCalculationTypes/Rates/Ext/Predefined.xml";
+    let bonus_path = "ChartsOfCalculationTypes/Bonus/Ext/Predefined.xml";
+    let before = format!("{header}\r\n{linked}{spare}</PredefinedData>");
+    let list = "<CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType>";
+    let bonus = format!(
+        "{header}<Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Annual</Name><Base>{list}</Base><Leading>{list}</Leading></Item></PredefinedData>"
+    );
+    stand.write(rate_path, &before);
+    stand.write(bonus_path, &bonus);
+    stand.write("Ext/ParentConfigurations.bin", "{6,0,0,0,0,0}");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let kind = MetadataKind::PredefinedItem;
+    let delete = |name| ObjectRequest::Delete {
+        object: id(kind, name, Some(&owner)),
+        force: false,
+    };
+    let blocked = project.preview_object(&delete("Salary")).unwrap();
+    assert_eq!(blocked.references.len(), 2);
+    assert!(
+        blocked
+            .references
+            .iter()
+            .all(|item| item.confirmed && item.path == Path::new(bonus_path))
+    );
+    assert!(matches!(
+        project.apply_object(&blocked.prepared),
+        Err(ObjectError::ReviewRequired(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(stand.source().join(rate_path)).unwrap(),
+        before
+    );
+    let salary = id(kind, "Salary", Some(&owner));
+    let rename = project.preview_rename(&salary, "Monthly").unwrap();
+    project
+        .apply_rename(&salary, "Monthly", &rename.snapshot, false)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(bonus_path)).unwrap(),
+        bonus.replace(".Salary", ".Monthly")
+    );
+    assert_eq!(
+        project
+            .preview_object(&delete("Monthly"))
+            .unwrap()
+            .references
+            .len(),
+        2
+    );
+    let free = project.preview_object(&delete("Spare")).unwrap();
+    assert!(free.references.is_empty(), "{:?}", free.references);
+    project.apply_object(&free.prepared).unwrap();
+    assert_eq!(
+        fs::read_to_string(stand.source().join(rate_path)).unwrap(),
+        before.replace(spare, "").replace(">Salary<", ">Monthly<")
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Ext/ParentConfigurations.bin")).unwrap(),
+        "{6,0,0,0,0,0}"
+    );
+}
+
+fn calculation_base_fixture() -> (Stand, String) {
+    let stand = predefined_chart_stand();
+    let config = fs::read_to_string(stand.source().join("Configuration.xml")).unwrap();
+    stand.write("Configuration.xml", &config.replace(
+        "</ChildObjects>",
+        "<ChartOfCalculationTypes>Other</ChartOfCalculationTypes><ChartOfCalculationTypes>Outside</ChartOfCalculationTypes></ChildObjects>",
+    ));
+    for (name, uuid) in [("Other", 31), ("Outside", 32)] {
+        stand.write(
+            &format!("ChartsOfCalculationTypes/{name}.xml"),
+            &descriptor("ChartOfCalculationTypes", name, uuid, "", ""),
+        );
+    }
+    let properties = "<DependenceOnCalculationTypes>OnActionPeriod</DependenceOnCalculationTypes><BaseCalculationTypes><xr:Item xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='xr:MDObjectRef'>ChartOfCalculationTypes.Rates</xr:Item><xr:Item xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='xr:MDObjectRef'>ChartOfCalculationTypes.Other</xr:Item></BaseCalculationTypes>";
+    stand.write(
+        "ChartsOfCalculationTypes/Rates.xml",
+        &descriptor("ChartOfCalculationTypes", "Rates", 3, properties, ""),
+    );
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let header = format!(
+        "<PredefinedData xmlns='{ns}' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='CalculationTypePredefinedItems' version='2.20'>"
+    );
+    let original = format!(
+        "\u{feff}{header}\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Bonus</Name><Base><CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType></Base><Leading><CalculationType>ChartOfCalculationTypes.Rates.Leave</CalculationType></Leading><Displaced><CalculationType>ChartOfCalculationTypes.Rates.Leave</CalculationType></Displaced></Item><Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Salary</Name></Item><Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Leave</Name></Item>\r\n</PredefinedData>"
+    );
+    stand.write(
+        "ChartsOfCalculationTypes/Rates/Ext/Predefined.xml",
+        &original,
+    );
+    for (plan, uuid) in [("Other", "11"), ("Outside", "12")] {
+        stand.write(&format!("ChartsOfCalculationTypes/{plan}/Ext/Predefined.xml"), &format!("{header}<Item id='aaaaaaaa-0000-4000-8000-0000000000{uuid}'><Name>Salary</Name></Item></PredefinedData>"));
+    }
+    (stand, original)
+}
+
+#[test]
+fn predefined_calculation_links_uses_declared_plans_and_rejects_stale_choices() {
+    use crate::project::{
+        metadata_edit::{PropertyChange, predefined_calculation_links::DOMAIN},
+        metadata_workspace::PropertyEditError,
+    };
+    let (stand, original) = calculation_base_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let rates = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let item = id(MetadataKind::PredefinedItem, "Bonus", Some(&rates));
+    let state = project.property_editing(&item).unwrap();
+    let field = state.properties.fields.iter().find(|field| matches!(&field.schema,
+        crate::project::metadata_edit::ScalarSchema::References { domain, .. } if domain == DOMAIN
+    )).unwrap();
+    let choices = project
+        .property_reference_choices(&item, &field.path)
+        .unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| choice.value.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "ChartOfCalculationTypes.Other.Salary",
+            "ChartOfCalculationTypes.Rates.Leave",
+            "ChartOfCalculationTypes.Rates.Salary",
+        ]
+    );
+    let change = |items: &[&str]| PropertyChange::References {
+        values: items.iter().map(|value| (*value).to_owned()).collect(),
+    };
+    let preview = |project: &mut ProjectSession, items: &[&str], token| {
+        project.preview_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &field.path,
+            &change(items),
+        )
+    };
+    let token = state.context_snapshot.as_deref();
+    for entries in [
+        vec!["ChartOfCalculationTypes.Rates.Bonus"],
+        vec!["ChartOfCalculationTypes.Outside.Salary"],
+        vec![
+            "ChartOfCalculationTypes.Other.Salary",
+            "ChartOfCalculationTypes.Other.Salary",
+        ],
+    ] {
+        assert!(matches!(
+            preview(project, &entries, token),
+            Err(PropertyEditError::Edit(EditError::InvalidValue))
+        ));
+    }
+    let values = [
+        "ChartOfCalculationTypes.Other.Salary",
+        "ChartOfCalculationTypes.Rates.Salary",
+    ];
+    assert!(matches!(
+        preview(project, &values, None),
+        Err(PropertyEditError::Edit(EditError::ContextRequired))
+    ));
+    let dependent = "ChartsOfCalculationTypes/Other/Ext/Predefined.xml";
+    let other = fs::read_to_string(stand.source().join(dependent)).unwrap();
+    stand.write(dependent, &format!("{other}\r\n"));
+    assert!(matches!(
+        preview(project, &values, token),
+        Err(PropertyEditError::Edit(EditError::Conflict))
+    ));
+    stand.write(dependent, &other);
+    let path = stand
+        .source()
+        .join("ChartsOfCalculationTypes/Rates/Ext/Predefined.xml");
+    let proposed = preview(project, &values, token).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(proposed.output(), original.replacen(
+        "<CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType>",
+        "<CalculationType xmlns=\"http://v8.1c.ru/8.3/xcf/predef\">ChartOfCalculationTypes.Other.Salary</CalculationType><CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType>",
+        1,
+    ));
+    project
+        .update_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &field.path,
+            &change(&values),
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), proposed.output());
+    let latest = project.property_editing(&item).unwrap();
+    project
+        .undo_property(&item, &latest.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+fn predefined_leading_and_displaced_lists_keep_separate_plan_scopes_and_history() {
+    use crate::project::{
+        metadata_edit::{PropertyChange, predefined_calculation_links::List},
+        metadata_workspace::PropertyEditError,
+    };
+    let (stand, original) = calculation_base_fixture();
+    let owner_path = "ChartsOfCalculationTypes/Rates.xml";
+    let definition = fs::read_to_string(stand.source().join(owner_path)).unwrap();
+    let enabled = definition.replace(
+        "</Properties>",
+        "<ActionPeriodUse>true</ActionPeriodUse></Properties>",
+    );
+    stand.write(owner_path, &enabled);
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let rates = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let item = id(MetadataKind::PredefinedItem, "Bonus", Some(&rates));
+    let state = project.property_editing(&item).unwrap();
+    let leading = state
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key == List::Leading.key())
+        .unwrap();
+    let displaced = state
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key == List::Displaced.key())
+        .unwrap();
+    let external = "ChartOfCalculationTypes.Outside.Salary";
+    let local = "ChartOfCalculationTypes.Rates.Salary";
+    let choices = |project: &mut ProjectSession, path: &[_]| {
+        project
+            .property_reference_choices(&item, path)
+            .unwrap()
+            .into_iter()
+            .map(|choice| choice.value)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        choices(project, &leading.path)
+            .iter()
+            .any(|value| value == external)
+    );
+    assert_eq!(
+        choices(project, &displaced.path),
+        ["ChartOfCalculationTypes.Rates.Leave", local]
+    );
+    let change = |value: &str| PropertyChange::References {
+        values: vec![value.to_owned()],
+    };
+    let token = state.context_snapshot.as_deref();
+    assert!(matches!(
+        project.preview_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &displaced.path,
+            &change(external)
+        ),
+        Err(PropertyEditError::Edit(EditError::InvalidValue))
+    ));
+    let dependent = "ChartsOfCalculationTypes/Outside/Ext/Predefined.xml";
+    let other = fs::read_to_string(stand.source().join(dependent)).unwrap();
+    stand.write(dependent, &format!("{other}\n"));
+    assert!(matches!(
+        project.preview_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &leading.path,
+            &change(external)
+        ),
+        Err(PropertyEditError::Edit(EditError::Conflict))
+    ));
+    stand.write(dependent, &other);
+    for (field, value) in [(leading, external), (displaced, local)] {
+        verify_calculation_link_replay(project, &stand, &item, &field.path, value, &original);
+    }
+    verify_disabled_calculation_modes(project, &stand, &item, &enabled, &displaced.path);
+}
+
+fn verify_calculation_link_replay(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    item: &ObjectId,
+    path: &[crate::project::metadata_edit::FieldStep],
+    value: &str,
+    original: &str,
+) {
+    use crate::project::metadata_edit::PropertyChange;
+    let change = PropertyChange::References {
+        values: vec![value.to_owned()],
+    };
+    let target = stand
+        .source()
+        .join("ChartsOfCalculationTypes/Rates/Ext/Predefined.xml");
+    let state = project.property_editing(item).unwrap();
+    let token = state.context_snapshot.as_deref();
+    let candidate = project
+        .preview_property(item, &state.properties.snapshot, token, path, &change)
+        .unwrap();
+    let tag = &path[0].key.name;
+    let old = format!(
+        "<{tag}><CalculationType>ChartOfCalculationTypes.Rates.Leave</CalculationType></{tag}>"
+    );
+    let new = format!(
+        "<{tag}><CalculationType xmlns='http://v8.1c.ru/8.3/xcf/predef'>{value}</CalculationType></{tag}>"
+    );
+    assert_eq!(
+        candidate.output().replace(
+            "\"http://v8.1c.ru/8.3/xcf/predef\"",
+            "'http://v8.1c.ru/8.3/xcf/predef'"
+        ),
+        original.replace(&old, &new)
+    );
+    project
+        .update_property(item, &state.properties.snapshot, token, path, &change)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), candidate.output());
+    let next = project.property_editing(item).unwrap();
+    project
+        .undo_property(item, &next.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+}
+
+fn verify_disabled_calculation_modes(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    item: &ObjectId,
+    enabled: &str,
+    displaced: &[crate::project::metadata_edit::FieldStep],
+) {
+    use crate::project::{
+        metadata_edit::{PropertyChange, predefined_calculation_links::List},
+        metadata_workspace::PropertyEditError,
+    };
+    stand.write(
+        "ChartsOfCalculationTypes/Rates.xml",
+        &enabled
+            .replace(">true</ActionPeriodUse>", ">false</ActionPeriodUse>")
+            .replace(
+                ">OnActionPeriod</DependenceOnCalculationTypes>",
+                ">DontUse</DependenceOnCalculationTypes>",
+            ),
+    );
+    let disabled = project.property_editing(item).unwrap();
+    assert!(
+        !disabled
+            .properties
+            .fields
+            .iter()
+            .any(|field| [List::Displaced.key(), List::Base.key()].contains(&field.path[0].key))
+    );
+    assert!(
+        disabled
+            .properties
+            .fields
+            .iter()
+            .any(|field| field.path[0].key == List::Leading.key())
+    );
+    assert!(matches!(
+        project.preview_property(
+            item,
+            &disabled.properties.snapshot,
+            disabled.context_snapshot.as_deref(),
+            displaced,
+            &PropertyChange::References { values: Vec::new() }
+        ),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
+}
+
+#[test]
+fn xdto_creation_couples_registration_descriptor_and_payload() {
+    for version in ["2.20", "2.22"] {
+        let stand = Stand::new();
+        let configuration = stand.source().join("Configuration.xml");
+        fs::write(
+            &configuration,
+            fs::read_to_string(&configuration)
+                .unwrap()
+                .replace("2.20", version),
+        )
+        .unwrap();
+        let old_configuration = fs::read(&configuration).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let namespace = "https://example.org/XDTO?kind=demo&version=1";
+        let request = property_values(
+            create_request(MetadataKind::XDTOPackage, "Заявки", None),
+            &[("Namespace", namespace)],
+        );
+        let descriptor_path = "XDTOPackages/Заявки.xml";
+        let payload_path = "XDTOPackages/Заявки/Ext/Package.bin";
+        let plan = project.preview_object(&request).unwrap();
+        assert_eq!(plan.files.len(), 3);
+        assert!(
+            plan.files
+                .iter()
+                .any(|file| file.path == Path::new(payload_path))
+        );
+        assert_eq!(fs::read(&configuration).unwrap(), old_configuration);
+        assert!(!stand.source().join(descriptor_path).exists());
+        assert!(!stand.source().join(payload_path).exists());
+        let object = project
+            .apply_object(&plan.prepared)
+            .unwrap()
+            .object_id
+            .unwrap();
+        let descriptor = fs::read_to_string(stand.source().join(descriptor_path)).unwrap();
+        let document = xml::document(&descriptor).unwrap();
+        assert_eq!(document.root_element().attribute("version"), Some(version));
+        assert_eq!(
+            document
+                .descendants()
+                .find(|node| node.has_tag_name((xml::MD, "Namespace")))
+                .unwrap()
+                .text(),
+            Some(namespace)
+        );
+        let body = fs::read_to_string(stand.source().join(payload_path)).unwrap();
+        assert!(body.starts_with('﻿'));
+        let document = xml::document(&body).unwrap();
+        let package = document.root_element();
+        assert!(package.has_tag_name(("http://v8.1c.ru/8.1/xdto", "package")));
+        assert_eq!(package.attribute("targetNamespace"), Some(namespace));
+        assert!(!package.children().any(|node| node.is_element()));
+        let duplicate = property_values(
+            create_request(MetadataKind::XDTOPackage, "Duplicate", None),
+            &[("Namespace", namespace)],
+        );
+        assert!(matches!(project.preview_object(&duplicate),
+            Err(ObjectError::PropertyConflict { property, .. }) if property == "Namespace"));
+        assert!(matches!(
+            project.preview_object(&property_values(
+                copy_request(object, "Copy"),
+                &[("Namespace", "urn:copy")]
+            )),
+            Err(ObjectError::Invalid {
+                field: "Namespace",
+                ..
+            })
+        ));
+        let request = property_values(
+            create_request(MetadataKind::XDTOPackage, "Default", None),
+            &[("Namespace", "")],
+        );
+        let plan = project.preview_object(&request).unwrap();
+        stand.write("XDTOPackages/Default/Ext/Package.bin", "unrelated");
+        assert!(project.apply_object(&plan.prepared).is_err());
+        assert!(!stand.source().join("XDTOPackages/Default.xml").exists());
+        assert_eq!(
+            fs::read_to_string(stand.source().join("XDTOPackages/Default/Ext/Package.bin"))
+                .unwrap(),
+            "unrelated"
+        );
+        let invalid = property_values(
+            create_request(MetadataKind::XDTOPackage, "Invalid", None),
+            &[("Namespace", "urn:invalid space")],
+        );
+        assert!(project.preview_object(&invalid).is_err());
+    }
+}
+
+#[test]
+fn palette_metadata_profiles_and_color_edit_preserve_descriptor_identity() {
+    for (version, target, allowed) in [
+        ("2.20", "8.5.4.2072", false),
+        ("2.21", "8.5.1", true),
+        ("2.22", "8.5.4.2072", true),
+        ("2.22", "8.3.27.2325", false),
+    ] {
+        let stand = Stand::new();
+        fs::write(
+            stand.0.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{target}'\n"),
+        )
+        .unwrap();
+        let configuration = stand.source().join("Configuration.xml");
+        let initial = fs::read_to_string(&configuration)
+            .unwrap()
+            .replace("version=\"2.20\"", &format!("version=\"{version}\""));
+        fs::write(&configuration, &initial).unwrap();
+        let mut workspace = stand.workspace();
+        let scope = workspace.projects()[0].scope().clone();
+        let project = workspace.project_mut(&scope).unwrap();
+        let kind = MetadataKind::PaletteColor;
+        let schema = project.object_schema(None).unwrap();
+        assert_eq!(schema.kinds.contains(&kind), allowed, "{version}, {target}");
+        let mut request = create_request(kind, "Акцент", None);
+        let ObjectRequest::Create {
+            property_values, ..
+        } = &mut request
+        else {
+            unreachable!();
+        };
+        property_values.insert("Color".into(), String::new());
+        let plan = project.preview_object(&request);
+        let path = stand.source().join("PaletteColors/Акцент.xml");
+        if !allowed {
+            assert!(matches!(plan, Err(ObjectError::Unsupported(k)) if k == kind));
+            assert_eq!(fs::read_to_string(&configuration).unwrap(), initial);
+            assert!(!path.exists());
+            continue;
+        }
+        let plan = plan.unwrap();
+        assert_eq!(plan.files.len(), 2);
+        assert!(!path.exists());
+        project.apply_object(&plan.prepared).unwrap();
+        assert!(project.apply_object(&plan.prepared).is_err());
+        let owner_after = fs::read_to_string(&configuration).unwrap();
+        assert!(owner_after.contains("<PaletteColor>Акцент</PaletteColor>"));
+        let before = fs::read_to_string(&path).unwrap();
+        let parsed = xml::document(&before).unwrap();
+        assert_eq!(parsed.root_element().attribute("version"), Some(version));
+        assert!(before.contains("<Color>#000000</Color>"));
+        assert!(!before.contains("GeneratedType"));
+        let color = id(kind, "Акцент", None);
+        assert!(!project.rename_available(&color));
+        assert!(
+            project
+                .preview_object(&ObjectRequest::Delete {
+                    object: color.clone(),
+                    force: true,
+                })
+                .is_err()
+        );
+        assert_palette_color_edit(project, &color, &path, &before);
+        assert_eq!(fs::read_to_string(&configuration).unwrap(), owner_after);
+    }
+}
+
+fn assert_palette_color_edit(
+    project: &mut ProjectSession,
+    color: &ObjectId,
+    path: &Path,
+    before: &str,
+) {
+    use crate::project::metadata_edit::{PropertyChange, ScalarSchema, TextDomain};
+    let state = project.property_editing(color).unwrap();
+    let field = state
+        .properties
+        .fields
+        .iter()
+        .find(|field| {
+            matches!(
+                &field.schema,
+                ScalarSchema::Text {
+                    domain: Some(TextDomain::PaletteRgb)
+                }
+            )
+        })
+        .unwrap();
+    let expected = &state.properties.snapshot;
+    for invalid in ["", "#123", "#00112233", "#12И3FF", "pal:Blue", "#abcdef "] {
+        assert!(
+            project
+                .update_property(
+                    color,
+                    expected,
+                    None,
+                    &field.path,
+                    &PropertyChange::Text {
+                        value: invalid.into()
+                    }
+                )
+                .is_err(),
+            "{invalid}"
+        );
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    let change = PropertyChange::Text {
+        value: "#C45a2A".into(),
+    };
+    project
+        .preview_property(color, expected, None, &field.path, &change)
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    project
+        .update_property(color, expected, None, &field.path, &change)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        before.replace("#000000", "#C45a2A")
+    );
+    assert!(
+        project
+            .update_property(color, expected, None, &field.path, &change)
+            .is_err()
+    );
+    let updated = project.property_editing(color).unwrap();
+    project
+        .undo_property(color, &updated.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}
+
+#[test]
+fn queue_creation_requires_222_compatible_configuration() {
+    use MetadataKind::Queue;
+    for (version, platform, compatibility, allowed) in [
+        ("2.20", "8.5.4.2072", "DontUse", false),
+        ("2.21", "8.5.4.2072", "DontUse", false),
+        ("2.22", "8.5.1", "DontUse", false),
+        ("2.22", "8.5.4.2072", "Version8_5_1", false),
+        ("2.22", "8.5.4.2072", "Version8_5_4", true),
+        ("2.22", "8.5.4.2072", "DontUse", true),
+    ] {
+        let stand = queue_stand(version, platform, compatibility);
+        let mut workspace = stand.workspace();
+        let scope = workspace.projects()[0].scope().clone();
+        let project = workspace.project_mut(&scope).unwrap();
+        assert_eq!(
+            project.object_schema(None).unwrap().kinds.contains(&Queue),
+            allowed
+        );
+        let create = project.preview_object(&create_request(Queue, "Почта", None));
+        assert_eq!(
+            create.is_ok(),
+            allowed,
+            "{version} {platform} {compatibility}"
+        );
+        assert!(!stand.source().join("Queues/Почта.xml").exists());
+    }
+}
+
+fn queue_stand(version: &str, platform: &str, compatibility: &str) -> Stand {
+    let stand = Stand::new();
+    fs::write(
+        stand.0.join("eska.toml"),
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{platform}'\n"),
+    )
+    .unwrap();
+    let path = stand.source().join("Configuration.xml");
+    let original = fs::read_to_string(&path)
+        .unwrap()
+        .replace("version=\"2.20\"", &format!("version=\"{version}\""));
+    fs::write(
+        path,
+        original.replace(
+            "</Properties>",
+            &format!("<CompatibilityMode>{compatibility}</CompatibilityMode></Properties>"),
+        ),
+    )
+    .unwrap();
+    stand
+}
+
+#[test]
+fn queue_fields_preserve_identities_neighbors_and_reject_unverified_shapes() {
+    use MetadataKind::{Attribute, Dimension, Queue, Resource};
+
+    let stand = queue_stand("2.22", "8.5.4.2072", "DontUse");
+    let mut workspace = stand.workspace();
+    let scope = workspace.projects()[0].scope().clone();
+    let project = workspace.project_mut(&scope).unwrap();
+    let queue = id(Queue, "Почта", None);
+    let plan = project
+        .preview_object(&create_request(Queue, "Почта", None))
+        .unwrap();
+    assert_eq!(
+        plan.prepared
+            .identities
+            .values()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        5
+    );
+    project.apply_object(&plan.prepared).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    let schema = project.object_schema(Some(&queue)).unwrap();
+    assert_eq!(schema.kinds, vec![Dimension, Attribute]);
+    assert_eq!(schema.module_roles, []);
+    assert!(
+        project
+            .preview_object(&create_request(Resource, "Лишнее", Some(queue.clone())))
+            .is_err()
+    );
+
+    let path = stand.source().join("Queues/Почта.xml");
+    let initial = fs::read_to_string(&path).unwrap();
+    for token in [
+        "version=\"2.22\"",
+        "QueueMessage.Почта",
+        "category=\"Record\"",
+        "QueueManager.Почта",
+        "category=\"Manager\"",
+        "<ChildObjects/>",
+        "<ProcessingPortionSize>1000</ProcessingPortionSize>",
+    ] {
+        assert!(initial.contains(token), "{token}");
+    }
+    for (kind, name) in [(Dimension, "Поток"), (Attribute, "Сообщение")] {
+        let plan = project
+            .preview_object(&create_request(kind, name, Some(queue.clone())))
+            .unwrap();
+        assert_eq!(plan.prepared.identities.len(), 1);
+        assert_eq!(plan.files.len(), 1);
+        project.apply_object(&plan.prepared).unwrap();
+    }
+    let before = fs::read_to_string(&path).unwrap();
+    assert_eq!(before.matches("<v8:Length>10</v8:Length>").count(), 2);
+    assert_queue_flags(project, &queue, &path, &before);
+    assert!(!project.rename_available(&queue));
+}
+
+fn assert_queue_flags(project: &mut ProjectSession, queue: &ObjectId, path: &Path, before: &str) {
+    use crate::project::metadata_edit::PropertyChange;
+    let state = project.property_editing(queue).unwrap();
+    assert!(
+        state
+            .properties
+            .fields
+            .iter()
+            .all(|field| field.path[0].key.name != "ProcessingPortionSize")
+    );
+    let flag = state
+        .properties
+        .fields
+        .iter()
+        .find(|f| f.path[0].key.name == "AutoProcessing")
+        .unwrap();
+    let snapshot = &state.properties.snapshot;
+    assert!(
+        project
+            .preview_property(
+                queue,
+                snapshot,
+                None,
+                &flag.path,
+                &PropertyChange::Text { value: "no".into() }
+            )
+            .is_err()
+    );
+    let change = PropertyChange::Text {
+        value: "false".into(),
+    };
+    project
+        .update_property(queue, snapshot, None, &flag.path, &change)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        before.replace("<AutoProcessing>true", "<AutoProcessing>false")
+    );
+    assert!(
+        project
+            .update_property(queue, snapshot, None, &flag.path, &change)
+            .is_err()
+    );
+    let snapshot = project.property_editing(queue).unwrap().properties.snapshot;
+    project.undo_property(queue, &snapshot, None, true).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}

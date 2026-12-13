@@ -274,9 +274,12 @@
   },
   "external-data-source": {
     "tag": "ExternalDataSource",
-    "collections": [],
-    "modules": [],
-    "limitation": "Table, cube and function descendants remain explicit unsupported fragments until their Designer XML vocabulary and source layout are verified."
+    "collections": [
+      "external-data-table",
+      "external-data-cube",
+      "external-data-function"
+    ],
+    "modules": []
   },
   "filter-criterion": {
     "tag": "FilterCriterion",
@@ -552,5 +555,66 @@
     ],
     "modules": [],
     "direct": true
+  },
+  "external-data-table": {
+    "tag": "Table",
+    "collections": [
+      "external-data-field",
+      "form",
+      "command",
+      "template"
+    ],
+    "modules": [
+      "manager"
+    ]
+  },
+  "external-data-field": {
+    "tag": "Field",
+    "collections": [],
+    "modules": []
+  },
+  "external-data-cube": {
+    "tag": "Cube",
+    "collections": [
+      "external-dimension-table",
+      "dimension",
+      "resource",
+      "form",
+      "command",
+      "template"
+    ],
+    "modules": [
+      "manager"
+    ]
+  },
+  "external-data-function": {
+    "tag": "Function",
+    "collections": [],
+    "modules": []
+  },
+  "external-dimension-table": {
+    "tag": "DimensionTable",
+    "collections": [
+      "external-data-field",
+      "form",
+      "command",
+      "template"
+    ],
+    "modules": [
+      "manager"
+    ]
+  },
+  "palette-color": {
+    "tag": "PaletteColor",
+    "collections": [],
+    "modules": []
+  },
+  "queue": {
+    "tag": "Queue",
+    "collections": [
+      "dimension",
+      "attribute"
+    ],
+    "modules": []
   }
 }

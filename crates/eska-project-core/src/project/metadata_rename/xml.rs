@@ -28,6 +28,7 @@ pub struct ReferenceRename {
     old_name: String,
     new_name: String,
     generated: BTreeMap<String, String>,
+    predefined: bool,
 }
 
 /// Analysis is read-only; source publication must still verify the complete project snapshot.
@@ -63,11 +64,16 @@ impl ReferenceRename {
     ) -> Result<Self, NameError> {
         validate_name(new_name)?;
         let (_, old_name) = ancestry.last().ok_or(NameError::Empty)?;
-        let old_path = ancestry
-            .iter()
-            .flat_map(|(kind, name)| [kind.as_str(), name.as_str()])
-            .collect::<Vec<_>>()
-            .join(".");
+        let predefined = ancestry.len() == 2 && ancestry[1].0 == "PredefinedItem";
+        let old_path = if predefined {
+            format!("{}.{}.{old_name}", ancestry[0].0, ancestry[0].1)
+        } else {
+            ancestry
+                .iter()
+                .flat_map(|(kind, name)| [kind.as_str(), name.as_str()])
+                .collect::<Vec<_>>()
+                .join(".")
+        };
         let mut new_path = old_path[..old_path.len() - old_name.len()].to_owned();
         new_path.push_str(new_name);
         let generated = generated
@@ -93,6 +99,7 @@ impl ReferenceRename {
             old_name: old_name.clone(),
             new_name: new_name.to_owned(),
             generated,
+            predefined,
         })
     }
 
@@ -154,6 +161,8 @@ impl ReferenceRename {
                 let replacement = if attribute.namespace().is_none() && attribute.name() == "name" {
                     if node.has_tag_name((XR, "GeneratedType")) {
                         self.generated_reference(attribute.value())
+                    } else if self.predefined && predefined_dimension_name(node) {
+                        self.predefined_reference(attribute.value())
                     } else if node.has_tag_name((DUMP, "Metadata")) {
                         self.path_reference(attribute.value())
                     } else {
@@ -187,6 +196,9 @@ impl ReferenceRename {
 
     /// Replace a complete metadata prefix only at a dot boundary, including its descendants.
     fn path_reference(&self, value: &str) -> Option<String> {
+        if self.predefined {
+            return None;
+        }
         let segments = self.old_path.split('.').count();
         let mut end = value.len();
         for (count, (offset, _)) in value.match_indices('.').enumerate() {
@@ -197,6 +209,15 @@ impl ReferenceRename {
         }
         same_name(&value[..end], &self.old_path)
             .then(|| format!("{}{}", self.new_path, &value[end..]))
+    }
+
+    /// Designer serializes a predefined value with its metadata owner, without the folder path.
+    fn predefined_reference(&self, value: &str) -> Option<String> {
+        if !same_name(value, &self.old_path) {
+            return None;
+        }
+        let separator = value.rfind('.')?;
+        Some(format!("{}{}", &value[..=separator], self.new_name))
     }
 
     /// Exact generated-type identities come from `InternalInfo`, not an invented family list.
@@ -231,14 +252,24 @@ impl ReferenceRename {
         if node.has_tag_name((CORE, "Type")) || node.has_tag_name((CORE, "TypeSet")) {
             return self.generated_qname(node, value);
         }
+        if predefined_calculation_link(node, value) {
+            return if self.predefined {
+                self.predefined_reference(value)
+            } else {
+                self.path_reference(value)
+            };
+        }
         if let Some(annotation) = node.attribute((XSI, "type")) {
             let (prefix, local) = annotation
                 .split_once(':')
                 .map_or((None, annotation), |(prefix, local)| (Some(prefix), local));
-            if node.lookup_namespace_uri(prefix) == Some(XR)
-                && matches!(local, "MDObjectRef" | "DesignTimeRef")
-            {
-                return self.path_reference(value);
+            if node.lookup_namespace_uri(prefix) == Some(XR) {
+                if self.predefined && local == "DesignTimeRef" {
+                    return self.predefined_reference(value);
+                }
+                if matches!(local, "MDObjectRef" | "DesignTimeRef") {
+                    return self.path_reference(value);
+                }
             }
         }
         let role_object = node.has_tag_name((RIGHTS, "name"))
@@ -315,6 +346,62 @@ impl ReferenceRename {
     }
 }
 
+/// A subkonto in a Designer predefined account names a predefined characteristic by its full path.
+fn predefined_dimension_name(node: Node<'_, '_>) -> bool {
+    use crate::project::metadata_edit::predefined::{NS, OwnerKind};
+    let root = node.document().root_element();
+    let mut ancestors = node.ancestors().skip(1);
+    if !node.has_tag_name((NS, "ExtDimensionType"))
+        || !root.has_tag_name((NS, "PredefinedData"))
+        || root.attribute((XSI, "type")).is_none()
+        || OwnerKind::Accounts.validate_payload_type(root).is_err()
+        || !ancestors
+            .next()
+            .is_some_and(|parent| parent.has_tag_name((NS, "ExtDimensionTypes")))
+    {
+        return false;
+    }
+    while ancestors
+        .next()
+        .is_some_and(|item| item.has_tag_name((NS, "Item")))
+    {
+        match ancestors.next() {
+            Some(container) if container == root => return true,
+            Some(container) if container.has_tag_name((NS, "ChildItems")) => (),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Native calculation predefinitions store exact runtime identifiers in three relation lists.
+fn predefined_calculation_link(node: Node<'_, '_>, value: &str) -> bool {
+    use crate::project::metadata_edit::predefined::{NS, OwnerKind};
+    let Some((owner, item)) = value
+        .strip_prefix("ChartOfCalculationTypes.")
+        .and_then(|path| path.split_once('.'))
+    else {
+        return false;
+    };
+    let root = node.document().root_element();
+    validate_name(owner).is_ok()
+        && validate_name(item).is_ok()
+        && node.has_tag_name((NS, "CalculationType"))
+        && node.attributes().len() == 0
+        && root.has_tag_name((NS, "PredefinedData"))
+        && root.attribute((XSI, "type")).is_some()
+        && OwnerKind::CalculationTypes
+            .validate_payload_type(root)
+            .is_ok()
+        && node.parent_element().is_some_and(|group| {
+            group.tag_name().namespace() == Some(NS)
+                && matches!(group.tag_name().name(), "Base" | "Leading" | "Displaced")
+                && group.parent_element().is_some_and(|item| {
+                    item.has_tag_name((NS, "Item")) && item.parent_element() == Some(root)
+                })
+        })
+}
+
 /// A declaration names its own metadata object; equal local names do not imply a cross-owner link.
 /// The resolver supplies selected declaration ranges separately, so those still receive their edit.
 fn metadata_declaration_name(node: Node<'_, '_>) -> bool {
@@ -364,7 +451,10 @@ fn metadata_field_reference(node: Node<'_, '_>) -> bool {
     node.has_tag_name((XR, "Field"))
         && node.parent_element().is_some_and(|parent| {
             parent.tag_name().namespace() == Some(MD)
-                && matches!(parent.tag_name().name(), "InputByString" | "DataLockFields")
+                && matches!(
+                    parent.tag_name().name(),
+                    "InputByString" | "DataLockFields" | "KeyFields"
+                )
                 && parent.parent_element().is_some_and(|properties| {
                     properties.has_tag_name((MD, "Properties"))
                         && properties.parent_element().is_some_and(|owner| {
@@ -393,7 +483,12 @@ fn metadata_reference_property(node: Node<'_, '_>) -> bool {
     if node.tag_name().namespace() == Some(MD)
         && matches!(
             (class, node.tag_name().name()),
-            ("EventSubscription", "Handler") | ("ScheduledJob", "MethodName")
+            ("EventSubscription", "Handler")
+                | ("ScheduledJob", "MethodName")
+                | (
+                    "Table",
+                    "PresentationField" | "DataVersionField" | "ParentField"
+                )
         )
     {
         return true;

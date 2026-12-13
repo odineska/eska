@@ -1,0 +1,576 @@
+//! One transient, workspace-scoped upload imports a checked local resource without client paths.
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use eska_project_core::project::{
+    metadata_edit::snapshot_bytes,
+    metadata_model::ObjectId,
+    metadata_objects::{ObjectError, PreparedObject},
+    metadata_workspace::{
+        MAX_COMMON_PNG_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES, ProjectSession,
+        PropertyEditError, TemplateText, WsReferenceError,
+    },
+};
+use serde_json::{Value, json};
+
+use super::{
+    dto, editing,
+    envelope::{domain, error},
+    metadata, params,
+    server::{ProjectState, Server},
+};
+
+const CHUNK_BYTES: usize = 131_072;
+
+#[derive(Default)]
+pub(super) struct State {
+    serial: u64,
+    upload: Option<Upload>,
+}
+
+struct Upload {
+    token: String,
+    project: String,
+    generation: u64,
+    target: Target,
+    digest: String,
+    bytes: usize,
+    data: Vec<u8>,
+    kind: Kind,
+    reviewed: Option<String>,
+}
+
+enum Target {
+    Existing {
+        object: ObjectId,
+        previous: String,
+        language: Option<String>,
+    },
+    NewTemplate {
+        name: String,
+        language: Option<HtmlTarget>,
+        prepared: Option<Box<PreparedObject>>,
+    },
+}
+
+struct HtmlTarget {
+    object: ObjectId,
+    code: String,
+}
+
+impl Upload {
+    fn append(&mut self, args: &Value) -> Result<Value, Value> {
+        let offset: usize = params::decode(&args["offset"])?;
+        let data = string(args, "data")?;
+        if self.reviewed.is_some()
+            || offset != self.data.len()
+            || data.len() > CHUNK_BYTES.div_ceil(3) * 4
+        {
+            return Err(self.kind.invalid());
+        }
+        let bytes = STANDARD.decode(data).map_err(|_| error(-32602))?;
+        if bytes.is_empty()
+            || bytes.len() > CHUNK_BYTES
+            || self.data.len() + bytes.len() > self.bytes
+        {
+            return Err(self.kind.invalid());
+        }
+        self.data.extend(bytes);
+        Ok(json!({"received":self.data.len()}))
+    }
+
+    fn content(&self) -> Result<&[u8], Value> {
+        if self.data.len() != self.bytes || snapshot_bytes(&self.data) != self.digest {
+            return Err(self.kind.invalid());
+        }
+        Ok(&self.data)
+    }
+
+    fn edit(
+        &mut self,
+        project: &mut ProjectSession,
+        output: Option<&str>,
+    ) -> Result<Value, (Value, bool)> {
+        self.content().map_err(|error| (error, false))?;
+        let data = self.data.as_slice();
+        let (object, previous, language) = match &mut self.target {
+            Target::Existing {
+                object,
+                previous,
+                language,
+            } => (object, previous, language),
+            Target::NewTemplate {
+                name,
+                language,
+                prepared,
+            } => {
+                if output.is_some() {
+                    let plan = prepared
+                        .as_ref()
+                        .ok_or_else(|| (self.kind.invalid(), false))?;
+                    let result = if let Some(target) = language {
+                        project.apply_create_common_html_template(plan, &target.object, data)
+                    } else {
+                        project.apply_create_common_text_template(plan, data)
+                    }
+                    .map_err(object_failure)?;
+                    let mut response = json!({"changed":true,"outputSnapshot":result.snapshot,"objectId":result.object_id});
+                    if let Some(target) = language {
+                        response["language"] = json!(target.code);
+                    }
+                    return Ok(response);
+                }
+                let plan = if let Some(target) = language {
+                    project.preview_create_common_html_template(name, &target.object, data)
+                } else {
+                    project.preview_create_common_text_template(name, data)
+                }
+                .map_err(object_failure)?;
+                if let Some(target) = language
+                    && !plan.files.iter().any(|file| {
+                        file.path.ends_with(
+                            std::path::Path::new("Ext/Template")
+                                .join(format!("{}.html", target.code)),
+                        )
+                    })
+                {
+                    return Err((self.kind.stale(), false));
+                }
+                let mut result = json!({
+                    "changed":true, "objectId":plan.object_id,
+                    "after": TemplateText::validate(data).map_err(object_failure)?,
+                    "outputSnapshot":plan.prepared.expected_output_snapshot,
+                    "paths":plan.files.iter().map(|file| dto::path(&file.path)).collect::<Vec<_>>(),
+                });
+                if let Some(target) = language {
+                    result["language"] = json!(target.code);
+                    result["inputs"] = json!(
+                        plan.inputs
+                            .iter()
+                            .map(|path| dto::path(path))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                *prepared = Some(Box::new(plan.prepared));
+                return Ok(result);
+            }
+        };
+        match self.kind {
+            Kind::Wsdl => {
+                let content = std::str::from_utf8(data)
+                    .map_err(|_| (domain("wsdl_invalid_contract", json!({})), false))?;
+                project
+                    .ws_replace(object, previous, content, output)
+                    .map(|value| json!(value))
+                    .map_err(|error| {
+                        let committed = matches!(
+                            &error,
+                            WsReferenceError::Source(PropertyEditError::Committed(_))
+                        );
+                        (failure(error), committed)
+                    })
+            }
+            Kind::Picture => project
+                .common_picture_png(object, previous, data, output)
+                .map(|value| json!(value))
+                .map_err(object_failure),
+            Kind::Html => {
+                let language = language
+                    .as_deref()
+                    .ok_or_else(|| (self.kind.invalid(), false))?;
+                let edit = project
+                    .replace_common_html_template(object, language, previous, data, output)
+                    .map_err(object_failure)?;
+                let mut value = json!(edit);
+                value["language"] = json!(language);
+                Ok(value)
+            }
+            Kind::Text => project
+                .replace_common_text_template(object, previous, data, output)
+                .map(|value| json!(value))
+                .map_err(object_failure),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Kind {
+    Wsdl,
+    Picture,
+    Text,
+    Html,
+}
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Action {
+    Info,
+    Languages,
+    Begin,
+    Chunk,
+    Preview,
+    Apply,
+    Close,
+}
+
+impl Kind {
+    pub(super) const fn api_minor(self) -> u32 {
+        match self {
+            Self::Wsdl => 69,
+            Self::Picture => 70,
+            Self::Text => 71,
+            Self::Html => 72,
+        }
+    }
+
+    const fn max_bytes(self) -> usize {
+        match self {
+            Self::Wsdl => MAX_WSDL_BYTES,
+            Self::Picture => MAX_COMMON_PNG_BYTES,
+            Self::Text | Self::Html => MAX_COMMON_TEMPLATE_TEXT_BYTES,
+        }
+    }
+    fn invalid(self) -> Value {
+        let code = match self {
+            Self::Wsdl => "wsdl_upload_invalid",
+            Self::Picture => "picture_upload_invalid",
+            Self::Text | Self::Html => "template_upload_invalid",
+        };
+        domain(code, json!({}))
+    }
+    fn stale(self) -> Value {
+        let code = match self {
+            Self::Wsdl => "wsdl_upload_stale",
+            Self::Picture => "picture_upload_stale",
+            Self::Text | Self::Html => "template_upload_stale",
+        };
+        domain(code, json!({}))
+    }
+}
+
+pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 73 {
+        result["htmlTemplateCreate"] = json!(true);
+    }
+    for (kind, key) in [
+        (Kind::Wsdl, "wsImport"),
+        (Kind::Picture, "pictureImport"),
+        (Kind::Text, "textTemplateImport"),
+        (Kind::Html, "htmlTemplateImport"),
+    ] {
+        if minor >= kind.api_minor() {
+            result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
+        }
+    }
+}
+
+pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
+    use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
+    use Kind::{Html, Picture, Text, Wsdl};
+    Some(match name {
+        "metadata/wsReference" => (Wsdl, Info),
+        "metadata/wsImportBegin" => (Wsdl, Begin),
+        "metadata/wsImportChunk" => (Wsdl, Chunk),
+        "metadata/wsImportPreview" => (Wsdl, Preview),
+        "metadata/wsImportApply" => (Wsdl, Apply),
+        "metadata/wsImportClose" => (Wsdl, Close),
+        "metadata/commonPicture" => (Picture, Info),
+        "metadata/pictureImportBegin" => (Picture, Begin),
+        "metadata/pictureImportChunk" => (Picture, Chunk),
+        "metadata/pictureImportPreview" => (Picture, Preview),
+        "metadata/pictureImportApply" => (Picture, Apply),
+        "metadata/pictureImportClose" => (Picture, Close),
+        "metadata/commonTextTemplate" => (Text, Info),
+        "metadata/textTemplateImportBegin" => (Text, Begin),
+        "metadata/textTemplateImportChunk" => (Text, Chunk),
+        "metadata/textTemplateImportPreview" => (Text, Preview),
+        "metadata/textTemplateImportApply" => (Text, Apply),
+        "metadata/textTemplateImportClose" => (Text, Close),
+        "metadata/commonHtmlTemplate" => (Html, Info),
+        "metadata/htmlTemplateCreateLanguages" => (Html, Languages),
+        "metadata/htmlTemplateImportBegin" => (Html, Begin),
+        "metadata/htmlTemplateImportChunk" => (Html, Chunk),
+        "metadata/htmlTemplateImportPreview" => (Html, Preview),
+        "metadata/htmlTemplateImportApply" => (Html, Apply),
+        "metadata/htmlTemplateImportClose" => (Html, Close),
+        _ => return None,
+    })
+}
+
+impl State {
+    pub(super) fn request(
+        &mut self,
+        (kind, action): (Kind, Action),
+        args: &Value,
+        session: &str,
+        state: &mut ProjectState,
+        project: &mut ProjectSession,
+        events: &mut Vec<Value>,
+    ) -> Result<Value, Value> {
+        match action {
+            Action::Info => info(kind, project, args),
+            Action::Languages => project
+                .html_creation_languages()
+                .map(|languages| json!({"languages":languages}))
+                .map_err(super::authoring::object_failure),
+            Action::Begin => self.begin(kind, project, &state.id, args),
+            Action::Close => {
+                let token = string(args, "uploadId")?;
+                if self.upload.as_ref().is_some_and(|upload| {
+                    upload.kind == kind && upload.project == state.id && upload.token == token
+                }) {
+                    self.upload = None;
+                }
+                Ok(json!({}))
+            }
+            Action::Apply => self.apply(kind, project, state, session, args, events),
+            Action::Chunk | Action::Preview => {
+                let upload = self.current(kind, &state.id, project.generation(), args)?;
+                if action == Action::Chunk {
+                    upload.append(args)
+                } else {
+                    let result = upload.edit(project, None).map_err(|(error, _)| error)?;
+                    upload.reviewed = result["changed"]
+                        .as_bool()
+                        .unwrap_or_default()
+                        .then(|| result["outputSnapshot"].as_str().map(str::to_owned))
+                        .flatten();
+                    Ok(result)
+                }
+            }
+        }
+    }
+
+    fn begin(
+        &mut self,
+        kind: Kind,
+        project: &ProjectSession,
+        project_id: &str,
+        args: &Value,
+    ) -> Result<Value, Value> {
+        let digest = string(args, "digest")?;
+        let bytes: usize = params::decode(&args["bytes"])?;
+        if bytes == 0 || bytes > kind.max_bytes() || !hash(digest) {
+            return Err(kind.invalid());
+        }
+        let target = if matches!(kind, Kind::Text | Kind::Html) && args.get("name").is_some() {
+            if args.get("objectId").is_some() || args.get("snapshot").is_some() {
+                return Err(kind.invalid());
+            }
+            let name = string(args, "name")?;
+            if name.is_empty() || name.len() > 512 {
+                return Err(kind.invalid());
+            }
+            let language = if kind == Kind::Html {
+                let object: ObjectId = params::decode(&args["languageObject"])?;
+                let code = string(args, "language")?;
+                let entries = project
+                    .html_creation_languages()
+                    .map_err(super::authoring::object_failure)?;
+                if !entries
+                    .iter()
+                    .any(|entry| entry.object == object && entry.code == code)
+                {
+                    return Err(kind.stale());
+                }
+                Some(HtmlTarget {
+                    object,
+                    code: code.into(),
+                })
+            } else {
+                None
+            };
+            Target::NewTemplate {
+                name: name.into(),
+                language,
+                prepared: None,
+            }
+        } else {
+            let object: ObjectId = params::decode(&args["objectId"])?;
+            let expected = string(args, "snapshot")?;
+            let language = if kind == Kind::Html {
+                Some(string(args, "language")?)
+            } else {
+                None
+            };
+            let (snapshot, writable) = existing_state(kind, project, &object, language)?;
+            if !writable {
+                return Err(domain("property_read_only", json!({})));
+            }
+            if snapshot != expected {
+                return Err(kind.stale());
+            }
+            Target::Existing {
+                object,
+                previous: snapshot,
+                language: language.map(str::to_owned),
+            }
+        };
+        self.serial = self.serial.checked_add(1).ok_or_else(|| error(-32603))?;
+        let token = self.serial.to_string();
+        self.upload = Some(Upload {
+            token: token.clone(),
+            project: project_id.into(),
+            generation: project.generation(),
+            target,
+            digest: digest.into(),
+            bytes,
+            data: Vec::with_capacity(bytes),
+            kind,
+            reviewed: None,
+        });
+        Ok(json!({"uploadId":token}))
+    }
+
+    fn current(
+        &mut self,
+        kind: Kind,
+        project: &str,
+        generation: u64,
+        args: &Value,
+    ) -> Result<&mut Upload, Value> {
+        let token = string(args, "uploadId")?;
+        let upload = self
+            .upload
+            .as_mut()
+            .filter(|u| u.kind == kind && u.project == project && u.token == token)
+            .ok_or_else(|| kind.invalid())?;
+        if upload.generation != generation {
+            return Err(kind.stale());
+        }
+        Ok(upload)
+    }
+
+    fn apply(
+        &mut self,
+        kind: Kind,
+        project: &mut ProjectSession,
+        state: &mut ProjectState,
+        session: &str,
+        args: &Value,
+        events: &mut Vec<Value>,
+    ) -> Result<Value, Value> {
+        if state.event == u64::MAX {
+            return Err(domain("generation_exhausted", json!({})));
+        }
+        let generation = project.generation();
+        let found = self.current(kind, &state.id, generation, args)?;
+        let output = string(args, "outputSnapshot")?;
+        if found.reviewed.as_deref() != Some(output) {
+            return Err(kind.invalid());
+        }
+        // Consume once before entering the write boundary, including ambiguous errors.
+        let mut upload = self.upload.take().ok_or_else(|| error(-32603))?;
+        let result = upload.edit(project, Some(output));
+        if project.generation() != generation || matches!(&result, Err((_, true))) {
+            state.refresh = result.is_err();
+            metadata::changed(session, state, project, Value::Null, events)?;
+            Server::progress_event(session, state, project, events);
+        }
+        result.map_err(|(error, _)| error)
+    }
+}
+
+fn existing_state(
+    kind: Kind,
+    project: &ProjectSession,
+    object: &ObjectId,
+    language: Option<&str>,
+) -> Result<(String, bool), Value> {
+    Ok(match kind {
+        Kind::Wsdl => {
+            let owner = project.ws_reference(object).map_err(failure)?;
+            (owner.snapshot, owner.writable)
+        }
+        Kind::Picture => {
+            let owner = project
+                .common_picture_state(object)
+                .map_err(super::authoring::object_failure)?;
+            (owner.snapshot, owner.writable)
+        }
+        Kind::Html => {
+            let owner = project
+                .common_html_template(object, language.ok_or_else(|| kind.invalid())?)
+                .map_err(super::authoring::object_failure)?;
+            (owner.page.snapshot, owner.page.writable)
+        }
+        Kind::Text => {
+            let owner = project
+                .common_text_template(object)
+                .map_err(super::authoring::object_failure)?;
+            (owner.snapshot, owner.writable)
+        }
+    })
+}
+
+fn object_failure(error: ObjectError) -> (Value, bool) {
+    let committed = matches!(&error, ObjectError::Committed(_));
+    (super::authoring::object_failure(error), committed)
+}
+
+fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Value> {
+    let object = params::decode(&args["objectId"])?;
+    match kind {
+        Kind::Wsdl => {
+            let owner = project.ws_reference(&object).map_err(failure)?;
+            let mut result = json!(owner);
+            result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
+            Ok(result)
+        }
+        Kind::Picture => {
+            let owner = project
+                .common_picture_state(&object)
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(owner);
+            result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
+            result["png"] = json!(owner.original_png.map(|bytes| STANDARD.encode(bytes)));
+            Ok(result)
+        }
+        Kind::Html => {
+            if args.get("language").is_none() {
+                let languages = project
+                    .common_html_template_languages(&object)
+                    .map_err(super::authoring::object_failure)?;
+                return Ok(json!({"languages": languages}));
+            }
+            let owner = project
+                .common_html_template(&object, string(args, "language")?)
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(owner);
+            result["paths"] = json!(
+                owner
+                    .page
+                    .source_paths
+                    .iter()
+                    .chain(std::iter::once(&owner.manifest))
+                    .map(|path| dto::path(path))
+                    .collect::<Vec<_>>()
+            );
+            Ok(result)
+        }
+        Kind::Text => {
+            let owner = project
+                .common_text_template(&object)
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(owner);
+            result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
+            Ok(result)
+        }
+    }
+}
+
+fn string<'a>(input: &'a Value, key: &str) -> Result<&'a str, Value> {
+    input[key].as_str().ok_or_else(|| error(-32602))
+}
+
+fn hash(input: &str) -> bool {
+    input.len() == 64
+        && input
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn failure(error: WsReferenceError) -> Value {
+    match error {
+        WsReferenceError::Source(error) => editing::failure(error),
+        WsReferenceError::InvalidContract => domain("wsdl_invalid_contract", json!({})),
+        WsReferenceError::Dependencies => domain("wsdl_dependencies_unsupported", json!({})),
+    }
+}

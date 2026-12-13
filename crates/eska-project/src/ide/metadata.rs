@@ -19,20 +19,27 @@ use serde_json::{Value, json};
 
 /// Source mutations share write permission and late-cancellation policy across the transport.
 pub(super) fn writes(method: &str) -> bool {
-    matches!(
-        method,
-        "metadata/updateProperty"
-            | "metadata/undoProperty"
-            | "metadata/renameApply"
-            | "metadata/create"
-            | "metadata/applyObject"
-            | "metadata/applyFormEdit"
-            | "metadata/replayFormEdit"
-    )
+    super::resource_import::method(method)
+        .is_some_and(|(_, action)| action == super::resource_import::Action::Apply)
+        || matches!(
+            method,
+            "metadata/updateProperty"
+                | "metadata/undoProperty"
+                | "metadata/renameApply"
+                | "metadata/applyXdtoEdit"
+                | "metadata/predefinedMoveApply"
+                | "metadata/create"
+                | "metadata/applyObject"
+                | "metadata/applyFormEdit"
+                | "metadata/replayFormEdit"
+        )
 }
 
 /// Recognize request-only methods before validating metadata parameters.
 pub(super) fn is_method(method: &str) -> bool {
+    if super::resource_import::method(method).is_some() {
+        return true;
+    }
     matches!(
         method,
         "metadata/support"
@@ -44,7 +51,13 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/updateProperty"
             | "metadata/undoProperty"
             | "metadata/renamePreview"
+            | "metadata/xdtoTypes"
+            | "metadata/previewXdtoEdit"
+            | "metadata/predefinedMoveTargets"
+            | "metadata/predefinedMovePreview"
             | "metadata/renameApply"
+            | "metadata/applyXdtoEdit"
+            | "metadata/predefinedMoveApply"
             | "metadata/creationSchema"
             | "metadata/previewCreate"
             | "metadata/create"
@@ -109,17 +122,44 @@ impl Server {
             .workspace
             .project_mut(&state.scope)
             .map_err(|failure| errors::workspace(&failure))?;
-        let result = metadata_request(
-            &self.labels,
-            method,
-            args,
-            &session.id,
-            state,
-            project,
-            events,
-        );
+        let result = if let Some(action) = super::resource_import::method(method) {
+            let access = check_resource_access(
+                self.property_editing,
+                action.1,
+                project,
+                state,
+                method,
+                args,
+            );
+            access.and_then(|()| {
+                session
+                    .resource_import
+                    .request(action, args, &session.id, state, project, events)
+            })
+        } else {
+            metadata_request(
+                &self.labels,
+                method,
+                args,
+                &session.id,
+                state,
+                project,
+                events,
+            )
+        };
         result
             .and_then(|mut result| {
+                if matches!(
+                    method,
+                    "metadata/xdtoTypes"
+                        | "metadata/wsReference"
+                        | "metadata/commonPicture"
+                        | "metadata/commonTextTemplate"
+                        | "metadata/commonHtmlTemplate"
+                ) && !self.property_editing
+                {
+                    result["writable"] = json!(false);
+                }
                 if method == "metadata/formEditSchema"
                     && let Some(items) = style_items(
                         project,
@@ -182,6 +222,28 @@ fn style_items(
     Ok(Some(json!(items)))
 }
 
+fn check_resource_access(
+    property_editing: bool,
+    action: super::resource_import::Action,
+    project: &ProjectSession,
+    state: &ProjectState,
+    method: &str,
+    args: &Value,
+) -> Result<(), Value> {
+    use super::resource_import::Action::{Close, Info, Languages};
+    if !property_editing && !matches!(action, Info | Languages) {
+        return Err(domain(
+            "property_read_only",
+            json!({"reason":"client_read_only"}),
+        ));
+    }
+    if action == Close {
+        Ok(())
+    } else {
+        check_metadata_request(project, state, method, args)
+    }
+}
+
 fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
     if minor < 54 && is_standard_node(&args["node"]) {
         return Err(error(-32602));
@@ -200,9 +262,15 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         "metadata/sourceLabels" => 54,
         "metadata/supportObjects" => 25,
         "metadata/renamePreview" | "metadata/renameApply" => 9,
+        "metadata/predefinedMoveTargets"
+        | "metadata/predefinedMovePreview"
+        | "metadata/predefinedMoveApply" => 65,
+        "metadata/xdtoTypes" | "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => 68,
         "metadata/propertyReferenceChoices" => 7,
         "metadata/propertyValueChoices" => 8,
-        _ => 0,
+        "metadata/htmlTemplateCreateLanguages" => 73,
+        "metadata/htmlTemplateImportBegin" if args.get("name").is_some() => 73,
+        _ => super::resource_import::method(method).map_or(0, |(kind, _)| kind.api_minor()),
     };
     if minor < 50
         && (args["request"]["operation"] == "create-module"
@@ -461,7 +529,12 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
                 schema.remove(key);
             }
         }
-        if minor < 49 {
+        if minor < 65
+            && let Some(schema) = schema.as_object_mut()
+        {
+            schema.remove("predefinedMoveAvailable");
+        }
+        if minor < super::API_MINOR {
             super::editing::retain_legacy_fields(schema, minor);
         }
     }
@@ -487,9 +560,22 @@ fn metadata_request(
         "metadata/updateProperty" | "metadata/undoProperty" => {
             update_property(labels, session, state, project, method, args, events)
         }
+        "metadata/xdtoTypes" => {
+            let id = params::decode(&args["objectId"])?;
+            let info = project.xdto_types(&id).map_err(super::editing::failure)?;
+            let mut result = json!(info);
+            result["paths"] = json!(info.source_paths.each_ref().map(|path| dto::path(path)));
+            Ok(result)
+        }
+        "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => {
+            xdto_edit(session, state, project, method, args, events)
+        }
         "metadata/renamePreview" => super::renaming::preview(project, args),
-        "metadata/renameApply" => {
-            super::renaming::apply(labels, session, state, project, args, events)
+        "metadata/predefinedMoveTargets" | "metadata/predefinedMovePreview" => {
+            super::renaming::move_query(project, method, args)
+        }
+        "metadata/renameApply" | "metadata/predefinedMoveApply" => {
+            super::renaming::apply(labels, session, state, project, method, args, events)
         }
         "metadata/creationSchema" | "metadata/previewCreate" => {
             super::creation::query(labels, project, method, args)
@@ -506,6 +592,50 @@ fn metadata_request(
         }
         _ => metadata_read(labels, session, state, project, method, args, events),
     }
+}
+
+/// The client supplies a typed intent and hashes only; all paths and replacements are Rust-owned.
+fn xdto_edit(
+    session: &str,
+    state: &mut ProjectState,
+    project: &mut ProjectSession,
+    method: &str,
+    args: &Value,
+    events: &mut Vec<Value>,
+) -> Result<Value, Value> {
+    let id: ObjectId = params::decode(&args["objectId"])?;
+    let operation = params::decode(&args["operation"])?;
+    let expected = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let output = if method == "metadata/applyXdtoEdit" {
+        if state.event == u64::MAX {
+            return Err(domain("generation_exhausted", json!({})));
+        }
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        None
+    };
+    let generation = project.generation();
+    let result = project.xdto_edit(&id, expected, &operation, output);
+    if project.generation() != generation
+        || matches!(
+            &result,
+            Err(eska_project_core::project::metadata_workspace::PropertyEditError::Committed(_))
+        )
+    {
+        state.refresh = result.is_err();
+        changed(session, state, project, Value::Null, events)?;
+        Server::progress_event(session, state, project, events);
+    }
+    let plan = result.map_err(super::editing::failure)?;
+    Ok(json!({
+        "changed": !plan.is_empty(),
+        "outputSnapshot": eska_project_core::project::metadata_edit::reviewed_resource_output("xdto", expected, plan.output()),
+        "replacements": plan.replacements().iter().map(|edit| json!({"start":edit.range.start,"end":edit.range.end,"before":&plan.original()[edit.range.clone()],"text":edit.text})).collect::<Vec<_>>(),
+    }))
 }
 
 /// Every metadata action observes the same generation and recovery boundary before reading inputs.
@@ -730,6 +860,12 @@ pub(super) fn edited_properties(
             json!({"cause":failure["data"]}),
         )
     };
+    // A structural rename reopens a lazy tree; the new nested identity is not yet materialized.
+    if project.object(id).is_err() {
+        project
+            .reveal_declared_object(id)
+            .map_err(|failure| committed(errors::workspace(&failure)))?;
+    }
     let mut result = properties(labels, project, &json!({"objectId":id})).map_err(committed)?;
     result["editing"] = super::editing::describe(labels, project, id).map_err(committed)?;
     Ok(result)

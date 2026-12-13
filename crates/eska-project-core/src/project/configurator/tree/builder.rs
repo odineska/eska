@@ -138,6 +138,16 @@ fn build_owner(
     if schema.has_root_sections(owner) {
         let common = group(tree, owner, CollectionKind::Common, &parent, true);
         for kind in ConfiguratorSchema::common_collections() {
+            // The one-off creation schema checks the root format and target
+            // platform. Do not project an empty newer collection on legacy trees.
+            if matches!(kind, MetadataKind::PaletteColor | MetadataKind::Queue)
+                && !object
+                    .children
+                    .iter()
+                    .any(|id| kinds.get(id) == Some(&kind))
+            {
+                continue;
+            }
             groups.insert(
                 kind,
                 group(tree, owner, CollectionKind::Metadata(kind), &common, false),

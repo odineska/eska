@@ -111,12 +111,62 @@ pub struct ObjectSchema {
     pub kinds: Vec<MetadataKind>,
     pub parent: Option<ObjectId>,
     pub module_roles: Vec<ModuleRole>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_prefix: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub optional_properties: BTreeMap<String, Vec<String>>,
     pub operations: Vec<&'static str>,
     pub prepared_plans: bool,
     pub required_properties: BTreeMap<String, Vec<String>>,
     pub reference_properties: BTreeMap<String, Vec<String>>,
     pub type_properties: BTreeMap<String, Vec<String>>,
     pub unique_properties: BTreeMap<String, Vec<String>>,
+}
+
+/// One creation-only discriminator and the required input for each alternative.
+pub struct ObjectCreationVariant {
+    pub property: &'static str,
+    pub domain: &'static str,
+    pub alternatives: &'static [(&'static str, &'static str)],
+}
+
+/// Existing clients may continue sending only `NameInDataSource`.
+#[must_use]
+pub fn object_creation_variant(kind: MetadataKind) -> Option<ObjectCreationVariant> {
+    (kind == MetadataKind::ExternalDataTable).then_some(ObjectCreationVariant {
+        property: "TableType",
+        domain: "ExternalDataSourceTableType",
+        alternatives: EXTERNAL_TABLE_BINDINGS,
+    })
+}
+
+pub(crate) const EXTERNAL_TABLE_BINDINGS: &[(&str, &str)] = &[
+    ("Table", "NameInDataSource"),
+    ("Expression", "ExpressionInDataSource"),
+];
+
+/// The binding must be a single, plain element. Omission uses the legacy Table default.
+pub(crate) fn external_table_binding(properties: roxmltree::Node<'_, '_>) -> Option<&'static str> {
+    if !properties.has_tag_name((xml::MD, "Properties")) {
+        return None;
+    }
+    let mut modes = properties
+        .children()
+        .filter(|n| n.has_tag_name((xml::MD, "TableType")));
+    let mode = if let Some(node) = modes.next() {
+        if modes.next().is_some()
+            || node.attributes().len() != 0
+            || node.children().any(|child| child.is_element())
+        {
+            return None;
+        }
+        node.text()?
+    } else {
+        EXTERNAL_TABLE_BINDINGS[0].0
+    };
+    EXTERNAL_TABLE_BINDINGS
+        .iter()
+        .find_map(|(key, binding)| (*key == mode).then_some(*binding))
 }
 
 /// Initial selectors reuse the same domains and object choices as existing property editors.

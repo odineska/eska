@@ -7,9 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::{ObjectError, ObjectPlan, ObjectRequest, invalid};
+use super::{ObjectError, ObjectPlan, invalid};
 use crate::project::{
     metadata_edit::EditError,
     metadata_rename::inventory::{Inventory, MAX_XML_BYTES, file_hash},
@@ -110,7 +111,22 @@ impl InputChecks {
 
 impl Inputs {
     pub fn read(&mut self, root: &Path, path: &Path) -> Result<Option<Vec<u8>>, ObjectError> {
+        self.read_with_limit(root, path, MAX_XML_BYTES)
+    }
+
+    pub(crate) fn read_with_limit(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>, ObjectError> {
         if let Some(value) = self.files.get(path) {
+            if value
+                .as_ref()
+                .is_some_and(|bytes| bytes.len() as u64 > limit)
+            {
+                return Err(invalid("source", "too_large"));
+            }
             return Ok(value.clone());
         }
         checked_ancestry(root, path)?;
@@ -125,10 +141,10 @@ impl Inputs {
                     return Err(EditError::UnsafePath.into());
                 }
                 let mut bytes = Vec::new();
-                file.take(MAX_XML_BYTES + 1)
+                file.take(limit.saturating_add(1))
                     .read_to_end(&mut bytes)
                     .map_err(|source| io(path, source))?;
-                if bytes.len() as u64 > MAX_XML_BYTES {
+                if bytes.len() as u64 > limit {
                     return Err(invalid("source", "too_large"));
                 }
                 Some(bytes)
@@ -194,12 +210,38 @@ impl Inputs {
         );
     }
 
-    pub fn snapshot(&self, request: &ObjectRequest) -> Result<String, ObjectError> {
+    pub fn snapshot(&self, request: &impl Serialize) -> Result<String, ObjectError> {
+        self.snapshot_with(request, None)
+    }
+
+    /// Predict the next token without blessing bytes read after publication.
+    pub fn snapshot_replacing(
+        &self,
+        request: &impl Serialize,
+        existing: &Path,
+        replacement: &[u8],
+    ) -> Result<String, ObjectError> {
+        if self.files.get(existing).is_none_or(Option::is_none)
+            || self.observed.contains_key(existing)
+        {
+            return Err(EditError::Conflict.into());
+        }
+        self.snapshot_with(request, Some((existing, replacement)))
+    }
+
+    fn snapshot_with(
+        &self,
+        request: &impl Serialize,
+        replacement: Option<(&Path, &[u8])>,
+    ) -> Result<String, ObjectError> {
         let mut digest = Sha256::new();
         digest
             .update(serde_json::to_vec(request).map_err(|_| invalid("request", "serialization"))?);
         for (path, contents) in &self.files {
-            hash_file(&mut digest, path, contents.as_deref());
+            let bytes = replacement
+                .filter(|(target, _)| path == target)
+                .map_or_else(|| contents.as_deref(), |(_, bytes)| Some(bytes));
+            hash_file(&mut digest, path, bytes);
         }
         for (path, exists) in &self.directories {
             hash_directory(&mut digest, path, *exists);

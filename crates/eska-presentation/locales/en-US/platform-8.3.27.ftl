@@ -42,6 +42,8 @@ tree-collection-sequence = Sequences
 tree-collection-session-parameter = Session parameters
 tree-collection-settings-storage = Settings storages
 tree-collection-style-item = Style items
+tree-collection-palette-color = Palette colors
+tree-collection-queue = Queues
 tree-collection-style = Styles
 tree-collection-subsystem = Subsystems
 tree-collection-task = Tasks
@@ -83,6 +85,11 @@ tree-module-external-connection = External connection module
 tree-module-command = Command module
 tree-collection-web-socket-client = WebSocket clients
 tree-collection-predefined-item = Predefined data
+tree-collection-external-data-table = Tables
+tree-collection-external-data-field = Fields
+tree-collection-external-data-cube = Cubes
+tree-collection-external-data-function = Functions
+tree-collection-external-dimension-table = Dimension Tables
 
 ## Properties and structured fields
 
@@ -1116,7 +1123,7 @@ platform-property-predef-AccountingFlags = Accounting flags
 platform-property-predef-ActionPeriodIsBase = Action period is base period
 
 # ChartOfCalculationTypesPredefinedItem|base
-platform-property-predef-Base = Base
+platform-property-predef-Base = Base calculation types
 
 # ChartOfCalculationTypesPredefinedItem|code
 platform-property-predef-Code = Code
@@ -1125,7 +1132,7 @@ platform-property-predef-Code = Code
 platform-property-predef-Description = Description
 
 # ChartOfCalculationTypesPredefinedItem|displaced
-platform-property-predef-Displaced = Displaced
+platform-property-predef-Displaced = Displacing calculation types
 
 # Reviewed Designer XML structural field
 platform-property-predef-ExtDimensionAccountingFlag = Extra dimension accounting flag
@@ -1143,7 +1150,7 @@ platform-property-predef-IsFolder = Is folder
 platform-property-predef-Item = Item
 
 # ChartOfCalculationTypesPredefinedItem|leading
-platform-property-predef-Leading = Leading
+platform-property-predef-Leading = Leading calculation types
 
 # PredefinedItem|name
 platform-property-predef-Name = Name
@@ -2022,3 +2029,6 @@ platform-property-form-DetailProcessing = Drilldown processing
 platform-property-form-OnClick = On click
 platform-property-form-DocumentComplete = Document complete
 platform-property-form-OnPeriodOutput = On period output
+
+platform-property-md-AutoProcessing = Automatic processing
+platform-property-md-ProcessingPortionSize = Processing batch size

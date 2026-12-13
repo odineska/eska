@@ -14,10 +14,20 @@ use support::TestDir;
 
 #[path = "cli/add.rs"]
 mod add;
+#[path = "cli/common_picture.rs"]
+mod common_picture;
+#[path = "cli/common_text_template.rs"]
+mod common_text_template;
 #[path = "cli/libraries.rs"]
 mod libraries;
 #[path = "cli/metadata_creation.rs"]
 mod metadata_creation;
+#[path = "cli/metadata_inventory.rs"]
+mod metadata_inventory;
+#[path = "cli/ws_reference.rs"]
+mod ws_reference;
+#[path = "cli/xdto.rs"]
+mod xdto;
 
 /// New/init share role-aware enrollment and reject ambiguous changes before creating files.
 #[test]
