@@ -119,6 +119,10 @@ impl ProjectSession {
         path: &[FieldStep],
         change: &PropertyChange,
     ) -> Result<(), PropertyEditError> {
+        if xdto_namespace(path) && self.object(id)?.kind == MetadataKind::XDTOPackage {
+            // A namespace migration must also update the payload and its consumers.
+            return Err(EditError::UnsupportedValue.into());
+        }
         if let PropertyChange::Value {
             key: Some(key),
             value,
@@ -133,4 +137,8 @@ impl ProjectSession {
         }
         Ok(())
     }
+}
+
+pub(super) fn xdto_namespace(path: &[FieldStep]) -> bool {
+    matches!(path, [field] if field.key.name == "Namespace")
 }

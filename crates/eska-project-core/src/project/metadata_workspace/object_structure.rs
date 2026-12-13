@@ -147,6 +147,12 @@ impl ProjectSession {
                 vec!["Type".to_owned()],
             )]));
         }
+        if kinds.contains(&MetadataKind::XDTOPackage) {
+            return Ok(BTreeMap::from([(
+                MetadataKind::XDTOPackage.as_str().to_owned(),
+                vec!["Namespace".to_owned()],
+            )]));
+        }
         if kinds.contains(&MetadataKind::PredefinedItem) {
             if let Some(parent) = parent
                 && let Some(fields) = self.predefined_creation_fields(parent)?

@@ -80,9 +80,12 @@ impl ProjectSession {
             }
             _ => None,
         };
-        let owner_document = (kind == MetadataKind::ExternalDataTable)
-            .then(|| xml::document(&owner.input))
-            .transpose()?;
+        let owner_document = matches!(
+            kind,
+            MetadataKind::ExternalDataTable | MetadataKind::XDTOPackage
+        )
+        .then(|| xml::document(&owner.input))
+        .transpose()?;
         let owner_version = owner_document
             .as_ref()
             .and_then(|document| document.root_element().attribute("version"));

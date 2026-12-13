@@ -3378,3 +3378,95 @@ fn verify_disabled_calculation_modes(
         Err(PropertyEditError::Edit(EditError::UnsupportedValue))
     ));
 }
+
+#[test]
+fn xdto_creation_couples_registration_descriptor_and_payload() {
+    for version in ["2.20", "2.22"] {
+        let stand = Stand::new();
+        let configuration = stand.source().join("Configuration.xml");
+        fs::write(
+            &configuration,
+            fs::read_to_string(&configuration)
+                .unwrap()
+                .replace("2.20", version),
+        )
+        .unwrap();
+        let old_configuration = fs::read(&configuration).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let namespace = "https://example.org/XDTO?kind=demo&version=1";
+        let request = property_values(
+            create_request(MetadataKind::XDTOPackage, "Заявки", None),
+            &[("Namespace", namespace)],
+        );
+        let descriptor_path = "XDTOPackages/Заявки.xml";
+        let payload_path = "XDTOPackages/Заявки/Ext/Package.bin";
+        let plan = project.preview_object(&request).unwrap();
+        assert_eq!(plan.files.len(), 3);
+        assert!(
+            plan.files
+                .iter()
+                .any(|file| file.path == Path::new(payload_path))
+        );
+        assert_eq!(fs::read(&configuration).unwrap(), old_configuration);
+        assert!(!stand.source().join(descriptor_path).exists());
+        assert!(!stand.source().join(payload_path).exists());
+        let object = project
+            .apply_object(&plan.prepared)
+            .unwrap()
+            .object_id
+            .unwrap();
+        let descriptor = fs::read_to_string(stand.source().join(descriptor_path)).unwrap();
+        let document = xml::document(&descriptor).unwrap();
+        assert_eq!(document.root_element().attribute("version"), Some(version));
+        assert_eq!(
+            document
+                .descendants()
+                .find(|node| node.has_tag_name((xml::MD, "Namespace")))
+                .unwrap()
+                .text(),
+            Some(namespace)
+        );
+        let body = fs::read_to_string(stand.source().join(payload_path)).unwrap();
+        assert!(body.starts_with('﻿'));
+        let document = xml::document(&body).unwrap();
+        let package = document.root_element();
+        assert!(package.has_tag_name(("http://v8.1c.ru/8.1/xdto", "package")));
+        assert_eq!(package.attribute("targetNamespace"), Some(namespace));
+        assert!(!package.children().any(|node| node.is_element()));
+        let duplicate = property_values(
+            create_request(MetadataKind::XDTOPackage, "Duplicate", None),
+            &[("Namespace", namespace)],
+        );
+        assert!(matches!(project.preview_object(&duplicate),
+            Err(ObjectError::PropertyConflict { property, .. }) if property == "Namespace"));
+        assert!(matches!(
+            project.preview_object(&property_values(
+                copy_request(object, "Copy"),
+                &[("Namespace", "urn:copy")]
+            )),
+            Err(ObjectError::Invalid {
+                field: "Namespace",
+                ..
+            })
+        ));
+        let request = property_values(
+            create_request(MetadataKind::XDTOPackage, "Default", None),
+            &[("Namespace", "")],
+        );
+        let plan = project.preview_object(&request).unwrap();
+        stand.write("XDTOPackages/Default/Ext/Package.bin", "unrelated");
+        assert!(project.apply_object(&plan.prepared).is_err());
+        assert!(!stand.source().join("XDTOPackages/Default.xml").exists());
+        assert_eq!(
+            fs::read_to_string(stand.source().join("XDTOPackages/Default/Ext/Package.bin"))
+                .unwrap(),
+            "unrelated"
+        );
+        let invalid = property_values(
+            create_request(MetadataKind::XDTOPackage, "Invalid", None),
+            &[("Namespace", "urn:invalid space")],
+        );
+        assert!(project.preview_object(&invalid).is_err());
+    }
+}

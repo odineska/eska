@@ -427,6 +427,12 @@ impl ProjectSession {
     ) -> Result<EditingSnapshot, PropertyEditError> {
         let mut state = self.property_fields(id)?;
         let kind = self.object(id)?.kind;
+        if kind == MetadataKind::XDTOPackage {
+            state
+                .properties
+                .fields
+                .retain(|field| !super::editing_values::xdto_namespace(&field.path));
+        }
         let calculation =
             |path: &[FieldStep]| super::editing_calculation_links::calculation_list(path);
         if state

@@ -65,8 +65,8 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
                                 "platform-property-{}-{key}",
                                 if schema
                                     .optional_properties
-                                    .values()
-                                    .any(|fields| fields.contains(key))
+                                    .get("predefined-item")
+                                    .is_some_and(|fields| fields.contains(key))
                                 {
                                     "predef"
                                 } else {

@@ -5,15 +5,16 @@ use crate::project::metadata_edit::EditingProfile;
 use crate::project::{
     metadata_edit::{
         EditError, EditPlan, EditableField, EditingDocument, PropertyChange, Replacement,
-        ScalarSchema, escape_xml, snapshot,
+        ScalarSchema, escape_attribute, escape_xml, snapshot,
     },
     metadata_model::{MetadataKind, NodeId, ObjectId},
     metadata_objects::{
         ObjectError, ObjectPlan, ObjectRequest, invalid,
-        inventory::{Inputs, text},
+        inventory::{Inputs, target_directories, text},
         xml,
     },
     metadata_parser::{self, PropertiesMode},
+    metadata_write::FileChange,
 };
 
 struct Target<'a> {
@@ -78,7 +79,23 @@ impl ProjectSession {
         for (key, keys) in types {
             input = self.override_types(&input, &target, key, keys, inputs)?;
         }
+        let new_package = matches!(
+            plan.prepared.request,
+            ObjectRequest::Create {
+                kind: MetadataKind::XDTOPackage,
+                template: None,
+                ..
+            }
+        );
         for (key, value) in values {
+            if id.as_str().starts_with("xdto-package:") && key == "Namespace" {
+                if !new_package {
+                    return Err(invalid("Namespace", "unsupported_property"));
+                }
+                if value.is_empty() {
+                    continue; // Blank optional input uses the descriptor's generated namespace.
+                }
+            }
             if key == "TableType"
                 && matches!(
                     plan.prepared.request,
@@ -117,6 +134,44 @@ impl ProjectSession {
             inputs,
         )?;
         file.after = Some(input.into_bytes());
+        if new_package {
+            return self.add_xdto_payload(plan, inputs);
+        }
+        Ok(())
+    }
+
+    fn add_xdto_payload(
+        &self,
+        plan: &mut ObjectPlan,
+        inputs: &mut Inputs,
+    ) -> Result<(), ObjectError> {
+        let id = plan.object_id.as_ref().ok_or(EditError::Conflict)?;
+        let (_, paths) = self
+            .source
+            .descriptor_candidates(id)
+            .map_err(WorkspaceError::Source)?;
+        let file = plan
+            .files
+            .iter()
+            .find(|file| paths.contains(&file.path))
+            .ok_or(EditError::Conflict)?;
+        let input = text(file.after.as_deref().ok_or(EditError::Conflict)?)?;
+        let document = xml::document(input)?;
+        let node = document
+            .root_element()
+            .children()
+            .find(|node| node.has_tag_name((xml::MD, "XDTOPackage")))
+            .ok_or(EditError::InvalidXml)?;
+        let namespace = unique_value(node, MetadataKind::XDTOPackage, "Namespace")?;
+        let path = file.path.with_extension("").join("Ext/Package.bin");
+        let root = self.project().source();
+        super::copying::ensure_absent(root, inputs, &path, id)?;
+        plan.files.push(FileChange {
+            path,
+            before: None,
+            after: Some(empty_xdto_package(namespace)?),
+        });
+        plan.directories = target_directories(root, inputs, &plan.files, Vec::new())?;
         Ok(())
     }
 
@@ -320,7 +375,7 @@ impl ProjectSession {
                 .find(|node| node.is_element() && node.range() == context.range)
                 .ok_or(EditError::Conflict)?;
             let other = unique_value(node, kind, key)?;
-            let equal = if kind == MetadataKind::URLTemplate {
+            let equal = if matches!(kind, MetadataKind::URLTemplate | MetadataKind::XDTOPackage) {
                 other == value
             } else {
                 crate::project::metadata_rename::same_name(other, value)
@@ -335,6 +390,31 @@ impl ProjectSession {
         }
         Ok(())
     }
+}
+
+/// Designer uses an XML package payload despite the binary-looking file suffix.
+fn empty_xdto_package(namespace: &str) -> Result<Vec<u8>, ObjectError> {
+    if namespace.is_empty()
+        || namespace
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || matches!(
+            namespace,
+            "http://www.w3.org/2001/XMLSchema"
+                | "http://www.w3.org/2001/XMLSchema-instance"
+                | "http://www.w3.org/XML/1998/namespace"
+                | "http://www.w3.org/2000/xmlns/"
+                | "http://v8.1c.ru/8.1/data/core"
+                | "http://v8.1c.ru/8.1/data/enterprise/current-config"
+        )
+    {
+        return Err(invalid("Namespace", "invalid_value"));
+    }
+    let namespace = escape_attribute(namespace)?;
+    Ok(format!(
+        "\u{feff}<package xmlns=\"http://v8.1c.ru/8.1/xdto\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" \
+         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" targetNamespace=\"{namespace}\">\r\n</package>\r\n"
+    ).into_bytes())
 }
 
 /// Omitted HTTP fields use platform defaults; an explicit empty URL template stays empty.

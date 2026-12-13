@@ -49,6 +49,7 @@ pub const fn unique_property(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::WebService => Some("DescriptorFileName"),
         MetadataKind::URLTemplate => Some("Template"),
         MetadataKind::Method => Some("HTTPMethod"),
+        MetadataKind::XDTOPackage => Some("Namespace"),
         _ => None,
     }
 }
