@@ -1511,3 +1511,8 @@ metadata-ws-reference-about = Показать локальный контрак
 metadata-ws-reference-preview-about = Подготовить замену WSDL без записи.
 metadata-ws-reference-apply-about = Применить проверенную замену WSDL.
 metadata-wsdl-help = Локальный самодостаточный файл WSDL 1.1 (UTF-8)
+
+metadata-common-picture-about = Показать состояние обычного PNG общей картинки.
+metadata-common-picture-preview-about = Подготовить добавление или замену PNG без записи.
+metadata-common-picture-apply-about = Применить проверенный PNG общей картинки.
+metadata-picture-png-help = Локальный статический PNG, до 4 МиБ

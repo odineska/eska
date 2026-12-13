@@ -14,6 +14,8 @@ use support::TestDir;
 
 #[path = "cli/add.rs"]
 mod add;
+#[path = "cli/common_picture.rs"]
+mod common_picture;
 #[path = "cli/libraries.rs"]
 mod libraries;
 #[path = "cli/metadata_creation.rs"]

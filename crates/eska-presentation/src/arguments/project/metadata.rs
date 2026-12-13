@@ -61,6 +61,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     WsReference(InspectArgs),
     #[command(disable_help_flag = true)]
+    CommonPicture(InspectArgs),
+    #[command(disable_help_flag = true)]
+    CommonPicturePreview(CommonPictureInput),
+    #[command(disable_help_flag = true)]
+    CommonPictureApply(CommonPictureInput),
+    #[command(disable_help_flag = true)]
     WsReferencePreview(WsReferenceInput),
     #[command(disable_help_flag = true)]
     WsReferenceApply(WsReferenceInput),
@@ -114,6 +120,15 @@ pub struct WsReferenceInput {
     pub help: Option<bool>,
 }
 
+#[derive(Debug, Args)]
+pub struct CommonPictureInput {
+    pub input: PathBuf,
+    #[arg(long)]
+    pub png: PathBuf,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
 /// Localize help while keeping every machine response independent of --lang.
 #[must_use]
 pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command {
@@ -130,6 +145,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "inspect",
         "xdto-types",
         "ws-reference",
+        "common-picture",
+        "common-picture-preview",
+        "common-picture-apply",
         "ws-reference-preview",
         "ws-reference-apply",
         "xdto-type-preview",
@@ -150,10 +168,19 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
             let command = command
                 .about(locale.text(&format!("metadata-{name}-about")))
                 .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-            if matches!(name, "inspect" | "xdto-types" | "ws-reference") {
+            if matches!(
+                name,
+                "inspect" | "xdto-types" | "ws-reference" | "common-picture"
+            ) {
                 command.mut_arg("object", |arg| {
                     arg.help(locale.text("metadata-object-help"))
                 })
+            } else if matches!(name, "common-picture-preview" | "common-picture-apply") {
+                command
+                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+                    .mut_arg("png", |arg| {
+                        arg.help(locale.text("metadata-picture-png-help"))
+                    })
             } else if matches!(name, "ws-reference-preview" | "ws-reference-apply") {
                 command
                     .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))

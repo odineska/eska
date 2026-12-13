@@ -650,3 +650,27 @@ eska metadata ws-reference-apply request.json --wsdl ./example.wsdl
 сохраняются в контракте, но ESKA их не вызывает. Дескриптор, включая
 `LocationURL`, остаётся без изменений. Если прежний контракт использует
 соседние файлы, замена отклоняется без их удаления.
+
+
+## Общая картинка со статическим PNG
+
+```sh
+eska metadata create --kind common-picture --name Logo --format json --no-input
+eska metadata common-picture --object common-picture:Logo
+eska metadata common-picture-preview request.json --png ./logo.png
+eska metadata common-picture-apply request.json --png ./logo.png
+```
+
+В запросе `request.json` укажите `schemaVersion: 1`, `objectId: "common-picture:Logo"`
+и `snapshot` из команды просмотра. Для применения добавьте `outputSnapshot`
+из предпросмотра. При первом добавлении обёртка `Ext/Picture.xml` и PNG
+записываются одним планом; при замене уже существующего PNG обёртка
+остаётся побайтно прежней. Существующий UUID и ссылки из форм не меняются.
+Повтор с тем же PNG не переписывает файл. Если изменился какой-либо ресурс
+до подтверждения, получите новый предпросмотр.
+
+Предназначено для собственных общих картинок основной конфигурации. PNG
+должен быть статическим и корректно декодироваться; предел файла 4 МиБ,
+стороны 4096 пикселей и всего 4 194 304 пикселя. SVG, ZIP-варианты,
+заимствованная картинка и явная очистка не преобразуются в PNG.
+Проверка отображения в Explorer не заменяет импорт и обратную выгрузку в 1С.

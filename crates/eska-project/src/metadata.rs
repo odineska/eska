@@ -16,7 +16,9 @@ use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     configurator::TreeOptions,
     metadata_model::{NodeId, ObjectId},
-    metadata_workspace::{MAX_WSDL_BYTES, MetadataWorkspace, ProjectSession, WsReferenceError},
+    metadata_workspace::{
+        MAX_COMMON_PNG_BYTES, MAX_WSDL_BYTES, MetadataWorkspace, ProjectSession, WsReferenceError,
+    },
 };
 
 struct MetadataHandler<'a> {
@@ -55,6 +57,10 @@ impl MetadataHandler<'_> {
         let project = workspace
             .project_mut(&scope)
             .map_err(|error| editing::failure(error.into()))?;
+        self.execute_scoped(project)
+    }
+
+    fn execute_scoped(&self, project: &mut ProjectSession) -> Result<Value, Value> {
         let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
         match &self.args.command {
             MetadataCommand::PredefinedMoveTargets(args) => {
@@ -78,6 +84,11 @@ impl MetadataHandler<'_> {
             MetadataCommand::XdtoTypes(_)
             | MetadataCommand::XdtoTypePreview(_)
             | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
+            MetadataCommand::CommonPicture(_)
+            | MetadataCommand::CommonPicturePreview(_)
+            | MetadataCommand::CommonPictureApply(_) => {
+                common_picture_command(project, &self.args.command)
+            }
             MetadataCommand::WsReference(_)
             | MetadataCommand::WsReferencePreview(_)
             | MetadataCommand::WsReferenceApply(_) => {
@@ -142,6 +153,69 @@ impl MetadataHandler<'_> {
             }
             _ => Err(failure("invalid_request")),
         }
+    }
+}
+
+fn common_picture_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    let object_failure = crate::ide::authoring::object_failure;
+    match command {
+        MetadataCommand::CommonPicture(args) => {
+            let id = args
+                .object
+                .as_ref()
+                .ok_or_else(|| failure("invalid_request"))?;
+            project
+                .common_picture_state(&parse_id(&json!(id))?)
+                .map(|state| json!(state))
+                .map_err(object_failure)
+        }
+        MetadataCommand::CommonPicturePreview(args) | MetadataCommand::CommonPictureApply(args) => {
+            let apply = matches!(command, MetadataCommand::CommonPictureApply(_));
+            let input = read_input(
+                &args.input,
+                &["schemaVersion", "objectId", "snapshot", "outputSnapshot"],
+            )?;
+            let id = parse_id(&input["objectId"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let output = if apply {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            let metadata =
+                std::fs::metadata(&args.png).map_err(|_| failure("input_unavailable"))?;
+            if !metadata.is_file() {
+                return Err(failure("input_unavailable"));
+            }
+            if metadata.len() > MAX_COMMON_PNG_BYTES as u64 {
+                return Err(failure("input_too_large"));
+            }
+            let mut png = Vec::new();
+            std::fs::File::open(&args.png)
+                .map_err(|_| failure("input_unavailable"))?
+                .take(MAX_COMMON_PNG_BYTES as u64 + 1)
+                .read_to_end(&mut png)
+                .map_err(|_| failure("input_unavailable"))?;
+            if png.len() > MAX_COMMON_PNG_BYTES {
+                return Err(failure("input_too_large"));
+            }
+            project
+                .common_picture_png(&id, snapshot, &png, output)
+                .map(|result| json!(result))
+                .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
     }
 }
 

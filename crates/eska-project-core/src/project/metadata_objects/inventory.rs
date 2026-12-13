@@ -7,9 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::{ObjectError, ObjectPlan, ObjectRequest, invalid};
+use super::{ObjectError, ObjectPlan, invalid};
 use crate::project::{
     metadata_edit::EditError,
     metadata_rename::inventory::{Inventory, MAX_XML_BYTES, file_hash},
@@ -194,7 +195,7 @@ impl Inputs {
         );
     }
 
-    pub fn snapshot(&self, request: &ObjectRequest) -> Result<String, ObjectError> {
+    pub fn snapshot(&self, request: &impl Serialize) -> Result<String, ObjectError> {
         let mut digest = Sha256::new();
         digest
             .update(serde_json::to_vec(request).map_err(|_| invalid("request", "serialization"))?);

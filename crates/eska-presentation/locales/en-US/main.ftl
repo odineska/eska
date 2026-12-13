@@ -1511,3 +1511,8 @@ metadata-ws-reference-about = Show the local WS reference contract.
 metadata-ws-reference-preview-about = Preview WSDL replacement without writing.
 metadata-ws-reference-apply-about = Apply the reviewed WSDL replacement.
 metadata-wsdl-help = Local self-contained WSDL 1.1 file (UTF-8)
+
+metadata-common-picture-about = Show the state of a static PNG common picture.
+metadata-common-picture-preview-about = Preview adding or replacing a PNG without writing.
+metadata-common-picture-apply-about = Apply the reviewed PNG for a common picture.
+metadata-picture-png-help = Local static PNG file, up to 4 MiB

@@ -82,7 +82,10 @@ impl ProjectSession {
         };
         let owner_document = matches!(
             kind,
-            MetadataKind::ExternalDataTable | MetadataKind::XDTOPackage | MetadataKind::WSReference
+            MetadataKind::ExternalDataTable
+                | MetadataKind::XDTOPackage
+                | MetadataKind::WSReference
+                | MetadataKind::CommonPicture
         )
         .then(|| xml::document(&owner.input))
         .transpose()?;

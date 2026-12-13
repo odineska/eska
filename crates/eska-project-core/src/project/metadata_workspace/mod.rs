@@ -2,6 +2,7 @@
 
 mod activity;
 mod cache;
+mod common_picture;
 mod creation;
 mod editing;
 mod editing_calculation_links;
@@ -35,6 +36,7 @@ pub use activity::{
     ActivityProject, ActivityWorkspace, PreparedResume, ResumeFailure, SuspendedProject,
 };
 pub use cache::{CacheLimits, CacheStats};
+pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_COMMON_PNG_BYTES};
 pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
 pub use editing_history::{HistoryOperation, PropertyReplay};
 pub use editing_linked::PropertyEditPlan;
