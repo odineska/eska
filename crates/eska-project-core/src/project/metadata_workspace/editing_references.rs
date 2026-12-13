@@ -176,9 +176,24 @@ impl ProjectSession {
             crate::project::metadata_edit::predefined_dimensions::DOMAIN => {
                 self.account_dimension_choices(id, values)
             }
-            crate::project::metadata_edit::predefined_base::DOMAIN => {
-                self.calculation_base_choices(id, values)
-            }
+            crate::project::metadata_edit::predefined_calculation_links::DOMAIN => self
+                .calculation_choices(
+                    id,
+                    crate::project::metadata_edit::predefined_calculation_links::List::Base,
+                    values,
+                ),
+            crate::project::metadata_edit::predefined_calculation_links::LEADING_DOMAIN => self
+                .calculation_choices(
+                    id,
+                    crate::project::metadata_edit::predefined_calculation_links::List::Leading,
+                    values,
+                ),
+            crate::project::metadata_edit::predefined_calculation_links::DISPLACED_DOMAIN => self
+                .calculation_choices(
+                    id,
+                    crate::project::metadata_edit::predefined_calculation_links::List::Displaced,
+                    values,
+                ),
             reference_lists::EXTERNAL_TABLE_FIELDS => self.external_table_field_choices(id),
             _ => self.reference_list_choices(domain),
         }

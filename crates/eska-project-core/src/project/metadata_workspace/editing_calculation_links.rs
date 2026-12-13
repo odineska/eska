@@ -1,4 +1,4 @@
-//! Scope a predefined calculation base to the plans declared in its owner's descriptor.
+//! Scope the three calculation link editors to their permitted plans and source revision.
 use super::{
     ObjectSummary, ProjectSession, PropertyEditError, WorkspaceError,
     editing_references::PropertyReferenceChoice,
@@ -8,7 +8,8 @@ use crate::project::{
     metadata_edit::{
         EditError, EditPlan, FieldStep,
         predefined::{NS, OwnerKind},
-        predefined_base as base, snapshot,
+        predefined_calculation_links::{self as links, List},
+        snapshot,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_parser::{self, PropertiesMode},
@@ -17,18 +18,54 @@ use crate::project::{
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn path_is_base(path: &[FieldStep]) -> bool {
-    matches!(path, [step] if step.occurrence == 0 && step.key == base::key())
+pub(super) fn calculation_list(path: &[FieldStep]) -> Option<List> {
+    let [step] = path else {
+        return None;
+    };
+    (step.occurrence == 0)
+        .then(|| List::ALL.into_iter().find(|list| step.key == list.key()))
+        .flatten()
 }
 
 pub(super) struct Scope {
     pub token: String,
     choices: BTreeMap<String, ObjectSummary>,
+    base: Option<BTreeSet<ObjectId>>,
+    displaced: Option<ObjectId>,
 }
 
 impl Scope {
-    fn validate(&self, values: &[String]) -> Result<(), EditError> {
-        if values.iter().all(|value| self.choices.contains_key(value)) {
+    pub(super) const fn available(&self, list: List) -> bool {
+        match list {
+            List::Base => self.base.is_some(),
+            List::Leading => true,
+            List::Displaced => self.displaced.is_some(),
+        }
+    }
+
+    fn includes(&self, list: List, choice: &ObjectSummary) -> bool {
+        let Some(parent) = &choice.parent else {
+            return false;
+        };
+        match list {
+            List::Base => self
+                .base
+                .as_ref()
+                .is_some_and(|plans| plans.contains(parent)),
+            List::Leading => true,
+            List::Displaced => self.displaced.as_ref() == Some(parent),
+        }
+    }
+
+    fn validate(&self, list: List, values: &[String]) -> Result<(), EditError> {
+        if !self.available(list) {
+            return Err(EditError::UnsupportedValue);
+        }
+        if values.iter().all(|value| {
+            self.choices
+                .get(value)
+                .is_some_and(|choice| self.includes(list, choice))
+        }) {
             Ok(())
         } else {
             Err(EditError::InvalidValue)
@@ -37,7 +74,7 @@ impl Scope {
 }
 
 impl ProjectSession {
-    pub(super) fn calculation_base_scope(&self, id: &ObjectId) -> Result<Scope, PropertyEditError> {
+    pub(super) fn calculation_scope(&self, id: &ObjectId) -> Result<Scope, PropertyEditError> {
         if self.project().configuration().project_type() != ProjectType::Configuration {
             return Err(EditError::UnsupportedValue.into());
         }
@@ -70,99 +107,154 @@ impl ProjectSession {
         };
         check_declared(&owner)?;
         let doc = Document::parse(&definition).map_err(|_| EditError::InvalidXml)?;
-        let plans = base::declared_plans(&doc, owner_name)?;
+        let base = links::declared_plans(&doc, owner_name)
+            .ok()
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(|name| {
+                        ObjectId::from_parts(
+                            None,
+                            MetadataKind::ChartOfCalculationTypes.as_str(),
+                            name,
+                        )
+                    })
+                    .collect::<BTreeSet<_>>()
+            })
+            .filter(|plans| plans.iter().all(|plan| check_declared(plan).is_ok()));
+        let displaced = links::uses_action_period(&doc, owner_name)
+            .unwrap_or(false)
+            .then_some(owner);
+        let plans = declarations
+            .references
+            .iter()
+            .filter(|entry| entry.kind == MetadataKind::ChartOfCalculationTypes)
+            .map(|entry| &entry.id)
+            .collect::<BTreeSet<_>>();
         let mut hashes = vec![
             id.to_string(),
             snapshot(&configuration),
             snapshot(&definition),
         ];
         let mut choices = BTreeMap::new();
-        for name in plans {
-            let plan =
-                ObjectId::from_parts(None, MetadataKind::ChartOfCalculationTypes.as_str(), name);
-            check_declared(&plan)?;
-            let (_, descriptor) = self.editing_source(&plan)?;
-            let parsed = metadata_parser::parse(&descriptor, None, PropertiesMode::Summary)
-                .map_err(|_| EditError::InvalidXml)?;
-            if parsed
-                .objects
-                .first()
-                .is_none_or(|object| object.metadata.id() != &plan)
-            {
-                return Err(EditError::Conflict.into());
-            }
-            hashes.push(snapshot(&descriptor));
-            let path = self
-                .source
-                .predefined_path(&plan)
-                .map_err(WorkspaceError::Source)?
-                .ok_or(EditError::UnsupportedValue)?;
-            let payload = self
-                .source
-                .read_xml(&path)
-                .map_err(WorkspaceError::Source)?;
-            if let Some(payload) = payload {
-                hashes.push(snapshot(&payload));
-                choices.extend(read_choices(&payload, &plan, name, id)?);
-            } else {
-                hashes.push("missing".to_owned());
-            }
+        for plan in plans {
+            check_declared(plan)?;
+            self.read_calculation_plan(plan, id, &mut hashes, &mut choices)?;
         }
         Ok(Scope {
             token: snapshot(&hashes.join("\0")),
             choices,
+            base,
+            displaced,
         })
     }
 
-    pub(super) fn calculation_base_choices(
+    fn read_calculation_plan(
+        &self,
+        plan: &ObjectId,
+        id: &ObjectId,
+        hashes: &mut Vec<String>,
+        choices: &mut BTreeMap<String, ObjectSummary>,
+    ) -> Result<(), PropertyEditError> {
+        let name = plan
+            .as_str()
+            .split_once(':')
+            .ok_or(EditError::InvalidValue)?
+            .1;
+        let (_, descriptor) = self.editing_source(plan)?;
+        let parsed = metadata_parser::parse(&descriptor, None, PropertiesMode::Summary)
+            .map_err(|_| EditError::InvalidXml)?;
+        if parsed
+            .objects
+            .first()
+            .is_none_or(|object| object.metadata.id() != plan)
+        {
+            return Err(EditError::Conflict.into());
+        }
+        hashes.push(snapshot(&descriptor));
+        let path = self
+            .source
+            .predefined_path(plan)
+            .map_err(WorkspaceError::Source)?
+            .ok_or(EditError::UnsupportedValue)?;
+        let payload = self
+            .source
+            .read_xml(&path)
+            .map_err(WorkspaceError::Source)?;
+        if let Some(payload) = payload {
+            hashes.push(snapshot(&payload));
+            choices.extend(read_choices(&payload, plan, name, id)?);
+        } else {
+            hashes.push("missing".to_owned());
+        }
+        Ok(())
+    }
+
+    pub(super) fn calculation_choices(
         &self,
         id: &ObjectId,
+        list: List,
         existing: &[String],
     ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
-        let scope = self.calculation_base_scope(id)?;
-        scope.validate(existing)?;
+        let scope = self.calculation_scope(id)?;
+        scope.validate(list, existing)?;
         Ok(scope
             .choices
-            .into_iter()
+            .iter()
+            .filter(|(_, object)| scope.includes(list, object))
             .map(|(value, object)| PropertyReferenceChoice {
-                value,
-                object,
+                value: value.clone(),
+                object: object.clone(),
                 standard_attribute: None,
             })
             .collect())
     }
 
-    pub(super) fn plan_calculation_base(
+    pub(super) fn plan_calculation_list(
         &self,
         id: &ObjectId,
         input: &str,
+        list: List,
         values: &[String],
         context: Option<&str>,
     ) -> Result<EditPlan, PropertyEditError> {
-        let scope = self.calculation_base_scope(id)?;
+        let scope = self.calculation_scope(id)?;
         if context.ok_or(EditError::ContextRequired)? != scope.token {
             return Err(EditError::Conflict.into());
         }
-        scope.validate(values)?;
+        scope.validate(list, values)?;
         Ok(with_item(input, id, |item| {
-            scope.validate(&base::values(item)?)?;
-            base::replace(input, item, values)
+            scope.validate(list, &links::values(item, list)?)?;
+            links::replace(input, item, list, values)
         })?)
     }
 
-    pub(super) fn validate_calculation_base_replay(
+    pub(super) fn validate_calculation_replay(
         &self,
         id: &ObjectId,
         plan: &EditPlan,
     ) -> Result<(), PropertyEditError> {
-        let before = with_item(plan.original(), id, base::values);
-        let after = with_item(plan.output(), id, base::values);
-        match (before, after) {
-            (Ok(before), Ok(after)) if before != after => {
-                self.calculation_base_scope(id)?.validate(&after)?;
+        let read = |xml| {
+            with_item(xml, id, |item| {
+                Ok(List::ALL.map(|list| links::values(item, list)))
+            })
+        };
+        let before = read(plan.original())?;
+        let after = read(plan.output())?;
+        let mut scope = None;
+        for ((list, before), after) in List::ALL.into_iter().zip(before).zip(after) {
+            match (before, after) {
+                (Ok(before), Ok(after)) if before != after => {
+                    let current = if let Some(current) = &scope {
+                        current
+                    } else {
+                        scope.insert(self.calculation_scope(id)?)
+                    };
+                    current.validate(list, &after)?;
+                }
+                (Ok(_), Err(error)) => return Err(error.into()),
+                _ => (),
             }
-            (Ok(_), Err(error)) => return Err(error.into()),
-            _ => (),
         }
         Ok(())
     }

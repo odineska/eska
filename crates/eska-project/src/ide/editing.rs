@@ -32,6 +32,11 @@ pub(super) fn retain_legacy_fields(schema: &mut Value, minor: u32) {
         fields.retain(|field| {
             let keep = (minor >= 10 || field["linked"] != true)
                 && (minor >= 11 || field["schema"]["kind"] != "unsignedInteger")
+                && (minor >= 67
+                    || !matches!(
+                        field["schema"]["domain"].as_str(),
+                        Some("PredefinedCalculationLeading" | "PredefinedCalculationDisplaced")
+                    ))
                 && (minor >= 66 || field["schema"]["domain"] != "PredefinedCalculationBase")
                 && (minor >= 64 || field["schema"]["domain"] != "predefinedCharacteristic")
                 && (minor >= 63 || field["schema"]["domain"] != "PredefinedAccountDimensions")

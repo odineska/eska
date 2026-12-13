@@ -1130,7 +1130,7 @@ platform-property-predef-Code = Code
 platform-property-predef-Description = Description
 
 # ChartOfCalculationTypesPredefinedItem|displaced
-platform-property-predef-Displaced = Displaced
+platform-property-predef-Displaced = Displacing calculation types
 
 # Reviewed Designer XML structural field
 platform-property-predef-ExtDimensionAccountingFlag = Extra dimension accounting flag
@@ -1148,7 +1148,7 @@ platform-property-predef-IsFolder = Is folder
 platform-property-predef-Item = Item
 
 # ChartOfCalculationTypesPredefinedItem|leading
-platform-property-predef-Leading = Leading
+platform-property-predef-Leading = Leading calculation types
 
 # PredefinedItem|name
 platform-property-predef-Name = Name

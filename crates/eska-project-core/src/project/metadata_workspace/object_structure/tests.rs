@@ -3106,9 +3106,9 @@ fn calculation_base_fixture() -> (Stand, String) {
 }
 
 #[test]
-fn predefined_base_uses_declared_plans_and_rejects_stale_choices() {
+fn predefined_calculation_links_uses_declared_plans_and_rejects_stale_choices() {
     use crate::project::{
-        metadata_edit::{PropertyChange, predefined_base::DOMAIN},
+        metadata_edit::{PropertyChange, predefined_calculation_links::DOMAIN},
         metadata_workspace::PropertyEditError,
     };
     let (stand, original) = calculation_base_fixture();
@@ -3201,4 +3201,180 @@ fn predefined_base_uses_declared_plans_and_rejects_stale_choices() {
         .undo_property(&item, &latest.properties.snapshot, None, true)
         .unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+fn predefined_leading_and_displaced_lists_keep_separate_plan_scopes_and_history() {
+    use crate::project::{
+        metadata_edit::{PropertyChange, predefined_calculation_links::List},
+        metadata_workspace::PropertyEditError,
+    };
+    let (stand, original) = calculation_base_fixture();
+    let owner_path = "ChartsOfCalculationTypes/Rates.xml";
+    let definition = fs::read_to_string(stand.source().join(owner_path)).unwrap();
+    let enabled = definition.replace(
+        "</Properties>",
+        "<ActionPeriodUse>true</ActionPeriodUse></Properties>",
+    );
+    stand.write(owner_path, &enabled);
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let rates = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let item = id(MetadataKind::PredefinedItem, "Bonus", Some(&rates));
+    let state = project.property_editing(&item).unwrap();
+    let leading = state
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key == List::Leading.key())
+        .unwrap();
+    let displaced = state
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key == List::Displaced.key())
+        .unwrap();
+    let external = "ChartOfCalculationTypes.Outside.Salary";
+    let local = "ChartOfCalculationTypes.Rates.Salary";
+    let choices = |project: &mut ProjectSession, path: &[_]| {
+        project
+            .property_reference_choices(&item, path)
+            .unwrap()
+            .into_iter()
+            .map(|choice| choice.value)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        choices(project, &leading.path)
+            .iter()
+            .any(|value| value == external)
+    );
+    assert_eq!(
+        choices(project, &displaced.path),
+        ["ChartOfCalculationTypes.Rates.Leave", local]
+    );
+    let change = |value: &str| PropertyChange::References {
+        values: vec![value.to_owned()],
+    };
+    let token = state.context_snapshot.as_deref();
+    assert!(matches!(
+        project.preview_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &displaced.path,
+            &change(external)
+        ),
+        Err(PropertyEditError::Edit(EditError::InvalidValue))
+    ));
+    let dependent = "ChartsOfCalculationTypes/Outside/Ext/Predefined.xml";
+    let other = fs::read_to_string(stand.source().join(dependent)).unwrap();
+    stand.write(dependent, &format!("{other}\n"));
+    assert!(matches!(
+        project.preview_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &leading.path,
+            &change(external)
+        ),
+        Err(PropertyEditError::Edit(EditError::Conflict))
+    ));
+    stand.write(dependent, &other);
+    for (field, value) in [(leading, external), (displaced, local)] {
+        verify_calculation_link_replay(project, &stand, &item, &field.path, value, &original);
+    }
+    verify_disabled_calculation_modes(project, &stand, &item, &enabled, &displaced.path);
+}
+
+fn verify_calculation_link_replay(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    item: &ObjectId,
+    path: &[crate::project::metadata_edit::FieldStep],
+    value: &str,
+    original: &str,
+) {
+    use crate::project::metadata_edit::PropertyChange;
+    let change = PropertyChange::References {
+        values: vec![value.to_owned()],
+    };
+    let target = stand
+        .source()
+        .join("ChartsOfCalculationTypes/Rates/Ext/Predefined.xml");
+    let state = project.property_editing(item).unwrap();
+    let token = state.context_snapshot.as_deref();
+    let candidate = project
+        .preview_property(item, &state.properties.snapshot, token, path, &change)
+        .unwrap();
+    let tag = &path[0].key.name;
+    let old = format!(
+        "<{tag}><CalculationType>ChartOfCalculationTypes.Rates.Leave</CalculationType></{tag}>"
+    );
+    let new = format!(
+        "<{tag}><CalculationType xmlns='http://v8.1c.ru/8.3/xcf/predef'>{value}</CalculationType></{tag}>"
+    );
+    assert_eq!(
+        candidate.output().replace(
+            "\"http://v8.1c.ru/8.3/xcf/predef\"",
+            "'http://v8.1c.ru/8.3/xcf/predef'"
+        ),
+        original.replace(&old, &new)
+    );
+    project
+        .update_property(item, &state.properties.snapshot, token, path, &change)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), candidate.output());
+    let next = project.property_editing(item).unwrap();
+    project
+        .undo_property(item, &next.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+}
+
+fn verify_disabled_calculation_modes(
+    project: &mut ProjectSession,
+    stand: &Stand,
+    item: &ObjectId,
+    enabled: &str,
+    displaced: &[crate::project::metadata_edit::FieldStep],
+) {
+    use crate::project::{
+        metadata_edit::{PropertyChange, predefined_calculation_links::List},
+        metadata_workspace::PropertyEditError,
+    };
+    stand.write(
+        "ChartsOfCalculationTypes/Rates.xml",
+        &enabled
+            .replace(">true</ActionPeriodUse>", ">false</ActionPeriodUse>")
+            .replace(
+                ">OnActionPeriod</DependenceOnCalculationTypes>",
+                ">DontUse</DependenceOnCalculationTypes>",
+            ),
+    );
+    let disabled = project.property_editing(item).unwrap();
+    assert!(
+        !disabled
+            .properties
+            .fields
+            .iter()
+            .any(|field| [List::Displaced.key(), List::Base.key()].contains(&field.path[0].key))
+    );
+    assert!(
+        disabled
+            .properties
+            .fields
+            .iter()
+            .any(|field| field.path[0].key == List::Leading.key())
+    );
+    assert!(matches!(
+        project.preview_property(
+            item,
+            &disabled.properties.snapshot,
+            disabled.context_snapshot.as_deref(),
+            displaced,
+            &PropertyChange::References { values: Vec::new() }
+        ),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
 }

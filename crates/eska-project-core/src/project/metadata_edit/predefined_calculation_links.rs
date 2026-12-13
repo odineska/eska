@@ -1,11 +1,45 @@
-//! Designer stores a calculation item's ordered base as direct `CalculationType` rows.
+//! Designer stores ordered calculation links as direct `CalculationType` rows.
 use super::{EditError, EditPlan, Replacement, ScalarSchema, patch, predefined::NS, schema::MD};
 use crate::project::{metadata_model::PropertyKey, metadata_rename::validate_name};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DOMAIN: &str = "PredefinedCalculationBase";
-const KEY: &str = "Base";
+pub const LEADING_DOMAIN: &str = "PredefinedCalculationLeading";
+pub const DISPLACED_DOMAIN: &str = "PredefinedCalculationDisplaced";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum List {
+    Base,
+    Leading,
+    Displaced,
+}
+
+impl List {
+    pub const ALL: [Self; 3] = [Self::Base, Self::Leading, Self::Displaced];
+
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Base => "Base",
+            Self::Leading => "Leading",
+            Self::Displaced => "Displaced",
+        }
+    }
+    pub const fn domain(self) -> &'static str {
+        match self {
+            Self::Base => DOMAIN,
+            Self::Leading => LEADING_DOMAIN,
+            Self::Displaced => DISPLACED_DOMAIN,
+        }
+    }
+    pub fn key(self) -> PropertyKey {
+        PropertyKey {
+            name: self.tag().to_owned(),
+            namespace: Some(NS.to_owned()),
+        }
+    }
+}
+
 const FAMILY: &str = "ChartOfCalculationTypes";
 const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
@@ -44,15 +78,32 @@ fn elements<'a, 'b>(node: Node<'a, 'b>) -> impl Iterator<Item = Node<'a, 'b>> {
     })
 }
 
-pub fn declared_plans<'a>(
-    input: &'a Document<'_>,
-    expected: &str,
-) -> Result<BTreeSet<&'a str>, EditError> {
+fn properties<'a, 'b>(input: &'a Document<'b>, expected: &str) -> Result<Node<'a, 'b>, EditError> {
     let owner = child(input.root_element(), MD, FAMILY)?.ok_or(EditError::UnsupportedValue)?;
     let props = child(owner, MD, "Properties")?.ok_or(EditError::InvalidXml)?;
     if plain(child(props, MD, "Name")?.ok_or(EditError::InvalidXml)?)? != expected {
         return Err(EditError::Conflict);
     }
+    Ok(props)
+}
+
+pub fn uses_action_period(input: &Document<'_>, expected: &str) -> Result<bool, EditError> {
+    let props = properties(input, expected)?;
+    match child(props, MD, "ActionPeriodUse")?
+        .map(plain)
+        .transpose()?
+    {
+        Some("true" | "1") => Ok(true),
+        None | Some("false" | "0") => Ok(false),
+        Some(_) => Err(EditError::InvalidValue),
+    }
+}
+
+pub fn declared_plans<'a>(
+    input: &'a Document<'_>,
+    expected: &str,
+) -> Result<BTreeSet<&'a str>, EditError> {
+    let props = properties(input, expected)?;
     let mode = plain(
         child(props, MD, "DependenceOnCalculationTypes")?.ok_or(EditError::UnsupportedValue)?,
     )?;
@@ -84,17 +135,10 @@ pub fn declared_plans<'a>(
     Ok(plans)
 }
 
-pub fn key() -> PropertyKey {
-    PropertyKey {
-        name: KEY.to_owned(),
-        namespace: Some(NS.to_owned()),
-    }
-}
-
-pub fn schema(item: Node<'_, '_>) -> Result<ScalarSchema, EditError> {
+pub fn schema(item: Node<'_, '_>, list: List) -> Result<ScalarSchema, EditError> {
     Ok(ScalarSchema::References {
-        domain: DOMAIN.to_owned(),
-        values: values(item)?,
+        domain: list.domain().to_owned(),
+        values: values(item, list)?,
     })
 }
 
@@ -114,8 +158,8 @@ fn validate(values: &[String]) -> Result<(), EditError> {
     Ok(())
 }
 
-pub fn values(item: Node<'_, '_>) -> Result<Vec<String>, EditError> {
-    let result: Vec<_> = rows(item)?
+pub fn values(item: Node<'_, '_>, list: List) -> Result<Vec<String>, EditError> {
+    let result: Vec<_> = rows(item, list)?
         .into_iter()
         .map(|(value, _)| value.to_owned())
         .collect();
@@ -123,8 +167,8 @@ pub fn values(item: Node<'_, '_>) -> Result<Vec<String>, EditError> {
     Ok(result)
 }
 
-fn rows<'a, 'b>(item: Node<'a, 'b>) -> Result<Vec<(&'a str, Node<'a, 'b>)>, EditError> {
-    let Some(container) = child(item, NS, KEY)? else {
+fn rows<'a, 'b>(item: Node<'a, 'b>, list: List) -> Result<Vec<(&'a str, Node<'a, 'b>)>, EditError> {
+    let Some(container) = child(item, NS, list.tag())? else {
         return Ok(Vec::new());
     };
     if container.attributes().len() != 0 {
@@ -141,10 +185,15 @@ fn rows<'a, 'b>(item: Node<'a, 'b>) -> Result<Vec<(&'a str, Node<'a, 'b>)>, Edit
         .collect()
 }
 
-pub fn replace(input: &str, item: Node<'_, '_>, desired: &[String]) -> Result<EditPlan, EditError> {
+pub fn replace(
+    input: &str,
+    item: Node<'_, '_>,
+    list: List,
+    desired: &[String],
+) -> Result<EditPlan, EditError> {
     validate(desired)?;
-    let current = rows(item)?;
-    let container = child(item, NS, KEY)?;
+    let current = rows(item, list)?;
+    let container = child(item, NS, list.tag())?;
     if current
         .iter()
         .map(|(value, _)| *value)
@@ -194,9 +243,12 @@ pub fn replace(input: &str, item: Node<'_, '_>, desired: &[String]) -> Result<Ed
         if let Some(container) = container {
             changes.push(patch::empty_content(input, container, extra)?);
         } else {
-            let block = format!("<Base xmlns=\"{NS}\">{extra}</Base>");
+            let tag = list.tag();
+            let block = format!("<{tag} xmlns=\"{NS}\">{extra}</{tag}>");
             if let Some(next) = item.children().find(|node| {
-                node.has_tag_name((NS, "Leading")) || node.has_tag_name((NS, "Displaced"))
+                List::ALL
+                    .into_iter()
+                    .any(|next| next > list && node.has_tag_name((NS, next.tag())))
             }) {
                 let start = next.range().start;
                 changes.push(Replacement {

@@ -1130,7 +1130,7 @@ platform-property-predef-Code = Код
 platform-property-predef-Description = Наименование
 
 # ChartOfCalculationTypesPredefinedItem|displaced
-platform-property-predef-Displaced = Вытесняющие
+platform-property-predef-Displaced = Вытесняющие виды расчёта
 
 # Reviewed Designer XML structural field
 platform-property-predef-ExtDimensionAccountingFlag = Признак учета субконто
@@ -1148,7 +1148,7 @@ platform-property-predef-IsFolder = Это группа
 platform-property-predef-Item = Элемент
 
 # ChartOfCalculationTypesPredefinedItem|leading
-platform-property-predef-Leading = Ведущие
+platform-property-predef-Leading = Ведущие виды расчёта
 
 # PredefinedItem|name
 platform-property-predef-Name = Имя

@@ -4,7 +4,7 @@ mod activity;
 mod cache;
 mod creation;
 mod editing;
-mod editing_calculation_base;
+mod editing_calculation_links;
 mod editing_characteristic;
 mod editing_choice_fields;
 mod editing_dimensions;
