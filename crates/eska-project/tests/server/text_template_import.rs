@@ -18,6 +18,7 @@ fn text_template_import_scopes_creation_and_exact_replacement_to_one_review() {
         hello["capabilities"]["textTemplateImport"]["maxBytes"],
         4_194_304
     );
+    assert!(hello["capabilities"]["htmlTemplateImport"].is_null());
     let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
     let project = &open["projects"][0];
     let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"name":"Пример"});

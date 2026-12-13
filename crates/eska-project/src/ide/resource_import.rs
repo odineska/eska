@@ -43,6 +43,7 @@ enum Target {
     Existing {
         object: ObjectId,
         previous: String,
+        language: Option<String>,
     },
     NewText {
         name: String,
@@ -85,8 +86,12 @@ impl Upload {
     ) -> Result<Value, (Value, bool)> {
         self.content().map_err(|error| (error, false))?;
         let data = self.data.as_slice();
-        let (object, previous) = match &mut self.target {
-            Target::Existing { object, previous } => (object, previous),
+        let (object, previous, language) = match &mut self.target {
+            Target::Existing {
+                object,
+                previous,
+                language,
+            } => (object, previous, language),
             Target::NewText { name, prepared } => {
                 if output.is_some() {
                     let plan = prepared
@@ -128,6 +133,17 @@ impl Upload {
                 .common_picture_png(object, previous, data, output)
                 .map(|value| json!(value))
                 .map_err(object_failure),
+            Kind::Html => {
+                let language = language
+                    .as_deref()
+                    .ok_or_else(|| (self.kind.invalid(), false))?;
+                let edit = project
+                    .replace_common_html_template(object, language, previous, data, output)
+                    .map_err(object_failure)?;
+                let mut value = json!(edit);
+                value["language"] = json!(language);
+                Ok(value)
+            }
             Kind::Text => project
                 .replace_common_text_template(object, previous, data, output)
                 .map(|value| json!(value))
@@ -141,6 +157,7 @@ pub(super) enum Kind {
     Wsdl,
     Picture,
     Text,
+    Html,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -158,6 +175,7 @@ impl Kind {
             Self::Wsdl => 69,
             Self::Picture => 70,
             Self::Text => 71,
+            Self::Html => 72,
         }
     }
 
@@ -165,14 +183,14 @@ impl Kind {
         match self {
             Self::Wsdl => MAX_WSDL_BYTES,
             Self::Picture => MAX_COMMON_PNG_BYTES,
-            Self::Text => MAX_COMMON_TEMPLATE_TEXT_BYTES,
+            Self::Text | Self::Html => MAX_COMMON_TEMPLATE_TEXT_BYTES,
         }
     }
     fn invalid(self) -> Value {
         let code = match self {
             Self::Wsdl => "wsdl_upload_invalid",
             Self::Picture => "picture_upload_invalid",
-            Self::Text => "template_upload_invalid",
+            Self::Text | Self::Html => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -180,7 +198,7 @@ impl Kind {
         let code = match self {
             Self::Wsdl => "wsdl_upload_stale",
             Self::Picture => "picture_upload_stale",
-            Self::Text => "template_upload_stale",
+            Self::Text | Self::Html => "template_upload_stale",
         };
         domain(code, json!({}))
     }
@@ -191,6 +209,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::Wsdl, "wsImport"),
         (Kind::Picture, "pictureImport"),
         (Kind::Text, "textTemplateImport"),
+        (Kind::Html, "htmlTemplateImport"),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -200,7 +219,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Preview};
-    use Kind::{Picture, Text, Wsdl};
+    use Kind::{Html, Picture, Text, Wsdl};
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
         "metadata/wsImportBegin" => (Wsdl, Begin),
@@ -220,6 +239,12 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/textTemplateImportPreview" => (Text, Preview),
         "metadata/textTemplateImportApply" => (Text, Apply),
         "metadata/textTemplateImportClose" => (Text, Close),
+        "metadata/commonHtmlTemplate" => (Html, Info),
+        "metadata/htmlTemplateImportBegin" => (Html, Begin),
+        "metadata/htmlTemplateImportChunk" => (Html, Chunk),
+        "metadata/htmlTemplateImportPreview" => (Html, Preview),
+        "metadata/htmlTemplateImportApply" => (Html, Apply),
+        "metadata/htmlTemplateImportClose" => (Html, Close),
         _ => return None,
     })
 }
@@ -291,7 +316,12 @@ impl State {
         } else {
             let object: ObjectId = params::decode(&args["objectId"])?;
             let expected = string(args, "snapshot")?;
-            let (snapshot, writable) = existing_state(kind, project, &object)?;
+            let language = if kind == Kind::Html {
+                Some(string(args, "language")?)
+            } else {
+                None
+            };
+            let (snapshot, writable) = existing_state(kind, project, &object, language)?;
             if !writable {
                 return Err(domain("property_read_only", json!({})));
             }
@@ -301,6 +331,7 @@ impl State {
             Target::Existing {
                 object,
                 previous: snapshot,
+                language: language.map(str::to_owned),
             }
         };
         self.serial = self.serial.checked_add(1).ok_or_else(|| error(-32603))?;
@@ -372,6 +403,7 @@ fn existing_state(
     kind: Kind,
     project: &ProjectSession,
     object: &ObjectId,
+    language: Option<&str>,
 ) -> Result<(String, bool), Value> {
     Ok(match kind {
         Kind::Wsdl => {
@@ -383,6 +415,12 @@ fn existing_state(
                 .common_picture_state(object)
                 .map_err(super::authoring::object_failure)?;
             (owner.snapshot, owner.writable)
+        }
+        Kind::Html => {
+            let owner = project
+                .common_html_template(object, language.ok_or_else(|| kind.invalid())?)
+                .map_err(super::authoring::object_failure)?;
+            (owner.page.snapshot, owner.page.writable)
         }
         Kind::Text => {
             let owner = project
@@ -414,6 +452,28 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             let mut result = json!(owner);
             result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
             result["png"] = json!(owner.original_png.map(|bytes| STANDARD.encode(bytes)));
+            Ok(result)
+        }
+        Kind::Html => {
+            if args.get("language").is_none() {
+                let languages = project
+                    .common_html_template_languages(&object)
+                    .map_err(super::authoring::object_failure)?;
+                return Ok(json!({"languages": languages}));
+            }
+            let owner = project
+                .common_html_template(&object, string(args, "language")?)
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(owner);
+            result["paths"] = json!(
+                owner
+                    .page
+                    .source_paths
+                    .iter()
+                    .chain(std::iter::once(&owner.manifest))
+                    .map(|path| dto::path(path))
+                    .collect::<Vec<_>>()
+            );
             Ok(result)
         }
         Kind::Text => {

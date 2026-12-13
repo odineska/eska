@@ -158,6 +158,7 @@ impl Server {
                         | "metadata/wsReference"
                         | "metadata/commonPicture"
                         | "metadata/commonTextTemplate"
+                        | "metadata/commonHtmlTemplate"
                 ) && !self.property_editing
                 {
                     result["writable"] = json!(false);

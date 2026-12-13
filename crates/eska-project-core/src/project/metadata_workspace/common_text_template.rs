@@ -175,6 +175,16 @@ pub struct CommonHtmlTemplateState {
     pub languages: Vec<String>,
 }
 
+struct TemplateLayout {
+    current: ProjectSession,
+    root: PathBuf,
+    owner: PathBuf,
+    root_descriptor: PathBuf,
+    descriptor: PathBuf,
+    inputs: Inputs,
+    manifest: Option<(PathBuf, Vec<String>)>,
+}
+
 struct Source {
     state: CommonTextTemplateState,
     inputs: Inputs,
@@ -331,7 +341,25 @@ impl ProjectSession {
         })
     }
 
-    fn template_source(&self, id: &ObjectId, target: Target<'_>) -> Result<Source, ObjectError> {
+    /// Discover language codes from the existing verified manifest without loading a page.
+    ///
+    /// # Errors
+    /// Rejects unsupported versions, template types, manifests and inventories.
+    pub fn common_html_template_languages(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Vec<String>, ObjectError> {
+        self.template_layout(id, Target::Html(""))?
+            .manifest
+            .map(|(_, languages)| languages)
+            .ok_or_else(|| EditError::Conflict.into())
+    }
+
+    fn template_layout(
+        &self,
+        id: &ObjectId,
+        target: Target<'_>,
+    ) -> Result<TemplateLayout, ObjectError> {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(id)?;
@@ -357,7 +385,7 @@ impl ProjectSession {
             return Err(invalid(target.field(), "unsupported_layout"));
         }
         let inventory = Inventory::read(&root.join(&owner), &[]).map_err(EditError::Io)?;
-        let (path, manifest) = match target {
+        let manifest = match target {
             Target::Text => {
                 if inventory.files != [PathBuf::from(PAYLOAD)]
                     || inventory.directories.len() != 1
@@ -365,17 +393,14 @@ impl ProjectSession {
                 {
                     return Err(invalid("text", "unsupported_layout"));
                 }
-                (owner.join(PAYLOAD), None)
+                None
             }
-            Target::Html(language) => {
+            Target::Html(_) => {
                 let manifest = owner.join(HTML_MANIFEST);
                 let bytes = inputs
                     .read_with_limit(&root, &manifest, 64 * 1024)?
                     .ok_or_else(|| invalid("html", "unsupported_layout"))?;
                 let languages = html_languages(&bytes)?;
-                if !languages.iter().any(|entry| entry == language) {
-                    return Err(invalid("language", "undeclared_language"));
-                }
                 let mut expected = Vec::with_capacity(languages.len() + 1);
                 expected.push(PathBuf::from(HTML_MANIFEST));
                 expected.extend(languages.iter().map(|lang| html_path(lang)));
@@ -387,10 +412,43 @@ impl ProjectSession {
                 {
                     return Err(invalid("html", "unsupported_layout"));
                 }
-                (owner.join(html_path(language)), Some((manifest, languages)))
+                Some((manifest, languages))
             }
         };
         inputs.observe_inventory(&owner, &[], &inventory);
+        Ok(TemplateLayout {
+            current,
+            root,
+            owner,
+            root_descriptor,
+            descriptor,
+            inputs,
+            manifest,
+        })
+    }
+
+    fn template_source(&self, id: &ObjectId, target: Target<'_>) -> Result<Source, ObjectError> {
+        let TemplateLayout {
+            mut current,
+            root,
+            owner,
+            root_descriptor,
+            descriptor,
+            mut inputs,
+            manifest,
+        } = self.template_layout(id, target)?;
+        let path = match target {
+            Target::Text => owner.join(PAYLOAD),
+            Target::Html(language) => {
+                if !manifest
+                    .as_ref()
+                    .is_some_and(|(_, languages)| languages.iter().any(|entry| entry == language))
+                {
+                    return Err(invalid("language", "undeclared_language"));
+                }
+                owner.join(html_path(language))
+            }
+        };
         let bytes = inputs
             .read_with_limit(&root, &path, MAX_COMMON_TEMPLATE_TEXT_BYTES as u64)?
             .ok_or(EditError::Conflict)?;
