@@ -3,6 +3,7 @@
 mod activity;
 mod cache;
 mod common_picture;
+mod common_text_template;
 mod creation;
 mod editing;
 mod editing_calculation_links;
@@ -37,6 +38,9 @@ pub use activity::{
 };
 pub use cache::{CacheLimits, CacheStats};
 pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_COMMON_PNG_BYTES};
+pub use common_text_template::{
+    CommonTextTemplateEdit, CommonTextTemplateState, MAX_COMMON_TEMPLATE_TEXT_BYTES, TemplateText,
+};
 pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
 pub use editing_history::{HistoryOperation, PropertyReplay};
 pub use editing_linked::PropertyEditPlan;

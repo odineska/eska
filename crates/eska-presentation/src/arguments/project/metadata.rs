@@ -67,6 +67,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonPictureApply(CommonPictureInput),
     #[command(disable_help_flag = true)]
+    CommonTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    CommonTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    CommonTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     WsReferencePreview(WsReferenceInput),
     #[command(disable_help_flag = true)]
     WsReferenceApply(WsReferenceInput),
@@ -129,6 +135,15 @@ pub struct CommonPictureInput {
     pub help: Option<bool>,
 }
 
+#[derive(Debug, Args)]
+pub struct CommonTextTemplateInput {
+    pub input: PathBuf,
+    #[arg(long)]
+    pub text: PathBuf,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
 /// Localize help while keeping every machine response independent of --lang.
 #[must_use]
 pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command {
@@ -148,6 +163,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "common-picture",
         "common-picture-preview",
         "common-picture-apply",
+        "common-text-template",
+        "common-text-template-preview",
+        "common-text-template-apply",
         "ws-reference-preview",
         "ws-reference-apply",
         "xdto-type-preview",
@@ -170,7 +188,11 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
                 .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
             if matches!(
                 name,
-                "inspect" | "xdto-types" | "ws-reference" | "common-picture"
+                "inspect"
+                    | "xdto-types"
+                    | "ws-reference"
+                    | "common-picture"
+                    | "common-text-template"
             ) {
                 command.mut_arg("object", |arg| {
                     arg.help(locale.text("metadata-object-help"))
@@ -180,6 +202,15 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
                     .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
                     .mut_arg("png", |arg| {
                         arg.help(locale.text("metadata-picture-png-help"))
+                    })
+            } else if matches!(
+                name,
+                "common-text-template-preview" | "common-text-template-apply"
+            ) {
+                command
+                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+                    .mut_arg("text", |arg| {
+                        arg.help(locale.text("metadata-template-text-help"))
                     })
             } else if matches!(name, "ws-reference-preview" | "ws-reference-apply") {
                 command

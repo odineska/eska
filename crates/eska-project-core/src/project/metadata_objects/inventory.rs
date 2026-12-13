@@ -111,7 +111,22 @@ impl InputChecks {
 
 impl Inputs {
     pub fn read(&mut self, root: &Path, path: &Path) -> Result<Option<Vec<u8>>, ObjectError> {
+        self.read_with_limit(root, path, MAX_XML_BYTES)
+    }
+
+    pub(crate) fn read_with_limit(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>, ObjectError> {
         if let Some(value) = self.files.get(path) {
+            if value
+                .as_ref()
+                .is_some_and(|bytes| bytes.len() as u64 > limit)
+            {
+                return Err(invalid("source", "too_large"));
+            }
             return Ok(value.clone());
         }
         checked_ancestry(root, path)?;
@@ -126,10 +141,10 @@ impl Inputs {
                     return Err(EditError::UnsafePath.into());
                 }
                 let mut bytes = Vec::new();
-                file.take(MAX_XML_BYTES + 1)
+                file.take(limit.saturating_add(1))
                     .read_to_end(&mut bytes)
                     .map_err(|source| io(path, source))?;
-                if bytes.len() as u64 > MAX_XML_BYTES {
+                if bytes.len() as u64 > limit {
                     return Err(invalid("source", "too_large"));
                 }
                 Some(bytes)

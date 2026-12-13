@@ -17,7 +17,8 @@ use eska_project_core::project::{
     configurator::TreeOptions,
     metadata_model::{NodeId, ObjectId},
     metadata_workspace::{
-        MAX_COMMON_PNG_BYTES, MAX_WSDL_BYTES, MetadataWorkspace, ProjectSession, WsReferenceError,
+        MAX_COMMON_PNG_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES, MetadataWorkspace,
+        ProjectSession, WsReferenceError,
     },
 };
 
@@ -84,6 +85,11 @@ impl MetadataHandler<'_> {
             MetadataCommand::XdtoTypes(_)
             | MetadataCommand::XdtoTypePreview(_)
             | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
+            MetadataCommand::CommonTextTemplate(_)
+            | MetadataCommand::CommonTextTemplatePreview(_)
+            | MetadataCommand::CommonTextTemplateApply(_) => {
+                common_text_template_command(project, &self.args.command)
+            }
             MetadataCommand::CommonPicture(_)
             | MetadataCommand::CommonPicturePreview(_)
             | MetadataCommand::CommonPictureApply(_) => {
@@ -156,6 +162,73 @@ impl MetadataHandler<'_> {
     }
 }
 
+fn common_text_template_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let object_failure = crate::ide::authoring::object_failure;
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    match command {
+        MetadataCommand::CommonTextTemplate(args) => {
+            let id = args
+                .object
+                .as_ref()
+                .ok_or_else(|| failure("invalid_request"))?;
+            project
+                .common_text_template(&parse_id(&json!(id))?)
+                .map(|state| json!(state))
+                .map_err(object_failure)
+        }
+        MetadataCommand::CommonTextTemplatePreview(args)
+        | MetadataCommand::CommonTextTemplateApply(args) => {
+            let input = read_input(
+                &args.input,
+                &["schemaVersion", "objectId", "snapshot", "outputSnapshot"],
+            )?;
+            let id = parse_id(&input["objectId"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let output = if matches!(command, MetadataCommand::CommonTextTemplateApply(_)) {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .replace_common_text_template(&id, snapshot, &text, output)
+                .map(|edit| json!(edit))
+                .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
+fn local_resource_bytes(path: &Path, limit: usize) -> Result<Vec<u8>, Value> {
+    let info = std::fs::metadata(path).map_err(|_| failure("input_unavailable"))?;
+    if !info.is_file() {
+        return Err(failure("input_unavailable"));
+    }
+    if info.len() > limit as u64 {
+        return Err(failure("input_too_large"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|_| failure("input_unavailable"))?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| failure("input_unavailable"))?;
+    if bytes.len() > limit {
+        return Err(failure("input_too_large"));
+    }
+    Ok(bytes)
+}
+
 fn common_picture_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
@@ -193,23 +266,7 @@ fn common_picture_command(
             } else {
                 None
             };
-            let metadata =
-                std::fs::metadata(&args.png).map_err(|_| failure("input_unavailable"))?;
-            if !metadata.is_file() {
-                return Err(failure("input_unavailable"));
-            }
-            if metadata.len() > MAX_COMMON_PNG_BYTES as u64 {
-                return Err(failure("input_too_large"));
-            }
-            let mut png = Vec::new();
-            std::fs::File::open(&args.png)
-                .map_err(|_| failure("input_unavailable"))?
-                .take(MAX_COMMON_PNG_BYTES as u64 + 1)
-                .read_to_end(&mut png)
-                .map_err(|_| failure("input_unavailable"))?;
-            if png.len() > MAX_COMMON_PNG_BYTES {
-                return Err(failure("input_too_large"));
-            }
+            let png = local_resource_bytes(&args.png, MAX_COMMON_PNG_BYTES)?;
             project
                 .common_picture_png(&id, snapshot, &png, output)
                 .map(|result| json!(result))

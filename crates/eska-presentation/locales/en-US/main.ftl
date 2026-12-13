@@ -1514,6 +1514,10 @@ metadata-ws-reference-preview-about = Preview WSDL replacement without writing.
 metadata-ws-reference-apply-about = Apply the reviewed WSDL replacement.
 metadata-wsdl-help = Local self-contained WSDL 1.1 file (UTF-8)
 
+metadata-common-text-template-about = Inspect an existing common text template.
+metadata-common-text-template-preview-about = Preview exact replacement of common template text without writing.
+metadata-common-text-template-apply-about = Apply the reviewed common template text.
+metadata-template-text-help = Local UTF-8 file, at most 4 MiB.
 metadata-common-picture-about = Show the state of a static PNG common picture.
 metadata-common-picture-preview-about = Preview adding or replacing a PNG without writing.
 metadata-common-picture-apply-about = Apply the reviewed PNG for a common picture.

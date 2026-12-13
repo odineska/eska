@@ -16,6 +16,8 @@ use support::TestDir;
 mod add;
 #[path = "cli/common_picture.rs"]
 mod common_picture;
+#[path = "cli/common_text_template.rs"]
+mod common_text_template;
 #[path = "cli/libraries.rs"]
 mod libraries;
 #[path = "cli/metadata_creation.rs"]

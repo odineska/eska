@@ -1,0 +1,195 @@
+use super::{TestDir, command, fs, success};
+use serde_json::{Value, json};
+use std::{path::Path, process::Output};
+
+const NS: &str = "http://v8.1c.ru/8.3/MDClasses";
+const OBJECT: &str = "common-template:Пример";
+const BEFORE: &[u8] = "\u{feff}<Значение>До</Значение>\r\nСтрока".as_bytes();
+const AFTER: &[u8] = "<Значение>После\r\nбез закрывающего тега\n\n".as_bytes();
+
+#[test]
+fn template_text_replacement_pins_both_sides_and_preserves_non_target_files() {
+    for version in ["2.20", "2.22"] {
+        let stand = TestDir::new();
+        let root = stand.0.as_path();
+        let (configuration, descriptor, body, neighbor) = setup(root, version);
+
+        let start = state(root);
+        assert_eq!(start["writable"], true);
+        assert_eq!(start["text"]["bom"], true);
+        assert_eq!(start["text"]["byteLength"], BEFORE.len());
+        assert_eq!(
+            Path::new(start["path"].as_str().unwrap()),
+            Path::new("CommonTemplates/Пример/Ext/Template.txt")
+        );
+        let mut request = json!({"schemaVersion":1,"objectId":OBJECT,"snapshot":start["snapshot"]});
+        let file = root.join("input.txt");
+        for invalid in [&b"\xff"[..], b"foo\0bar", b"\xef\xbb\xbf", b""] {
+            fs::write(&file, invalid).unwrap();
+            assert!(!run(root, "preview", &request).status.success());
+        }
+        fs::write(&file, vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap();
+        assert!(!run(root, "preview", &request).status.success());
+
+        fs::write(&file, AFTER).unwrap();
+        let preview = success(&run(root, "preview", &request))["result"].clone();
+        assert_eq!(preview["paths"], json!([start["path"]]));
+        assert_eq!(preview["before"], start["text"]);
+        assert_eq!(preview["after"]["bom"], false);
+        assert_eq!(fs::read(&body).unwrap(), BEFORE);
+        request["outputSnapshot"] = preview["outputSnapshot"].clone();
+
+        fs::write(&file, b"Candidate changed").unwrap();
+        assert!(!run(root, "apply", &request).status.success());
+        fs::write(&file, AFTER).unwrap();
+        fs::write(&body, b"Target changed").unwrap();
+        assert!(!run(root, "apply", &request).status.success());
+        assert_eq!(fs::read(&body).unwrap(), b"Target changed");
+        fs::write(&body, BEFORE).unwrap();
+
+        let extra = body.with_file_name("Template.xml");
+        fs::write(&extra, b"<untouched/>").unwrap();
+        assert!(!run(root, "apply", &request).status.success());
+        assert_eq!(fs::read(&extra).unwrap(), b"<untouched/>");
+        fs::remove_file(&extra).unwrap();
+
+        check_protection(root, &body, &neighbor, &request);
+
+        let original = fs::read_to_string(&descriptor).unwrap();
+        fs::write(
+            &descriptor,
+            original.replace("TextDocument", "HTMLDocument"),
+        )
+        .unwrap();
+        assert!(!inspect(root).status.success());
+        fs::write(
+            &descriptor,
+            original.replace("TextDocument", "SpreadsheetDocument"),
+        )
+        .unwrap();
+        assert!(!inspect(root).status.success());
+        fs::write(
+            &descriptor,
+            original.replace("TextDocument", "DataCompositionSchema"),
+        )
+        .unwrap();
+        assert!(!inspect(root).status.success());
+        fs::write(&descriptor, format!("{original}\n")).unwrap();
+        assert!(!run(root, "apply", &request).status.success());
+        fs::write(&descriptor, &original).unwrap();
+
+        let registration = fs::read_to_string(&configuration).unwrap();
+        fs::write(
+            &configuration,
+            registration.replace("<CommonTemplate>Пример</CommonTemplate>", ""),
+        )
+        .unwrap();
+        assert!(!run(root, "apply", &request).status.success());
+        fs::write(&configuration, &registration).unwrap();
+
+        success(&run(root, "apply", &request));
+        assert_eq!(fs::read(&body).unwrap(), AFTER);
+        assert_eq!(state(root)["text"], preview["after"]);
+        assert!(!run(root, "apply", &request).status.success());
+
+        request["snapshot"] = state(root)["snapshot"].clone();
+        let no_op = success(&run(root, "preview", &request))["result"].clone();
+        assert_eq!(no_op["changed"], false);
+        assert_eq!(no_op["paths"], json!([]));
+        request["outputSnapshot"] = no_op["outputSnapshot"].clone();
+        success(&run(root, "apply", &request));
+
+        fs::write(&file, BEFORE).unwrap();
+        request["outputSnapshot"] =
+            success(&run(root, "preview", &request))["result"]["outputSnapshot"].clone();
+        success(&run(root, "apply", &request));
+        assert_eq!(state(root), start);
+        assert_eq!(fs::read(&body).unwrap(), BEFORE);
+        assert_eq!(fs::read(&descriptor).unwrap(), original.as_bytes());
+        assert_eq!(fs::read(&configuration).unwrap(), registration.as_bytes());
+        assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+    }
+}
+
+fn check_protection(root: &Path, body: &Path, neighbor: &Path, request: &Value) {
+    #[cfg(unix)]
+    {
+        fs::remove_file(body).unwrap();
+        std::os::unix::fs::symlink(neighbor, body).unwrap();
+        assert!(!inspect(root).status.success());
+        assert!(!run(root, "apply", request).status.success());
+        fs::remove_file(body).unwrap();
+        fs::write(body, BEFORE).unwrap();
+    }
+
+    let permissions = fs::metadata(body).unwrap().permissions();
+    let mut read_only = permissions.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(body, read_only).unwrap();
+    assert_eq!(state(root)["writable"], false);
+    assert!(!run(root, "apply", request).status.success());
+    fs::set_permissions(body, permissions).unwrap();
+    assert_eq!(fs::read(neighbor).unwrap(), b"neighbor");
+}
+
+fn setup(
+    root: &Path,
+    version: &str,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let source = root.join("src");
+    let configuration = source.join("Configuration.xml");
+    let descriptor = source.join("CommonTemplates/Пример.xml");
+    let body = source.join("CommonTemplates/Пример/Ext/Template.txt");
+    let neighbor = source.join("CommonTemplates/Соседний/Ext/Template.txt");
+    for path in [&body, &neighbor] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    fs::write(root.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
+    fs::write(&configuration, format!("<MetaDataObject xmlns='{NS}' version='{version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects><CommonTemplate>Пример</CommonTemplate><CommonTemplate>Соседний</CommonTemplate></ChildObjects></Configuration></MetaDataObject>")).unwrap();
+    let template = |name, uuid| {
+        format!(
+            "<MetaDataObject xmlns='{NS}' version='{version}'><CommonTemplate uuid='{uuid}'><Properties><Name>{name}</Name><TemplateType>TextDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>"
+        )
+    };
+    fs::write(
+        &descriptor,
+        template("Пример", "22222222-2222-4222-8222-222222222222"),
+    )
+    .unwrap();
+    fs::write(
+        source.join("CommonTemplates/Соседний.xml"),
+        template("Соседний", "33333333-3333-4333-8333-333333333333"),
+    )
+    .unwrap();
+    fs::write(&body, BEFORE).unwrap();
+    fs::write(&neighbor, b"neighbor").unwrap();
+    (configuration, descriptor, body, neighbor)
+}
+
+fn inspect(root: &Path) -> Output {
+    command(root, "ru")
+        .args(["metadata", "common-text-template", "--object", OBJECT])
+        .output()
+        .unwrap()
+}
+
+fn state(root: &Path) -> Value {
+    success(&inspect(root))["result"].clone()
+}
+
+fn run(root: &Path, action: &str, request: &Value) -> Output {
+    let path = root.join("request.json");
+    fs::write(&path, request.to_string()).unwrap();
+    command(root, "en")
+        .args(["metadata", &format!("common-text-template-{action}")])
+        .arg(path)
+        .arg("--text")
+        .arg(root.join("input.txt"))
+        .output()
+        .unwrap()
+}
