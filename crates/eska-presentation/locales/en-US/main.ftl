@@ -1563,3 +1563,7 @@ metadata-common-spreadsheet-template-apply-about = Apply the reviewed common spr
 metadata-common-spreadsheet-template-create-preview-about = Preview creation of a common spreadsheet template
 metadata-common-spreadsheet-template-create-apply-about = Create a common spreadsheet template from the reviewed plan
 metadata-spreadsheet-template-file-help = Spreadsheet template XML file (UTF-8)
+tools-about = Machine-readable tool interface
+tools-list-about = List available tools, input schemas and effects as JSON
+tools-call-about = Call one tool using a JSON object on standard input
+tools-allow-write-help = Allow this invocation to write project sources

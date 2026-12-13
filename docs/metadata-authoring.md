@@ -714,3 +714,47 @@ eska metadata common-picture-apply request.json --png ./logo.png
 стороны 4096 пикселей и всего 4 194 304 пикселя. SVG, ZIP-варианты,
 заимствованная картинка и явная очистка не преобразуются в PNG.
 Проверка отображения в Explorer не заменяет импорт и обратную выгрузку в 1С.
+
+## Интерфейс для ИИ-агентов: ESKA Tools
+
+Это CLI с машиночитаемым каталогом, не MCP-сервер. Команда `eska tools list`
+работает без проекта и без запуска остальных компонентов. В
+`result.tools` она возвращает имена, схемы входа и эффект каждого вызова:
+`read`, `preview` или `write`. Пишите только через явно выбранную
+операцию с флагом `--allow-write` и после согласования изменения с пользователем:
+флаг не заменяет это согласование.
+
+Вызов читает один JSON-объект из stdin и возвращает один JSON-ответ в stdout.
+Проект выбирается стандартным `--project-dir`, участник workspace — полем
+`project`. При успехе ответ содержит `result`, при ошибке — `error.kind` и
+`error.details`, а код процесса ненулевой. Версия конверта — `schema_version: 1`.
+Если ошибка содержит `writeOutcomeUnknown: true`, сначала прочитайте состояние
+проекта; не повторяйте применение вслепую.
+
+Пример из корня уже подключённого проекта:
+
+```sh
+eska tools list
+printf '%s\n' '{"kind":"catalog"}' | eska tools call metadata.object_schema
+printf '%s\n' '{"kind":"catalog","search":"Клиенты"}' | eska tools call metadata.list
+printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata.inspect
+```
+
+Создание выполняется в два вызова. Вход для `metadata.create_preview` берётся
+из `result.requestSchemas.create` операции `metadata.object_schema` и
+передаётся внутри поля `request`. Изменения в `result.files` нужно проверить
+до записи. Передайте весь ответ предпросмотра в поле `plan`, без подмены или
+пересборки:
+
+```sh
+printf '%s\n' '{"request":{"schemaVersion":1,"request":{"operation":"create","kind":"Catalog","name":"Клиенты"}}}' |
+  eska tools call metadata.create_preview > plan.json
+# После проверки плана и согласования записи:
+jq -n --slurpfile plan plan.json '{plan: $plan[0]}' |
+  eska tools call metadata.create_apply --allow-write
+```
+
+На пустом каркасе сначала подготовьте и примените создание объекта вида
+`Configuration`. Каталог `tools list` показывает только поддержанные операции
+этого интерфейса, а не все команды ESKA. Обычный CLI остаётся доступен и не
+меняет поведения.

@@ -1563,3 +1563,7 @@ metadata-common-spreadsheet-template-apply-about = Заменить XML обще
 metadata-common-spreadsheet-template-create-preview-about = Предпросмотр создания общего табличного макета
 metadata-common-spreadsheet-template-create-apply-about = Создать общий табличный макет по проверенному плану
 metadata-spreadsheet-template-file-help = Файл XML табличного макета (UTF-8)
+tools-about = Машиночитаемый интерфейс инструментов
+tools-list-about = Вывести в JSON список инструментов, схемы входа и эффекты
+tools-call-about = Вызвать инструмент, передав JSON-объект через стандартный ввод
+tools-allow-write-help = Разрешить этому вызову записать исходники проекта

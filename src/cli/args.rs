@@ -102,6 +102,7 @@ mod tests {
                 [
                     "add",
                     "metadata",
+                    "tools",
                     "update",
                     "ide",
                     "build",
