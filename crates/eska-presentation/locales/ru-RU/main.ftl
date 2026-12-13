@@ -1502,3 +1502,7 @@ object-predefined-folder = Группа
 
 object-predefined-yes = Да
 object-predefined-no = Нет
+
+metadata-xdto-types-about = Показать типы пакета XDTO.
+metadata-xdto-type-preview-about = Подготовить изменение типа XDTO без записи.
+metadata-xdto-type-apply-about = Применить проверенное изменение типа XDTO.

@@ -1502,3 +1502,7 @@ object-predefined-folder = Folder
 
 object-predefined-yes = Yes
 object-predefined-no = No
+
+metadata-xdto-types-about = List XDTO package types.
+metadata-xdto-type-preview-about = Preview an XDTO type change without writing.
+metadata-xdto-type-apply-about = Apply a reviewed XDTO type change.

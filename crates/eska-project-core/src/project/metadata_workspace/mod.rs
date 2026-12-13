@@ -27,6 +27,7 @@ mod source_protection;
 mod source_view;
 mod standard_attributes;
 mod support;
+mod xdto;
 pub use super::metadata_disk_cache::DiskCacheStats;
 pub use super::metadata_rename::transaction::RecoveryStatus as RenameRecovery;
 pub use activity::{
@@ -53,6 +54,7 @@ pub use source_view::{
     SourceProtection, SourceSnapshot, SourceSnapshotError, SourceSnapshotOrigin,
 };
 pub use support::{FileReason, FileSupport, ObjectSupport, ObjectSupportSnapshot, SupportSnapshot};
+pub use xdto::{XdtoType, XdtoTypeOperation, XdtoTypes};
 
 use std::path::Path;
 

@@ -75,6 +75,9 @@ impl MetadataHandler<'_> {
                 let request = read_input(&args.input, &["schemaVersion", "action", "snapshot"])?;
                 renaming::recovery(project, &request)
             }
+            MetadataCommand::XdtoTypes(_)
+            | MetadataCommand::XdtoTypePreview(_)
+            | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
             MetadataCommand::Inspect(args) => {
                 let id = args.object.as_ref().map_or_else(
                     || match project.root() {
@@ -135,6 +138,65 @@ impl MetadataHandler<'_> {
             _ => Err(failure("invalid_request")),
         }
     }
+}
+
+fn xdto_command(project: &mut ProjectSession, command: &MetadataCommand) -> Result<Value, Value> {
+    match command {
+        MetadataCommand::XdtoTypes(args) => {
+            let name = args
+                .object
+                .as_ref()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let id = serde_json::from_value(json!(name)).map_err(|_| failure("invalid_request"))?;
+            project
+                .xdto_types(&id)
+                .map(|state| json!(state))
+                .map_err(editing::failure)
+        }
+        MetadataCommand::XdtoTypePreview(args) | MetadataCommand::XdtoTypeApply(args) => xdto_edit(
+            project,
+            &args.input,
+            matches!(command, MetadataCommand::XdtoTypeApply(_)),
+        ),
+        _ => Err(failure("invalid_request")),
+    }
+}
+
+fn xdto_edit(project: &mut ProjectSession, file: &Path, apply: bool) -> Result<Value, Value> {
+    let value = read_input(
+        file,
+        &[
+            "schemaVersion",
+            "objectId",
+            "snapshot",
+            "operation",
+            "outputSnapshot",
+        ],
+    )?;
+    let id = serde_json::from_value(value["objectId"].clone())
+        .map_err(|_| failure("invalid_request"))?;
+    let operation = serde_json::from_value(value["operation"].clone())
+        .map_err(|_| failure("invalid_request"))?;
+    let expected = value["snapshot"]
+        .as_str()
+        .ok_or_else(|| failure("invalid_request"))?;
+    let output = if apply {
+        Some(
+            value["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?,
+        )
+    } else {
+        None
+    };
+    let plan = project
+        .xdto_edit(&id, expected, &operation, output)
+        .map_err(editing::failure)?;
+    Ok(json!({
+        "changed": !plan.is_empty(),
+        "outputSnapshot": eska_project_core::project::metadata_edit::snapshot(plan.output()),
+        "replacements": plan.replacements().iter().map(|edit| json!({"start":edit.range.start,"end":edit.range.end,"text":edit.text})).collect::<Vec<_>>(),
+    }))
 }
 
 /// Every metadata JSON operation emits one locale-independent result envelope.

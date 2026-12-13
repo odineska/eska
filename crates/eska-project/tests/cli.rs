@@ -18,6 +18,8 @@ mod add;
 mod libraries;
 #[path = "cli/metadata_creation.rs"]
 mod metadata_creation;
+#[path = "cli/xdto.rs"]
+mod xdto;
 
 /// New/init share role-aware enrollment and reject ambiguous changes before creating files.
 #[test]

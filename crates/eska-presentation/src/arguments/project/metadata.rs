@@ -57,6 +57,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     Inspect(InspectArgs),
     #[command(disable_help_flag = true)]
+    XdtoTypes(InspectArgs),
+    #[command(disable_help_flag = true)]
+    XdtoTypePreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    XdtoTypeApply(InputArgs),
+    #[command(disable_help_flag = true)]
     Types(InputArgs),
     #[command(disable_help_flag = true)]
     Choices(InputArgs),
@@ -107,6 +113,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
     for name in [
         "inspect",
+        "xdto-types",
+        "xdto-type-preview",
+        "xdto-type-apply",
         "types",
         "choices",
         "check",
@@ -123,7 +132,7 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
             let command = command
                 .about(locale.text(&format!("metadata-{name}-about")))
                 .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-            if name == "inspect" {
+            if matches!(name, "inspect" | "xdto-types") {
                 command.mut_arg("object", |arg| {
                     arg.help(locale.text("metadata-object-help"))
                 })
