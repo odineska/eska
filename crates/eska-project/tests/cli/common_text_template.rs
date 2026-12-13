@@ -397,6 +397,162 @@ fn html_edit(root: &Path, action: &str, request: &Value) -> Output {
         .unwrap()
 }
 
+const ENGLISH: &str = "language:АнглийскийПечать";
+const RUSSIAN: &str = "language:Русский";
+
+fn append_languages(
+    root: &Path,
+    config: &Path,
+    version: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let source = root.join("src/Languages");
+    fs::create_dir_all(&source).unwrap();
+    let register = fs::read_to_string(config).unwrap().replace(
+        "</ChildObjects>",
+        "<Language>Русский</Language><Language>АнглийскийПечать</Language></ChildObjects>",
+    );
+    fs::write(config, register).unwrap();
+    let put = |name, code, id| {
+        let path = source.join(format!("{name}.xml"));
+        fs::write(&path, format!("<MetaDataObject xmlns='{NS}' version='{version}'><Language uuid='{id}'><Properties><Name>{name}</Name><LanguageCode>{code}</LanguageCode></Properties></Language></MetaDataObject>")).unwrap();
+        path
+    };
+    (
+        put(
+            "АнглийскийПечать",
+            "en",
+            "44444444-4444-4444-8444-444444444444",
+        ),
+        put("Русский", "ru", "55555555-5555-4555-8555-555555555555"),
+    )
+}
+
+#[test]
+fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
+    let stand = TestDir::new();
+    let root = stand.0.as_path();
+    let (config, _, _, neighbor) = setup(root, "2.20");
+    let (english, russian) = append_languages(root, &config, "2.20");
+    let registration = fs::read_to_string(&config).unwrap();
+    let en = fs::read_to_string(&english).unwrap();
+    let ru = fs::read_to_string(&russian).unwrap();
+    let input = root.join("input.html");
+    let html = "\u{feff}<!DOCTYPE html>\r\n<p>Печать</p>".as_bytes();
+    fs::write(&input, html).unwrap();
+    let request = json!({"schemaVersion":1,"name":"Новый","languageObject":ENGLISH});
+    let plan = success(&html_edit(root, "create-preview", &request));
+    let reviewed = &plan["result"];
+    assert_eq!(reviewed["objectId"], "common-template:Новый");
+    assert_eq!(reviewed["languageObject"], ENGLISH);
+    assert_eq!(reviewed["files"].as_array().unwrap().len(), 4);
+    assert!(reviewed["inputs"].as_array().unwrap().iter().any(|path| {
+        path["value"]
+            .as_str()
+            .unwrap()
+            .ends_with("АнглийскийПечать.xml")
+    }));
+    assert!(!reviewed["files"].as_array().unwrap().iter().any(|file| {
+        file["path"]["value"]
+            .as_str()
+            .unwrap()
+            .ends_with("АнглийскийПечать.xml")
+    }));
+    let dir = root.join("src/CommonTemplates/Новый");
+    let descriptor = dir.with_extension("xml");
+    let page = dir.join("Ext/Template/en.html");
+    let manifest = dir.join("Ext/Template.xml");
+
+    // Change only a Language descriptor, leaving Configuration.xml byte-identical.
+    for modified in [en.replace(">en<", ">de<"), format!("{en}\n")] {
+        fs::write(&english, modified).unwrap();
+        assert!(!html_edit(root, "create-apply", &plan).status.success());
+        assert_eq!(fs::read_to_string(&config).unwrap(), registration);
+        assert!(!dir.exists() && !descriptor.exists());
+    }
+    fs::write(&english, &en).unwrap();
+    let mut switched = plan.clone();
+    switched["result"]["languageObject"] = json!(RUSSIAN);
+    assert!(!html_edit(root, "create-apply", &switched).status.success());
+    fs::write(&input, b"other valid HTML").unwrap();
+    assert!(!html_edit(root, "create-apply", &plan).status.success());
+    fs::write(&input, html).unwrap();
+    fs::create_dir_all(page.parent().unwrap()).unwrap();
+    fs::write(&page, b"orphan").unwrap();
+    assert!(!html_edit(root, "create-apply", &plan).status.success());
+    assert_eq!(fs::read(&page).unwrap(), b"orphan");
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), registration);
+
+    let result = success(&html_edit(root, "create-apply", &plan));
+    assert_eq!(result["result"]["objectId"], reviewed["objectId"]);
+    assert_eq!(
+        result["result"]["snapshot"],
+        reviewed["prepared"]["expectedOutputSnapshot"]
+    );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("<CommonTemplate>Новый</CommonTemplate>")
+    );
+    let owner = fs::read_to_string(&descriptor).unwrap();
+    assert!(
+        owner.contains("version=\"2.20\"")
+            && owner.contains("<TemplateType>HTMLDocument</TemplateType>")
+    );
+    assert!(
+        owner.contains(
+            reviewed["prepared"]["identities"]["object"]
+                .as_str()
+                .unwrap()
+        )
+    );
+    assert!(
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("<Page>en</Page>")
+    );
+    assert_eq!(fs::read(&page).unwrap(), html);
+    assert!(!page.with_file_name("ru.html").exists());
+    assert_eq!(fs::read_to_string(&english).unwrap(), en);
+    assert_eq!(fs::read_to_string(&russian).unwrap(), ru);
+    assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+    assert!(!html_edit(root, "create-apply", &plan).status.success());
+}
+
+#[test]
+fn html_creation_rejects_unregistered_and_ambiguous_languages() {
+    for version in ["2.20", "2.22"] {
+        let stand = TestDir::new();
+        let root = stand.0.as_path();
+        let (config, _, _, _) = setup(root, version);
+        let incoming = root.join("input.html");
+        fs::write(incoming, b"<p>Sample</p>").unwrap();
+        let request = json!({"schemaVersion":1,"name":"Новый","languageObject":ENGLISH});
+        assert!(!html_edit(root, "create-preview", &request).status.success());
+        let (english, russian) = append_languages(root, &config, version);
+        let registration = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            registration.replace("<Language>АнглийскийПечать</Language>", ""),
+        )
+        .unwrap();
+        assert!(!html_edit(root, "create-preview", &request).status.success());
+        fs::write(&config, &registration).unwrap();
+        let original = fs::read_to_string(&english).unwrap();
+        fs::write(&english, original.replace(">en<", ">../en<")).unwrap();
+        assert!(!html_edit(root, "create-preview", &request).status.success());
+        fs::write(&english, original).unwrap();
+        let russian_source = fs::read_to_string(&russian).unwrap();
+        fs::write(&russian, russian_source.replace(">ru<", ">EN<")).unwrap();
+        assert!(!html_edit(root, "create-preview", &request).status.success());
+        fs::write(&russian, russian_source).unwrap();
+        assert_eq!(
+            html_edit(root, "create-preview", &request).status.success(),
+            version == "2.20"
+        );
+    }
+}
+
 #[test]
 fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes() {
     let stand = TestDir::new();

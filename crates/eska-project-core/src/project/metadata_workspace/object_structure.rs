@@ -9,6 +9,7 @@ mod extension;
 mod modules;
 mod predefined;
 mod properties;
+mod template_payload;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,7 @@ use crate::project::{
     metadata_rename::transaction::Guard,
     source_lock::SourceLease,
 };
+use template_payload::InitialTemplate;
 
 impl ProjectSession {
     /// Discover valid owner/kind pairs from the existing configurator schema.
@@ -200,9 +202,30 @@ impl ProjectSession {
     /// # Errors
     /// Rejects invalid contents, unsupported Designer profiles, or ordinary creation conflicts.
     pub fn preview_create_common_text_template(
-        &mut self,
+        &self,
         name: &str,
         bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_template(name, InitialTemplate::Text(bytes))
+    }
+
+    /// Prepare a one-language HTML template creation from exact local bytes.
+    ///
+    /// # Errors
+    /// Rejects unregistered languages, unsafe page names and unsupported sources.
+    pub fn preview_create_common_html_template(
+        &self,
+        name: &str,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_template(name, InitialTemplate::Html { language, bytes })
+    }
+
+    fn preview_create_template(
+        &self,
+        name: &str,
+        initial: InitialTemplate<'_>,
     ) -> Result<ObjectPlan, ObjectError> {
         self.object_plan(
             &ObjectRequest::Create {
@@ -215,7 +238,7 @@ impl ProjectSession {
                 property_types: BTreeMap::new(),
             },
             None,
-            Some(bytes),
+            Some(initial),
         )
     }
 
@@ -228,7 +251,20 @@ impl ProjectSession {
         prepared: &PreparedObject,
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
-        self.publish_object_plan(prepared, Some(bytes))
+        self.publish_object_plan(prepared, Some(InitialTemplate::Text(bytes)))
+    }
+
+    /// Apply a reviewed HTML template creation with the same language and bytes.
+    ///
+    /// # Errors
+    /// Rejects stale source or different bytes, language, identities or destinations.
+    pub fn apply_create_common_html_template(
+        &mut self,
+        prepared: &PreparedObject,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, Some(InitialTemplate::Html { language, bytes }))
     }
 
     /// Allocate all new identities once and compute a source-only structural preview.
@@ -247,15 +283,19 @@ impl ProjectSession {
         &mut self,
         prepared: &PreparedObject,
     ) -> Result<ObjectPlan, ObjectError> {
-        self.preview_prepared_object_with_text(prepared, None)
+        self.preview_prepared_object_with_payload(prepared, None)
     }
 
-    fn preview_prepared_object_with_text(
+    fn preview_prepared_object_with_payload(
         &self,
         prepared: &PreparedObject,
-        initial_text: Option<&[u8]>,
+        initial_template: Option<InitialTemplate<'_>>,
     ) -> Result<ObjectPlan, ObjectError> {
-        let plan = self.object_plan(&prepared.request, Some(&prepared.identities), initial_text)?;
+        let plan = self.object_plan(
+            &prepared.request,
+            Some(&prepared.identities),
+            initial_template,
+        )?;
         if plan.prepared.source_snapshot != prepared.source_snapshot
             || plan.prepared.expected_output_snapshot != prepared.expected_output_snapshot
         {
@@ -275,11 +315,11 @@ impl ProjectSession {
     fn publish_object_plan(
         &mut self,
         prepared: &PreparedObject,
-        initial_text: Option<&[u8]>,
+        initial_template: Option<InitialTemplate<'_>>,
     ) -> Result<ObjectResult, ObjectError> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
-        let plan = self.preview_prepared_object_with_text(prepared, initial_text)?;
+        let plan = self.preview_prepared_object_with_payload(prepared, initial_template)?;
         if matches!(prepared.request, ObjectRequest::Delete { force: false, .. })
             && !plan.references.is_empty()
         {
@@ -333,15 +373,18 @@ impl ProjectSession {
         &self,
         request: &ObjectRequest,
         identities: Option<&BTreeMap<String, String>>,
-        initial_text: Option<&[u8]>,
+        initial_template: Option<InitialTemplate<'_>>,
     ) -> Result<ObjectPlan, ObjectError> {
         let source = self.source.reopen().map_err(WorkspaceError::Source)?;
         let mut current = Self::open(source)?;
         current.source_protections = self.source_protections.clone();
         let mut inputs = Inputs::default();
-        if let Some(bytes) = initial_text {
-            current.validate_text_creation(request, bytes)?;
-        }
+        let payload = if let Some(initial) = initial_template {
+            current.validate_template_creation(request)?;
+            Some(initial.resolve(&current, &mut inputs)?)
+        } else {
+            None
+        };
         current.validate_structural_request(request, &mut inputs)?;
         let mut plan = match request {
             ObjectRequest::CreateModule { owner, role } => {
@@ -398,7 +441,7 @@ impl ProjectSession {
                         request,
                         creating::CreationData {
                             identities,
-                            initial_text,
+                            payload: payload.as_ref(),
                         },
                         &mut inputs,
                     )?
@@ -418,14 +461,14 @@ impl ProjectSession {
         ) {
             current.object_properties(&mut plan, &mut inputs)?;
         }
-        current.finalize_object_plan(plan, &inputs, initial_text.is_some())
+        current.finalize_object_plan(plan, &inputs, payload.is_some())
     }
 
     fn finalize_object_plan(
         &mut self,
         mut plan: ObjectPlan,
         inputs: &Inputs,
-        text_template: bool,
+        has_payload: bool,
     ) -> Result<ObjectPlan, ObjectError> {
         plan.inputs = inputs
             .files
@@ -442,7 +485,7 @@ impl ProjectSession {
             .sort_by(|left, right| left.path.cmp(&right.path));
         plan.prepared.source_snapshot = inputs.snapshot(&plan.prepared.request)?;
         plan.prepared.expected_output_snapshot = output_snapshot(&plan);
-        if text_template
+        if has_payload
             && plan
                 .files
                 .iter()
@@ -454,11 +497,7 @@ impl ProjectSession {
         Ok(plan)
     }
 
-    fn validate_text_creation(
-        &self,
-        request: &ObjectRequest,
-        bytes: &[u8],
-    ) -> Result<(), ObjectError> {
+    fn validate_template_creation(&self, request: &ObjectRequest) -> Result<(), ObjectError> {
         if self.structural_extension()
             || !matches!(
                 request,
@@ -475,7 +514,6 @@ impl ProjectSession {
         {
             return Err(EditError::UnsupportedValue.into());
         }
-        super::common_text_template::TemplateText::validate(bytes)?;
         Ok(())
     }
 

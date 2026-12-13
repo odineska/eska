@@ -1,6 +1,6 @@
 //! Empty objects and deep copies publish through the same ownership and transaction path.
 
-use super::{ProjectSession, empty_plan};
+use super::{ProjectSession, empty_plan, template_payload::TemplatePayload};
 use crate::project::{
     metadata_edit::EditError,
     metadata_model::{MetadataKind, ObjectId},
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy)]
 pub(super) struct CreationData<'a> {
     pub identities: Option<&'a BTreeMap<String, String>>,
-    pub initial_text: Option<&'a [u8]>,
+    pub payload: Option<&'a TemplatePayload<'a>>,
 }
 
 impl ProjectSession {
@@ -73,7 +73,7 @@ impl ProjectSession {
             request,
             &owner,
             &identities,
-            data.initial_text.is_some(),
+            data.payload.map(TemplatePayload::kind),
         )?;
         let mut plan = empty_plan(request, Some(id.clone()), identities);
         let root = self.project().source().to_path_buf();
@@ -85,16 +85,16 @@ impl ProjectSession {
                 before: None,
                 after: Some(descriptor.into_bytes()),
             });
-            if let Some(bytes) = data.initial_text {
-                let payload = path
-                    .with_extension("")
-                    .join(crate::project::metadata_workspace::common_text_template::PAYLOAD);
-                super::copying::ensure_absent(&root, inputs, &payload, &id)?;
-                plan.files.push(FileChange {
-                    path: payload,
-                    before: None,
-                    after: Some(bytes.to_vec()),
-                });
+            if let Some(payload) = data.payload {
+                for (relative, bytes) in payload.files() {
+                    let path = path.with_extension("").join(relative);
+                    super::copying::ensure_absent(&root, inputs, &path, &id)?;
+                    plan.files.push(FileChange {
+                        path,
+                        before: None,
+                        after: Some(bytes),
+                    });
+                }
             }
             if matches!(kind, MetadataKind::Form | MetadataKind::CommonForm) {
                 let payload = path.with_extension("").join("Ext/Form.xml");
@@ -150,7 +150,7 @@ fn object_descriptor(
     request: &ObjectRequest,
     owner: &super::context::Context,
     identities: &BTreeMap<String, String>,
-    text_template: bool,
+    template_type: Option<&str>,
 ) -> Result<String, ObjectError> {
     let table_mode = match request {
         ObjectRequest::Create {
@@ -171,7 +171,7 @@ fn object_descriptor(
         }
         _ => None,
     };
-    let owner_document = (text_template
+    let owner_document = (template_type.is_some()
         || matches!(
             kind,
             MetadataKind::ExternalDataTable
@@ -186,9 +186,10 @@ fn object_descriptor(
     let owner_version = owner_document
         .as_ref()
         .and_then(|document| document.root_element().attribute("version"));
-    if text_template
+    if let Some(template_type) = template_type
         && (owner.kind != MetadataKind::Configuration
-            || !matches!(owner_version, Some("2.20" | "2.22")))
+            || !matches!(owner_version, Some("2.20" | "2.22"))
+            || template_type == "HTMLDocument" && owner_version != Some("2.20"))
     {
         return Err(crate::project::metadata_objects::invalid(
             "text",
@@ -201,11 +202,7 @@ fn object_descriptor(
         identities,
         owner.kind,
         &owner.ancestry,
-        if text_template {
-            Some("TextDocument")
-        } else {
-            table_mode
-        },
+        template_type.or(table_mode),
         owner_version,
     )
 }

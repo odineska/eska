@@ -25,9 +25,9 @@ use crate::project::{
 
 pub const MAX_COMMON_TEMPLATE_TEXT_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const PAYLOAD: &str = "Ext/Template.txt";
-const HTML_MANIFEST: &str = "Ext/Template.xml";
+pub(super) const HTML_MANIFEST: &str = "Ext/Template.xml";
 const HTML_PAGES: &str = "Ext/Template";
-const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
+pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 
 #[derive(Clone, Copy)]
 enum Target<'a> {
@@ -547,7 +547,7 @@ fn verify_descriptor(
     Ok(())
 }
 
-fn html_path(language: &str) -> PathBuf {
+pub(super) fn html_path(language: &str) -> PathBuf {
     Path::new(HTML_PAGES).join(format!("{language}.html"))
 }
 
@@ -591,7 +591,7 @@ fn html_languages(bytes: &[u8]) -> Result<Vec<String>, ObjectError> {
 
 // The first slice accepts portable stems only, not a path and not a locale
 // inferred from the host UI. Preserve the exact case of accepted codes.
-fn portable_language(language: &str) -> bool {
+pub(super) fn portable_language(language: &str) -> bool {
     if language.len() > 32 {
         return false;
     }

@@ -79,6 +79,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonHtmlTemplate(CommonHtmlTemplateArgs),
     #[command(disable_help_flag = true)]
+    CommonHtmlTemplateCreatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    CommonHtmlTemplateCreateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
     CommonHtmlTemplatePreview(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateApply(CommonHtmlTemplateInput),
@@ -198,6 +202,8 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "common-text-template-preview",
         "common-text-template-apply",
         "common-html-template",
+        "common-html-template-create-preview",
+        "common-html-template-create-apply",
         "common-html-template-preview",
         "common-html-template-apply",
         "ws-reference-preview",
@@ -216,64 +222,66 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "predefined-move-apply",
         "recover",
     ] {
-        command = command.mut_subcommand(name, |command| {
-            let command = command
-                .about(locale.text(&format!("metadata-{name}-about")))
-                .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-            if matches!(
-                name,
-                "inspect"
-                    | "xdto-types"
-                    | "ws-reference"
-                    | "common-picture"
-                    | "common-text-template"
-            ) {
-                command.mut_arg("object", |arg| {
-                    arg.help(locale.text("metadata-object-help"))
-                })
-            } else if name == "common-html-template" {
-                command
-                    .mut_arg("object", |arg| {
-                        arg.help(locale.text("metadata-object-help"))
-                    })
-                    .mut_arg("language", |arg| {
-                        arg.help(locale.text("metadata-template-language-help"))
-                    })
-            } else if matches!(
-                name,
-                "common-html-template-preview" | "common-html-template-apply"
-            ) {
-                command
-                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-                    .mut_arg("html", |arg| {
-                        arg.help(locale.text("metadata-template-html-help"))
-                    })
-            } else if matches!(name, "common-picture-preview" | "common-picture-apply") {
-                command
-                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-                    .mut_arg("png", |arg| {
-                        arg.help(locale.text("metadata-picture-png-help"))
-                    })
-            } else if matches!(
-                name,
-                "common-text-template-preview"
-                    | "common-text-template-apply"
-                    | "common-text-template-create-preview"
-                    | "common-text-template-create-apply"
-            ) {
-                command
-                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-                    .mut_arg("text", |arg| {
-                        arg.help(locale.text("metadata-template-text-help"))
-                    })
-            } else if matches!(name, "ws-reference-preview" | "ws-reference-apply") {
-                command
-                    .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-                    .mut_arg("wsdl", |arg| arg.help(locale.text("metadata-wsdl-help")))
-            } else {
-                command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-            }
-        });
+        command =
+            command.mut_subcommand(name, |command| localize_subcommand(command, name, locale));
     }
     authoring::localize(creation::localize(command, locale), locale)
+}
+
+fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
+    let command = command
+        .about(locale.text(&format!("metadata-{name}-about")))
+        .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
+    if matches!(
+        name,
+        "inspect" | "xdto-types" | "ws-reference" | "common-picture" | "common-text-template"
+    ) {
+        command.mut_arg("object", |arg| {
+            arg.help(locale.text("metadata-object-help"))
+        })
+    } else if name == "common-html-template" {
+        command
+            .mut_arg("object", |arg| {
+                arg.help(locale.text("metadata-object-help"))
+            })
+            .mut_arg("language", |arg| {
+                arg.help(locale.text("metadata-template-language-help"))
+            })
+    } else if matches!(
+        name,
+        "common-html-template-preview"
+            | "common-html-template-apply"
+            | "common-html-template-create-preview"
+            | "common-html-template-create-apply"
+    ) {
+        command
+            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+            .mut_arg("html", |arg| {
+                arg.help(locale.text("metadata-template-html-help"))
+            })
+    } else if matches!(name, "common-picture-preview" | "common-picture-apply") {
+        command
+            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+            .mut_arg("png", |arg| {
+                arg.help(locale.text("metadata-picture-png-help"))
+            })
+    } else if matches!(
+        name,
+        "common-text-template-preview"
+            | "common-text-template-apply"
+            | "common-text-template-create-preview"
+            | "common-text-template-create-apply"
+    ) {
+        command
+            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+            .mut_arg("text", |arg| {
+                arg.help(locale.text("metadata-template-text-help"))
+            })
+    } else if matches!(name, "ws-reference-preview" | "ws-reference-apply") {
+        command
+            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+            .mut_arg("wsdl", |arg| arg.help(locale.text("metadata-wsdl-help")))
+    } else {
+        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+    }
 }

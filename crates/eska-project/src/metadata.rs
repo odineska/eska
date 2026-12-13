@@ -93,6 +93,8 @@ impl MetadataHandler<'_> {
                 common_text_template_command(project, &self.args.command)
             }
             MetadataCommand::CommonHtmlTemplate(_)
+            | MetadataCommand::CommonHtmlTemplateCreatePreview(_)
+            | MetadataCommand::CommonHtmlTemplateCreateApply(_)
             | MetadataCommand::CommonHtmlTemplatePreview(_)
             | MetadataCommand::CommonHtmlTemplateApply(_) => {
                 common_html_template_command(project, &self.args.command)
@@ -259,6 +261,35 @@ fn common_html_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
+        MetadataCommand::CommonHtmlTemplateCreatePreview(args) => {
+            let input = read_input(&args.input, &["schemaVersion", "name", "languageObject"])?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let language = parse_id(&input["languageObject"])?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let plan = project
+                .preview_create_common_html_template(name, &language, &html)
+                .map_err(object_failure)?;
+            let mut result = crate::ide::authoring::object_plan(&plan);
+            result["languageObject"] = json!(language);
+            Ok(result)
+        }
+        MetadataCommand::CommonHtmlTemplateCreateApply(args) => {
+            let input = read_json(&args.input)?;
+            let plan = &input["result"];
+            if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
+                return Err(failure("invalid_request"));
+            }
+            let prepared: PreparedObject = serde_json::from_value(plan["prepared"].clone())
+                .map_err(|_| failure("invalid_request"))?;
+            let language = parse_id(&plan["languageObject"])?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .apply_create_common_html_template(&prepared, &language, &html)
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(object_failure)
+        }
         MetadataCommand::CommonHtmlTemplate(args) => project
             .common_html_template(&parse_id(&json!(args.object))?, &args.language)
             .map(|state| json!(state))
