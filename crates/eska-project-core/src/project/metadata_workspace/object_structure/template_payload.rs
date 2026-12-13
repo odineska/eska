@@ -12,6 +12,7 @@ use crate::project::{
         xml,
     },
 };
+use serde::Serialize;
 
 #[derive(Clone, Copy)]
 pub(super) enum InitialTemplate<'a> {
@@ -71,12 +72,40 @@ impl<'a> InitialTemplate<'a> {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlCreationLanguage {
+    pub object: ObjectId,
+    pub name: String,
+    pub code: String,
+}
+
 impl ProjectSession {
+    /// Discover registered configuration languages usable for HTML creation.
+    ///
+    /// # Errors
+    /// Rejects unsupported versions and ambiguous languages.
+    pub fn html_creation_languages(&self) -> Result<Vec<HtmlCreationLanguage>, ObjectError> {
+        let source = self.source.reopen().map_err(WorkspaceError::Source)?;
+        Self::open(source)?.html_creation_languages_with_inputs(&mut Inputs::default())
+    }
+
     fn html_creation_code(
         &self,
         language: &ObjectId,
         inputs: &mut Inputs,
     ) -> Result<String, ObjectError> {
+        self.html_creation_languages_with_inputs(inputs)?
+            .into_iter()
+            .find(|entry| &entry.object == language)
+            .map(|entry| entry.code)
+            .ok_or_else(|| invalid("languageObject", "undeclared_language"))
+    }
+
+    fn html_creation_languages_with_inputs(
+        &self,
+        inputs: &mut Inputs,
+    ) -> Result<Vec<HtmlCreationLanguage>, ObjectError> {
         let root = self.project().source();
         let configuration = inputs.required(root, self.source.descriptor())?;
         let document = xml::document(text(&configuration)?)?;
@@ -100,7 +129,7 @@ impl ProjectSession {
         let bad = || invalid("languageObject", "invalid_language_descriptor");
         let mut names = BTreeSet::new();
         let mut codes = BTreeSet::new();
-        let mut selected = None;
+        let mut languages = Vec::new();
         for registration in &mut registrations {
             let name = registration
                 .text()
@@ -121,14 +150,15 @@ impl ProjectSession {
             if !codes.insert(code.to_ascii_lowercase()) {
                 return Err(invalid("languageObject", "ambiguous_language"));
             }
-            if &id == language {
-                if !portable_language(&code) {
-                    return Err(invalid("languageObject", "unsupported_language_code"));
-                }
-                selected = Some(code);
+            if portable_language(&code) {
+                languages.push(HtmlCreationLanguage {
+                    object: id,
+                    name: name.to_owned(),
+                    code,
+                });
             }
         }
-        selected.ok_or_else(|| invalid("languageObject", "undeclared_language"))
+        Ok(languages)
     }
 }
 

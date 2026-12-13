@@ -45,10 +45,16 @@ enum Target {
         previous: String,
         language: Option<String>,
     },
-    NewText {
+    NewTemplate {
         name: String,
+        language: Option<HtmlTarget>,
         prepared: Option<Box<PreparedObject>>,
     },
+}
+
+struct HtmlTarget {
+    object: ObjectId,
+    code: String,
 }
 
 impl Upload {
@@ -92,24 +98,58 @@ impl Upload {
                 previous,
                 language,
             } => (object, previous, language),
-            Target::NewText { name, prepared } => {
+            Target::NewTemplate {
+                name,
+                language,
+                prepared,
+            } => {
                 if output.is_some() {
                     let plan = prepared
                         .as_ref()
                         .ok_or_else(|| (self.kind.invalid(), false))?;
-                    return project.apply_create_common_text_template(plan, data)
-                        .map(|result| json!({"changed":true,"outputSnapshot":result.snapshot,"objectId":result.object_id}))
-                        .map_err(object_failure);
-                }
-                let plan = project
-                    .preview_create_common_text_template(name, data)
+                    let result = if let Some(target) = language {
+                        project.apply_create_common_html_template(plan, &target.object, data)
+                    } else {
+                        project.apply_create_common_text_template(plan, data)
+                    }
                     .map_err(object_failure)?;
-                let result = json!({
+                    let mut response = json!({"changed":true,"outputSnapshot":result.snapshot,"objectId":result.object_id});
+                    if let Some(target) = language {
+                        response["language"] = json!(target.code);
+                    }
+                    return Ok(response);
+                }
+                let plan = if let Some(target) = language {
+                    project.preview_create_common_html_template(name, &target.object, data)
+                } else {
+                    project.preview_create_common_text_template(name, data)
+                }
+                .map_err(object_failure)?;
+                if let Some(target) = language
+                    && !plan.files.iter().any(|file| {
+                        file.path.ends_with(
+                            std::path::Path::new("Ext/Template")
+                                .join(format!("{}.html", target.code)),
+                        )
+                    })
+                {
+                    return Err((self.kind.stale(), false));
+                }
+                let mut result = json!({
                     "changed":true, "objectId":plan.object_id,
                     "after": TemplateText::validate(data).map_err(object_failure)?,
                     "outputSnapshot":plan.prepared.expected_output_snapshot,
                     "paths":plan.files.iter().map(|file| dto::path(&file.path)).collect::<Vec<_>>(),
                 });
+                if let Some(target) = language {
+                    result["language"] = json!(target.code);
+                    result["inputs"] = json!(
+                        plan.inputs
+                            .iter()
+                            .map(|path| dto::path(path))
+                            .collect::<Vec<_>>()
+                    );
+                }
                 *prepared = Some(Box::new(plan.prepared));
                 return Ok(result);
             }
@@ -162,6 +202,7 @@ pub(super) enum Kind {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
     Info,
+    Languages,
     Begin,
     Chunk,
     Preview,
@@ -205,6 +246,9 @@ impl Kind {
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 73 {
+        result["htmlTemplateCreate"] = json!(true);
+    }
     for (kind, key) in [
         (Kind::Wsdl, "wsImport"),
         (Kind::Picture, "pictureImport"),
@@ -218,7 +262,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 }
 
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
-    use Action::{Apply, Begin, Chunk, Close, Info, Preview};
+    use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
     use Kind::{Html, Picture, Text, Wsdl};
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
@@ -240,6 +284,7 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/textTemplateImportApply" => (Text, Apply),
         "metadata/textTemplateImportClose" => (Text, Close),
         "metadata/commonHtmlTemplate" => (Html, Info),
+        "metadata/htmlTemplateCreateLanguages" => (Html, Languages),
         "metadata/htmlTemplateImportBegin" => (Html, Begin),
         "metadata/htmlTemplateImportChunk" => (Html, Chunk),
         "metadata/htmlTemplateImportPreview" => (Html, Preview),
@@ -261,6 +306,10 @@ impl State {
     ) -> Result<Value, Value> {
         match action {
             Action::Info => info(kind, project, args),
+            Action::Languages => project
+                .html_creation_languages()
+                .map(|languages| json!({"languages":languages}))
+                .map_err(super::authoring::object_failure),
             Action::Begin => self.begin(kind, project, &state.id, args),
             Action::Close => {
                 let token = string(args, "uploadId")?;
@@ -301,7 +350,7 @@ impl State {
         if bytes == 0 || bytes > kind.max_bytes() || !hash(digest) {
             return Err(kind.invalid());
         }
-        let target = if kind == Kind::Text && args.get("name").is_some() {
+        let target = if matches!(kind, Kind::Text | Kind::Html) && args.get("name").is_some() {
             if args.get("objectId").is_some() || args.get("snapshot").is_some() {
                 return Err(kind.invalid());
             }
@@ -309,8 +358,28 @@ impl State {
             if name.is_empty() || name.len() > 512 {
                 return Err(kind.invalid());
             }
-            Target::NewText {
+            let language = if kind == Kind::Html {
+                let object: ObjectId = params::decode(&args["languageObject"])?;
+                let code = string(args, "language")?;
+                let entries = project
+                    .html_creation_languages()
+                    .map_err(super::authoring::object_failure)?;
+                if !entries
+                    .iter()
+                    .any(|entry| entry.object == object && entry.code == code)
+                {
+                    return Err(kind.stale());
+                }
+                Some(HtmlTarget {
+                    object,
+                    code: code.into(),
+                })
+            } else {
+                None
+            };
+            Target::NewTemplate {
                 name: name.into(),
+                language,
                 prepared: None,
             }
         } else {

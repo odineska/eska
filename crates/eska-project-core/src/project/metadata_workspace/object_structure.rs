@@ -27,6 +27,7 @@ use crate::project::{
     metadata_rename::transaction::Guard,
     source_lock::SourceLease,
 };
+pub use template_payload::HtmlCreationLanguage;
 use template_payload::InitialTemplate;
 
 impl ProjectSession {

@@ -48,6 +48,7 @@ pub use editing_linked::PropertyEditPlan;
 pub use editing_references::PropertyReferenceChoice;
 pub use editing_values::PropertyValueChoice;
 pub use forms::FormPreviewError;
+pub use object_structure::HtmlCreationLanguage;
 pub use query::{
     QueryApplyPlan, QueryDocument, QueryDocumentError, QueryDocumentKind, QueryEditorState,
     QueryOwnerFormat, QueryOwnerRestrictions, QueryProjection, QueryProjectionTarget,

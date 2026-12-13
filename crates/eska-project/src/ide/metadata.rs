@@ -123,17 +123,14 @@ impl Server {
             .project_mut(&state.scope)
             .map_err(|failure| errors::workspace(&failure))?;
         let result = if let Some(action) = super::resource_import::method(method) {
-            let access =
-                if !self.property_editing && action.1 != super::resource_import::Action::Info {
-                    Err(domain(
-                        "property_read_only",
-                        json!({"reason":"client_read_only"}),
-                    ))
-                } else if action.1 != super::resource_import::Action::Close {
-                    check_metadata_request(project, state, method, args)
-                } else {
-                    Ok(())
-                };
+            let access = check_resource_access(
+                self.property_editing,
+                action.1,
+                project,
+                state,
+                method,
+                args,
+            );
             access.and_then(|()| {
                 session
                     .resource_import
@@ -225,6 +222,28 @@ fn style_items(
     Ok(Some(json!(items)))
 }
 
+fn check_resource_access(
+    property_editing: bool,
+    action: super::resource_import::Action,
+    project: &ProjectSession,
+    state: &ProjectState,
+    method: &str,
+    args: &Value,
+) -> Result<(), Value> {
+    use super::resource_import::Action::{Close, Info, Languages};
+    if !property_editing && !matches!(action, Info | Languages) {
+        return Err(domain(
+            "property_read_only",
+            json!({"reason":"client_read_only"}),
+        ));
+    }
+    if action == Close {
+        Ok(())
+    } else {
+        check_metadata_request(project, state, method, args)
+    }
+}
+
 fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
     if minor < 54 && is_standard_node(&args["node"]) {
         return Err(error(-32602));
@@ -249,6 +268,8 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         "metadata/xdtoTypes" | "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => 68,
         "metadata/propertyReferenceChoices" => 7,
         "metadata/propertyValueChoices" => 8,
+        "metadata/htmlTemplateCreateLanguages" => 73,
+        "metadata/htmlTemplateImportBegin" if args.get("name").is_some() => 73,
         _ => super::resource_import::method(method).map_or(0, |(kind, _)| kind.api_minor()),
     };
     if minor < 50
