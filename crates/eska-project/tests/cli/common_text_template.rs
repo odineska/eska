@@ -111,6 +111,69 @@ fn template_text_replacement_pins_both_sides_and_preserves_non_target_files() {
     }
 }
 
+#[test]
+fn template_byte_only_changes_have_distinct_preview_facts_and_reversible_bytes() {
+    let stand = TestDir::new();
+    let root = stand.0.as_path();
+    let (_, _, body, _) = setup(root, "2.22");
+    let initial = state(root);
+    let input = root.join("input.txt");
+    let cases = [
+        (
+            BEFORE.strip_prefix(b"\xef\xbb\xbf").unwrap().to_vec(),
+            false,
+            json!({"lf":0,"crLf":1,"cr":0,"finalEol":"none"}),
+        ),
+        (
+            "\u{feff}<Значение>До</Значение>\nСтрока"
+                .as_bytes()
+                .to_vec(),
+            true,
+            json!({"lf":1,"crLf":0,"cr":0,"finalEol":"none"}),
+        ),
+        (
+            [BEFORE, b"\n"].concat(),
+            true,
+            json!({"lf":1,"crLf":1,"cr":0,"finalEol":"lf"}),
+        ),
+        (
+            "\u{feff}<Значение>До</Значение>\rСтрока\r"
+                .as_bytes()
+                .to_vec(),
+            true,
+            json!({"lf":0,"crLf":0,"cr":2,"finalEol":"cr"}),
+        ),
+        (
+            [BEFORE, b"\r\n"].concat(),
+            true,
+            json!({"lf":0,"crLf":2,"cr":0,"finalEol":"crLf"}),
+        ),
+    ];
+    assert_eq!(
+        initial["text"]["lineEndings"],
+        json!({"lf":0,"crLf":1,"cr":0,"finalEol":"none"})
+    );
+    for (candidate, bom, endings) in cases {
+        let replace = |expected: &Value, data: &[u8]| {
+            fs::write(&input, data).unwrap();
+            let mut request =
+                json!({"schemaVersion":1,"objectId":OBJECT,"snapshot":expected["snapshot"]});
+            let preview = success(&run(root, "preview", &request))["result"].clone();
+            assert_eq!(preview["changed"], true);
+            assert_ne!(preview["before"]["snapshot"], preview["after"]["snapshot"]);
+            request["outputSnapshot"] = preview["outputSnapshot"].clone();
+            success(&run(root, "apply", &request));
+            assert_eq!(fs::read(&body).unwrap(), data);
+            preview
+        };
+        let edit = replace(&initial, &candidate);
+        assert_eq!(edit["after"]["bom"], bom);
+        assert_eq!(edit["after"]["lineEndings"], endings);
+        replace(&state(root), BEFORE);
+        assert_eq!(state(root), initial);
+    }
+}
+
 fn check_protection(root: &Path, body: &Path, neighbor: &Path, request: &Value) {
     #[cfg(unix)]
     {

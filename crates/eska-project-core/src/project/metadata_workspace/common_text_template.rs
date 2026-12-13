@@ -24,10 +24,63 @@ const PAYLOAD: &str = "Ext/Template.txt";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub enum TemplateFinalEol {
+    None,
+    Lf,
+    CrLf,
+    Cr,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateLineEndings {
+    pub lf: usize,
+    pub cr_lf: usize,
+    pub cr: usize,
+    pub final_eol: TemplateFinalEol,
+}
+
+impl TemplateLineEndings {
+    fn from_bytes(bytes: &[u8]) -> Self {
+        let mut lines = Self {
+            lf: 0,
+            cr_lf: 0,
+            cr: 0,
+            final_eol: TemplateFinalEol::None,
+        };
+        let mut previous_cr = false;
+        for &byte in bytes {
+            match byte {
+                b'\r' => lines.cr += 1,
+                b'\n' if previous_cr => {
+                    lines.cr -= 1;
+                    lines.cr_lf += 1;
+                }
+                b'\n' => lines.lf += 1,
+                _ => {}
+            }
+            previous_cr = byte == b'\r';
+        }
+        lines.final_eol = if bytes.ends_with(b"\r\n") {
+            TemplateFinalEol::CrLf
+        } else if bytes.ends_with(b"\n") {
+            TemplateFinalEol::Lf
+        } else if previous_cr {
+            TemplateFinalEol::Cr
+        } else {
+            TemplateFinalEol::None
+        };
+        lines
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TemplateText {
     pub byte_length: usize,
     pub snapshot: String,
     pub bom: bool,
+    pub line_endings: TemplateLineEndings,
 }
 
 impl TemplateText {
@@ -44,6 +97,7 @@ impl TemplateText {
             byte_length: bytes.len(),
             snapshot: snapshot_bytes(bytes),
             bom,
+            line_endings: TemplateLineEndings::from_bytes(body),
         })
     }
 }

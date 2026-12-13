@@ -39,7 +39,8 @@ pub use activity::{
 pub use cache::{CacheLimits, CacheStats};
 pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_COMMON_PNG_BYTES};
 pub use common_text_template::{
-    CommonTextTemplateEdit, CommonTextTemplateState, MAX_COMMON_TEMPLATE_TEXT_BYTES, TemplateText,
+    CommonTextTemplateEdit, CommonTextTemplateState, MAX_COMMON_TEMPLATE_TEXT_BYTES,
+    TemplateFinalEol, TemplateLineEndings, TemplateText,
 };
 pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
 pub use editing_history::{HistoryOperation, PropertyReplay};
