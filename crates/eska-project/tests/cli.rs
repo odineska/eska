@@ -20,6 +20,8 @@ mod common_picture;
 mod libraries;
 #[path = "cli/metadata_creation.rs"]
 mod metadata_creation;
+#[path = "cli/metadata_inventory.rs"]
+mod metadata_inventory;
 #[path = "cli/ws_reference.rs"]
 mod ws_reference;
 #[path = "cli/xdto.rs"]

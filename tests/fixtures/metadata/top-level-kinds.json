@@ -1,0 +1,84 @@
+{
+  "baseKinds": [
+    "AccountingRegister",
+    "AccumulationRegister",
+    "Bot",
+    "BusinessProcess",
+    "CalculationRegister",
+    "Catalog",
+    "ChartOfAccounts",
+    "ChartOfCalculationTypes",
+    "ChartOfCharacteristicTypes",
+    "CommandGroup",
+    "CommonAttribute",
+    "CommonCommand",
+    "CommonForm",
+    "CommonModule",
+    "CommonPicture",
+    "CommonTemplate",
+    "Constant",
+    "DataProcessor",
+    "DefinedType",
+    "Document",
+    "DocumentJournal",
+    "DocumentNumerator",
+    "Enum",
+    "EventSubscription",
+    "ExchangePlan",
+    "ExternalDataSource",
+    "FilterCriterion",
+    "FunctionalOption",
+    "FunctionalOptionsParameter",
+    "HTTPService",
+    "InformationRegister",
+    "IntegrationService",
+    "Language",
+    "Report",
+    "Role",
+    "ScheduledJob",
+    "Sequence",
+    "SessionParameter",
+    "SettingsStorage",
+    "Style",
+    "StyleItem",
+    "Subsystem",
+    "Task",
+    "WSReference",
+    "WebService",
+    "WebSocketClient",
+    "XDTOPackage"
+  ],
+  "profiles": [
+    {
+      "xmlVersion": "2.20",
+      "source": "https://github.com/yellow-hammer/samples-1c-platform/blob/main/snapshots/2.20/cf-bare-objects/Configuration.xml",
+      "gitBlob": "cd968f72412d9e7dc223031d26f59616c36f05bd",
+      "additionalKinds": [],
+      "notInEskaSchema": []
+    },
+    {
+      "xmlVersion": "2.21",
+      "source": "https://github.com/yellow-hammer/samples-1c-platform/blob/main/snapshots/2.21/cf-bare-objects/Configuration.xml",
+      "gitBlob": "06134ea8e84959f22ca100ed285d36304c64f8eb",
+      "additionalKinds": [
+        "PaletteColor"
+      ],
+      "notInEskaSchema": [
+        "PaletteColor"
+      ]
+    },
+    {
+      "xmlVersion": "2.22",
+      "source": "https://github.com/yellow-hammer/samples-1c-platform/blob/main/snapshots/2.22/cf-bare-objects/Configuration.xml",
+      "gitBlob": "eb46fa43192cb77679884cec2ba20e10020138d1",
+      "additionalKinds": [
+        "PaletteColor",
+        "Queue"
+      ],
+      "notInEskaSchema": [
+        "PaletteColor",
+        "Queue"
+      ]
+    }
+  ]
+}
