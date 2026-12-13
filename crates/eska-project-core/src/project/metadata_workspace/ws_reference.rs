@@ -93,6 +93,8 @@ pub struct WsPort {
 pub struct WsReference {
     pub snapshot: String,
     pub writable: bool,
+    #[serde(skip)]
+    pub source_paths: [PathBuf; 3],
     pub contract: WsContract,
 }
 
@@ -166,6 +168,7 @@ impl ProjectSession {
             contract: contract(&source.input)?,
             snapshot: source.snapshot,
             writable: source.writable,
+            source_paths: source.paths,
         })
     }
 

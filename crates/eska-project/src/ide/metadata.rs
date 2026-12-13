@@ -24,6 +24,7 @@ pub(super) fn writes(method: &str) -> bool {
         "metadata/updateProperty"
             | "metadata/undoProperty"
             | "metadata/renameApply"
+            | "metadata/wsImportApply"
             | "metadata/applyXdtoEdit"
             | "metadata/predefinedMoveApply"
             | "metadata/create"
@@ -35,6 +36,9 @@ pub(super) fn writes(method: &str) -> bool {
 
 /// Recognize request-only methods before validating metadata parameters.
 pub(super) fn is_method(method: &str) -> bool {
+    if super::ws_import::method(method) {
+        return true;
+    }
     matches!(
         method,
         "metadata/support"
@@ -117,18 +121,38 @@ impl Server {
             .workspace
             .project_mut(&state.scope)
             .map_err(|failure| errors::workspace(&failure))?;
-        let result = metadata_request(
-            &self.labels,
-            method,
-            args,
-            &session.id,
-            state,
-            project,
-            events,
-        );
+        let result = if super::ws_import::method(method) {
+            let access = if !self.property_editing && method != "metadata/wsReference" {
+                Err(domain(
+                    "property_read_only",
+                    json!({"reason":"client_read_only"}),
+                ))
+            } else if method != "metadata/wsImportClose" {
+                check_metadata_request(project, state, method, args)
+            } else {
+                Ok(())
+            };
+            access.and_then(|()| {
+                session
+                    .ws_import
+                    .request(method, args, &session.id, state, project, events)
+            })
+        } else {
+            metadata_request(
+                &self.labels,
+                method,
+                args,
+                &session.id,
+                state,
+                project,
+                events,
+            )
+        };
         result
             .and_then(|mut result| {
-                if method == "metadata/xdtoTypes" && !self.property_editing {
+                if matches!(method, "metadata/xdtoTypes" | "metadata/wsReference")
+                    && !self.property_editing
+                {
                     result["writable"] = json!(false);
                 }
                 if method == "metadata/formEditSchema"
@@ -215,6 +239,7 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
         "metadata/xdtoTypes" | "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => 68,
+        method if super::ws_import::method(method) => 69,
         "metadata/propertyReferenceChoices" => 7,
         "metadata/propertyValueChoices" => 8,
         _ => 0,

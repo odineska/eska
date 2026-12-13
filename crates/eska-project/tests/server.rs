@@ -37,6 +37,8 @@ mod language;
 #[path = "server/forms.rs"]
 mod forms;
 
+#[path = "server/ws_import.rs"]
+mod ws_import;
 #[path = "server/xdto.rs"]
 mod xdto;
 
