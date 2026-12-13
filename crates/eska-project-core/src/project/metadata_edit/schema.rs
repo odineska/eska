@@ -21,6 +21,7 @@ pub enum TextDomain {
     CommandGroup,
     ExternalDataPhysicalName,
     ExternalFunctionExpression,
+    PaletteRgb,
 }
 
 /// Broad parameter values fetch project-specific reference types only when a selector is opened.
@@ -106,6 +107,9 @@ impl ScalarSchema {
             Self::Text {
                 domain: Some(TextDomain::ExternalFunctionExpression),
             } => !value.trim().is_empty(),
+            Self::Text {
+                domain: Some(TextDomain::PaletteRgb),
+            } => valid_palette_rgb(value),
             Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
             Self::Integer { min, max } => value
                 .parse::<i64>()
@@ -133,6 +137,29 @@ impl ScalarSchema {
         };
         valid.then_some(()).ok_or(EditError::InvalidValue)
     }
+}
+
+fn palette_rgb_schema(node: Node<'_, '_>) -> Option<ScalarSchema> {
+    let properties = node.parent_element()?;
+    let owner = properties.parent_element()?;
+    let root = owner.parent_element()?;
+    (node.has_tag_name((MD, "Color"))
+        && properties.has_tag_name((MD, "Properties"))
+        && owner.has_tag_name((MD, "PaletteColor"))
+        && root.has_tag_name((MD, "MetaDataObject"))
+        && matches!(root.attribute("version"), Some("2.21" | "2.22"))
+        && node.attributes().len() == 0
+        && node.text().is_some_and(valid_palette_rgb)
+        && !node.children().any(|child| child.is_pi()))
+    .then_some(ScalarSchema::Text {
+        domain: Some(TextDomain::PaletteRgb),
+    })
+}
+
+fn valid_palette_rgb(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|digits| {
+        digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 /// Bounds exceed JavaScript's exact number range and must cross JSON as decimal strings.
@@ -478,8 +505,10 @@ pub(super) fn scalar(
     if node.attribute((XSI, "type")).is_some() {
         return annotated_scalar(node, model_type);
     }
-    if model_type == "ELong" {
-        return session_age(node);
+    match model_type {
+        "Color" => return palette_rgb_schema(node),
+        "ELong" => return session_age(node),
+        _ => {}
     }
     let mut result = schema(model_type, profile)?;
     if let ScalarSchema::Integer { min, max } = &mut result {

@@ -238,6 +238,7 @@ impl ConfiguratorSchema {
             | MetadataKind::SessionParameter
             | MetadataKind::Style
             | MetadataKind::StyleItem
+            | MetadataKind::PaletteColor
             | MetadataKind::WebSocketClient
             | MetadataKind::WSReference
             | MetadataKind::XDTOPackage

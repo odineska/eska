@@ -9,7 +9,7 @@ use crate::project::{
         predefined::{NS, OwnerKind},
         snapshot,
     },
-    metadata_model::ObjectId,
+    metadata_model::{MetadataKind, ObjectId},
     metadata_objects::{
         ObjectError, ObjectPlan, ObjectReference, ObjectRequest, invalid,
         inventory::{Inputs, io, text},
@@ -54,7 +54,8 @@ impl ProjectSession {
             return self.delete_predefined(id, request, inputs);
         }
         let context = self.object_context(id, inputs)?;
-        if id == self.source.root().id() {
+        // Form palette references do not use the generic metadata reference codec.
+        if id == self.source.root().id() || context.kind == MetadataKind::PaletteColor {
             return Err(ObjectError::Unsupported(context.kind));
         }
         let root = self.project().source().to_path_buf();

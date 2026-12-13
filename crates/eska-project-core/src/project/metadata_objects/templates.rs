@@ -333,6 +333,7 @@ fn defaults(kind: MetadataKind, name: &str, table_mode: Option<&str>) -> String 
         K::WebService => format!("<Namespace>urn:eska:{name}</Namespace><DescriptorFileName>{name}.1cws</DescriptorFileName>"),
         K::Language => format!("<LanguageCode>{name}</LanguageCode>"),
         K::WSReference => "<LocationURL/>".to_owned(),
+        K::PaletteColor => "<Color>#000000</Color>".to_owned(),
         K::CommonPicture => "<AvailabilityForChoice>false</AvailabilityForChoice><AvailabilityForAppearance>false</AvailabilityForAppearance>".to_owned(),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
         K::ExternalDataTable if table_mode == Some("Expression") => "<TableType>Expression</TableType><NameInDataSource/><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><ReadOnly>true</ReadOnly>".to_owned(),

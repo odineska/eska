@@ -53,11 +53,7 @@ impl ProjectSession {
             let object = self.reveal_declared_object(parent)?;
             ConfiguratorSchema::collections(object.kind).to_vec()
         } else {
-            MetadataKind::ALL
-                .iter()
-                .copied()
-                .filter(|kind| kind.collection_folder().is_some())
-                .collect()
+            self.root_creation_kinds()?
         };
         let optional_properties = self.structural_optional_fields(parent.as_ref(), &mut kinds)?;
         let name_prefix = if extension && parent.is_none() {
@@ -136,6 +132,20 @@ impl ProjectSession {
         })
     }
 
+    fn root_creation_kinds(&mut self) -> Result<Vec<MetadataKind>, ObjectError> {
+        let root = self.source.root().id().clone();
+        let context = self.object_context(&root, &mut Inputs::default())?;
+        let palette = self.palette_color_creation_supported(&context)?;
+        Ok(MetadataKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| {
+                kind.collection_folder().is_some()
+                    && (*kind != MetadataKind::PaletteColor || palette)
+            })
+            .collect())
+    }
+
     fn structural_optional_fields(
         &mut self,
         parent: Option<&ObjectId>,
@@ -147,11 +157,16 @@ impl ProjectSession {
                 vec!["Type".to_owned()],
             )]));
         }
-        if kinds.contains(&MetadataKind::XDTOPackage) {
-            return Ok(BTreeMap::from([(
-                MetadataKind::XDTOPackage.as_str().to_owned(),
-                vec!["Namespace".to_owned()],
-            )]));
+        let root_options: BTreeMap<_, _> = [
+            (MetadataKind::XDTOPackage, "Namespace"),
+            (MetadataKind::PaletteColor, "Color"),
+        ]
+        .into_iter()
+        .filter(|(kind, _)| kinds.contains(kind))
+        .map(|(kind, field)| (kind.as_str().to_owned(), vec![field.to_owned()]))
+        .collect();
+        if !root_options.is_empty() {
+            return Ok(root_options);
         }
         if kinds.contains(&MetadataKind::PredefinedItem) {
             if let Some(parent) = parent

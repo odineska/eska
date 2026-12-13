@@ -221,6 +221,24 @@ impl ProjectSession {
         })
     }
 
+    pub(super) fn palette_color_creation_supported(
+        &self,
+        context: &Context,
+    ) -> Result<bool, ObjectError> {
+        if self.project().configuration().project_type() != ProjectType::Configuration {
+            return Ok(false);
+        }
+        let document = xml::document(&context.input)?;
+        let version = document.root_element().attribute("version");
+        let target = self
+            .project()
+            .configuration()
+            .build_settings()
+            .platform_version();
+        Ok(matches!(version, Some("2.21" | "2.22"))
+            && target.is_none_or(|version| version.series_components() >= [8, 5, 1]))
+    }
+
     pub(super) fn target_identity(
         &mut self,
         kind: MetadataKind,
@@ -241,6 +259,8 @@ impl ProjectSession {
         let context = self.object_context(&owner, inputs)?;
         let allowed = if parent.is_none() && context.kind == MetadataKind::Configuration {
             kind.collection_folder().is_some()
+                && (kind != MetadataKind::PaletteColor
+                    || self.palette_color_creation_supported(&context)?)
         } else {
             ConfiguratorSchema::collections(context.kind).contains(&kind)
         };

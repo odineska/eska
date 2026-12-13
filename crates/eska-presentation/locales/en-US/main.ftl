@@ -623,6 +623,7 @@ diff-metadata-sequence = Sequence
 diff-metadata-session-parameter = SessionParameter
 diff-metadata-settings-storage = SettingsStorage
 diff-metadata-style-item = StyleItem
+diff-metadata-palette-color = PaletteColor
 diff-metadata-style = Style
 diff-metadata-subsystem = Subsystem
 diff-metadata-task = Task

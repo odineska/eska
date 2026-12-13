@@ -42,6 +42,7 @@ platform-kind-session-parameter = Session Parameter
 platform-kind-settings-storage = Settings Storage
 platform-kind-style = Style
 platform-kind-style-item = Style Item
+platform-kind-palette-color = Palette Color
 platform-kind-subsystem = Subsystem
 platform-kind-task = Task
 platform-kind-web-service = Web Service

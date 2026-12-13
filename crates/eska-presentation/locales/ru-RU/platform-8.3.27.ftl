@@ -42,6 +42,7 @@ tree-collection-sequence = Последовательности
 tree-collection-session-parameter = Параметры сеанса
 tree-collection-settings-storage = Хранилища настроек
 tree-collection-style-item = Элементы стиля
+tree-collection-palette-color = Цвета палитры
 tree-collection-style = Стили
 tree-collection-subsystem = Подсистемы
 tree-collection-task = Задачи

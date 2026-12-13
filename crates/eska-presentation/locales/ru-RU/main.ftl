@@ -623,6 +623,7 @@ diff-metadata-sequence = Последовательность
 diff-metadata-session-parameter = ПараметрСеанса
 diff-metadata-settings-storage = ХранилищеНастроек
 diff-metadata-style-item = ЭлементСтиля
+diff-metadata-palette-color = ЦветПалитры
 diff-metadata-style = Стиль
 diff-metadata-subsystem = Подсистема
 diff-metadata-task = Задача

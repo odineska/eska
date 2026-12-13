@@ -3470,3 +3470,136 @@ fn xdto_creation_couples_registration_descriptor_and_payload() {
         assert!(project.preview_object(&invalid).is_err());
     }
 }
+
+#[test]
+fn palette_metadata_profiles_and_color_edit_preserve_descriptor_identity() {
+    for (version, target, allowed) in [
+        ("2.20", "8.5.4.2072", false),
+        ("2.21", "8.5.1", true),
+        ("2.22", "8.5.4.2072", true),
+        ("2.22", "8.3.27.2325", false),
+    ] {
+        let stand = Stand::new();
+        fs::write(
+            stand.0.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{target}'\n"),
+        )
+        .unwrap();
+        let configuration = stand.source().join("Configuration.xml");
+        let initial = fs::read_to_string(&configuration)
+            .unwrap()
+            .replace("version=\"2.20\"", &format!("version=\"{version}\""));
+        fs::write(&configuration, &initial).unwrap();
+        let mut workspace = stand.workspace();
+        let scope = workspace.projects()[0].scope().clone();
+        let project = workspace.project_mut(&scope).unwrap();
+        let kind = MetadataKind::PaletteColor;
+        let schema = project.object_schema(None).unwrap();
+        assert_eq!(schema.kinds.contains(&kind), allowed, "{version}, {target}");
+        let mut request = create_request(kind, "Акцент", None);
+        let ObjectRequest::Create {
+            property_values, ..
+        } = &mut request
+        else {
+            unreachable!();
+        };
+        property_values.insert("Color".into(), String::new());
+        let plan = project.preview_object(&request);
+        let path = stand.source().join("PaletteColors/Акцент.xml");
+        if !allowed {
+            assert!(matches!(plan, Err(ObjectError::Unsupported(k)) if k == kind));
+            assert_eq!(fs::read_to_string(&configuration).unwrap(), initial);
+            assert!(!path.exists());
+            continue;
+        }
+        let plan = plan.unwrap();
+        assert_eq!(plan.files.len(), 2);
+        assert!(!path.exists());
+        project.apply_object(&plan.prepared).unwrap();
+        assert!(project.apply_object(&plan.prepared).is_err());
+        let owner_after = fs::read_to_string(&configuration).unwrap();
+        assert!(owner_after.contains("<PaletteColor>Акцент</PaletteColor>"));
+        let before = fs::read_to_string(&path).unwrap();
+        let parsed = xml::document(&before).unwrap();
+        assert_eq!(parsed.root_element().attribute("version"), Some(version));
+        assert!(before.contains("<Color>#000000</Color>"));
+        assert!(!before.contains("GeneratedType"));
+        let color = id(kind, "Акцент", None);
+        assert!(!project.rename_available(&color));
+        assert!(
+            project
+                .preview_object(&ObjectRequest::Delete {
+                    object: color.clone(),
+                    force: true,
+                })
+                .is_err()
+        );
+        assert_palette_color_edit(project, &color, &path, &before);
+        assert_eq!(fs::read_to_string(&configuration).unwrap(), owner_after);
+    }
+}
+
+fn assert_palette_color_edit(
+    project: &mut ProjectSession,
+    color: &ObjectId,
+    path: &Path,
+    before: &str,
+) {
+    use crate::project::metadata_edit::{PropertyChange, ScalarSchema, TextDomain};
+    let state = project.property_editing(color).unwrap();
+    let field = state
+        .properties
+        .fields
+        .iter()
+        .find(|field| {
+            matches!(
+                &field.schema,
+                ScalarSchema::Text {
+                    domain: Some(TextDomain::PaletteRgb)
+                }
+            )
+        })
+        .unwrap();
+    let expected = &state.properties.snapshot;
+    for invalid in ["", "#123", "#00112233", "#12И3FF", "pal:Blue", "#abcdef "] {
+        assert!(
+            project
+                .update_property(
+                    color,
+                    expected,
+                    None,
+                    &field.path,
+                    &PropertyChange::Text {
+                        value: invalid.into()
+                    }
+                )
+                .is_err(),
+            "{invalid}"
+        );
+    }
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    let change = PropertyChange::Text {
+        value: "#C45a2A".into(),
+    };
+    project
+        .preview_property(color, expected, None, &field.path, &change)
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    project
+        .update_property(color, expected, None, &field.path, &change)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        before.replace("#000000", "#C45a2A")
+    );
+    assert!(
+        project
+            .update_property(color, expected, None, &field.path, &change)
+            .is_err()
+    );
+    let updated = project.property_editing(color).unwrap();
+    project
+        .undo_property(color, &updated.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}

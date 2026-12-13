@@ -34,6 +34,19 @@ impl Target<'_> {
     }
 }
 
+fn keep_generated_value(request: &ObjectRequest, key: &str, value: &str) -> bool {
+    let ObjectRequest::Create {
+        kind,
+        template: None,
+        ..
+    } = request
+    else {
+        return false;
+    };
+    (key == "Color" && value.is_empty() && *kind == MetadataKind::PaletteColor)
+        || (key == "TableType" && *kind == MetadataKind::ExternalDataTable)
+}
+
 impl ProjectSession {
     pub(super) fn object_properties(
         &mut self,
@@ -96,17 +109,8 @@ impl ProjectSession {
                     continue; // Blank optional input uses the descriptor's generated namespace.
                 }
             }
-            if key == "TableType"
-                && matches!(
-                    plan.prepared.request,
-                    ObjectRequest::Create {
-                        kind: MetadataKind::ExternalDataTable,
-                        template: None,
-                        ..
-                    }
-                )
-            {
-                continue; // The generated descriptor already contains the validated mode.
+            if keep_generated_value(&plan.prepared.request, key, value) {
+                continue;
             }
             input = self.override_scalar(&input, &target, key, value, inputs)?;
         }

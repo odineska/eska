@@ -42,6 +42,7 @@ tree-collection-sequence = Sequences
 tree-collection-session-parameter = Session parameters
 tree-collection-settings-storage = Settings storages
 tree-collection-style-item = Style items
+tree-collection-palette-color = Palette colors
 tree-collection-style = Styles
 tree-collection-subsystem = Subsystems
 tree-collection-task = Tasks

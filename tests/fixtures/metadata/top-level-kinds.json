@@ -63,9 +63,7 @@
       "additionalKinds": [
         "PaletteColor"
       ],
-      "notInEskaSchema": [
-        "PaletteColor"
-      ]
+      "notInEskaSchema": []
     },
     {
       "xmlVersion": "2.22",
@@ -76,7 +74,6 @@
         "Queue"
       ],
       "notInEskaSchema": [
-        "PaletteColor",
         "Queue"
       ]
     }

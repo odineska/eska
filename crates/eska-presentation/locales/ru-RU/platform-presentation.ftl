@@ -42,6 +42,7 @@ platform-kind-session-parameter = Параметр сеанса
 platform-kind-settings-storage = Хранилище настроек
 platform-kind-style = Стиль
 platform-kind-style-item = Элемент стиля
+platform-kind-palette-color = Цвет палитры
 platform-kind-subsystem = Подсистема
 platform-kind-task = Задача
 platform-kind-web-service = Web-сервис
