@@ -685,6 +685,16 @@ impl ProjectSession {
         if self.source_protections.blocks(path, None) {
             return Ok(false);
         }
+        if id.as_str().starts_with("queue:")
+            && !self
+                .queue_writes_supported(
+                    &id.parent().unwrap_or_else(|| id.clone()),
+                    &mut crate::project::metadata_objects::inventory::Inputs::default(),
+                )
+                .unwrap_or(false)
+        {
+            return Ok(false);
+        }
         let policy = self.support_files(&[path.to_path_buf()])?;
         let editable = |id: &ObjectId| {
             policy.objects.iter().any(|object| {

@@ -265,8 +265,9 @@ pub(super) fn field_type(
             });
     }
     let field = catalog::field(class, tag.namespace().unwrap_or_default(), tag.name())?;
-    ((!top || field.property) && (profile.modern() || field.since == "8.3.27"))
-        .then_some(field.model_type)
+    ((!top || field.property)
+        && (profile.modern() || field.since == "8.3.27" || class.starts_with("Queue")))
+    .then_some(field.model_type)
 }
 
 pub(super) const EXTERNAL_TABLE_SCALARS: &[&str] =

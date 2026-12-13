@@ -43,6 +43,7 @@ tree-collection-session-parameter = Session parameters
 tree-collection-settings-storage = Settings storages
 tree-collection-style-item = Style items
 tree-collection-palette-color = Palette colors
+tree-collection-queue = Queues
 tree-collection-style = Styles
 tree-collection-subsystem = Subsystems
 tree-collection-task = Tasks
@@ -2028,3 +2029,6 @@ platform-property-form-DetailProcessing = Drilldown processing
 platform-property-form-OnClick = On click
 platform-property-form-DocumentComplete = Document complete
 platform-property-form-OnPeriodOutput = On period output
+
+platform-property-md-AutoProcessing = Automatic processing
+platform-property-md-ProcessingPortionSize = Processing batch size

@@ -58,7 +58,9 @@ impl ProjectSession {
         let Ok(object) = self.reveal_declared_object(id) else {
             return false;
         };
-        object.kind != MetadataKind::PaletteColor && self.rename_context(id, &object.name).is_ok()
+        object.kind != MetadataKind::PaletteColor
+            && !id.as_str().starts_with("queue:")
+            && self.rename_context(id, &object.name).is_ok()
     }
 
     /// Rebuild a reviewed source-wide plan and publish its confirmed references as one recoverable operation.
@@ -165,7 +167,9 @@ impl ProjectSession {
     /// Resolve from fresh declarations even if the visible tree has not received a file event yet.
     fn build_rename(&mut self, id: &ObjectId, new_name: &str) -> Result<RenamePlan, RenameError> {
         // A palette color may be referenced in forms, outside the generic rename codec.
-        if self.reveal_declared_object(id)?.kind == MetadataKind::PaletteColor {
+        if id.as_str().starts_with("queue:")
+            || self.reveal_declared_object(id)?.kind == MetadataKind::PaletteColor
+        {
             return Err(EditError::UnsupportedValue.into());
         }
         let context = self.rename_context(id, new_name)?;

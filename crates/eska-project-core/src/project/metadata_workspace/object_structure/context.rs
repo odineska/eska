@@ -221,22 +221,48 @@ impl ProjectSession {
         })
     }
 
-    pub(super) fn palette_color_creation_supported(
+    /// Resolve modern root authoring from the actual descriptor and optional pinned target.
+    pub(super) fn modern_root_creation(
         &self,
         context: &Context,
-    ) -> Result<bool, ObjectError> {
+    ) -> Result<(bool, bool), ObjectError> {
         if self.project().configuration().project_type() != ProjectType::Configuration {
-            return Ok(false);
+            return Ok((false, false));
         }
         let document = xml::document(&context.input)?;
-        let version = document.root_element().attribute("version");
+        let root = document.root_element();
+        let version = root.attribute("version");
         let target = self
             .project()
             .configuration()
             .build_settings()
             .platform_version();
-        Ok(matches!(version, Some("2.21" | "2.22"))
-            && target.is_none_or(|version| version.series_components() >= [8, 5, 1]))
+        let at_least = |minimum| target.is_none_or(|v| v.series_components() >= minimum);
+        let palette = matches!(version, Some("2.21" | "2.22")) && at_least([8, 5, 1]);
+        let queue = version == Some("2.22") && at_least([8, 5, 4]) && queue_compatibility(root);
+        Ok((palette, queue))
+    }
+
+    pub(in crate::project::metadata_workspace) fn queue_writes_supported(
+        &mut self,
+        owner: &ObjectId,
+        inputs: &mut Inputs,
+    ) -> Result<bool, ObjectError> {
+        let owner = self.object_context(owner, inputs)?;
+        self.queue_child_creation(&owner, inputs)
+    }
+
+    fn queue_child_creation(
+        &mut self,
+        context: &Context,
+        inputs: &mut Inputs,
+    ) -> Result<bool, ObjectError> {
+        let root = self.source.root().id().clone();
+        let configuration = self.object_context(&root, inputs)?;
+        let queue = xml::document(&context.input)?;
+        Ok(context.kind == MetadataKind::Queue
+            && self.modern_root_creation(&configuration)?.1
+            && queue.root_element().attribute("version") == Some("2.22"))
     }
 
     pub(super) fn target_identity(
@@ -258,11 +284,15 @@ impl ProjectSession {
             .unwrap_or_else(|| self.source.root().id().clone());
         let context = self.object_context(&owner, inputs)?;
         let allowed = if parent.is_none() && context.kind == MetadataKind::Configuration {
-            kind.collection_folder().is_some()
-                && (kind != MetadataKind::PaletteColor
-                    || self.palette_color_creation_supported(&context)?)
+            match kind {
+                MetadataKind::PaletteColor => self.modern_root_creation(&context)?.0,
+                MetadataKind::Queue => self.modern_root_creation(&context)?.1,
+                _ => kind.collection_folder().is_some(),
+            }
         } else {
             ConfiguratorSchema::collections(context.kind).contains(&kind)
+                && (context.kind != MetadataKind::Queue
+                    || self.queue_child_creation(&context, inputs)?)
         };
         if !allowed || kind == MetadataKind::PredefinedItem {
             return Err(ObjectError::Unsupported(kind));
@@ -331,4 +361,23 @@ impl ProjectSession {
         }
         Ok(Some(path))
     }
+}
+
+fn queue_compatibility(root: roxmltree::Node<'_, '_>) -> bool {
+    let Some(owner) = root
+        .children()
+        .find(|n| n.has_tag_name((xml::MD, "Configuration")))
+    else {
+        return false;
+    };
+    let Ok(properties) = xml::properties(owner) else {
+        return false;
+    };
+    let mut fields = properties
+        .children()
+        .filter(|n| n.has_tag_name((xml::MD, "CompatibilityMode")));
+    fields
+        .next()
+        .is_none_or(|node| matches!(node.text(), Some("DontUse" | "Version8_5_4")))
+        && fields.next().is_none()
 }

@@ -3603,3 +3603,160 @@ fn assert_palette_color_edit(
         .unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
+
+#[test]
+fn queue_creation_requires_222_compatible_configuration() {
+    use MetadataKind::Queue;
+    for (version, platform, compatibility, allowed) in [
+        ("2.20", "8.5.4.2072", "DontUse", false),
+        ("2.21", "8.5.4.2072", "DontUse", false),
+        ("2.22", "8.5.1", "DontUse", false),
+        ("2.22", "8.5.4.2072", "Version8_5_1", false),
+        ("2.22", "8.5.4.2072", "Version8_5_4", true),
+        ("2.22", "8.5.4.2072", "DontUse", true),
+    ] {
+        let stand = queue_stand(version, platform, compatibility);
+        let mut workspace = stand.workspace();
+        let scope = workspace.projects()[0].scope().clone();
+        let project = workspace.project_mut(&scope).unwrap();
+        assert_eq!(
+            project.object_schema(None).unwrap().kinds.contains(&Queue),
+            allowed
+        );
+        let create = project.preview_object(&create_request(Queue, "Почта", None));
+        assert_eq!(
+            create.is_ok(),
+            allowed,
+            "{version} {platform} {compatibility}"
+        );
+        assert!(!stand.source().join("Queues/Почта.xml").exists());
+    }
+}
+
+fn queue_stand(version: &str, platform: &str, compatibility: &str) -> Stand {
+    let stand = Stand::new();
+    fs::write(
+        stand.0.join("eska.toml"),
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{platform}'\n"),
+    )
+    .unwrap();
+    let path = stand.source().join("Configuration.xml");
+    let original = fs::read_to_string(&path)
+        .unwrap()
+        .replace("version=\"2.20\"", &format!("version=\"{version}\""));
+    fs::write(
+        path,
+        original.replace(
+            "</Properties>",
+            &format!("<CompatibilityMode>{compatibility}</CompatibilityMode></Properties>"),
+        ),
+    )
+    .unwrap();
+    stand
+}
+
+#[test]
+fn queue_fields_preserve_identities_neighbors_and_reject_unverified_shapes() {
+    use MetadataKind::{Attribute, Dimension, Queue, Resource};
+
+    let stand = queue_stand("2.22", "8.5.4.2072", "DontUse");
+    let mut workspace = stand.workspace();
+    let scope = workspace.projects()[0].scope().clone();
+    let project = workspace.project_mut(&scope).unwrap();
+    let queue = id(Queue, "Почта", None);
+    let plan = project
+        .preview_object(&create_request(Queue, "Почта", None))
+        .unwrap();
+    assert_eq!(
+        plan.prepared
+            .identities
+            .values()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        5
+    );
+    project.apply_object(&plan.prepared).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    let schema = project.object_schema(Some(&queue)).unwrap();
+    assert_eq!(schema.kinds, vec![Dimension, Attribute]);
+    assert_eq!(schema.module_roles, []);
+    assert!(
+        project
+            .preview_object(&create_request(Resource, "Лишнее", Some(queue.clone())))
+            .is_err()
+    );
+
+    let path = stand.source().join("Queues/Почта.xml");
+    let initial = fs::read_to_string(&path).unwrap();
+    for token in [
+        "version=\"2.22\"",
+        "QueueMessage.Почта",
+        "category=\"Record\"",
+        "QueueManager.Почта",
+        "category=\"Manager\"",
+        "<ChildObjects/>",
+        "<ProcessingPortionSize>1000</ProcessingPortionSize>",
+    ] {
+        assert!(initial.contains(token), "{token}");
+    }
+    for (kind, name) in [(Dimension, "Поток"), (Attribute, "Сообщение")] {
+        let plan = project
+            .preview_object(&create_request(kind, name, Some(queue.clone())))
+            .unwrap();
+        assert_eq!(plan.prepared.identities.len(), 1);
+        assert_eq!(plan.files.len(), 1);
+        project.apply_object(&plan.prepared).unwrap();
+    }
+    let before = fs::read_to_string(&path).unwrap();
+    assert_eq!(before.matches("<v8:Length>10</v8:Length>").count(), 2);
+    assert_queue_flags(project, &queue, &path, &before);
+    assert!(!project.rename_available(&queue));
+}
+
+fn assert_queue_flags(project: &mut ProjectSession, queue: &ObjectId, path: &Path, before: &str) {
+    use crate::project::metadata_edit::PropertyChange;
+    let state = project.property_editing(queue).unwrap();
+    assert!(
+        state
+            .properties
+            .fields
+            .iter()
+            .all(|field| field.path[0].key.name != "ProcessingPortionSize")
+    );
+    let flag = state
+        .properties
+        .fields
+        .iter()
+        .find(|f| f.path[0].key.name == "AutoProcessing")
+        .unwrap();
+    let snapshot = &state.properties.snapshot;
+    assert!(
+        project
+            .preview_property(
+                queue,
+                snapshot,
+                None,
+                &flag.path,
+                &PropertyChange::Text { value: "no".into() }
+            )
+            .is_err()
+    );
+    let change = PropertyChange::Text {
+        value: "false".into(),
+    };
+    project
+        .update_property(queue, snapshot, None, &flag.path, &change)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        before.replace("<AutoProcessing>true", "<AutoProcessing>false")
+    );
+    assert!(
+        project
+            .update_property(queue, snapshot, None, &flag.path, &change)
+            .is_err()
+    );
+    let snapshot = project.property_editing(queue).unwrap().properties.snapshot;
+    project.undo_property(queue, &snapshot, None, true).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}

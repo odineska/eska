@@ -101,6 +101,13 @@ const INFORMATION_REGISTER_CATEGORIES: &[&str] = &[
     "RecordManager",
 ];
 
+fn queue_types() -> Vec<(String, &'static str)> {
+    vec![
+        ("QueueMessage".to_owned(), "Record"),
+        ("QueueManager".to_owned(), "Manager"),
+    ]
+}
+
 pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
     use MetadataKind as K;
     if kind == K::TabularSection {
@@ -155,6 +162,7 @@ pub fn generated_types(kind: MetadataKind) -> Vec<(String, &'static str)> {
             "List",
             "Manager",
         ],
+        K::Queue => return queue_types(),
         K::Sequence | K::Recalculation => &["Record", "Manager", "RecordSet"],
         K::FilterCriterion => &["Manager", "List"],
         K::IntegrationService
@@ -296,12 +304,17 @@ pub fn descriptor(
     if !internal.is_empty() {
         internal = format!("<InternalInfo>{internal}</InternalInfo>");
     }
-    let properties =
-        if kind == MetadataKind::Dimension && parent_kind == MetadataKind::ExternalDataCube {
-            "<Type/>".to_owned()
-        } else {
-            defaults(kind, &name, table_mode)
-        };
+    let properties = if kind == MetadataKind::Dimension
+        && parent_kind == MetadataKind::ExternalDataCube
+    {
+        "<Type/>".to_owned()
+    } else if parent_kind == MetadataKind::Queue
+        && matches!(kind, MetadataKind::Dimension | MetadataKind::Attribute)
+    {
+        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned()
+    } else {
+        defaults(kind, &name, table_mode)
+    };
     let children = if !crate::project::configurator::ConfiguratorSchema::collections(kind)
         .is_empty()
         || kind == MetadataKind::ExternalDataSource
@@ -333,6 +346,7 @@ fn defaults(kind: MetadataKind, name: &str, table_mode: Option<&str>) -> String 
         K::WebService => format!("<Namespace>urn:eska:{name}</Namespace><DescriptorFileName>{name}.1cws</DescriptorFileName>"),
         K::Language => format!("<LanguageCode>{name}</LanguageCode>"),
         K::WSReference => "<LocationURL/>".to_owned(),
+        K::Queue => "<Transactioned>true</Transactioned><ProcessingPortionSize>1000</ProcessingPortionSize><AutoProcessing>true</AutoProcessing>".to_owned(),
         K::PaletteColor => "<Color>#000000</Color>".to_owned(),
         K::CommonPicture => "<AvailabilityForChoice>false</AvailabilityForChoice><AvailabilityForAppearance>false</AvailabilityForAppearance>".to_owned(),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),

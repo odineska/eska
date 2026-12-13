@@ -214,6 +214,7 @@ impl ConfiguratorSchema {
             MetadataKind::ExternalDataTable | MetadataKind::ExternalDimensionTable => {
                 EXTERNAL_TABLE_COLLECTIONS
             }
+            MetadataKind::Queue => &[Dimension, Attribute],
             MetadataKind::IntegrationService => &[MetadataKind::IntegrationServiceChannel],
             MetadataKind::Configuration
             | MetadataKind::ExternalDataFunction

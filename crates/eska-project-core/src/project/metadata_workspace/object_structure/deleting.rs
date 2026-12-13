@@ -55,7 +55,10 @@ impl ProjectSession {
         }
         let context = self.object_context(id, inputs)?;
         // Form palette references do not use the generic metadata reference codec.
-        if id == self.source.root().id() || context.kind == MetadataKind::PaletteColor {
+        if id == self.source.root().id()
+            || context.kind == MetadataKind::PaletteColor
+            || id.as_str().starts_with("queue:")
+        {
             return Err(ObjectError::Unsupported(context.kind));
         }
         let root = self.project().source().to_path_buf();

@@ -32,6 +32,7 @@ pub const METADATA_ORDER: &[MetadataKind] = &[
     MetadataKind::StyleItem,
     MetadataKind::Style,
     MetadataKind::PaletteColor,
+    MetadataKind::Queue,
     MetadataKind::Language,
     MetadataKind::Constant,
     MetadataKind::Catalog,

@@ -95,6 +95,7 @@ metadata_kinds! {
     SessionParameter => ("session-parameter", ["SessionParameter"], "SessionParameters"),
     SettingsStorage => ("settings-storage", ["SettingsStorage"], "SettingsStorages"),
     Style => ("style", ["Style"], "Styles"),
+    Queue => ("queue", ["Queue"], "Queues"),
     PaletteColor => ("palette-color", ["PaletteColor"], "PaletteColors"),
     StyleItem => ("style-item", ["StyleItem"], "StyleItems"),
     Subsystem => ("subsystem", ["Subsystem"], "Subsystems"),

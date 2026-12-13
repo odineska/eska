@@ -43,6 +43,7 @@ tree-collection-session-parameter = Параметры сеанса
 tree-collection-settings-storage = Хранилища настроек
 tree-collection-style-item = Элементы стиля
 tree-collection-palette-color = Цвета палитры
+tree-collection-queue = Очереди
 tree-collection-style = Стили
 tree-collection-subsystem = Подсистемы
 tree-collection-task = Задачи
@@ -2028,3 +2029,6 @@ platform-property-form-DetailProcessing = Обработка расшифров�
 platform-property-form-OnClick = При нажатии
 platform-property-form-DocumentComplete = Документ сформирован
 platform-property-form-OnPeriodOutput = При выводе периода
+
+platform-property-md-AutoProcessing = Автоматическая обработка
+platform-property-md-ProcessingPortionSize = Размер порции обработки

@@ -140,7 +140,7 @@ fn build_owner(
         for kind in ConfiguratorSchema::common_collections() {
             // The one-off creation schema checks the root format and target
             // platform. Do not project an empty newer collection on legacy trees.
-            if kind == MetadataKind::PaletteColor
+            if matches!(kind, MetadataKind::PaletteColor | MetadataKind::Queue)
                 && !object
                     .children
                     .iter()

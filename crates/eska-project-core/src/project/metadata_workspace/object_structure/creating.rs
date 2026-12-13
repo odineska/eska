@@ -87,6 +87,7 @@ impl ProjectSession {
                 | MetadataKind::WSReference
                 | MetadataKind::CommonPicture
                 | MetadataKind::PaletteColor
+                | MetadataKind::Queue
         )
         .then(|| xml::document(&owner.input))
         .transpose()?;

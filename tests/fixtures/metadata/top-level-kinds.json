@@ -73,9 +73,7 @@
         "PaletteColor",
         "Queue"
       ],
-      "notInEskaSchema": [
-        "Queue"
-      ]
+      "notInEskaSchema": []
     }
   ]
 }

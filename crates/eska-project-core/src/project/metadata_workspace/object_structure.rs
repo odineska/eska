@@ -50,8 +50,7 @@ impl ProjectSession {
         let mut kinds = if extension {
             self.extension_creation_kinds(parent.as_ref(), &mut Inputs::default())?
         } else if let Some(parent) = parent.as_ref() {
-            let object = self.reveal_declared_object(parent)?;
-            ConfiguratorSchema::collections(object.kind).to_vec()
+            self.child_creation_kinds(parent)?
         } else {
             self.root_creation_kinds()?
         };
@@ -132,16 +131,30 @@ impl ProjectSession {
         })
     }
 
+    fn child_creation_kinds(
+        &mut self,
+        parent: &ObjectId,
+    ) -> Result<Vec<MetadataKind>, ObjectError> {
+        let kind = self.reveal_declared_object(parent)?.kind;
+        if kind == MetadataKind::Queue
+            && !self.queue_writes_supported(parent, &mut Inputs::default())?
+        {
+            return Ok(Vec::new());
+        }
+        Ok(ConfiguratorSchema::collections(kind).to_vec())
+    }
+
     fn root_creation_kinds(&mut self) -> Result<Vec<MetadataKind>, ObjectError> {
         let root = self.source.root().id().clone();
         let context = self.object_context(&root, &mut Inputs::default())?;
-        let palette = self.palette_color_creation_supported(&context)?;
+        let (palette, queue) = self.modern_root_creation(&context)?;
         Ok(MetadataKind::ALL
             .iter()
             .copied()
             .filter(|kind| {
                 kind.collection_folder().is_some()
                     && (*kind != MetadataKind::PaletteColor || palette)
+                    && (*kind != MetadataKind::Queue || queue)
             })
             .collect())
     }
