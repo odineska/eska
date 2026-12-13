@@ -61,6 +61,8 @@ fn ws_import_chunks_cross_frame_limit_and_require_review_before_one_write() {
     let file = root.join("src").join(PAYLOAD);
     let preview = client.request("metadata/wsImportPreview", &input);
     assert_eq!(preview["addedOperations"][0]["operation"], "Echo");
+    assert_eq!(preview["inputSnapshot"], input["digest"]);
+    assert_ne!(preview["outputSnapshot"], input["digest"]);
     assert_eq!(fs::read_to_string(&file).unwrap(), EMPTY);
     input["outputSnapshot"] = json!("wrong");
     assert!(client.response("metadata/wsImportApply", &input)["error"].is_object());

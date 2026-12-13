@@ -633,7 +633,7 @@ fn xdto_edit(
     let plan = result.map_err(super::editing::failure)?;
     Ok(json!({
         "changed": !plan.is_empty(),
-        "outputSnapshot": eska_project_core::project::metadata_edit::snapshot(plan.output()),
+        "outputSnapshot": eska_project_core::project::metadata_edit::reviewed_resource_output("xdto", expected, plan.output()),
         "replacements": plan.replacements().iter().map(|edit| json!({"start":edit.range.start,"end":edit.range.end,"before":&plan.original()[edit.range.clone()],"text":edit.text})).collect::<Vec<_>>(),
     }))
 }

@@ -102,6 +102,12 @@ pub fn snapshot_bytes(input: &[u8]) -> String {
     snapshot_digest(&Sha256::digest(input))
 }
 
+/// Bind a reviewed output to its operation family and observed source snapshot.
+#[must_use]
+pub fn reviewed_resource_output(family: &str, source: &str, content: &str) -> String {
+    snapshot(&format!("{family}\n{source}\n{}", snapshot(content)))
+}
+
 pub(crate) fn snapshot_digest(digest: &[u8]) -> String {
     digest
         .iter()

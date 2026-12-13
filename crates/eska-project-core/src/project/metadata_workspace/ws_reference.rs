@@ -103,6 +103,7 @@ pub struct WsReference {
 pub struct WsReplacement {
     pub snapshot: String,
     pub output_snapshot: String,
+    pub input_snapshot: String,
     pub changed: bool,
     pub added_operations: Vec<WsOperation>,
     pub removed_operations: Vec<WsOperation>,
@@ -201,10 +202,13 @@ impl ProjectSession {
                     }
                 })?;
             let current = self.ws_source(id)?;
-            if current.paths != before.paths || snapshot(input) != output {
+            if current.paths != before.paths {
                 return Err(EditError::Conflict.into());
             }
             let (summary, plan) = replacement(current, expected, input, after)?;
+            if summary.output_snapshot != output {
+                return Err(EditError::Conflict.into());
+            }
             if summary.changed {
                 self.generation
                     .checked_add(1)
@@ -312,7 +316,10 @@ fn replacement(
     Ok((
         WsReplacement {
             snapshot: source.snapshot,
-            output_snapshot: snapshot(input),
+            output_snapshot: crate::project::metadata_edit::reviewed_resource_output(
+                "wsdl", expected, input,
+            ),
+            input_snapshot: snapshot(input),
             changed: !plan.is_empty(),
             added_operations: operation_delta(&new_ops, &old_ops),
             removed_operations: operation_delta(&old_ops, &new_ops),

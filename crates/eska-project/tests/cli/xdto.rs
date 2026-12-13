@@ -50,6 +50,21 @@ fn xdto_edit_resolves_reviewed_payload_and_does_not_touch_descriptor() {
             .output()
             .unwrap()
     };
+    fs::write(&root, [before_root.as_slice(), b"\n"].concat()).unwrap();
+    let live = success(
+        &command(&stand.0, "ru")
+            .args(["metadata", "xdto-types", "--object", id])
+            .output()
+            .unwrap(),
+    );
+    let mut stale_review = request.clone();
+    stale_review["snapshot"] = live["result"]["snapshot"].clone();
+    assert_ne!(stale_review["snapshot"], request["snapshot"]);
+    fs::write(&path, stale_review.to_string()).unwrap();
+    assert!(!apply().status.success());
+    assert_eq!(fs::read_to_string(&payload).unwrap(), before);
+    fs::write(&path, request.to_string()).unwrap();
+    fs::write(&root, &before_root).unwrap();
     success(&apply());
     let after = fs::read_to_string(&payload).unwrap();
     assert!(after.contains("name=\"Код\" base=\"xs:string\""));

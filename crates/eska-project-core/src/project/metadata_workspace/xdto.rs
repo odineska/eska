@@ -131,7 +131,11 @@ impl ProjectSession {
             let plan = current.xdto_plan(object, expected, &source, operation)?;
             if [&source.root, &source.descriptor, &source.payload]
                 != [&before.root, &before.descriptor, &before.payload]
-                || snapshot(plan.output()) != output
+                || crate::project::metadata_edit::reviewed_resource_output(
+                    "xdto",
+                    expected,
+                    plan.output(),
+                ) != output
             {
                 return Err(EditError::Conflict.into());
             }

@@ -518,7 +518,7 @@ fn xdto_edit(project: &mut ProjectSession, file: &Path, apply: bool) -> Result<V
         .map_err(editing::failure)?;
     Ok(json!({
         "changed": !plan.is_empty(),
-        "outputSnapshot": eska_project_core::project::metadata_edit::snapshot(plan.output()),
+        "outputSnapshot": eska_project_core::project::metadata_edit::reviewed_resource_output("xdto", expected, plan.output()),
         "replacements": plan.replacements().iter().map(|edit| json!({"start":edit.range.start,"end":edit.range.end,"text":edit.text})).collect::<Vec<_>>(),
     }))
 }

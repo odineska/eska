@@ -84,6 +84,14 @@ fn ws_reference_cli_roundtrip_validates_preview_and_preserves_descriptor() {
         assert!(!run("ws-reference-apply", &request).status.success());
         assert_eq!(fs::read_to_string(&companion).unwrap(), "neighbor");
         fs::remove_file(companion).unwrap();
+        // A newly observed snapshot does not authorize an earlier review.
+        fs::write(&body, format!("{empty}\n")).unwrap();
+        let mut stale_review = request.clone();
+        stale_review["snapshot"] = state()["snapshot"].clone();
+        assert_ne!(stale_review["snapshot"], request["snapshot"]);
+        assert!(!run("ws-reference-apply", &stale_review).status.success());
+        assert_eq!(fs::read_to_string(&body).unwrap(), format!("{empty}\n"));
+        fs::write(&body, &empty).unwrap();
         success(&run("ws-reference-apply", &request));
         assert_eq!(fs::read_to_string(&body).unwrap(), v1);
         assert!(!run("ws-reference-apply", &request).status.success());
