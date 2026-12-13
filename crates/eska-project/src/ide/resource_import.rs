@@ -4,9 +4,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eska_project_core::project::{
     metadata_edit::snapshot_bytes,
     metadata_model::ObjectId,
-    metadata_objects::ObjectError,
+    metadata_objects::{ObjectError, PreparedObject},
     metadata_workspace::{
-        MAX_COMMON_PNG_BYTES, MAX_WSDL_BYTES, ProjectSession, PropertyEditError, WsReferenceError,
+        MAX_COMMON_PNG_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES, ProjectSession,
+        PropertyEditError, TemplateText, WsReferenceError,
     },
 };
 use serde_json::{Value, json};
@@ -30,13 +31,23 @@ struct Upload {
     token: String,
     project: String,
     generation: u64,
-    object: ObjectId,
-    previous: String,
+    target: Target,
     digest: String,
     bytes: usize,
     data: Vec<u8>,
     kind: Kind,
     reviewed: Option<String>,
+}
+
+enum Target {
+    Existing {
+        object: ObjectId,
+        previous: String,
+    },
+    NewText {
+        name: String,
+        prepared: Option<Box<PreparedObject>>,
+    },
 }
 
 impl Upload {
@@ -68,17 +79,42 @@ impl Upload {
     }
 
     fn edit(
-        &self,
+        &mut self,
         project: &mut ProjectSession,
         output: Option<&str>,
     ) -> Result<Value, (Value, bool)> {
-        let data = self.content().map_err(|error| (error, false))?;
+        self.content().map_err(|error| (error, false))?;
+        let data = self.data.as_slice();
+        let (object, previous) = match &mut self.target {
+            Target::Existing { object, previous } => (object, previous),
+            Target::NewText { name, prepared } => {
+                if output.is_some() {
+                    let plan = prepared
+                        .as_ref()
+                        .ok_or_else(|| (self.kind.invalid(), false))?;
+                    return project.apply_create_common_text_template(plan, data)
+                        .map(|result| json!({"changed":true,"outputSnapshot":result.snapshot,"objectId":result.object_id}))
+                        .map_err(object_failure);
+                }
+                let plan = project
+                    .preview_create_common_text_template(name, data)
+                    .map_err(object_failure)?;
+                let result = json!({
+                    "changed":true, "objectId":plan.object_id,
+                    "after": TemplateText::validate(data).map_err(object_failure)?,
+                    "outputSnapshot":plan.prepared.expected_output_snapshot,
+                    "paths":plan.files.iter().map(|file| dto::path(&file.path)).collect::<Vec<_>>(),
+                });
+                *prepared = Some(Box::new(plan.prepared));
+                return Ok(result);
+            }
+        };
         match self.kind {
             Kind::Wsdl => {
                 let content = std::str::from_utf8(data)
                     .map_err(|_| (domain("wsdl_invalid_contract", json!({})), false))?;
                 project
-                    .ws_replace(&self.object, &self.previous, content, output)
+                    .ws_replace(object, previous, content, output)
                     .map(|value| json!(value))
                     .map_err(|error| {
                         let committed = matches!(
@@ -89,12 +125,13 @@ impl Upload {
                     })
             }
             Kind::Picture => project
-                .common_picture_png(&self.object, &self.previous, data, output)
+                .common_picture_png(object, previous, data, output)
                 .map(|value| json!(value))
-                .map_err(|error| {
-                    let committed = matches!(&error, ObjectError::Committed(_));
-                    (super::authoring::object_failure(error), committed)
-                }),
+                .map_err(object_failure),
+            Kind::Text => project
+                .replace_common_text_template(object, previous, data, output)
+                .map(|value| json!(value))
+                .map_err(object_failure),
         }
     }
 }
@@ -103,6 +140,7 @@ impl Upload {
 pub(super) enum Kind {
     Wsdl,
     Picture,
+    Text,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -115,16 +153,26 @@ pub(super) enum Action {
 }
 
 impl Kind {
+    pub(super) const fn api_minor(self) -> u32 {
+        match self {
+            Self::Wsdl => 69,
+            Self::Picture => 70,
+            Self::Text => 71,
+        }
+    }
+
     const fn max_bytes(self) -> usize {
         match self {
             Self::Wsdl => MAX_WSDL_BYTES,
             Self::Picture => MAX_COMMON_PNG_BYTES,
+            Self::Text => MAX_COMMON_TEMPLATE_TEXT_BYTES,
         }
     }
     fn invalid(self) -> Value {
         let code = match self {
             Self::Wsdl => "wsdl_upload_invalid",
             Self::Picture => "picture_upload_invalid",
+            Self::Text => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -132,18 +180,27 @@ impl Kind {
         let code = match self {
             Self::Wsdl => "wsdl_upload_stale",
             Self::Picture => "picture_upload_stale",
+            Self::Text => "template_upload_stale",
         };
         domain(code, json!({}))
     }
 }
 
-pub(super) fn capabilities(kind: Kind) -> Value {
-    json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES})
+pub(super) fn advertise(minor: u32, result: &mut Value) {
+    for (kind, key) in [
+        (Kind::Wsdl, "wsImport"),
+        (Kind::Picture, "pictureImport"),
+        (Kind::Text, "textTemplateImport"),
+    ] {
+        if minor >= kind.api_minor() {
+            result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
+        }
+    }
 }
 
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Preview};
-    use Kind::{Picture, Wsdl};
+    use Kind::{Picture, Text, Wsdl};
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
         "metadata/wsImportBegin" => (Wsdl, Begin),
@@ -157,6 +214,12 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/pictureImportPreview" => (Picture, Preview),
         "metadata/pictureImportApply" => (Picture, Apply),
         "metadata/pictureImportClose" => (Picture, Close),
+        "metadata/commonTextTemplate" => (Text, Info),
+        "metadata/textTemplateImportBegin" => (Text, Begin),
+        "metadata/textTemplateImportChunk" => (Text, Chunk),
+        "metadata/textTemplateImportPreview" => (Text, Preview),
+        "metadata/textTemplateImportApply" => (Text, Apply),
+        "metadata/textTemplateImportClose" => (Text, Close),
         _ => return None,
     })
 }
@@ -208,39 +271,45 @@ impl State {
         project_id: &str,
         args: &Value,
     ) -> Result<Value, Value> {
-        let object: ObjectId = params::decode(&args["objectId"])?;
         let digest = string(args, "digest")?;
-        let expected = string(args, "snapshot")?;
         let bytes: usize = params::decode(&args["bytes"])?;
         if bytes == 0 || bytes > kind.max_bytes() || !hash(digest) {
             return Err(kind.invalid());
         }
-        let (snapshot, writable) = match kind {
-            Kind::Wsdl => {
-                let owner = project.ws_reference(&object).map_err(failure)?;
-                (owner.snapshot, owner.writable)
+        let target = if kind == Kind::Text && args.get("name").is_some() {
+            if args.get("objectId").is_some() || args.get("snapshot").is_some() {
+                return Err(kind.invalid());
             }
-            Kind::Picture => {
-                let owner = project
-                    .common_picture_state(&object)
-                    .map_err(super::authoring::object_failure)?;
-                (owner.snapshot, owner.writable)
+            let name = string(args, "name")?;
+            if name.is_empty() || name.len() > 512 {
+                return Err(kind.invalid());
+            }
+            Target::NewText {
+                name: name.into(),
+                prepared: None,
+            }
+        } else {
+            let object: ObjectId = params::decode(&args["objectId"])?;
+            let expected = string(args, "snapshot")?;
+            let (snapshot, writable) = existing_state(kind, project, &object)?;
+            if !writable {
+                return Err(domain("property_read_only", json!({})));
+            }
+            if snapshot != expected {
+                return Err(kind.stale());
+            }
+            Target::Existing {
+                object,
+                previous: snapshot,
             }
         };
-        if !writable {
-            return Err(domain("property_read_only", json!({})));
-        }
-        if snapshot != expected {
-            return Err(kind.stale());
-        }
         self.serial = self.serial.checked_add(1).ok_or_else(|| error(-32603))?;
         let token = self.serial.to_string();
         self.upload = Some(Upload {
             token: token.clone(),
             project: project_id.into(),
             generation: project.generation(),
-            object,
-            previous: snapshot,
+            target,
             digest: digest.into(),
             bytes,
             data: Vec::with_capacity(bytes),
@@ -288,7 +357,7 @@ impl State {
             return Err(kind.invalid());
         }
         // Consume once before entering the write boundary, including ambiguous errors.
-        let upload = self.upload.take().ok_or_else(|| error(-32603))?;
+        let mut upload = self.upload.take().ok_or_else(|| error(-32603))?;
         let result = upload.edit(project, Some(output));
         if project.generation() != generation || matches!(&result, Err((_, true))) {
             state.refresh = result.is_err();
@@ -297,6 +366,36 @@ impl State {
         }
         result.map_err(|(error, _)| error)
     }
+}
+
+fn existing_state(
+    kind: Kind,
+    project: &ProjectSession,
+    object: &ObjectId,
+) -> Result<(String, bool), Value> {
+    Ok(match kind {
+        Kind::Wsdl => {
+            let owner = project.ws_reference(object).map_err(failure)?;
+            (owner.snapshot, owner.writable)
+        }
+        Kind::Picture => {
+            let owner = project
+                .common_picture_state(object)
+                .map_err(super::authoring::object_failure)?;
+            (owner.snapshot, owner.writable)
+        }
+        Kind::Text => {
+            let owner = project
+                .common_text_template(object)
+                .map_err(super::authoring::object_failure)?;
+            (owner.snapshot, owner.writable)
+        }
+    })
+}
+
+fn object_failure(error: ObjectError) -> (Value, bool) {
+    let committed = matches!(&error, ObjectError::Committed(_));
+    (super::authoring::object_failure(error), committed)
 }
 
 fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Value> {
@@ -315,6 +414,14 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             let mut result = json!(owner);
             result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
             result["png"] = json!(owner.original_png.map(|bytes| STANDARD.encode(bytes)));
+            Ok(result)
+        }
+        Kind::Text => {
+            let owner = project
+                .common_text_template(&object)
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(owner);
+            result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
             Ok(result)
         }
     }

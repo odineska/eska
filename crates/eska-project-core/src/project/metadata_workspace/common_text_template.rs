@@ -84,7 +84,11 @@ pub struct TemplateText {
 }
 
 impl TemplateText {
-    pub(super) fn validate(bytes: &[u8]) -> Result<Self, ObjectError> {
+    /// Summarize the exact UTF-8 bytes accepted as a text template.
+    ///
+    /// # Errors
+    /// Rejects empty, oversized, invalid UTF-8 and NUL-containing files.
+    pub fn validate(bytes: &[u8]) -> Result<Self, ObjectError> {
         if bytes.len() > MAX_COMMON_TEMPLATE_TEXT_BYTES {
             return Err(invalid("text", "too_large"));
         }
@@ -109,6 +113,8 @@ pub struct CommonTextTemplateState {
     pub writable: bool,
     pub text: TemplateText,
     pub path: PathBuf,
+    #[serde(skip)]
+    pub source_paths: [PathBuf; 3],
 }
 
 #[derive(Debug, Serialize)]
@@ -292,6 +298,7 @@ impl ProjectSession {
             snapshot,
             writable,
             text,
+            source_paths: [root_descriptor, descriptor, path.clone()],
             path,
         };
         Ok(Source {

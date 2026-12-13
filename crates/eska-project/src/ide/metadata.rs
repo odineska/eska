@@ -19,20 +19,20 @@ use serde_json::{Value, json};
 
 /// Source mutations share write permission and late-cancellation policy across the transport.
 pub(super) fn writes(method: &str) -> bool {
-    matches!(
-        method,
-        "metadata/pictureImportApply"
-            | "metadata/updateProperty"
-            | "metadata/undoProperty"
-            | "metadata/renameApply"
-            | "metadata/wsImportApply"
-            | "metadata/applyXdtoEdit"
-            | "metadata/predefinedMoveApply"
-            | "metadata/create"
-            | "metadata/applyObject"
-            | "metadata/applyFormEdit"
-            | "metadata/replayFormEdit"
-    )
+    super::resource_import::method(method)
+        .is_some_and(|(_, action)| action == super::resource_import::Action::Apply)
+        || matches!(
+            method,
+            "metadata/updateProperty"
+                | "metadata/undoProperty"
+                | "metadata/renameApply"
+                | "metadata/applyXdtoEdit"
+                | "metadata/predefinedMoveApply"
+                | "metadata/create"
+                | "metadata/applyObject"
+                | "metadata/applyFormEdit"
+                | "metadata/replayFormEdit"
+        )
 }
 
 /// Recognize request-only methods before validating metadata parameters.
@@ -154,7 +154,10 @@ impl Server {
             .and_then(|mut result| {
                 if matches!(
                     method,
-                    "metadata/xdtoTypes" | "metadata/wsReference" | "metadata/commonPicture"
+                    "metadata/xdtoTypes"
+                        | "metadata/wsReference"
+                        | "metadata/commonPicture"
+                        | "metadata/commonTextTemplate"
                 ) && !self.property_editing
                 {
                     result["writable"] = json!(false);
@@ -243,16 +246,9 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
         "metadata/xdtoTypes" | "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => 68,
-        method
-            if super::resource_import::method(method)
-                .is_some_and(|(kind, _)| kind == super::resource_import::Kind::Picture) =>
-        {
-            70
-        }
-        method if super::resource_import::method(method).is_some() => 69,
         "metadata/propertyReferenceChoices" => 7,
         "metadata/propertyValueChoices" => 8,
-        _ => 0,
+        _ => super::resource_import::method(method).map_or(0, |(kind, _)| kind.api_minor()),
     };
     if minor < 50
         && (args["request"]["operation"] == "create-module"

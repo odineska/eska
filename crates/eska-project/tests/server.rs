@@ -39,6 +39,8 @@ mod forms;
 
 #[path = "server/picture_import.rs"]
 mod picture_import;
+#[path = "server/text_template_import.rs"]
+mod text_template_import;
 #[path = "server/ws_import.rs"]
 mod ws_import;
 #[path = "server/xdto.rs"]
