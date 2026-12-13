@@ -1121,7 +1121,7 @@ platform-property-predef-AccountingFlags = Accounting flags
 platform-property-predef-ActionPeriodIsBase = Action period is base period
 
 # ChartOfCalculationTypesPredefinedItem|base
-platform-property-predef-Base = Base
+platform-property-predef-Base = Base calculation types
 
 # ChartOfCalculationTypesPredefinedItem|code
 platform-property-predef-Code = Code

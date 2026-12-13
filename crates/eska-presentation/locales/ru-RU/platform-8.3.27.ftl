@@ -1121,7 +1121,7 @@ platform-property-predef-AccountingFlags = Признаки учета
 platform-property-predef-ActionPeriodIsBase = Период действия является базовым периодом
 
 # ChartOfCalculationTypesPredefinedItem|base
-platform-property-predef-Base = Базовые
+platform-property-predef-Base = Базовые виды расчёта
 
 # ChartOfCalculationTypesPredefinedItem|code
 platform-property-predef-Code = Код

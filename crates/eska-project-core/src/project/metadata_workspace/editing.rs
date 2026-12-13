@@ -333,13 +333,18 @@ impl ProjectSession {
             let plan = self.plan_characteristic_types(id, &input, keys, context)?;
             return Ok(Self::scalar_property_plan(id, location.path, plan));
         }
-        if super::editing_dimensions::path_is_dimensions(path)
+        let base = super::editing_calculation_base::path_is_base(path);
+        if (base || super::editing_dimensions::path_is_dimensions(path))
             && let PropertyChange::References { values } = change
         {
             if crate::project::metadata_edit::snapshot(&input) != expected {
                 return Err(EditError::Conflict.into());
             }
-            let plan = self.plan_account_dimensions(id, &input, values, context)?;
+            let plan = if base {
+                self.plan_calculation_base(id, &input, values, context)?
+            } else {
+                self.plan_account_dimensions(id, &input, values, context)?
+            };
             return Ok(Self::scalar_property_plan(id, location.path, plan));
         }
         self.validate_property_reference(id, path, change)?;
@@ -422,6 +427,21 @@ impl ProjectSession {
     ) -> Result<EditingSnapshot, PropertyEditError> {
         let mut state = self.property_fields(id)?;
         let kind = self.object(id)?.kind;
+        if state
+            .properties
+            .fields
+            .iter()
+            .any(|field| super::editing_calculation_base::path_is_base(&field.path))
+        {
+            if let Ok(scope) = self.calculation_base_scope(id) {
+                state.context_snapshot = Some(scope.token);
+            } else {
+                state
+                    .properties
+                    .fields
+                    .retain(|field| !super::editing_calculation_base::path_is_base(&field.path));
+            }
+        }
         if state
             .properties
             .fields
@@ -825,6 +845,8 @@ impl ProjectSession {
             self.validate_account_dimension_replay(id, plan)?;
         } else if kind == OwnerKind::Characteristics {
             self.validate_characteristic_replay(id, plan)?;
+        } else if kind == OwnerKind::CalculationTypes {
+            self.validate_calculation_base_replay(id, plan)?;
         }
         let read = |input| {
             let parsed = metadata_parser::parse_predefined(input, &owner, PropertiesMode::Summary)

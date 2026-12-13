@@ -3069,3 +3069,136 @@ fn calculation_rename_updates_relations_and_delete_refuses_links_in_other_plans(
         "{6,0,0,0,0,0}"
     );
 }
+
+fn calculation_base_fixture() -> (Stand, String) {
+    let stand = predefined_chart_stand();
+    let config = fs::read_to_string(stand.source().join("Configuration.xml")).unwrap();
+    stand.write("Configuration.xml", &config.replace(
+        "</ChildObjects>",
+        "<ChartOfCalculationTypes>Other</ChartOfCalculationTypes><ChartOfCalculationTypes>Outside</ChartOfCalculationTypes></ChildObjects>",
+    ));
+    for (name, uuid) in [("Other", 31), ("Outside", 32)] {
+        stand.write(
+            &format!("ChartsOfCalculationTypes/{name}.xml"),
+            &descriptor("ChartOfCalculationTypes", name, uuid, "", ""),
+        );
+    }
+    let properties = "<DependenceOnCalculationTypes>OnActionPeriod</DependenceOnCalculationTypes><BaseCalculationTypes><xr:Item xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='xr:MDObjectRef'>ChartOfCalculationTypes.Rates</xr:Item><xr:Item xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='xr:MDObjectRef'>ChartOfCalculationTypes.Other</xr:Item></BaseCalculationTypes>";
+    stand.write(
+        "ChartsOfCalculationTypes/Rates.xml",
+        &descriptor("ChartOfCalculationTypes", "Rates", 3, properties, ""),
+    );
+    let ns = crate::project::metadata_edit::predefined::NS;
+    let header = format!(
+        "<PredefinedData xmlns='{ns}' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:type='CalculationTypePredefinedItems' version='2.20'>"
+    );
+    let original = format!(
+        "\u{feff}{header}\r\n<Item id='aaaaaaaa-0000-4000-8000-000000000001'><Name>Bonus</Name><Base><CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType></Base><Leading><CalculationType>ChartOfCalculationTypes.Rates.Leave</CalculationType></Leading><Displaced><CalculationType>ChartOfCalculationTypes.Rates.Leave</CalculationType></Displaced></Item><Item id='aaaaaaaa-0000-4000-8000-000000000002'><Name>Salary</Name></Item><Item id='aaaaaaaa-0000-4000-8000-000000000003'><Name>Leave</Name></Item>\r\n</PredefinedData>"
+    );
+    stand.write(
+        "ChartsOfCalculationTypes/Rates/Ext/Predefined.xml",
+        &original,
+    );
+    for (plan, uuid) in [("Other", "11"), ("Outside", "12")] {
+        stand.write(&format!("ChartsOfCalculationTypes/{plan}/Ext/Predefined.xml"), &format!("{header}<Item id='aaaaaaaa-0000-4000-8000-0000000000{uuid}'><Name>Salary</Name></Item></PredefinedData>"));
+    }
+    (stand, original)
+}
+
+#[test]
+fn predefined_base_uses_declared_plans_and_rejects_stale_choices() {
+    use crate::project::{
+        metadata_edit::{PropertyChange, predefined_base::DOMAIN},
+        metadata_workspace::PropertyEditError,
+    };
+    let (stand, original) = calculation_base_fixture();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let rates = id(MetadataKind::ChartOfCalculationTypes, "Rates", None);
+    let item = id(MetadataKind::PredefinedItem, "Bonus", Some(&rates));
+    let state = project.property_editing(&item).unwrap();
+    let field = state.properties.fields.iter().find(|field| matches!(&field.schema,
+        crate::project::metadata_edit::ScalarSchema::References { domain, .. } if domain == DOMAIN
+    )).unwrap();
+    let choices = project
+        .property_reference_choices(&item, &field.path)
+        .unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| choice.value.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "ChartOfCalculationTypes.Other.Salary",
+            "ChartOfCalculationTypes.Rates.Leave",
+            "ChartOfCalculationTypes.Rates.Salary",
+        ]
+    );
+    let change = |items: &[&str]| PropertyChange::References {
+        values: items.iter().map(|value| (*value).to_owned()).collect(),
+    };
+    let preview = |project: &mut ProjectSession, items: &[&str], token| {
+        project.preview_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &field.path,
+            &change(items),
+        )
+    };
+    let token = state.context_snapshot.as_deref();
+    for entries in [
+        vec!["ChartOfCalculationTypes.Rates.Bonus"],
+        vec!["ChartOfCalculationTypes.Outside.Salary"],
+        vec![
+            "ChartOfCalculationTypes.Other.Salary",
+            "ChartOfCalculationTypes.Other.Salary",
+        ],
+    ] {
+        assert!(matches!(
+            preview(project, &entries, token),
+            Err(PropertyEditError::Edit(EditError::InvalidValue))
+        ));
+    }
+    let values = [
+        "ChartOfCalculationTypes.Other.Salary",
+        "ChartOfCalculationTypes.Rates.Salary",
+    ];
+    assert!(matches!(
+        preview(project, &values, None),
+        Err(PropertyEditError::Edit(EditError::ContextRequired))
+    ));
+    let dependent = "ChartsOfCalculationTypes/Other/Ext/Predefined.xml";
+    let other = fs::read_to_string(stand.source().join(dependent)).unwrap();
+    stand.write(dependent, &format!("{other}\r\n"));
+    assert!(matches!(
+        preview(project, &values, token),
+        Err(PropertyEditError::Edit(EditError::Conflict))
+    ));
+    stand.write(dependent, &other);
+    let path = stand
+        .source()
+        .join("ChartsOfCalculationTypes/Rates/Ext/Predefined.xml");
+    let proposed = preview(project, &values, token).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(proposed.output(), original.replacen(
+        "<CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType>",
+        "<CalculationType xmlns=\"http://v8.1c.ru/8.3/xcf/predef\">ChartOfCalculationTypes.Other.Salary</CalculationType><CalculationType>ChartOfCalculationTypes.Rates.Salary</CalculationType>",
+        1,
+    ));
+    project
+        .update_property(
+            &item,
+            &state.properties.snapshot,
+            token,
+            &field.path,
+            &change(&values),
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), proposed.output());
+    let latest = project.property_editing(&item).unwrap();
+    project
+        .undo_property(&item, &latest.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}

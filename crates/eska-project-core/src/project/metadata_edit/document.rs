@@ -250,6 +250,18 @@ impl EditingDocument<'_> {
                 language: None,
             });
         }
+        if owner == Some(OwnerKind::CalculationTypes)
+            && let Ok(schema) = super::predefined_base::schema(node)
+        {
+            let key = super::predefined_base::key();
+            read_only_properties.retain(|property| property.key != key);
+            fields.push(EditableField {
+                path: vec![FieldStep { key, occurrence: 0 }],
+                value: String::new(),
+                schema,
+                language: None,
+            });
+        }
         PropertyEditing {
             snapshot: snapshot(self.input),
             profile: self.profile.name(),
