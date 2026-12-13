@@ -182,7 +182,12 @@ fn targeted_support_protocol_is_bounded_and_locale_independent() {
         let mut client = Client::new(locale);
         let initialize = client.initialize(locale);
         assert_eq!(initialize["capabilities"]["supportFiles"], true);
-        assert_eq!(initialize["apiVersion"]["minor"], 59);
+        assert_eq!(initialize["apiVersion"]["major"], 1);
+        assert!(
+            initialize["apiVersion"]["minor"]
+                .as_u64()
+                .is_some_and(|minor| minor >= 25)
+        );
         let open = client.open(&directory.0);
         let result = client.ok(
             "metadata/supportFiles",

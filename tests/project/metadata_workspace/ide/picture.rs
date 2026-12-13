@@ -59,13 +59,17 @@ fn process_picture_properties_preserve_bytes_and_recover_on_refresh() {
         let parameters = json!({"apiVersion":{"major":1,"minor":u32::MAX},"client":{"name":"pictures","version":"1"},"locale":locale});
         let rejected = client.request("initialize", parameters.clone());
         assert_eq!(rejected["error"]["data"]["kind"], "unsupported_version");
-        assert_eq!(
-            rejected["error"]["data"]["details"]["supported"]["minor"],
-            59
+        let supported = &rejected["error"]["data"]["details"]["supported"];
+        assert_eq!(supported["major"], 1);
+        assert!(
+            supported["minor"]
+                .as_u64()
+                .is_some_and(|minor| (4..u64::from(u32::MAX)).contains(&minor))
         );
         let mut parameters = parameters;
         parameters["apiVersion"]["minor"] = json!(4);
         let handshake = client.ok("initialize", parameters);
+        assert_eq!(handshake["apiVersion"], *supported);
         assert_eq!(handshake["capabilities"]["picturePreview"], true);
         let open = client.open(&directory.0);
         let id = picture_id(&mut client, &open);

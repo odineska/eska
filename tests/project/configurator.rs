@@ -473,14 +473,42 @@ fn configurator_external_roots_expose_only_applicable_modules() {
 fn configurator_external_source_unknown_children_are_visible() {
     let (_directory, source) = project("configuration");
     let schema = ConfiguratorSchema::for_source(&source);
-    let parsed = metadata_parser::parse("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'><ExternalDataSource uuid='id'><Properties><Name>Источник</Name></Properties><ChildObjects><Table>Таблица</Table></ChildObjects></ExternalDataSource></MetaDataObject>", None, PropertiesMode::Summary).unwrap();
+    let parsed = metadata_parser::parse("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'><ExternalDataSource uuid='id'><Properties><Name>Источник</Name></Properties><ChildObjects><Table>Таблица</Table><Future>Неизвестный</Future></ChildObjects></ExternalDataSource></MetaDataObject>", None, PropertiesMode::Summary).unwrap();
     let projection = ConfiguratorTree::build(&schema, &parsed, &BTreeMap::new(), "").unwrap();
     let children = projection
         .children(projection.root(), TreeOptions::default())
         .unwrap();
-    assert_eq!(children.len(), 1);
-    assert_eq!(children[0].state, ChildrenState::Error);
-    assert_eq!(children[0].diagnostics.len(), 1);
+    let table = children
+        .iter()
+        .find(|child| {
+            matches!(
+                child.id,
+                NodeId::Collection {
+                    kind: CollectionKind::Metadata(MetadataKind::ExternalDataTable),
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let tables = projection
+        .children(&table.id, TreeOptions::default())
+        .unwrap();
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].label, TreeLabel::Name("Таблица".into()));
+    let unsupported = children
+        .iter()
+        .find(|child| {
+            matches!(
+                child.id,
+                NodeId::Collection {
+                    kind: CollectionKind::Unsupported,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert_eq!(unsupported.state, ChildrenState::Error);
+    assert_eq!(unsupported.diagnostics.len(), 1);
 }
 
 #[derive(Deserialize)]
