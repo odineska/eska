@@ -37,6 +37,9 @@ mod language;
 #[path = "server/forms.rs"]
 mod forms;
 
+#[path = "server/xdto.rs"]
+mod xdto;
+
 struct Client {
     child: Child,
     input: ChildStdin,

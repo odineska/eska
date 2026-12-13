@@ -89,7 +89,7 @@ pub(super) fn plan(
         if crate::project::metadata_rename::validate_name(&edit.name).is_err() {
             return Err(EditError::InvalidValue);
         }
-        check_addition(root, owner, &edit.name)?;
+        check_addition(root, owner, Some(&edit.name))?;
         let name = escape_attribute(&edit.name)?;
         let primitive = &edit.primitive;
         let mut element = format!(
@@ -112,7 +112,15 @@ pub(super) fn plan(
     update(input, node, edit)
 }
 
-fn check_addition(root: Node<'_, '_>, owner: Node<'_, '_>, name: &str) -> Result<(), EditError> {
+pub(super) fn can_add(root: Node<'_, '_>, owner: Node<'_, '_>) -> bool {
+    owner.has_tag_name((XDTO, "objectType")) && check_addition(root, owner, None).is_ok()
+}
+
+fn check_addition(
+    root: Node<'_, '_>,
+    owner: Node<'_, '_>,
+    name: Option<&str>,
+) -> Result<(), EditError> {
     if owner.attribute("base").is_some()
         || flag(owner, "mixed", false) != Some(false)
         || flag(owner, "open", false) != Some(false)
@@ -138,7 +146,7 @@ fn check_addition(root: Node<'_, '_>, owner: Node<'_, '_>, name: &str) -> Result
             {
                 return Err(EditError::UnsupportedValue);
             }
-            if crate::project::metadata_rename::same_name(local, name) {
+            if name.is_some_and(|name| crate::project::metadata_rename::same_name(local, name)) {
                 return Err(EditError::InvalidValue);
             }
             target.attribute("localName").unwrap_or(local)
@@ -152,11 +160,12 @@ fn check_addition(root: Node<'_, '_>, owner: Node<'_, '_>, name: &str) -> Result
                 .ok_or(EditError::UnsupportedValue)?
         };
         // Conservatively reject reused local names even if qualification may distinguish them.
-        if local == name
-            || property
-                .attribute("name")
-                .is_some_and(|existing| crate::project::metadata_rename::same_name(existing, name))
-        {
+        if name.is_some_and(|name| {
+            local == name
+                || property.attribute("name").is_some_and(|existing| {
+                    crate::project::metadata_rename::same_name(existing, name)
+                })
+        }) {
             return Err(EditError::InvalidValue);
         }
     }

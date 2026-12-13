@@ -46,6 +46,8 @@ pub struct XdtoTypes {
     pub snapshot: String,
     pub namespace: String,
     pub writable: bool,
+    #[serde(skip)]
+    pub source_paths: [PathBuf; 3],
     pub available_bases: &'static [&'static str],
     pub types: Vec<XdtoType>,
 }
@@ -57,6 +59,7 @@ pub struct XdtoType {
     pub kind: &'static str,
     pub base: Option<String>,
     pub base_editable: bool,
+    pub can_add_element: bool,
     pub properties: Vec<XdtoProperty>,
 }
 
@@ -89,6 +92,7 @@ impl ProjectSession {
                     },
                     base: base.map(str::to_owned),
                     base_editable: mutable_base(node),
+                    can_add_element: property::can_add(document.root_element(), node),
                     properties: property::summaries(node),
                 }
             })
@@ -98,6 +102,7 @@ impl ProjectSession {
             snapshot: source.fingerprint,
             namespace: source.namespace,
             writable,
+            source_paths: [source.root, source.descriptor, source.payload],
             available_bases: BASES,
             types,
         })

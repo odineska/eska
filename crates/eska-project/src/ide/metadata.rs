@@ -24,6 +24,7 @@ pub(super) fn writes(method: &str) -> bool {
         "metadata/updateProperty"
             | "metadata/undoProperty"
             | "metadata/renameApply"
+            | "metadata/applyXdtoEdit"
             | "metadata/predefinedMoveApply"
             | "metadata/create"
             | "metadata/applyObject"
@@ -45,9 +46,12 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/updateProperty"
             | "metadata/undoProperty"
             | "metadata/renamePreview"
+            | "metadata/xdtoTypes"
+            | "metadata/previewXdtoEdit"
             | "metadata/predefinedMoveTargets"
             | "metadata/predefinedMovePreview"
             | "metadata/renameApply"
+            | "metadata/applyXdtoEdit"
             | "metadata/predefinedMoveApply"
             | "metadata/creationSchema"
             | "metadata/previewCreate"
@@ -124,6 +128,9 @@ impl Server {
         );
         result
             .and_then(|mut result| {
+                if method == "metadata/xdtoTypes" && !self.property_editing {
+                    result["writable"] = json!(false);
+                }
                 if method == "metadata/formEditSchema"
                     && let Some(items) = style_items(
                         project,
@@ -207,6 +214,7 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         "metadata/predefinedMoveTargets"
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
+        "metadata/xdtoTypes" | "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => 68,
         "metadata/propertyReferenceChoices" => 7,
         "metadata/propertyValueChoices" => 8,
         _ => 0,
@@ -499,6 +507,16 @@ fn metadata_request(
         "metadata/updateProperty" | "metadata/undoProperty" => {
             update_property(labels, session, state, project, method, args, events)
         }
+        "metadata/xdtoTypes" => {
+            let id = params::decode(&args["objectId"])?;
+            let info = project.xdto_types(&id).map_err(super::editing::failure)?;
+            let mut result = json!(info);
+            result["paths"] = json!(info.source_paths.each_ref().map(|path| dto::path(path)));
+            Ok(result)
+        }
+        "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => {
+            xdto_edit(session, state, project, method, args, events)
+        }
         "metadata/renamePreview" => super::renaming::preview(project, args),
         "metadata/predefinedMoveTargets" | "metadata/predefinedMovePreview" => {
             super::renaming::move_query(project, method, args)
@@ -521,6 +539,50 @@ fn metadata_request(
         }
         _ => metadata_read(labels, session, state, project, method, args, events),
     }
+}
+
+/// The client supplies a typed intent and hashes only; all paths and replacements are Rust-owned.
+fn xdto_edit(
+    session: &str,
+    state: &mut ProjectState,
+    project: &mut ProjectSession,
+    method: &str,
+    args: &Value,
+    events: &mut Vec<Value>,
+) -> Result<Value, Value> {
+    let id: ObjectId = params::decode(&args["objectId"])?;
+    let operation = params::decode(&args["operation"])?;
+    let expected = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let output = if method == "metadata/applyXdtoEdit" {
+        if state.event == u64::MAX {
+            return Err(domain("generation_exhausted", json!({})));
+        }
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        None
+    };
+    let generation = project.generation();
+    let result = project.xdto_edit(&id, expected, &operation, output);
+    if project.generation() != generation
+        || matches!(
+            &result,
+            Err(eska_project_core::project::metadata_workspace::PropertyEditError::Committed(_))
+        )
+    {
+        state.refresh = result.is_err();
+        changed(session, state, project, Value::Null, events)?;
+        Server::progress_event(session, state, project, events);
+    }
+    let plan = result.map_err(super::editing::failure)?;
+    Ok(json!({
+        "changed": !plan.is_empty(),
+        "outputSnapshot": eska_project_core::project::metadata_edit::snapshot(plan.output()),
+        "replacements": plan.replacements().iter().map(|edit| json!({"start":edit.range.start,"end":edit.range.end,"before":&plan.original()[edit.range.clone()],"text":edit.text})).collect::<Vec<_>>(),
+    }))
 }
 
 /// Every metadata action observes the same generation and recovery boundary before reading inputs.
