@@ -20,7 +20,7 @@ use serde::Serialize;
 pub(super) enum InitialTemplate<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
-    DocumentSpreadsheet(&'a [u8], &'a ObjectId),
+    NestedSpreadsheet(&'a [u8], &'a ObjectId, MetadataKind),
     Text(&'a [u8]),
     Html {
         bytes: &'a [u8],
@@ -98,8 +98,8 @@ impl<'a> InitialTemplate<'a> {
                     Ok(TemplatePayload::Binary(bytes))
                 }
             }
-            Self::DocumentSpreadsheet(bytes, owner) => {
-                verify_spreadsheet_document(project, inputs, owner)?;
+            Self::NestedSpreadsheet(bytes, owner, kind) => {
+                verify_spreadsheet_owner(project, inputs, owner, kind)?;
                 validate_spreadsheet(bytes)?;
                 Ok(TemplatePayload::Spreadsheet(bytes))
             }
@@ -116,11 +116,16 @@ impl<'a> InitialTemplate<'a> {
     }
 }
 
-fn verify_spreadsheet_document(
+fn verify_spreadsheet_owner(
     project: &ProjectSession,
     inputs: &mut Inputs,
     owner: &ObjectId,
+    kind: MetadataKind,
 ) -> Result<(), ObjectError> {
+    let invalid_owner = || match kind {
+        MetadataKind::Document => invalid("document", "undeclared_document"),
+        _ => invalid("report", "undeclared_report"),
+    };
     let root = project.project().source();
     let configuration = inputs.required(root, project.source.descriptor())?;
     let configuration = xml::document(text(&configuration)?)?;
@@ -128,7 +133,7 @@ fn verify_spreadsheet_document(
         .source
         .object_descriptor(owner)
         .map_err(WorkspaceError::Source)?
-        .ok_or_else(|| invalid("document", "undeclared_document"))?;
+        .ok_or_else(invalid_owner)?;
     let owner_xml = inputs.required(root, &descriptor.path)?;
     let owner_xml = xml::document(text(&owner_xml)?)?;
     let version = configuration.root_element().attribute("version");
@@ -138,22 +143,22 @@ fn verify_spreadsheet_document(
     {
         return Err(invalid("spreadsheet", "unsupported_version"));
     }
-    let object = sole_object(owner_xml.root_element(), "Document")?;
+    let object = sole_object(owner_xml.root_element(), kind.designer_tag())?;
     let name = xml::properties(object)?
         .children()
         .find(|field| field.has_tag_name((xml::MD, "Name")))
         .and_then(|field| field.text())
         .map(str::trim)
-        .ok_or_else(|| invalid("document", "undeclared_document"))?;
+        .ok_or_else(invalid_owner)?;
     if !exact_property(object, "Name", name)?
-        || ObjectId::from_parts(None, MetadataKind::Document.as_str(), name) != *owner
+        || ObjectId::from_parts(None, kind.as_str(), name) != *owner
     {
-        return Err(invalid("document", "undeclared_document"));
+        return Err(invalid_owner());
     }
     verify_registration(
         configuration.root_element(),
         "Configuration",
-        "Document",
+        kind.designer_tag(),
         name,
     )?;
     reject_adopted(object)?;

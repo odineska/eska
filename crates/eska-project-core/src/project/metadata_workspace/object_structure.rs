@@ -278,18 +278,40 @@ impl ProjectSession {
         name: &str,
         bytes: &[u8],
     ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_spreadsheet(document, name, bytes, MetadataKind::Document)
+    }
+
+    /// Plan creation of a nested spreadsheet under a registered own report.
+    /// # Errors
+    /// Rejects invalid XML, unsupported ownership or profile, and occupied paths.
+    pub fn preview_create_report_spreadsheet_template(
+        &self,
+        report: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_spreadsheet(report, name, bytes, MetadataKind::Report)
+    }
+
+    fn preview_create_nested_spreadsheet(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+        owner_kind: MetadataKind,
+    ) -> Result<ObjectPlan, ObjectError> {
         self.object_plan(
             &ObjectRequest::Create {
                 kind: MetadataKind::Template,
                 name: name.to_owned(),
-                parent: Some(document.clone()),
+                parent: Some(owner.clone()),
                 template: None,
                 property_values: BTreeMap::new(),
                 property_references: BTreeMap::new(),
                 property_types: BTreeMap::new(),
             },
             None,
-            Some(InitialTemplate::DocumentSpreadsheet(bytes, document)),
+            Some(InitialTemplate::NestedSpreadsheet(bytes, owner, owner_kind)),
         )
     }
 
@@ -301,8 +323,28 @@ impl ProjectSession {
         prepared: &PreparedObject,
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_spreadsheet(prepared, bytes, MetadataKind::Document)
+    }
+
+    /// Apply a reviewed report spreadsheet creation with identical XML bytes.
+    /// # Errors
+    /// Rejects invalid or stale plans, changed bytes and protected destinations.
+    pub fn apply_create_report_spreadsheet_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_spreadsheet(prepared, bytes, MetadataKind::Report)
+    }
+
+    fn apply_create_nested_spreadsheet(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+        owner_kind: MetadataKind,
+    ) -> Result<ObjectResult, ObjectError> {
         let ObjectRequest::Create {
-            parent: Some(document),
+            parent: Some(owner),
             ..
         } = &prepared.request
         else {
@@ -310,7 +352,7 @@ impl ProjectSession {
         };
         self.publish_object_plan(
             prepared,
-            Some(InitialTemplate::DocumentSpreadsheet(bytes, document)),
+            Some(InitialTemplate::NestedSpreadsheet(bytes, owner, owner_kind)),
         )
     }
 
@@ -615,16 +657,16 @@ impl ProjectSession {
         }
         match (initial, *kind, parent.as_ref()) {
             (
-                InitialTemplate::DocumentSpreadsheet(_, document),
+                InitialTemplate::NestedSpreadsheet(_, owner, owner_kind),
                 MetadataKind::Template,
                 Some(parent),
-            ) if document == parent => {
-                let owner = self.reveal_declared_object(document)?;
-                if owner.kind != MetadataKind::Document || owner.parent.is_some() {
+            ) if owner == parent => {
+                let owner = self.reveal_declared_object(owner)?;
+                if owner.kind != owner_kind || owner.parent.is_some() {
                     return Err(ObjectError::Unsupported(owner.kind));
                 }
             }
-            (InitialTemplate::DocumentSpreadsheet(..), _, _) => {
+            (InitialTemplate::NestedSpreadsheet(..), _, _) => {
                 return Err(EditError::UnsupportedValue.into());
             }
             (_, MetadataKind::CommonTemplate, None) => {}

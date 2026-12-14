@@ -112,6 +112,8 @@ impl Upload {
                         .ok_or_else(|| (self.kind.invalid(), false))?;
                     let result = if let Some(target) = language {
                         project.apply_create_common_html_template(plan, &target.object, data)
+                    } else if self.kind == Kind::ReportSpreadsheet {
+                        project.apply_create_report_spreadsheet_template(plan, data)
                     } else if self.kind == Kind::DocumentSpreadsheet {
                         project.apply_create_document_spreadsheet_template(plan, data)
                     } else if self.kind == Kind::Spreadsheet {
@@ -128,18 +130,24 @@ impl Upload {
                     }
                     return Ok(response);
                 }
-                let plan = if let Some(target) = language {
-                    project.preview_create_common_html_template(name, &target.object, data)
-                } else if let Some(parent) = parent {
-                    project.preview_create_document_spreadsheet_template(parent, name, data)
-                } else if self.kind == Kind::Spreadsheet {
-                    project.preview_create_common_spreadsheet_template(name, data)
-                } else if self.kind == Kind::Binary {
-                    project.preview_create_common_binary_template(name, data)
-                } else {
-                    project.preview_create_common_text_template(name, data)
-                }
-                .map_err(object_failure)?;
+                let plan =
+                    if let Some(target) = language {
+                        project.preview_create_common_html_template(name, &target.object, data)
+                    } else if let Some(parent) = parent {
+                        match self.kind {
+                            Kind::ReportSpreadsheet => project
+                                .preview_create_report_spreadsheet_template(parent, name, data),
+                            _ => project
+                                .preview_create_document_spreadsheet_template(parent, name, data),
+                        }
+                    } else if self.kind == Kind::Spreadsheet {
+                        project.preview_create_common_spreadsheet_template(name, data)
+                    } else if self.kind == Kind::Binary {
+                        project.preview_create_common_binary_template(name, data)
+                    } else {
+                        project.preview_create_common_text_template(name, data)
+                    }
+                    .map_err(object_failure)?;
                 if let Some(target) = language
                     && !plan.files.iter().any(|file| {
                         file.path.ends_with(
@@ -187,7 +195,9 @@ impl Upload {
 fn creation_summary(kind: Kind, data: &[u8], digest: &str) -> Result<Value, (Value, bool)> {
     match kind {
         Kind::Binary => return Ok(json!({"byteLength":data.len(),"sha256":digest})),
-        Kind::Spreadsheet | Kind::DocumentSpreadsheet => TemplateText::spreadsheet_bytes(data),
+        Kind::Spreadsheet | Kind::DocumentSpreadsheet | Kind::ReportSpreadsheet => {
+            TemplateText::spreadsheet_bytes(data)
+        }
         _ => TemplateText::validate(data),
     }
     .map(|summary| json!(summary))
@@ -239,6 +249,10 @@ fn edit_existing(
             .replace_common_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
+        Kind::ReportSpreadsheet => project
+            .replace_report_spreadsheet_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
         Kind::DocumentSpreadsheet => project
             .replace_document_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -259,6 +273,7 @@ pub(super) enum Kind {
     Binary,
     Spreadsheet,
     DocumentSpreadsheet,
+    ReportSpreadsheet,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -281,6 +296,7 @@ impl Kind {
             Self::Binary => 74,
             Self::Spreadsheet => 80,
             Self::DocumentSpreadsheet => 84,
+            Self::ReportSpreadsheet => 89,
         }
     }
 
@@ -290,7 +306,9 @@ impl Kind {
             Self::Picture => MAX_COMMON_PNG_BYTES,
             Self::Text | Self::Html => MAX_COMMON_TEMPLATE_TEXT_BYTES,
             Self::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
-            Self::Spreadsheet | Self::DocumentSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
+            Self::Spreadsheet | Self::DocumentSpreadsheet | Self::ReportSpreadsheet => {
+                MAX_COMMON_SPREADSHEET_BYTES
+            }
         }
     }
     fn invalid(self) -> Value {
@@ -301,7 +319,8 @@ impl Kind {
             | Self::Html
             | Self::Binary
             | Self::Spreadsheet
-            | Self::DocumentSpreadsheet => "template_upload_invalid",
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -313,7 +332,8 @@ impl Kind {
             | Self::Html
             | Self::Binary
             | Self::Spreadsheet
-            | Self::DocumentSpreadsheet => "template_upload_stale",
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet => "template_upload_stale",
         };
         domain(code, json!({}))
     }
@@ -358,6 +378,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
             Kind::DocumentSpreadsheet,
             "documentSpreadsheetTemplateImport",
         ),
+        (Kind::ReportSpreadsheet, "reportSpreadsheetTemplateImport"),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -367,7 +388,9 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
-    use Kind::{Binary, DocumentSpreadsheet, Html, Picture, Spreadsheet, Text, Wsdl};
+    use Kind::{
+        Binary, DocumentSpreadsheet, Html, Picture, ReportSpreadsheet, Spreadsheet, Text, Wsdl,
+    };
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
         "metadata/wsImportBegin" => (Wsdl, Begin),
@@ -387,6 +410,12 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/documentSpreadsheetTemplateImportPreview" => (DocumentSpreadsheet, Preview),
         "metadata/documentSpreadsheetTemplateImportApply" => (DocumentSpreadsheet, Apply),
         "metadata/documentSpreadsheetTemplateImportClose" => (DocumentSpreadsheet, Close),
+        "metadata/reportSpreadsheetTemplate" => (ReportSpreadsheet, Info),
+        "metadata/reportSpreadsheetTemplateImportBegin" => (ReportSpreadsheet, Begin),
+        "metadata/reportSpreadsheetTemplateImportChunk" => (ReportSpreadsheet, Chunk),
+        "metadata/reportSpreadsheetTemplateImportPreview" => (ReportSpreadsheet, Preview),
+        "metadata/reportSpreadsheetTemplateImportApply" => (ReportSpreadsheet, Apply),
+        "metadata/reportSpreadsheetTemplateImportClose" => (ReportSpreadsheet, Close),
         "metadata/commonSpreadsheetTemplate" => (Spreadsheet, Info),
         "metadata/spreadsheetTemplateImportBegin" => (Spreadsheet, Begin),
         "metadata/spreadsheetTemplateImportChunk" => (Spreadsheet, Chunk),
@@ -467,11 +496,15 @@ impl State {
         project_id: &str,
         args: &Value,
     ) -> Result<Value, Value> {
-        if (args.get("document").is_some()
-            && (kind != Kind::DocumentSpreadsheet || args.get("name").is_none()))
+        let creation = args.get("name").is_some();
+        if (args.get("document").is_some() && (kind != Kind::DocumentSpreadsheet || !creation))
+            || (args.get("report").is_some() && (kind != Kind::ReportSpreadsheet || !creation))
             || (matches!(
                 kind,
-                Kind::Binary | Kind::Spreadsheet | Kind::DocumentSpreadsheet
+                Kind::Binary
+                    | Kind::Spreadsheet
+                    | Kind::DocumentSpreadsheet
+                    | Kind::ReportSpreadsheet
             ) && (args.get("language").is_some() || args.get("languageObject").is_some()))
         {
             return Err(kind.invalid());
@@ -483,7 +516,12 @@ impl State {
         }
         let target = if matches!(
             kind,
-            Kind::Text | Kind::Html | Kind::Binary | Kind::Spreadsheet | Kind::DocumentSpreadsheet
+            Kind::Text
+                | Kind::Html
+                | Kind::Binary
+                | Kind::Spreadsheet
+                | Kind::DocumentSpreadsheet
+                | Kind::ReportSpreadsheet
         ) && args.get("name").is_some()
         {
             if args.get("objectId").is_some() || args.get("snapshot").is_some() {
@@ -607,6 +645,7 @@ impl State {
 fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> {
     let field = match kind {
         Kind::DocumentSpreadsheet => "document",
+        Kind::ReportSpreadsheet => "report",
         _ => return Ok(None),
     };
     params::decode(&args[field]).map(Some)
@@ -641,9 +680,11 @@ fn existing_state(
                 .map_err(super::authoring::object_failure)?;
             (owner.snapshot, owner.writable)
         }
-        Kind::Text | Kind::Spreadsheet | Kind::DocumentSpreadsheet => {
+        Kind::Text | Kind::Spreadsheet | Kind::DocumentSpreadsheet | Kind::ReportSpreadsheet => {
             let owner = if kind == Kind::Spreadsheet {
                 project.common_spreadsheet_template(object)
+            } else if kind == Kind::ReportSpreadsheet {
+                project.report_spreadsheet_template(object)
             } else if kind == Kind::DocumentSpreadsheet {
                 project.document_spreadsheet_template(object)
             } else {
@@ -708,9 +749,11 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
             Ok(result)
         }
-        Kind::Text | Kind::Spreadsheet | Kind::DocumentSpreadsheet => {
+        Kind::Text | Kind::Spreadsheet | Kind::DocumentSpreadsheet | Kind::ReportSpreadsheet => {
             let owner = if kind == Kind::Spreadsheet {
                 project.common_spreadsheet_template(&object)
+            } else if kind == Kind::ReportSpreadsheet {
+                project.report_spreadsheet_template(&object)
             } else if kind == Kind::DocumentSpreadsheet {
                 project.document_spreadsheet_template(&object)
             } else {

@@ -295,15 +295,28 @@ fn assert_stale_cell_owner(
 
 #[test]
 fn document_spreadsheet_import_binds_document_registration_and_writes_only_body() {
+    check_nested_spreadsheet_import("Document", 84);
+}
+
+#[test]
+fn report_spreadsheet_import_binds_report_registration_and_writes_only_body() {
+    check_nested_spreadsheet_import("Report", 89);
+}
+
+fn check_nested_spreadsheet_import(kind: &str, required: u32) {
+    let owner_kind = kind.to_ascii_lowercase();
+    let prefix = format!("metadata/{owner_kind}SpreadsheetTemplateImport");
     let dir = support::TestDir::new();
     let root = dir.0.join("nested-spreadsheet");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let config = root.join("src/Configuration.xml");
-    let owner = root.join("src/Documents/Notice.xml");
-    let descriptor = root.join("src/Documents/Notice/Templates/Letter.xml");
-    let payload = root.join("src/Documents/Notice/Templates/Letter/Ext/Template.xml");
-    let config_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>";
-    let doc_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Letter</Template></ChildObjects></Document></MetaDataObject>";
+    let owner = root.join(format!("src/{kind}s/Notice.xml"));
+    let descriptor = root.join(format!("src/{kind}s/Notice/Templates/Letter.xml"));
+    let payload = root.join(format!(
+        "src/{kind}s/Notice/Templates/Letter/Ext/Template.xml"
+    ));
+    let config_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>".replace("Document", kind).into_bytes();
+    let doc_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Letter</Template></ChildObjects></Document></MetaDataObject>".replace("Document", kind).into_bytes();
     let template_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Letter</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></Template></MetaDataObject>";
     let old = b"<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>";
     let updated = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
@@ -316,30 +329,30 @@ fn document_spreadsheet_import_binds_document_registration_and_writes_only_body(
     ] {
         fs::write(path, bytes).unwrap();
     }
-    for (minor, writable) in [(83, true), (84, false), (84, true)] {
+    for (minor, writable) in [(required - 1, true), (required, false), (required, true)] {
         let mut client = Client::new(&root, "ru");
         let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"document-spreadsheet","version":"1"},"allowPropertyEdits":writable}));
         assert_eq!(
-            hello["capabilities"]["documentSpreadsheetTemplateImport"].is_object(),
-            minor == 84 && writable
+            hello["capabilities"][format!("{owner_kind}SpreadsheetTemplateImport")].is_object(),
+            minor == required && writable
         );
         let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Notice/template:Letter"});
-        let read = client.response("metadata/documentSpreadsheetTemplate", &args);
-        if minor < 84 {
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":format!("{owner_kind}:Notice/template:Letter")});
+        let read = client.response(&format!("metadata/{owner_kind}SpreadsheetTemplate"), &args);
+        if minor < required {
             assert_eq!(read["error"]["code"], -32601);
             client.finish();
             continue;
         }
         let info = &read["result"];
         assert_eq!(info["writable"], writable);
-        assert_eq!(info["paths"][3]["value"], "Documents/Notice.xml");
+        assert_eq!(info["paths"][3]["value"], format!("{kind}s/Notice.xml"));
         assert!(client.response("metadata/commonSpreadsheetTemplate", &args)["error"].is_object());
         args["snapshot"] = info["snapshot"].clone();
         args["bytes"] = json!(updated.len());
         args["digest"] = json!(snapshot_bytes(updated));
-        let begin = client.response("metadata/documentSpreadsheetTemplateImportBegin", &args);
+        let begin = client.response(&format!("{prefix}Begin"), &args);
         if !writable {
             assert!(begin["error"].is_object());
             client.finish();
@@ -351,35 +364,29 @@ fn document_spreadsheet_import_binds_document_registration_and_writes_only_body(
         assert!(
             client.response("metadata/spreadsheetTemplateImportChunk", &args)["error"].is_object()
         );
-        client.request("metadata/documentSpreadsheetTemplateImportChunk", &args);
-        let plan = client.request("metadata/documentSpreadsheetTemplateImportPreview", &args);
+        client.request(&format!("{prefix}Chunk"), &args);
+        let plan = client.request(&format!("{prefix}Preview"), &args);
         assert_eq!(
             plan["paths"][0],
-            "Documents/Notice/Templates/Letter/Ext/Template.xml"
+            format!("{kind}s/Notice/Templates/Letter/Ext/Template.xml")
         );
         assert_eq!(plan["paths"].as_array().unwrap().len(), 1);
         assert_eq!(fs::read(&payload).unwrap(), old);
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
         fs::write(&owner, [doc_xml.as_slice(), b"\n"].concat()).unwrap();
-        assert!(
-            client.response("metadata/documentSpreadsheetTemplateImportApply", &args)["error"]
-                .is_object()
-        );
+        assert!(client.response(&format!("{prefix}Apply"), &args)["error"].is_object());
         assert_eq!(fs::read(&payload).unwrap(), old);
-        fs::write(&owner, doc_xml).unwrap();
+        fs::write(&owner, &doc_xml).unwrap();
         // Open a fresh upload after the stale attempt so the server never retries a write.
-        let new = client.request("metadata/documentSpreadsheetTemplateImportBegin", &args);
+        let new = client.request(&format!("{prefix}Begin"), &args);
         args["uploadId"] = new["uploadId"].clone();
-        client.request("metadata/documentSpreadsheetTemplateImportChunk", &args);
-        let plan = client.request("metadata/documentSpreadsheetTemplateImportPreview", &args);
+        client.request(&format!("{prefix}Chunk"), &args);
+        let plan = client.request(&format!("{prefix}Preview"), &args);
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
-        let result = client.request("metadata/documentSpreadsheetTemplateImportApply", &args);
+        let result = client.request(&format!("{prefix}Apply"), &args);
         assert_eq!(result["outputSnapshot"], plan["outputSnapshot"]);
         args["generation"] = result["generation"].clone();
-        assert!(
-            client.response("metadata/documentSpreadsheetTemplateImportApply", &args)["error"]
-                .is_object()
-        );
+        assert!(client.response(&format!("{prefix}Apply"), &args)["error"].is_object());
         assert_eq!(fs::read(&payload).unwrap(), updated);
         for (path, bytes) in [
             (&config, config_xml.as_slice()),
@@ -394,40 +401,60 @@ fn document_spreadsheet_import_binds_document_registration_and_writes_only_body(
 
 #[test]
 fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
-    check_document_creation("2.20");
-    check_document_creation("2.22");
+    check_nested_creation("2.20", "Document", 85);
+    check_nested_creation("2.22", "Document", 85);
 }
 
-fn check_document_creation(version: &str) {
+#[test]
+fn report_spreadsheet_creation_is_opt_in_and_does_not_assign_a_main_schema() {
+    check_nested_creation("2.20", "Report", 89);
+    check_nested_creation("2.22", "Report", 89);
+}
+
+fn check_nested_creation(version: &str, kind: &str, required: u32) {
+    let owner_kind = kind.to_ascii_lowercase();
+    let capability = if kind == "Report" {
+        "reportSpreadsheetTemplateImport"
+    } else {
+        "documentSpreadsheetTemplateCreate"
+    };
     let dir = support::TestDir::new();
     let root = dir.0.join("create-document-spreadsheet");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let config = root.join("src/Configuration.xml");
-    let owner = root.join("src/Documents/Notice.xml");
-    let body = root.join("src/Documents/Notice/Templates/NewSheet/Ext/Template.xml");
-    let module = root.join("src/Documents/Notice/Ext/ManagerModule.bsl");
-    let config_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>".replace("2.20", version);
-    let doc_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects/></Document></MetaDataObject>".replace("2.20", version);
+    let owner = root.join(format!("src/{kind}s/Notice.xml"));
+    let body = root.join(format!(
+        "src/{kind}s/Notice/Templates/NewSheet/Ext/Template.xml"
+    ));
+    let module = root.join(format!("src/{kind}s/Notice/Ext/ManagerModule.bsl"));
+    let config_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>".replace("2.20", version).replace("Document", kind);
+    let doc_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects/></Document></MetaDataObject>".replace("2.20", version).replace("Document", kind);
+    let doc_xml = if kind == "Report" {
+        doc_xml.replace("</Properties>", "<MainDataCompositionSchema/></Properties>")
+    } else {
+        doc_xml
+    };
     let xml = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
     fs::create_dir_all(module.parent().unwrap()).unwrap();
     fs::write(&config, &config_xml).unwrap();
     fs::write(&owner, &doc_xml).unwrap();
     fs::write(&module, b"// untouched\n").unwrap();
-    let prefix = "metadata/documentSpreadsheetTemplateImport";
-    for (minor, writable) in [(84, true), (85, false), (85, true)] {
+    let prefix = format!("metadata/{owner_kind}SpreadsheetTemplateImport");
+    for (minor, writable) in [(required - 1, true), (required, false), (required, true)] {
         let mut client = Client::new(&root, "ru");
         let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"document-spreadsheet-create","version":"1"},"allowPropertyEdits":writable}));
         assert_eq!(
-            hello["capabilities"]["documentSpreadsheetTemplateCreate"] == true,
-            minor == 85 && writable
+            hello["capabilities"].get(capability).is_some(),
+            minor == required && writable
         );
         let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &opened["projects"][0];
         let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-            "document":"document:Notice","name":"NewSheet","digest":snapshot_bytes(xml),"bytes":xml.len()});
+            "name":"NewSheet","digest":snapshot_bytes(xml),"bytes":xml.len()});
+        args[&owner_kind] = json!(format!("{owner_kind}:Notice"));
         let begin = client.response(&format!("{prefix}Begin"), &args);
         assert!(!body.exists());
-        if minor < 85 || !writable {
+        if minor < required || !writable {
             assert!(begin["error"].is_object());
             client.finish();
             continue;
@@ -445,10 +472,16 @@ fn check_document_creation(version: &str) {
         assert!(!body.exists());
         fs::write(&owner, &doc_xml).unwrap();
         let plan = client.request(&format!("{prefix}Preview"), &args);
-        assert_eq!(plan["objectId"], "document:Notice/template:NewSheet");
+        assert_eq!(
+            plan["objectId"],
+            format!("{owner_kind}:Notice/template:NewSheet")
+        );
         assert_eq!(plan["paths"].as_array().unwrap().len(), 3);
         assert_eq!(plan["after"]["snapshot"], args["digest"]);
-        for expected in ["Configuration.xml", "Documents/Notice.xml"] {
+        for expected in [
+            "Configuration.xml".to_owned(),
+            format!("{kind}s/Notice.xml"),
+        ] {
             assert!(
                 plan["inputs"]
                     .as_array()
@@ -464,17 +497,18 @@ fn check_document_creation(version: &str) {
         client.request(&format!("{prefix}Apply"), &args);
         assert_eq!(fs::read(&body).unwrap(), xml);
         let created =
-            fs::read_to_string(root.join("src/Documents/Notice/Templates/NewSheet.xml")).unwrap();
+            fs::read_to_string(root.join(format!("src/{kind}s/Notice/Templates/NewSheet.xml")))
+                .unwrap();
         assert!(created.contains(&format!("version=\"{version}\">")));
         assert!(created.contains("<Template uuid=\""));
         assert!(!created.contains("22222222-2222-4222-8222-222222222222"));
         assert_eq!(fs::read_to_string(&config).unwrap(), config_xml);
         assert_eq!(fs::read(&module).unwrap(), b"// untouched\n");
-        assert!(
-            fs::read_to_string(&owner)
-                .unwrap()
-                .contains("<Template>NewSheet</Template>")
-        );
+        let owner_after = fs::read_to_string(&owner).unwrap();
+        assert!(owner_after.contains("<Template>NewSheet</Template>"));
+        if kind == "Report" {
+            assert!(owner_after.contains("<MainDataCompositionSchema/>"));
+        }
         client.finish();
     }
 }

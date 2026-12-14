@@ -437,6 +437,38 @@ impl ProjectSession {
         )
     }
 
+    /// Inspect a registered nested spreadsheet of a top-level report.
+    /// # Errors
+    /// Rejects unsupported ownership, formats, XML profiles and paths.
+    pub fn report_spreadsheet_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::ReportSpreadsheet, validate_spreadsheet)?
+            .state)
+    }
+
+    /// Preview or replace a report spreadsheet's existing XML body.
+    /// # Errors
+    /// Rejects unsupported layouts, stale registrations, invalid XML and protected sources.
+    pub fn replace_report_spreadsheet_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ReportSpreadsheet,
+            expected,
+            bytes,
+            output,
+            validate_spreadsheet,
+        )
+    }
+
     /// Inspect a common `SpreadsheetDocument` in a supported Designer XML export.
     /// # Errors
     /// Rejects invalid XML, unsupported ownership, type, profile and file layout.

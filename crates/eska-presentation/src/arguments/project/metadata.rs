@@ -105,6 +105,16 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DocumentSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplatePreview(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplateApply(CommonTemplateFileInput),
