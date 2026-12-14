@@ -985,22 +985,32 @@ fn verify_external_spreadsheet(
     descriptor: &[u8],
     name: &str,
 ) -> Result<(), ObjectError> {
-    let (tag, kind) = match project_type {
-        ProjectType::Processing => ("ExternalDataProcessor", MetadataKind::DataProcessor),
-        ProjectType::Report => ("ExternalReport", MetadataKind::Report),
-        _ => return Err(EditError::UnsupportedValue.into()),
-    };
     let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
     let descriptor =
         xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
     let root = root.root_element();
     let descriptor = descriptor.root_element();
+    let tag = verify_external_spreadsheet_owner(project_type, owner, root)?;
     let target = Target::ExternalSpreadsheet;
-    let version = root.attribute("version");
-    if !matches!(version, Some("2.20" | "2.21" | "2.22"))
-        || descriptor.attribute("version") != version
-    {
+    if descriptor.attribute("version") != root.attribute("version") {
         return Err(invalid(target.field(), "unsupported_version"));
+    }
+    verify_registration(root, tag, "Template", name)?;
+    verify_template_type(descriptor, "Template", target, name)
+}
+
+pub(super) fn verify_external_spreadsheet_owner(
+    project_type: ProjectType,
+    owner: &ObjectId,
+    root: roxmltree::Node<'_, '_>,
+) -> Result<&'static str, ObjectError> {
+    let (tag, kind) = match project_type {
+        ProjectType::Processing => ("ExternalDataProcessor", MetadataKind::DataProcessor),
+        ProjectType::Report => ("ExternalReport", MetadataKind::Report),
+        _ => return Err(EditError::UnsupportedValue.into()),
+    };
+    if !matches!(root.attribute("version"), Some("2.20" | "2.21" | "2.22")) {
+        return Err(invalid("spreadsheet", "unsupported_version"));
     }
     let object = sole_object(root, tag)?;
     let owner_name = xml::properties(object)?
@@ -1015,8 +1025,7 @@ fn verify_external_spreadsheet(
         return Err(EditError::Conflict.into());
     }
     reject_adopted(object)?;
-    verify_registration(root, tag, "Template", name)?;
-    verify_template_type(descriptor, "Template", target, name)
+    Ok(tag)
 }
 
 fn verify_template_type(

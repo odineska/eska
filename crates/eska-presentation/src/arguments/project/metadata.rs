@@ -147,6 +147,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DataProcessorSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    ExternalSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplatePreview(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplateApply(CommonTemplateFileInput),

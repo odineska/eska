@@ -4,7 +4,7 @@ use super::{ProjectSession, WorkspaceError};
 use crate::project::metadata_workspace::common_text_template::{
     BINARY_PAYLOAD, EXTRNPROPS, HTML_MANIFEST, PAYLOAD, TemplateBinary, TemplateText, XML_PAYLOAD,
     exact_property, html_path, portable_language, reject_adopted, sole_object,
-    validate_spreadsheet, verify_registration,
+    validate_spreadsheet, verify_external_spreadsheet_owner, verify_registration,
 };
 use crate::project::{
     metadata_model::{MetadataKind, ObjectId},
@@ -21,6 +21,7 @@ pub(super) enum InitialTemplate<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
     NestedSpreadsheet(&'a [u8], &'a ObjectId, MetadataKind),
+    ExternalSpreadsheet(&'a [u8], &'a ObjectId),
     Text(&'a [u8]),
     Html {
         bytes: &'a [u8],
@@ -31,6 +32,7 @@ pub(super) enum InitialTemplate<'a> {
 pub(super) enum TemplatePayload<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
+    ExternalSpreadsheet(&'a [u8]),
     Text(&'a [u8]),
     Html { bytes: &'a [u8], code: String },
 }
@@ -39,7 +41,7 @@ impl TemplatePayload<'_> {
     pub(super) const fn kind(&self) -> &'static str {
         match self {
             Self::Binary(_) => "BinaryData",
-            Self::Spreadsheet(_) => "SpreadsheetDocument",
+            Self::Spreadsheet(_) | Self::ExternalSpreadsheet(_) => "SpreadsheetDocument",
             Self::Text(_) => "TextDocument",
             Self::Html { .. } => "HTMLDocument",
         }
@@ -48,7 +50,7 @@ impl TemplatePayload<'_> {
     pub(super) fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         match self {
             Self::Binary(bytes) => vec![(PathBuf::from(BINARY_PAYLOAD), bytes.to_vec())],
-            Self::Spreadsheet(bytes) => {
+            Self::Spreadsheet(bytes) | Self::ExternalSpreadsheet(bytes) => {
                 vec![(PathBuf::from(XML_PAYLOAD), bytes.to_vec())]
             }
             Self::Text(bytes) => vec![(PathBuf::from(PAYLOAD), bytes.to_vec())],
@@ -102,6 +104,21 @@ impl<'a> InitialTemplate<'a> {
                 verify_spreadsheet_owner(project, inputs, owner, kind)?;
                 validate_spreadsheet(bytes)?;
                 Ok(TemplatePayload::Spreadsheet(bytes))
+            }
+            Self::ExternalSpreadsheet(bytes, owner) => {
+                if project.source.root().id() != owner {
+                    return Err(invalid("spreadsheet", "unsupported_owner"));
+                }
+                let root =
+                    inputs.required(project.project().source(), project.source.descriptor())?;
+                let xml = xml::document(text(&root)?)?;
+                verify_external_spreadsheet_owner(
+                    project.project().configuration().project_type(),
+                    owner,
+                    xml.root_element(),
+                )?;
+                validate_spreadsheet(bytes)?;
+                Ok(TemplatePayload::ExternalSpreadsheet(bytes))
             }
             Self::Text(bytes) => {
                 TemplateText::validate(bytes)?;

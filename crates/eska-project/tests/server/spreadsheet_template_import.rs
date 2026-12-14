@@ -751,3 +751,133 @@ fn check_external_replacement(project_type: ProjectType, tag: &str, id_kind: &st
         client.finish();
     }
 }
+
+#[test]
+fn external_spreadsheet_creation_is_separate_and_preserves_existing_templates() {
+    check_external_creation(
+        ProjectType::Processing,
+        "ExternalDataProcessor",
+        "data-processor",
+        "2.20",
+    );
+    check_external_creation(ProjectType::Report, "ExternalReport", "report", "2.21");
+    check_external_creation(
+        ProjectType::Processing,
+        "ExternalDataProcessor",
+        "data-processor",
+        "2.22",
+    );
+}
+
+fn upload_external_spreadsheet_creation(
+    client: &mut Client,
+    args: &mut serde_json::Value,
+    candidate: &[u8],
+) -> serde_json::Value {
+    let begin = client.request("metadata/externalSpreadsheetTemplateCreateBegin", args);
+    args["uploadId"] = begin["uploadId"].clone();
+    args["offset"] = json!(0);
+    args["data"] = json!(STANDARD.encode(candidate));
+    assert!(
+        client.response("metadata/externalSpreadsheetTemplateImportChunk", args)["error"]
+            .is_object()
+    );
+    client.request("metadata/externalSpreadsheetTemplateCreateChunk", args);
+    client.request("metadata/externalSpreadsheetTemplateCreatePreview", args)
+}
+
+fn check_external_creation(project_type: ProjectType, tag: &str, id_kind: &str, version: &str) {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("create-external-sheet");
+    let [owner, template, existing_body] =
+        external_sheet_fixture(&root, project_type, tag, version);
+    let owner_xml = fs::read_to_string(&owner).unwrap();
+    let template_xml = fs::read_to_string(&template).unwrap();
+    let candidate = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
+    let created_body = root.join("src/Notice/Templates/NewSheet/Ext/Template.xml");
+    for (minor, writable) in [(93, true), (94, false), (94, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"create-external","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["externalSpreadsheetTemplateCreate"].is_object(),
+            minor == 94 && writable
+        );
+        assert_eq!(
+            hello["capabilities"]["externalSpreadsheetTemplateImport"].is_object(),
+            writable
+        );
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "externalObject":format!("{id_kind}:Notice"),"name":"NewSheet","bytes":candidate.len(),"digest":snapshot_bytes(candidate)});
+        let begin = client.response("metadata/externalSpreadsheetTemplateCreateBegin", &args);
+        if minor < 94 || !writable {
+            assert!(begin["error"].is_object());
+            if minor < 94 {
+                assert_eq!(begin["error"]["code"], -32601);
+            }
+            assert!(!created_body.exists());
+            client.finish();
+            continue;
+        }
+        let plan = upload_external_spreadsheet_creation(&mut client, &mut args, candidate);
+        assert_eq!(
+            plan["objectId"],
+            format!("{id_kind}:Notice/template:NewSheet")
+        );
+        let paths = |field: &str| {
+            plan[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|path| path["value"].as_str().unwrap())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            paths("paths"),
+            std::collections::BTreeSet::from([
+                "Notice/Templates/NewSheet.xml",
+                "Notice/Templates/NewSheet/Ext/Template.xml",
+                "Notice.xml"
+            ])
+        );
+        assert!(paths("inputs").contains("Notice.xml"));
+        assert!(!created_body.exists());
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(
+            client.response("metadata/externalSpreadsheetTemplateCreateApply", &args)["error"]
+                .is_object()
+        );
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        fs::write(&owner, format!("{owner_xml}\n")).unwrap();
+        assert!(
+            client.response("metadata/externalSpreadsheetTemplateCreateApply", &args)["error"]
+                .is_object()
+        );
+        assert!(!created_body.exists());
+        fs::write(&owner, &owner_xml).unwrap();
+        let plan = upload_external_spreadsheet_creation(&mut client, &mut args, candidate);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let saved = client.request("metadata/externalSpreadsheetTemplateCreateApply", &args);
+        assert_eq!(saved["objectId"], plan["objectId"]);
+        assert_eq!(saved["outputSnapshot"], plan["outputSnapshot"]);
+        args["generation"] = saved["generation"].clone();
+        assert!(
+            client.response("metadata/externalSpreadsheetTemplateCreateApply", &args)["error"]
+                .is_object()
+        );
+        assert_eq!(fs::read(&created_body).unwrap(), candidate);
+        let new_descriptor =
+            fs::read_to_string(root.join("src/Notice/Templates/NewSheet.xml")).unwrap();
+        assert!(new_descriptor.contains(&format!("version=\"{version}\">")));
+        assert!(new_descriptor.contains("<TemplateType>SpreadsheetDocument</TemplateType>"));
+        assert!(
+            fs::read_to_string(&owner)
+                .unwrap()
+                .contains("<Template>NewSheet</Template>")
+        );
+        assert_eq!(fs::read_to_string(&template).unwrap(), template_xml);
+        assert_eq!(fs::read_to_string(&existing_body).unwrap(), CELL_BODY);
+        client.finish();
+    }
+}

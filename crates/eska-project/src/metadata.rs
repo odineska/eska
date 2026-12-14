@@ -252,7 +252,9 @@ fn resource_command(
         | MetadataCommand::ReportSpreadsheetTemplateCreatePreview(_)
         | MetadataCommand::ReportSpreadsheetTemplateCreateApply(_)
         | MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(_)
-        | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(_) => {
+        | MetadataCommand::ExternalSpreadsheetTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(_)
+        | MetadataCommand::ExternalSpreadsheetTemplateCreateApply(_) => {
             nested_spreadsheet_creation(project, command)
         }
         MetadataCommand::DocumentSpreadsheetTemplate(_)
@@ -423,7 +425,8 @@ fn nested_spreadsheet_creation(
     match command {
         MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(args)
         | MetadataCommand::ReportSpreadsheetTemplateCreatePreview(args)
-        | MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(args) => {
+        | MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(args)
+        | MetadataCommand::ExternalSpreadsheetTemplateCreatePreview(args) => {
             let report = matches!(
                 command,
                 MetadataCommand::ReportSpreadsheetTemplateCreatePreview(_)
@@ -432,7 +435,13 @@ fn nested_spreadsheet_creation(
                 command,
                 MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(_)
             );
-            let field = if processor {
+            let external = matches!(
+                command,
+                MetadataCommand::ExternalSpreadsheetTemplateCreatePreview(_)
+            );
+            let field = if external {
+                "externalObject"
+            } else if processor {
                 "dataProcessor"
             } else if report {
                 "report"
@@ -444,7 +453,9 @@ fn nested_spreadsheet_creation(
             let owner = serde_json::from_value(input[field].clone()).map_err(|_| bad())?;
             let name = input["name"].as_str().ok_or_else(bad)?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_SPREADSHEET_BYTES)?;
-            if processor {
+            if external {
+                project.preview_create_external_spreadsheet_template(&owner, name, &bytes)
+            } else if processor {
                 project.preview_create_data_processor_spreadsheet_template(&owner, name, &bytes)
             } else if report {
                 project.preview_create_report_spreadsheet_template(&owner, name, &bytes)
@@ -456,7 +467,8 @@ fn nested_spreadsheet_creation(
         }
         MetadataCommand::DocumentSpreadsheetTemplateCreateApply(args)
         | MetadataCommand::ReportSpreadsheetTemplateCreateApply(args)
-        | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(args) => {
+        | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(args)
+        | MetadataCommand::ExternalSpreadsheetTemplateCreateApply(args) => {
             let input = read_json(&args.input)?;
             let plan = &input["result"];
             if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
@@ -466,6 +478,11 @@ fn nested_spreadsheet_creation(
                 .map_err(|_| failure("invalid_request"))?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_SPREADSHEET_BYTES)?;
             if matches!(
+                command,
+                MetadataCommand::ExternalSpreadsheetTemplateCreateApply(_)
+            ) {
+                project.apply_create_external_spreadsheet_template(&prepared, &bytes)
+            } else if matches!(
                 command,
                 MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(_)
             ) {
