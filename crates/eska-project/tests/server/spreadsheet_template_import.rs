@@ -56,18 +56,51 @@ fn spreadsheet_creation_negotiates_81_and_publishes_only_the_reviewed_exact_payl
 
 #[test]
 fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
-    check_spreadsheet_cell_rpc(false);
+    check_spreadsheet_cell_rpc(false, "2.20");
 }
 
 #[test]
 fn document_spreadsheet_cell_rpc_binds_owner_and_requires_minor_87() {
-    check_spreadsheet_cell_rpc(true);
+    check_spreadsheet_cell_rpc(true, "2.20");
+}
+
+#[test]
+fn spreadsheet_cell_rpc_allows_matching_xml_222_profiles() {
+    check_spreadsheet_cell_rpc(false, "2.22");
+    check_spreadsheet_cell_rpc(true, "2.22");
+}
+
+#[test]
+fn spreadsheet_cell_rpc_rejects_mixed_and_unknown_profiles() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("spreadsheet-mixed");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (owner, payload) = cell_fixture(&root, true, "2.22");
+    let config = root.join("src/Configuration.xml");
+    let descriptor = root.join("src/Documents/Notice/Templates/Sheet.xml");
+    for (path, other_version) in [(&owner, "2.20"), (&descriptor, "2.20"), (&config, "2.21")] {
+        let initial = fs::read_to_string(path).unwrap();
+        fs::write(path, initial.replace("2.22", other_version)).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":87},"client":{"name":"mixed","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Notice/template:Sheet","cell":{"row":1,"column":0,"language":"ru"}});
+        assert!(client.response("metadata/spreadsheetCell", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&payload).unwrap(), CELL_BODY);
+        client.finish();
+        fs::write(path, initial).unwrap();
+    }
 }
 
 const CELL_OWNER_XML: &str = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Sheet</Template></ChildObjects></Document></MetaDataObject>";
 const CELL_BODY: &str = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' xmlns:v8='http://v8.1c.ru/8.1/data/core'><rowsItem><index>1</index><row><c><c><tl><v8:item><v8:lang>ru</v8:lang><v8:content>До</v8:content></v8:item></tl></c></c></row></rowsItem></document>";
 
-fn cell_fixture(root: &std::path::Path, nested: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+fn cell_fixture(
+    root: &std::path::Path,
+    nested: bool,
+    version: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let config = root.join("src/Configuration.xml");
     let folder = if nested {
         "Documents/Notice/Templates"
@@ -81,7 +114,7 @@ fn cell_fixture(root: &std::path::Path, nested: bool) -> (std::path::PathBuf, st
     let descriptor_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sheet</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>";
     fs::create_dir_all(payload.parent().unwrap()).unwrap();
     if nested {
-        fs::write(&owner, CELL_OWNER_XML).unwrap();
+        fs::write(&owner, CELL_OWNER_XML.replace("2.20", version)).unwrap();
     }
     let root_xml = if nested {
         root_xml.replace(
@@ -96,17 +129,17 @@ fn cell_fixture(root: &std::path::Path, nested: bool) -> (std::path::PathBuf, st
     } else {
         descriptor_xml.to_owned()
     };
-    fs::write(&config, &root_xml).unwrap();
-    fs::write(&descriptor, &descriptor_xml).unwrap();
+    fs::write(&config, root_xml.replace("2.20", version)).unwrap();
+    fs::write(&descriptor, descriptor_xml.replace("2.20", version)).unwrap();
     fs::write(&payload, CELL_BODY).unwrap();
     (owner, payload)
 }
 
-fn check_spreadsheet_cell_rpc(nested: bool) {
+fn check_spreadsheet_cell_rpc(nested: bool, version: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("spreadsheet-cell");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-    let (owner, payload) = cell_fixture(&root, nested);
+    let (owner, payload) = cell_fixture(&root, nested, version);
     let body = CELL_BODY;
     let versions = if nested {
         [(85, true), (86, true), (87, false), (87, true)]
@@ -224,10 +257,11 @@ fn assert_stale_cell_owner(
     owner: &std::path::Path,
     payload: &std::path::Path,
 ) {
-    fs::write(owner, format!("{CELL_OWNER_XML}\n")).unwrap();
+    let initial = fs::read_to_string(owner).unwrap();
+    fs::write(owner, format!("{initial}\n")).unwrap();
     assert!(client.response("metadata/spreadsheetCellApply", args)["error"].is_object());
     assert_eq!(fs::read_to_string(payload).unwrap(), CELL_BODY);
-    fs::write(owner, CELL_OWNER_XML).unwrap();
+    fs::write(owner, initial).unwrap();
 }
 
 #[test]

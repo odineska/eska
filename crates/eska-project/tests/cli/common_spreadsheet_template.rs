@@ -3,6 +3,11 @@ use serde_json::{Value, json};
 
 #[test]
 fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats() {
+    check_spreadsheet_import("2.20");
+    check_spreadsheet_import("2.22");
+}
+
+fn check_spreadsheet_import(version: &str) {
     let stand = TestDir::new();
     let config = stand.0.join("src/Configuration.xml");
     let descriptor = stand.0.join("src/CommonTemplates/Таблица.xml");
@@ -15,11 +20,13 @@ fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats()
         "[project]\ntype='configuration'\n",
     )
     .unwrap();
-    let root = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects><CommonTemplate>Таблица</CommonTemplate></ChildObjects></Configuration></MetaDataObject>"#;
-    let metadata = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Таблица</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>"#;
+    let root_xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects><CommonTemplate>Таблица</CommonTemplate></ChildObjects></Configuration></MetaDataObject>"#;
+    let template_xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Таблица</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>"#;
     let body = "\u{feff}<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\"/>\r\n";
-    fs::write(&config, root).unwrap();
-    fs::write(&descriptor, metadata).unwrap();
+    let root = root_xml.replace("2.20", version);
+    let metadata = template_xml.replace("2.20", version);
+    fs::write(&config, &root).unwrap();
+    fs::write(&descriptor, &metadata).unwrap();
     fs::write(&payload, body).unwrap();
     let inspect = || {
         command(&stand.0, "en")
@@ -48,14 +55,13 @@ fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats()
     )
     .unwrap();
     assert!(!inspect().status.success());
-    fs::write(&descriptor, metadata).unwrap();
-    for path in [&config, &descriptor] {
-        let data = fs::read_to_string(path).unwrap().replace("2.20", "2.22");
-        fs::write(path, data).unwrap();
-    }
+    fs::write(&descriptor, &metadata).unwrap();
+    fs::write(&descriptor, template_xml.replace("2.20", "2.21")).unwrap();
     assert!(!inspect().status.success());
-    fs::write(&config, root).unwrap();
-    fs::write(&descriptor, metadata).unwrap();
+    fs::write(&config, root_xml.replace("2.20", "2.21")).unwrap();
+    assert!(!inspect().status.success());
+    fs::write(&config, &root).unwrap();
+    fs::write(&descriptor, &metadata).unwrap();
     let current = success(&inspect());
     let mut input = json!({"schemaVersion":1,"objectId":"common-template:Таблица","snapshot":current["result"]["snapshot"]});
     for invalid in [
@@ -84,7 +90,7 @@ fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats()
     fs::write(&selected, &large).unwrap();
     fs::write(&config, format!("{root}\n")).unwrap();
     assert!(!call("apply", &input).status.success());
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
     success(&call("apply", &input));
     assert_eq!(fs::read(&payload).unwrap(), large.as_bytes());
     assert_eq!(fs::read_to_string(&config).unwrap(), root);

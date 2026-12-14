@@ -790,10 +790,10 @@ fn verify_descriptor(
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
     let supported = match target {
-        Target::Text => matches!(version, Some("2.20" | "2.22")),
-        Target::Html(_) | Target::Binary | Target::Spreadsheet | Target::DocumentSpreadsheet => {
-            version == Some("2.20")
+        Target::Text | Target::Spreadsheet | Target::DocumentSpreadsheet => {
+            matches!(version, Some("2.20" | "2.22"))
         }
+        Target::Html(_) | Target::Binary => version == Some("2.20"),
     };
     if !supported || body.attribute("version") != version {
         return Err(invalid(target.field(), "unsupported_version"));
