@@ -14,6 +14,7 @@ mod forms;
 pub(crate) use forms::{form_snapshot, form_snapshot_context};
 mod framing;
 mod metadata;
+pub(crate) use metadata::{spreadsheet_cell, spreadsheet_cells};
 mod params;
 mod property_presentation;
 mod property_types;
@@ -24,7 +25,7 @@ mod runtime;
 mod server;
 mod source_labels;
 
-pub(crate) const API_MINOR: u32 = 73;
+pub(crate) const API_MINOR: u32 = 86;
 
 /// Run a persistent framed protocol session without human output on stdout.
 pub fn run() -> std::process::ExitCode {

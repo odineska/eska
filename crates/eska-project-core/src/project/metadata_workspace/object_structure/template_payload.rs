@@ -2,7 +2,9 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::metadata_workspace::common_text_template::{
-    EXTRNPROPS, HTML_MANIFEST, PAYLOAD, TemplateText, html_path, portable_language,
+    BINARY_PAYLOAD, EXTRNPROPS, HTML_MANIFEST, PAYLOAD, TemplateBinary, TemplateText, XML_PAYLOAD,
+    exact_property, html_path, portable_language, reject_adopted, sole_object,
+    validate_spreadsheet, verify_registration,
 };
 use crate::project::{
     metadata_model::{MetadataKind, ObjectId},
@@ -16,6 +18,9 @@ use serde::Serialize;
 
 #[derive(Clone, Copy)]
 pub(super) enum InitialTemplate<'a> {
+    Binary(&'a [u8]),
+    Spreadsheet(&'a [u8]),
+    DocumentSpreadsheet(&'a [u8], &'a ObjectId),
     Text(&'a [u8]),
     Html {
         bytes: &'a [u8],
@@ -24,6 +29,8 @@ pub(super) enum InitialTemplate<'a> {
 }
 
 pub(super) enum TemplatePayload<'a> {
+    Binary(&'a [u8]),
+    Spreadsheet(&'a [u8]),
     Text(&'a [u8]),
     Html { bytes: &'a [u8], code: String },
 }
@@ -31,6 +38,8 @@ pub(super) enum TemplatePayload<'a> {
 impl TemplatePayload<'_> {
     pub(super) const fn kind(&self) -> &'static str {
         match self {
+            Self::Binary(_) => "BinaryData",
+            Self::Spreadsheet(_) => "SpreadsheetDocument",
             Self::Text(_) => "TextDocument",
             Self::Html { .. } => "HTMLDocument",
         }
@@ -38,6 +47,10 @@ impl TemplatePayload<'_> {
 
     pub(super) fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         match self {
+            Self::Binary(bytes) => vec![(PathBuf::from(BINARY_PAYLOAD), bytes.to_vec())],
+            Self::Spreadsheet(bytes) => {
+                vec![(PathBuf::from(XML_PAYLOAD), bytes.to_vec())]
+            }
             Self::Text(bytes) => vec![(PathBuf::from(PAYLOAD), bytes.to_vec())],
             Self::Html { bytes, code } => {
                 let manifest = format!(
@@ -59,6 +72,36 @@ impl<'a> InitialTemplate<'a> {
         inputs: &mut Inputs,
     ) -> Result<TemplatePayload<'a>, ObjectError> {
         match self {
+            Self::Binary(bytes) | Self::Spreadsheet(bytes) => {
+                let spreadsheet = matches!(self, Self::Spreadsheet(_));
+                let root = project.project().source();
+                let configuration = inputs.required(root, project.source.descriptor())?;
+                let document = xml::document(text(&configuration)?)?;
+                if project.source.root().kind() != MetadataKind::Configuration
+                    || document.root_element().attribute("version") != Some("2.20")
+                {
+                    return Err(invalid(
+                        if spreadsheet {
+                            "spreadsheet"
+                        } else {
+                            "payload"
+                        },
+                        "unsupported_version",
+                    ));
+                }
+                if spreadsheet {
+                    validate_spreadsheet(bytes)?;
+                    Ok(TemplatePayload::Spreadsheet(bytes))
+                } else {
+                    TemplateBinary::summarize(bytes)?;
+                    Ok(TemplatePayload::Binary(bytes))
+                }
+            }
+            Self::DocumentSpreadsheet(bytes, owner) => {
+                verify_spreadsheet_document(project, inputs, owner)?;
+                validate_spreadsheet(bytes)?;
+                Ok(TemplatePayload::Spreadsheet(bytes))
+            }
             Self::Text(bytes) => {
                 TemplateText::validate(bytes)?;
                 Ok(TemplatePayload::Text(bytes))
@@ -70,6 +113,50 @@ impl<'a> InitialTemplate<'a> {
             }
         }
     }
+}
+
+fn verify_spreadsheet_document(
+    project: &ProjectSession,
+    inputs: &mut Inputs,
+    owner: &ObjectId,
+) -> Result<(), ObjectError> {
+    let root = project.project().source();
+    let configuration = inputs.required(root, project.source.descriptor())?;
+    let configuration = xml::document(text(&configuration)?)?;
+    let descriptor = project
+        .source
+        .object_descriptor(owner)
+        .map_err(WorkspaceError::Source)?
+        .ok_or_else(|| invalid("document", "undeclared_document"))?;
+    let owner_xml = inputs.required(root, &descriptor.path)?;
+    let owner_xml = xml::document(text(&owner_xml)?)?;
+    if project.source.root().kind() != MetadataKind::Configuration
+        || [configuration.root_element(), owner_xml.root_element()]
+            .iter()
+            .any(|root| root.attribute("version") != Some("2.20"))
+    {
+        return Err(invalid("spreadsheet", "unsupported_version"));
+    }
+    let object = sole_object(owner_xml.root_element(), "Document")?;
+    let name = xml::properties(object)?
+        .children()
+        .find(|field| field.has_tag_name((xml::MD, "Name")))
+        .and_then(|field| field.text())
+        .map(str::trim)
+        .ok_or_else(|| invalid("document", "undeclared_document"))?;
+    if !exact_property(object, "Name", name)?
+        || ObjectId::from_parts(None, MetadataKind::Document.as_str(), name) != *owner
+    {
+        return Err(invalid("document", "undeclared_document"));
+    }
+    verify_registration(
+        configuration.root_element(),
+        "Configuration",
+        "Document",
+        name,
+    )?;
+    reject_adopted(object)?;
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]

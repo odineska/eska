@@ -37,8 +37,12 @@ mod language;
 #[path = "server/forms.rs"]
 mod forms;
 
+#[path = "server/binary_template_import.rs"]
+mod binary_template_import;
 #[path = "server/picture_import.rs"]
 mod picture_import;
+#[path = "server/spreadsheet_template_import.rs"]
+mod spreadsheet_template_import;
 #[path = "server/text_template_import.rs"]
 mod text_template_import;
 #[path = "server/ws_import.rs"]
@@ -265,3 +269,60 @@ fn serve_requires_stdio_and_localizes_its_help() {
         }));
     }
 }
+
+#[test]
+fn schema_template_resource_routes_stay_unpublished_without_removing_query_editing() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("schema-template-release");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    fs::write(
+        root.join("src/Configuration.xml"),
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"#,
+    )
+    .unwrap();
+    let mut client = Client::new(&root, "en");
+    let hello = client.request(
+        "initialize",
+        &json!({"apiVersion":{"major":1,"minor":85},"client":{"name":"release-test","version":"1"},"allowPropertyEdits":true}),
+    );
+    let capabilities = &hello["capabilities"];
+    for name in [
+        "dcsTemplateCreate",
+        "reportDcsTemplateCreate",
+        "dcsTemplateImport",
+        "reportDcsTemplateImport",
+    ] {
+        assert!(capabilities.get(name).is_none());
+    }
+    assert!(capabilities["binaryTemplateImport"].is_object());
+    assert!(capabilities["documentSpreadsheetTemplateImport"].is_object());
+    assert!(
+        capabilities["queryEditing"]["sourceKinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dataCompositionSchema"))
+    );
+    let open = client.request(
+        "workspace/open",
+        &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}),
+    );
+    let project = &open["projects"][0];
+    let args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"]});
+    for method in [
+        "metadata/commonDcsTemplate",
+        "metadata/dcsTemplateImportBegin",
+        "metadata/dcsTemplateImportApply",
+        "metadata/reportDcsTemplate",
+        "metadata/reportDcsTemplateImportBegin",
+        "metadata/reportDcsTemplateImportApply",
+    ] {
+        assert_eq!(
+            client.response(method, &args)["error"]["code"],
+            -32601,
+            "{method}"
+        );
+    }
+    client.finish();
+}
+#[path = "server/role_rights.rs"]
+mod role_rights;

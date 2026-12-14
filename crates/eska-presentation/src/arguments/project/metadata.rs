@@ -67,6 +67,44 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonPictureApply(CommonPictureInput),
     #[command(disable_help_flag = true)]
+    CommonBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetCells(InputArgs),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetCell(InputArgs),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetCellPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetCellApply(InputArgs),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonBinaryTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonBinaryTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonBinaryTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    CommonBinaryTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     CommonTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     CommonTextTemplateCreatePreview(CommonTextTemplateInput),
@@ -150,6 +188,15 @@ pub struct CommonPictureInput {
 }
 
 #[derive(Debug, Args)]
+pub struct CommonTemplateFileInput {
+    pub input: PathBuf,
+    #[arg(long)]
+    pub file: PathBuf,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
 pub struct CommonTextTemplateInput {
     pub input: PathBuf,
     #[arg(long)]
@@ -196,6 +243,25 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "common-picture",
         "common-picture-preview",
         "common-picture-apply",
+        "common-binary-template",
+        "common-spreadsheet-cells",
+        "common-spreadsheet-cell",
+        "common-spreadsheet-cell-preview",
+        "common-spreadsheet-cell-apply",
+        "common-spreadsheet-template",
+        "document-spreadsheet-template",
+        "document-spreadsheet-template-preview",
+        "document-spreadsheet-template-apply",
+        "document-spreadsheet-template-create-preview",
+        "document-spreadsheet-template-create-apply",
+        "common-spreadsheet-template-preview",
+        "common-spreadsheet-template-apply",
+        "common-spreadsheet-template-create-preview",
+        "common-spreadsheet-template-create-apply",
+        "common-binary-template-preview",
+        "common-binary-template-apply",
+        "common-binary-template-create-preview",
+        "common-binary-template-create-apply",
         "common-text-template",
         "common-text-template-create-preview",
         "common-text-template-create-apply",
@@ -234,7 +300,14 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
         .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
     if matches!(
         name,
-        "inspect" | "xdto-types" | "ws-reference" | "common-picture" | "common-text-template"
+        "inspect"
+            | "xdto-types"
+            | "ws-reference"
+            | "common-picture"
+            | "common-text-template"
+            | "common-binary-template"
+            | "common-spreadsheet-template"
+            | "document-spreadsheet-template"
     ) {
         command.mut_arg("object", |arg| {
             arg.help(locale.text("metadata-object-help"))
@@ -258,6 +331,30 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
             .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
             .mut_arg("html", |arg| {
                 arg.help(locale.text("metadata-template-html-help"))
+            })
+    } else if matches!(
+        name,
+        "common-spreadsheet-template-preview"
+            | "common-spreadsheet-template-apply"
+            | "common-spreadsheet-template-create-preview"
+            | "common-spreadsheet-template-create-apply"
+            | "document-spreadsheet-template-preview"
+            | "document-spreadsheet-template-apply"
+            | "document-spreadsheet-template-create-preview"
+            | "document-spreadsheet-template-create-apply"
+    ) {
+        localize_template_file(command, locale)
+    } else if matches!(
+        name,
+        "common-binary-template-preview"
+            | "common-binary-template-apply"
+            | "common-binary-template-create-preview"
+            | "common-binary-template-create-apply"
+    ) {
+        command
+            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+            .mut_arg("file", |arg| {
+                arg.help(locale.text("metadata-template-binary-file-help"))
             })
     } else if matches!(name, "common-picture-preview" | "common-picture-apply") {
         command
@@ -284,4 +381,12 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
     } else {
         command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
     }
+}
+
+fn localize_template_file(command: clap::Command, locale: &Localizer) -> clap::Command {
+    command
+        .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+        .mut_arg("file", |arg| {
+            arg.help(locale.text("metadata-spreadsheet-template-file-help"))
+        })
 }

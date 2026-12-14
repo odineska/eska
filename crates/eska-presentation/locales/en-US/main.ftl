@@ -1531,3 +1531,26 @@ metadata-common-picture-about = Show the state of a static PNG common picture.
 metadata-common-picture-preview-about = Preview adding or replacing a PNG without writing.
 metadata-common-picture-apply-about = Apply the reviewed PNG for a common picture.
 metadata-picture-png-help = Local static PNG file, up to 4 MiB
+
+metadata-common-binary-template-about = Inspect a common BinaryData template without opening its payload
+metadata-common-binary-template-preview-about = Preview exact replacement of a common binary template
+metadata-common-binary-template-apply-about = Apply the reviewed common binary template replacement
+metadata-common-binary-template-create-preview-about = Preview creation of a common BinaryData template
+metadata-common-binary-template-create-apply-about = Apply the reviewed creation of a common BinaryData template
+metadata-template-binary-file-help = Local binary payload file (up to 4 MiB)
+
+metadata-common-spreadsheet-cells-about = List editable plain text cells in a common spreadsheet
+metadata-common-spreadsheet-cell-about = Read an existing common spreadsheet cell
+metadata-common-spreadsheet-cell-preview-about = Preview a spreadsheet cell text edit
+metadata-common-spreadsheet-cell-apply-about = Apply a reviewed spreadsheet cell text edit
+metadata-document-spreadsheet-template-create-preview-about = Preview creating a document spreadsheet template
+metadata-document-spreadsheet-template-create-apply-about = Create a document spreadsheet template from a reviewed plan
+metadata-document-spreadsheet-template-about = Inspect a document spreadsheet template
+metadata-document-spreadsheet-template-preview-about = Preview replacement of a document spreadsheet template
+metadata-document-spreadsheet-template-apply-about = Apply a reviewed document spreadsheet XML replacement
+metadata-common-spreadsheet-template-about = Inspect a common spreadsheet template
+metadata-common-spreadsheet-template-preview-about = Preview replacement of a common spreadsheet template XML body
+metadata-common-spreadsheet-template-apply-about = Apply the reviewed common spreadsheet template XML replacement
+metadata-common-spreadsheet-template-create-preview-about = Preview creation of a common spreadsheet template
+metadata-common-spreadsheet-template-create-apply-about = Create a common spreadsheet template from the reviewed plan
+metadata-spreadsheet-template-file-help = Spreadsheet template XML file (UTF-8)
