@@ -188,8 +188,10 @@ fn object_descriptor(
         .and_then(|document| document.root_element().attribute("version"));
     if let Some(template_type) = template_type
         && (!(owner.kind == MetadataKind::Configuration
-            || (matches!(owner.kind, MetadataKind::Document | MetadataKind::Report)
-                && kind == MetadataKind::Template
+            || (matches!(
+                owner.kind,
+                MetadataKind::Document | MetadataKind::Report | MetadataKind::DataProcessor
+            ) && kind == MetadataKind::Template
                 && template_type == "SpreadsheetDocument"))
             || !matches!(owner_version, Some("2.20" | "2.22"))
             || template_type == "HTMLDocument" && owner_version != Some("2.20"))

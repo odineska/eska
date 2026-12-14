@@ -293,6 +293,18 @@ impl ProjectSession {
         self.preview_create_nested_spreadsheet(report, name, bytes, MetadataKind::Report)
     }
 
+    /// Plan creation of a nested spreadsheet under a registered own data processor.
+    /// # Errors
+    /// Rejects invalid XML, unsupported ownership or profile, and occupied paths.
+    pub fn preview_create_data_processor_spreadsheet_template(
+        &self,
+        processor: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_spreadsheet(processor, name, bytes, MetadataKind::DataProcessor)
+    }
+
     fn preview_create_nested_spreadsheet(
         &self,
         owner: &ObjectId,
@@ -335,6 +347,17 @@ impl ProjectSession {
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
         self.apply_create_nested_spreadsheet(prepared, bytes, MetadataKind::Report)
+    }
+
+    /// Apply a reviewed data processor spreadsheet creation with identical XML bytes.
+    /// # Errors
+    /// Rejects invalid or stale plans, changed bytes and protected destinations.
+    pub fn apply_create_data_processor_spreadsheet_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_spreadsheet(prepared, bytes, MetadataKind::DataProcessor)
     }
 
     fn apply_create_nested_spreadsheet(

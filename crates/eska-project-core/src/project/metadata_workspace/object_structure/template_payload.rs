@@ -124,7 +124,9 @@ fn verify_spreadsheet_owner(
 ) -> Result<(), ObjectError> {
     let invalid_owner = || match kind {
         MetadataKind::Document => invalid("document", "undeclared_document"),
-        _ => invalid("report", "undeclared_report"),
+        MetadataKind::Report => invalid("report", "undeclared_report"),
+        MetadataKind::DataProcessor => invalid("dataProcessor", "undeclared_data_processor"),
+        _ => invalid("spreadsheet", "unsupported_owner"),
     };
     let root = project.project().source();
     let configuration = inputs.required(root, project.source.descriptor())?;

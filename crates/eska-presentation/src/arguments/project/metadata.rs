@@ -123,6 +123,16 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     ReportSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplatePreview(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplateApply(CommonTemplateFileInput),

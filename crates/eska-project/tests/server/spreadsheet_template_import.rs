@@ -304,8 +304,31 @@ fn report_spreadsheet_import_binds_report_registration_and_writes_only_body() {
     check_nested_spreadsheet_import("Report", 89);
 }
 
+#[test]
+fn data_processor_spreadsheet_import_checks_api_and_preserves_owner() {
+    check_nested_spreadsheet_import("DataProcessor", 91);
+}
+
+fn owner_field(kind: &str) -> &str {
+    match kind {
+        "Document" => "document",
+        "Report" => "report",
+        "DataProcessor" => "dataProcessor",
+        _ => unreachable!("not a test owner"),
+    }
+}
+
+fn owner_id_kind(kind: &str) -> &str {
+    if kind == "DataProcessor" {
+        "data-processor"
+    } else {
+        owner_field(kind)
+    }
+}
+
 fn check_nested_spreadsheet_import(kind: &str, required: u32) {
-    let owner_kind = kind.to_ascii_lowercase();
+    let owner_kind = owner_field(kind);
+    let id_kind = owner_id_kind(kind);
     let prefix = format!("metadata/{owner_kind}SpreadsheetTemplateImport");
     let dir = support::TestDir::new();
     let root = dir.0.join("nested-spreadsheet");
@@ -339,7 +362,7 @@ fn check_nested_spreadsheet_import(kind: &str, required: u32) {
         );
         let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":format!("{owner_kind}:Notice/template:Letter")});
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":format!("{id_kind}:Notice/template:Letter")});
         let read = client.response(&format!("metadata/{owner_kind}SpreadsheetTemplate"), &args);
         if minor < required {
             assert_eq!(read["error"]["code"], -32601);
@@ -412,12 +435,19 @@ fn report_spreadsheet_creation_is_opt_in_and_does_not_assign_a_main_schema() {
     check_nested_creation("2.22", "Report", 89);
 }
 
+#[test]
+fn data_processor_spreadsheet_creation_is_opt_in_for_both_supported_xml_profiles() {
+    check_nested_creation("2.20", "DataProcessor", 91);
+    check_nested_creation("2.22", "DataProcessor", 91);
+}
+
 fn check_nested_creation(version: &str, kind: &str, required: u32) {
-    let owner_kind = kind.to_ascii_lowercase();
-    let capability = if kind == "Report" {
-        "reportSpreadsheetTemplateImport"
-    } else {
-        "documentSpreadsheetTemplateCreate"
+    let owner_kind = owner_field(kind);
+    let id_kind = owner_id_kind(kind);
+    let capability = match kind {
+        "Report" => "reportSpreadsheetTemplateImport",
+        "DataProcessor" => "dataProcessorSpreadsheetTemplateImport",
+        _ => "documentSpreadsheetTemplateCreate",
     };
     let dir = support::TestDir::new();
     let root = dir.0.join("create-document-spreadsheet");
@@ -452,7 +482,7 @@ fn check_nested_creation(version: &str, kind: &str, required: u32) {
         let project = &opened["projects"][0];
         let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "name":"NewSheet","digest":snapshot_bytes(xml),"bytes":xml.len()});
-        args[&owner_kind] = json!(format!("{owner_kind}:Notice"));
+        args[owner_kind] = json!(format!("{id_kind}:Notice"));
         let begin = client.response(&format!("{prefix}Begin"), &args);
         assert!(!body.exists());
         if minor < required || !writable {
@@ -475,7 +505,7 @@ fn check_nested_creation(version: &str, kind: &str, required: u32) {
         let plan = client.request(&format!("{prefix}Preview"), &args);
         assert_eq!(
             plan["objectId"],
-            format!("{owner_kind}:Notice/template:NewSheet")
+            format!("{id_kind}:Notice/template:NewSheet")
         );
         assert_eq!(plan["paths"].as_array().unwrap().len(), 3);
         assert_eq!(plan["after"]["snapshot"], args["digest"]);

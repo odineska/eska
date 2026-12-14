@@ -268,6 +268,7 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/spreadsheetCells"
             | "metadata/documentSpreadsheetTemplate"
             | "metadata/reportSpreadsheetTemplate"
+            | "metadata/dataProcessorSpreadsheetTemplate"
             | "metadata/xdtoTypes"
             | "metadata/wsReference"
             | "metadata/commonPicture"

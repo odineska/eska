@@ -93,17 +93,11 @@ impl MetadataHandler<'_> {
             | MetadataCommand::CommonBinaryTemplateCreateApply(_) => {
                 common_binary_template_command(project, &self.args.command)
             }
-            MetadataCommand::CommonSpreadsheetCells(args) => {
-                spreadsheet_cell_list(project, &args.input, None)
-            }
-            MetadataCommand::DocumentSpreadsheetCells(args) => {
-                spreadsheet_cell_list(project, &args.input, Some("document:"))
-            }
-            MetadataCommand::ReportSpreadsheetCells(args) => {
-                spreadsheet_cell_list(project, &args.input, Some("report:"))
-            }
-            MetadataCommand::DataProcessorSpreadsheetCells(args) => {
-                spreadsheet_cell_list(project, &args.input, Some("data-processor:"))
+            MetadataCommand::CommonSpreadsheetCells(_)
+            | MetadataCommand::DocumentSpreadsheetCells(_)
+            | MetadataCommand::ReportSpreadsheetCells(_)
+            | MetadataCommand::DataProcessorSpreadsheetCells(_) => {
+                spreadsheet_cell_list_command(project, &self.args.command)
             }
             MetadataCommand::CommonSpreadsheetCell(_)
             | MetadataCommand::CommonSpreadsheetCellPreview(_)
@@ -122,7 +116,9 @@ impl MetadataHandler<'_> {
             MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(_)
             | MetadataCommand::DocumentSpreadsheetTemplateCreateApply(_)
             | MetadataCommand::ReportSpreadsheetTemplateCreatePreview(_)
-            | MetadataCommand::ReportSpreadsheetTemplateCreateApply(_) => {
+            | MetadataCommand::ReportSpreadsheetTemplateCreateApply(_)
+            | MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(_)
+            | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(_) => {
                 nested_spreadsheet_creation(project, &self.args.command)
             }
             MetadataCommand::DocumentSpreadsheetTemplate(_)
@@ -131,12 +127,15 @@ impl MetadataHandler<'_> {
             | MetadataCommand::ReportSpreadsheetTemplate(_)
             | MetadataCommand::ReportSpreadsheetTemplatePreview(_)
             | MetadataCommand::ReportSpreadsheetTemplateApply(_)
+            | MetadataCommand::DataProcessorSpreadsheetTemplate(_)
+            | MetadataCommand::DataProcessorSpreadsheetTemplatePreview(_)
+            | MetadataCommand::DataProcessorSpreadsheetTemplateApply(_)
             | MetadataCommand::CommonSpreadsheetTemplate(_)
             | MetadataCommand::CommonSpreadsheetTemplatePreview(_)
             | MetadataCommand::CommonSpreadsheetTemplateApply(_)
             | MetadataCommand::CommonSpreadsheetTemplateCreatePreview(_)
             | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
-                common_spreadsheet_template_command(project, &self.args.command)
+                spreadsheet_template_command(project, &self.args.command)
             }
             MetadataCommand::CommonTextTemplate(_)
             | MetadataCommand::CommonTextTemplateCreatePreview(_)
@@ -319,6 +318,20 @@ fn spreadsheet_cell_list(
     crate::ide::spreadsheet_cells(project, &args)
 }
 
+fn spreadsheet_cell_list_command(
+    project: &ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let (args, owner) = match command {
+        MetadataCommand::CommonSpreadsheetCells(args) => (args, None),
+        MetadataCommand::DocumentSpreadsheetCells(args) => (args, Some("document:")),
+        MetadataCommand::ReportSpreadsheetCells(args) => (args, Some("report:")),
+        MetadataCommand::DataProcessorSpreadsheetCells(args) => (args, Some("data-processor:")),
+        _ => return Err(failure("invalid_request")),
+    };
+    spreadsheet_cell_list(project, &args.input, owner)
+}
+
 fn spreadsheet_cell_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
@@ -383,18 +396,31 @@ fn nested_spreadsheet_creation(
 ) -> Result<Value, Value> {
     match command {
         MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(args)
-        | MetadataCommand::ReportSpreadsheetTemplateCreatePreview(args) => {
+        | MetadataCommand::ReportSpreadsheetTemplateCreatePreview(args)
+        | MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(args) => {
             let report = matches!(
                 command,
                 MetadataCommand::ReportSpreadsheetTemplateCreatePreview(_)
             );
-            let field = if report { "report" } else { "document" };
+            let processor = matches!(
+                command,
+                MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(_)
+            );
+            let field = if processor {
+                "dataProcessor"
+            } else if report {
+                "report"
+            } else {
+                "document"
+            };
             let input = read_input(&args.input, &["schemaVersion", "name", field])?;
             let bad = || failure("invalid_request");
             let owner = serde_json::from_value(input[field].clone()).map_err(|_| bad())?;
             let name = input["name"].as_str().ok_or_else(bad)?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_SPREADSHEET_BYTES)?;
-            if report {
+            if processor {
+                project.preview_create_data_processor_spreadsheet_template(&owner, name, &bytes)
+            } else if report {
                 project.preview_create_report_spreadsheet_template(&owner, name, &bytes)
             } else {
                 project.preview_create_document_spreadsheet_template(&owner, name, &bytes)
@@ -403,7 +429,8 @@ fn nested_spreadsheet_creation(
             .map_err(crate::ide::authoring::object_failure)
         }
         MetadataCommand::DocumentSpreadsheetTemplateCreateApply(args)
-        | MetadataCommand::ReportSpreadsheetTemplateCreateApply(args) => {
+        | MetadataCommand::ReportSpreadsheetTemplateCreateApply(args)
+        | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(args) => {
             let input = read_json(&args.input)?;
             let plan = &input["result"];
             if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
@@ -413,6 +440,11 @@ fn nested_spreadsheet_creation(
                 .map_err(|_| failure("invalid_request"))?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_SPREADSHEET_BYTES)?;
             if matches!(
+                command,
+                MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(_)
+            ) {
+                project.apply_create_data_processor_spreadsheet_template(&prepared, &bytes)
+            } else if matches!(
                 command,
                 MetadataCommand::ReportSpreadsheetTemplateCreateApply(_)
             ) {
@@ -427,7 +459,7 @@ fn nested_spreadsheet_creation(
     }
 }
 
-fn common_spreadsheet_template_command(
+fn spreadsheet_template_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
 ) -> Result<Value, Value> {
@@ -436,7 +468,8 @@ fn common_spreadsheet_template_command(
     match command {
         MetadataCommand::CommonSpreadsheetTemplate(args)
         | MetadataCommand::DocumentSpreadsheetTemplate(args)
-        | MetadataCommand::ReportSpreadsheetTemplate(args) => {
+        | MetadataCommand::ReportSpreadsheetTemplate(args)
+        | MetadataCommand::DataProcessorSpreadsheetTemplate(args) => {
             let id = args.object.as_ref().ok_or_else(bad)?;
             let id = serde_json::from_value(json!(id)).map_err(|_| bad())?;
             let state = match command {
@@ -445,6 +478,9 @@ fn common_spreadsheet_template_command(
                 }
                 MetadataCommand::ReportSpreadsheetTemplate(_) => {
                     project.report_spreadsheet_template(&id)
+                }
+                MetadataCommand::DataProcessorSpreadsheetTemplate(_) => {
+                    project.data_processor_spreadsheet_template(&id)
                 }
                 _ => project.common_spreadsheet_template(&id),
             };
@@ -478,7 +514,9 @@ fn common_spreadsheet_template_command(
         | MetadataCommand::DocumentSpreadsheetTemplatePreview(args)
         | MetadataCommand::DocumentSpreadsheetTemplateApply(args)
         | MetadataCommand::ReportSpreadsheetTemplatePreview(args)
-        | MetadataCommand::ReportSpreadsheetTemplateApply(args) => {
+        | MetadataCommand::ReportSpreadsheetTemplateApply(args)
+        | MetadataCommand::DataProcessorSpreadsheetTemplatePreview(args)
+        | MetadataCommand::DataProcessorSpreadsheetTemplateApply(args) => {
             let (id, expected, output) = read_template_request(
                 &args.input,
                 matches!(
@@ -486,39 +524,26 @@ fn common_spreadsheet_template_command(
                     MetadataCommand::CommonSpreadsheetTemplateApply(_)
                         | MetadataCommand::DocumentSpreadsheetTemplateApply(_)
                         | MetadataCommand::ReportSpreadsheetTemplateApply(_)
+                        | MetadataCommand::DataProcessorSpreadsheetTemplateApply(_)
                 ),
             )?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_SPREADSHEET_BYTES)?;
-            let edit = if matches!(
-                command,
+            let replace = match command {
+                MetadataCommand::DataProcessorSpreadsheetTemplatePreview(_)
+                | MetadataCommand::DataProcessorSpreadsheetTemplateApply(_) => {
+                    ProjectSession::replace_data_processor_spreadsheet_template
+                }
                 MetadataCommand::ReportSpreadsheetTemplatePreview(_)
-                    | MetadataCommand::ReportSpreadsheetTemplateApply(_)
-            ) {
-                project.replace_report_spreadsheet_template(
-                    &id,
-                    &expected,
-                    &bytes,
-                    output.as_deref(),
-                )
-            } else if matches!(
-                command,
+                | MetadataCommand::ReportSpreadsheetTemplateApply(_) => {
+                    ProjectSession::replace_report_spreadsheet_template
+                }
                 MetadataCommand::DocumentSpreadsheetTemplatePreview(_)
-                    | MetadataCommand::DocumentSpreadsheetTemplateApply(_)
-            ) {
-                project.replace_document_spreadsheet_template(
-                    &id,
-                    &expected,
-                    &bytes,
-                    output.as_deref(),
-                )
-            } else {
-                project.replace_common_spreadsheet_template(
-                    &id,
-                    &expected,
-                    &bytes,
-                    output.as_deref(),
-                )
+                | MetadataCommand::DocumentSpreadsheetTemplateApply(_) => {
+                    ProjectSession::replace_document_spreadsheet_template
+                }
+                _ => ProjectSession::replace_common_spreadsheet_template,
             };
+            let edit = replace(project, &id, &expected, &bytes, output.as_deref());
             edit.map(|edit| json!(edit)).map_err(object_failure)
         }
         _ => Err(bad()),
