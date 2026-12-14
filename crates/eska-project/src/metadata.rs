@@ -264,6 +264,9 @@ fn resource_command(
         | MetadataCommand::DataProcessorSpreadsheetTemplate(_)
         | MetadataCommand::DataProcessorSpreadsheetTemplatePreview(_)
         | MetadataCommand::DataProcessorSpreadsheetTemplateApply(_)
+        | MetadataCommand::ExternalSpreadsheetTemplate(_)
+        | MetadataCommand::ExternalSpreadsheetTemplatePreview(_)
+        | MetadataCommand::ExternalSpreadsheetTemplateApply(_)
         | MetadataCommand::CommonSpreadsheetTemplate(_)
         | MetadataCommand::CommonSpreadsheetTemplatePreview(_)
         | MetadataCommand::CommonSpreadsheetTemplateApply(_)
@@ -492,7 +495,8 @@ fn spreadsheet_template_command(
         MetadataCommand::CommonSpreadsheetTemplate(args)
         | MetadataCommand::DocumentSpreadsheetTemplate(args)
         | MetadataCommand::ReportSpreadsheetTemplate(args)
-        | MetadataCommand::DataProcessorSpreadsheetTemplate(args) => {
+        | MetadataCommand::DataProcessorSpreadsheetTemplate(args)
+        | MetadataCommand::ExternalSpreadsheetTemplate(args) => {
             let id = args.object.as_ref().ok_or_else(bad)?;
             let id = serde_json::from_value(json!(id)).map_err(|_| bad())?;
             let state = match command {
@@ -504,6 +508,9 @@ fn spreadsheet_template_command(
                 }
                 MetadataCommand::DataProcessorSpreadsheetTemplate(_) => {
                     project.data_processor_spreadsheet_template(&id)
+                }
+                MetadataCommand::ExternalSpreadsheetTemplate(_) => {
+                    project.external_spreadsheet_template(&id)
                 }
                 _ => project.common_spreadsheet_template(&id),
             };
@@ -539,7 +546,9 @@ fn spreadsheet_template_command(
         | MetadataCommand::ReportSpreadsheetTemplatePreview(args)
         | MetadataCommand::ReportSpreadsheetTemplateApply(args)
         | MetadataCommand::DataProcessorSpreadsheetTemplatePreview(args)
-        | MetadataCommand::DataProcessorSpreadsheetTemplateApply(args) => {
+        | MetadataCommand::DataProcessorSpreadsheetTemplateApply(args)
+        | MetadataCommand::ExternalSpreadsheetTemplatePreview(args)
+        | MetadataCommand::ExternalSpreadsheetTemplateApply(args) => {
             let (id, expected, output) = read_template_request(
                 &args.input,
                 matches!(
@@ -548,6 +557,7 @@ fn spreadsheet_template_command(
                         | MetadataCommand::DocumentSpreadsheetTemplateApply(_)
                         | MetadataCommand::ReportSpreadsheetTemplateApply(_)
                         | MetadataCommand::DataProcessorSpreadsheetTemplateApply(_)
+                        | MetadataCommand::ExternalSpreadsheetTemplateApply(_)
                 ),
             )?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_SPREADSHEET_BYTES)?;
@@ -563,6 +573,10 @@ fn spreadsheet_template_command(
                 MetadataCommand::DocumentSpreadsheetTemplatePreview(_)
                 | MetadataCommand::DocumentSpreadsheetTemplateApply(_) => {
                     ProjectSession::replace_document_spreadsheet_template
+                }
+                MetadataCommand::ExternalSpreadsheetTemplatePreview(_)
+                | MetadataCommand::ExternalSpreadsheetTemplateApply(_) => {
+                    ProjectSession::replace_external_spreadsheet_template
                 }
                 _ => ProjectSession::replace_common_spreadsheet_template,
             };

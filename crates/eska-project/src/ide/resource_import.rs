@@ -6,9 +6,9 @@ use eska_project_core::project::{
     metadata_model::ObjectId,
     metadata_objects::{ObjectError, ObjectPlan, PreparedObject},
     metadata_workspace::{
-        MAX_COMMON_PNG_BYTES, MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES,
-        MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES, ProjectSession, PropertyEditError,
-        TemplateText, WsReferenceError,
+        CommonTextTemplateState, MAX_COMMON_PNG_BYTES, MAX_COMMON_SPREADSHEET_BYTES,
+        MAX_COMMON_TEMPLATE_BINARY_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES,
+        ProjectSession, PropertyEditError, TemplateText, WsReferenceError,
     },
 };
 use serde_json::{Value, json};
@@ -284,6 +284,10 @@ fn edit_existing(
             .replace_data_processor_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
+        Kind::ExternalSpreadsheet => project
+            .replace_external_spreadsheet_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
         Kind::ReportSpreadsheet => project
             .replace_report_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -310,6 +314,7 @@ pub(super) enum Kind {
     DocumentSpreadsheet,
     ReportSpreadsheet,
     DataProcessorSpreadsheet,
+    ExternalSpreadsheet,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -334,6 +339,7 @@ impl Kind {
             Self::DocumentSpreadsheet => 84,
             Self::ReportSpreadsheet => 89,
             Self::DataProcessorSpreadsheet => 91,
+            Self::ExternalSpreadsheet => 93,
         }
     }
 
@@ -346,9 +352,32 @@ impl Kind {
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
-            | Self::DataProcessorSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
         }
     }
+    fn validate_destination(self, args: &Value) -> Result<bool, Value> {
+        let creation = args.get("name").is_some();
+        if (self == Self::ExternalSpreadsheet && creation)
+            || (args.get("document").is_some() && (self != Self::DocumentSpreadsheet || !creation))
+            || (args.get("report").is_some() && (self != Self::ReportSpreadsheet || !creation))
+            || (args.get("dataProcessor").is_some()
+                && (self != Self::DataProcessorSpreadsheet || !creation))
+            || (matches!(
+                self,
+                Self::Binary
+                    | Self::Spreadsheet
+                    | Self::DocumentSpreadsheet
+                    | Self::ReportSpreadsheet
+                    | Self::DataProcessorSpreadsheet
+                    | Self::ExternalSpreadsheet
+            ) && (args.get("language").is_some() || args.get("languageObject").is_some()))
+        {
+            return Err(self.invalid());
+        }
+        Ok(creation)
+    }
+
     fn invalid(self) -> Value {
         let code = match self {
             Self::Wsdl => "wsdl_upload_invalid",
@@ -359,7 +388,8 @@ impl Kind {
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
-            | Self::DataProcessorSpreadsheet => "template_upload_invalid",
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -373,7 +403,8 @@ impl Kind {
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
-            | Self::DataProcessorSpreadsheet => "template_upload_stale",
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => "template_upload_stale",
         };
         domain(code, json!({}))
     }
@@ -429,6 +460,10 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
             Kind::DataProcessorSpreadsheet,
             "dataProcessorSpreadsheetTemplateImport",
         ),
+        (
+            Kind::ExternalSpreadsheet,
+            "externalSpreadsheetTemplateImport",
+        ),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -439,8 +474,8 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
     use Kind::{
-        Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, Html, Picture, ReportSpreadsheet,
-        Spreadsheet, Text, Wsdl,
+        Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, ExternalSpreadsheet, Html, Picture,
+        ReportSpreadsheet, Spreadsheet, Text, Wsdl,
     };
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
@@ -475,6 +510,12 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         }
         "metadata/dataProcessorSpreadsheetTemplateImportApply" => (DataProcessorSpreadsheet, Apply),
         "metadata/dataProcessorSpreadsheetTemplateImportClose" => (DataProcessorSpreadsheet, Close),
+        "metadata/externalSpreadsheetTemplate" => (ExternalSpreadsheet, Info),
+        "metadata/externalSpreadsheetTemplateImportBegin" => (ExternalSpreadsheet, Begin),
+        "metadata/externalSpreadsheetTemplateImportChunk" => (ExternalSpreadsheet, Chunk),
+        "metadata/externalSpreadsheetTemplateImportPreview" => (ExternalSpreadsheet, Preview),
+        "metadata/externalSpreadsheetTemplateImportApply" => (ExternalSpreadsheet, Apply),
+        "metadata/externalSpreadsheetTemplateImportClose" => (ExternalSpreadsheet, Close),
         "metadata/commonSpreadsheetTemplate" => (Spreadsheet, Info),
         "metadata/spreadsheetTemplateImportBegin" => (Spreadsheet, Begin),
         "metadata/spreadsheetTemplateImportChunk" => (Spreadsheet, Chunk),
@@ -555,22 +596,7 @@ impl State {
         project_id: &str,
         args: &Value,
     ) -> Result<Value, Value> {
-        let creation = args.get("name").is_some();
-        if (args.get("document").is_some() && (kind != Kind::DocumentSpreadsheet || !creation))
-            || (args.get("report").is_some() && (kind != Kind::ReportSpreadsheet || !creation))
-            || (args.get("dataProcessor").is_some()
-                && (kind != Kind::DataProcessorSpreadsheet || !creation))
-            || (matches!(
-                kind,
-                Kind::Binary
-                    | Kind::Spreadsheet
-                    | Kind::DocumentSpreadsheet
-                    | Kind::ReportSpreadsheet
-                    | Kind::DataProcessorSpreadsheet
-            ) && (args.get("language").is_some() || args.get("languageObject").is_some()))
-        {
-            return Err(kind.invalid());
-        }
+        let creation = kind.validate_destination(args)?;
         let digest = string(args, "digest")?;
         let bytes: usize = params::decode(&args["bytes"])?;
         if bytes == 0 || bytes > kind.max_bytes() || !hash(digest) {
@@ -585,7 +611,7 @@ impl State {
                 | Kind::DocumentSpreadsheet
                 | Kind::ReportSpreadsheet
                 | Kind::DataProcessorSpreadsheet
-        ) && args.get("name").is_some()
+        ) && creation
         {
             if args.get("objectId").is_some() || args.get("snapshot").is_some() {
                 return Err(kind.invalid());
@@ -748,22 +774,29 @@ fn existing_state(
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet
         | Kind::ReportSpreadsheet
-        | Kind::DataProcessorSpreadsheet => {
-            let owner = if kind == Kind::Spreadsheet {
-                project.common_spreadsheet_template(object)
-            } else if kind == Kind::DataProcessorSpreadsheet {
-                project.data_processor_spreadsheet_template(object)
-            } else if kind == Kind::ReportSpreadsheet {
-                project.report_spreadsheet_template(object)
-            } else if kind == Kind::DocumentSpreadsheet {
-                project.document_spreadsheet_template(object)
-            } else {
-                project.common_text_template(object)
-            }
-            .map_err(super::authoring::object_failure)?;
+        | Kind::DataProcessorSpreadsheet
+        | Kind::ExternalSpreadsheet => {
+            let owner = text_template_state(kind, project, object)?;
             (owner.snapshot, owner.writable)
         }
     })
+}
+
+fn text_template_state(
+    kind: Kind,
+    project: &ProjectSession,
+    object: &ObjectId,
+) -> Result<CommonTextTemplateState, Value> {
+    match kind {
+        Kind::Text => project.common_text_template(object),
+        Kind::Spreadsheet => project.common_spreadsheet_template(object),
+        Kind::DocumentSpreadsheet => project.document_spreadsheet_template(object),
+        Kind::ReportSpreadsheet => project.report_spreadsheet_template(object),
+        Kind::DataProcessorSpreadsheet => project.data_processor_spreadsheet_template(object),
+        Kind::ExternalSpreadsheet => project.external_spreadsheet_template(object),
+        _ => return Err(kind.invalid()),
+    }
+    .map_err(super::authoring::object_failure)
 }
 
 fn object_failure(error: ObjectError) -> (Value, bool) {
@@ -823,19 +856,9 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet
         | Kind::ReportSpreadsheet
-        | Kind::DataProcessorSpreadsheet => {
-            let owner = if kind == Kind::Spreadsheet {
-                project.common_spreadsheet_template(&object)
-            } else if kind == Kind::DataProcessorSpreadsheet {
-                project.data_processor_spreadsheet_template(&object)
-            } else if kind == Kind::ReportSpreadsheet {
-                project.report_spreadsheet_template(&object)
-            } else if kind == Kind::DocumentSpreadsheet {
-                project.document_spreadsheet_template(&object)
-            } else {
-                project.common_text_template(&object)
-            }
-            .map_err(super::authoring::object_failure)?;
+        | Kind::DataProcessorSpreadsheet
+        | Kind::ExternalSpreadsheet => {
+            let owner = text_template_state(kind, project, &object)?;
             let paths: Vec<_> = owner
                 .source_paths
                 .iter()
