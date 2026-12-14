@@ -294,6 +294,16 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
         method if role_method(method) => 86,
+        "metadata/spreadsheetCells"
+        | "metadata/spreadsheetCell"
+        | "metadata/spreadsheetCellPreview"
+        | "metadata/spreadsheetCellApply"
+            if args["objectId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("document:") && id.contains("/template:")) =>
+        {
+            87
+        }
         "metadata/spreadsheetCells" => 83,
         "metadata/spreadsheetCell"
         | "metadata/spreadsheetCellPreview"
@@ -678,7 +688,13 @@ pub fn spreadsheet_cell(
     if read_only {
         let state = project.spreadsheet_cell(&id, &address).map_err(failure)?;
         let mut result = json!(state);
-        result["paths"] = json!(state.paths.each_ref().map(|path| dto::path(path)));
+        result["paths"] = json!(
+            state
+                .paths
+                .iter()
+                .map(|path| dto::path(path))
+                .collect::<Vec<_>>()
+        );
         return Ok(result);
     }
     let previous = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;

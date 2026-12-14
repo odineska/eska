@@ -77,6 +77,14 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonSpreadsheetCellApply(InputArgs),
     #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCells(InputArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCell(InputArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCellPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCellApply(InputArgs),
+    #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     DocumentSpreadsheetTemplate(InspectArgs),

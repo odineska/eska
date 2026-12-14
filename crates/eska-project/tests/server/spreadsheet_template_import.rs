@@ -56,20 +56,65 @@ fn spreadsheet_creation_negotiates_81_and_publishes_only_the_reviewed_exact_payl
 
 #[test]
 fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
+    check_spreadsheet_cell_rpc(false);
+}
+
+#[test]
+fn document_spreadsheet_cell_rpc_binds_owner_and_requires_minor_87() {
+    check_spreadsheet_cell_rpc(true);
+}
+
+const CELL_OWNER_XML: &str = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Sheet</Template></ChildObjects></Document></MetaDataObject>";
+const CELL_BODY: &str = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' xmlns:v8='http://v8.1c.ru/8.1/data/core'><rowsItem><index>1</index><row><c><c><tl><v8:item><v8:lang>ru</v8:lang><v8:content>До</v8:content></v8:item></tl></c></c></row></rowsItem></document>";
+
+fn cell_fixture(root: &std::path::Path, nested: bool) -> (std::path::PathBuf, std::path::PathBuf) {
+    let config = root.join("src/Configuration.xml");
+    let folder = if nested {
+        "Documents/Notice/Templates"
+    } else {
+        "CommonTemplates"
+    };
+    let descriptor = root.join(format!("src/{folder}/Sheet.xml"));
+    let payload = root.join(format!("src/{folder}/Sheet/Ext/Template.xml"));
+    let owner = root.join("src/Documents/Notice.xml");
+    let root_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Sheet</CommonTemplate></ChildObjects></Configuration></MetaDataObject>";
+    let descriptor_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sheet</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>";
+    fs::create_dir_all(payload.parent().unwrap()).unwrap();
+    if nested {
+        fs::write(&owner, CELL_OWNER_XML).unwrap();
+    }
+    let root_xml = if nested {
+        root_xml.replace(
+            "<CommonTemplate>Sheet</CommonTemplate>",
+            "<Document>Notice</Document>",
+        )
+    } else {
+        root_xml.to_owned()
+    };
+    let descriptor_xml = if nested {
+        descriptor_xml.replace("CommonTemplate", "Template")
+    } else {
+        descriptor_xml.to_owned()
+    };
+    fs::write(&config, &root_xml).unwrap();
+    fs::write(&descriptor, &descriptor_xml).unwrap();
+    fs::write(&payload, CELL_BODY).unwrap();
+    (owner, payload)
+}
+
+fn check_spreadsheet_cell_rpc(nested: bool) {
     let dir = support::TestDir::new();
     let root = dir.0.join("spreadsheet-cell");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-    let config = root.join("src/Configuration.xml");
-    let descriptor = root.join("src/CommonTemplates/Sheet.xml");
-    let payload = root.join("src/CommonTemplates/Sheet/Ext/Template.xml");
-    let root_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Sheet</CommonTemplate></ChildObjects></Configuration></MetaDataObject>";
-    let descriptor_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sheet</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>";
-    let body = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' xmlns:v8='http://v8.1c.ru/8.1/data/core'><rowsItem><index>1</index><row><c><c><tl><v8:item><v8:lang>ru</v8:lang><v8:content>До</v8:content></v8:item></tl></c></c></row></rowsItem></document>";
-    fs::create_dir_all(payload.parent().unwrap()).unwrap();
-    fs::write(&config, root_xml).unwrap();
-    fs::write(&descriptor, descriptor_xml).unwrap();
-    fs::write(&payload, body).unwrap();
-    for (minor, writable) in [(81, true), (82, true), (83, false), (83, true)] {
+    let (owner, payload) = cell_fixture(&root, nested);
+    let body = CELL_BODY;
+    let versions = if nested {
+        [(85, true), (86, true), (87, false), (87, true)]
+    } else {
+        [(81, true), (82, true), (83, false), (83, true)]
+    };
+    let (read_minor, list_minor) = if nested { (87, 87) } else { (82, 83) };
+    for (minor, writable) in versions {
         fs::write(&payload, body).unwrap();
         let mut client = Client::new(&root, "ru");
         let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"cell","version":"1"},"allowPropertyEdits":writable}));
@@ -77,30 +122,20 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
             hello["capabilities"]["spreadsheetCellEditing"] == true,
             minor >= 82 && writable
         );
+        assert_eq!(
+            hello["capabilities"]["documentSpreadsheetCellEditing"] == true,
+            minor == 87 && writable
+        );
+        let object_id = if nested {
+            "document:Notice/template:Sheet"
+        } else {
+            "common-template:Sheet"
+        };
         let open=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet","cell":{"row":1,"column":0,"language":"ru"}});
-        let mut list = args.clone();
-        list.as_object_mut().unwrap().remove("cell");
-        assert_eq!(
-            hello["capabilities"]["spreadsheetCells"] == true,
-            minor == 83 && writable
-        );
-        if minor < 83 {
-            assert_eq!(
-                client.response("metadata/spreadsheetCells", &list)["error"]["code"],
-                -32601
-            );
-        } else {
-            let page = client.request("metadata/spreadsheetCells", &list);
-            assert_eq!(page["writable"], writable);
-            assert_eq!(
-                page["items"],
-                json!([{"address":args["cell"],"excerpt":"До"}])
-            );
-            assert!(page["next"].is_null());
-        }
-        if minor < 82 {
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":object_id,"cell":{"row":1,"column":0,"language":"ru"}});
+        assert_cell_listing(&mut client, &args, &hello, minor, list_minor, writable);
+        if minor < read_minor {
             assert_eq!(
                 client.response("metadata/spreadsheetCell", &args)["error"]["code"],
                 -32601
@@ -111,6 +146,18 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
         let current = client.request("metadata/spreadsheetCell", &args);
         assert_eq!(current["writable"], writable);
         assert_eq!(current["text"], "До");
+        assert_eq!(
+            current["paths"].as_array().unwrap().len(),
+            if nested { 4 } else { 3 }
+        );
+        if nested {
+            assert!(
+                current["paths"][3]["value"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Notice.xml")
+            );
+        }
         args["snapshot"] = current["snapshot"].clone();
         args["text"] = json!("После");
         if !writable {
@@ -126,6 +173,9 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
         args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
         assert!(client.response("metadata/spreadsheetCellApply", &args)["error"].is_object());
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        if nested {
+            assert_stale_cell_owner(&mut client, &args, &owner, &payload);
+        }
         let result = client.request("metadata/spreadsheetCellApply", &args);
         assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
         assert_ne!(result["generation"], args["generation"]);
@@ -136,6 +186,48 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
         );
         client.finish();
     }
+}
+
+fn assert_cell_listing(
+    client: &mut Client,
+    args: &Value,
+    hello: &Value,
+    minor: u32,
+    required: u32,
+    writable: bool,
+) {
+    let mut list = args.clone();
+    list.as_object_mut().unwrap().remove("cell");
+    assert_eq!(
+        hello["capabilities"]["spreadsheetCells"] == true,
+        minor >= 83 && writable
+    );
+    if minor < required {
+        assert_eq!(
+            client.response("metadata/spreadsheetCells", &list)["error"]["code"],
+            -32601
+        );
+    } else {
+        let page = client.request("metadata/spreadsheetCells", &list);
+        assert_eq!(page["writable"], writable);
+        assert_eq!(
+            page["items"],
+            json!([{"address":args["cell"],"excerpt":"До"}])
+        );
+        assert!(page["next"].is_null());
+    }
+}
+
+fn assert_stale_cell_owner(
+    client: &mut Client,
+    args: &Value,
+    owner: &std::path::Path,
+    payload: &std::path::Path,
+) {
+    fs::write(owner, format!("{CELL_OWNER_XML}\n")).unwrap();
+    assert!(client.response("metadata/spreadsheetCellApply", args)["error"].is_object());
+    assert_eq!(fs::read_to_string(payload).unwrap(), CELL_BODY);
+    fs::write(owner, CELL_OWNER_XML).unwrap();
 }
 
 #[test]

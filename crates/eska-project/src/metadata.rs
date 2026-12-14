@@ -93,14 +93,25 @@ impl MetadataHandler<'_> {
             | MetadataCommand::CommonBinaryTemplateCreateApply(_) => {
                 common_binary_template_command(project, &self.args.command)
             }
-            MetadataCommand::CommonSpreadsheetCells(args) => {
+            MetadataCommand::CommonSpreadsheetCells(args)
+            | MetadataCommand::DocumentSpreadsheetCells(args) => {
                 let input = read_input(&args.input, &["schemaVersion", "objectId", "cursor"])?;
+                require_cell_scope(
+                    &input,
+                    matches!(
+                        self.args.command,
+                        MetadataCommand::DocumentSpreadsheetCells(_)
+                    ),
+                )?;
                 crate::ide::spreadsheet_cells(project, &input)
             }
             MetadataCommand::CommonSpreadsheetCell(_)
             | MetadataCommand::CommonSpreadsheetCellPreview(_)
-            | MetadataCommand::CommonSpreadsheetCellApply(_) => {
-                common_spreadsheet_cell_command(project, &self.args.command)
+            | MetadataCommand::CommonSpreadsheetCellApply(_)
+            | MetadataCommand::DocumentSpreadsheetCell(_)
+            | MetadataCommand::DocumentSpreadsheetCellPreview(_)
+            | MetadataCommand::DocumentSpreadsheetCellApply(_) => {
+                spreadsheet_cell_command(project, &self.args.command)
             }
             MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(_)
             | MetadataCommand::DocumentSpreadsheetTemplateCreateApply(_) => {
@@ -263,15 +274,31 @@ fn common_binary_template_command(
     }
 }
 
-fn common_spreadsheet_cell_command(
+fn require_cell_scope(args: &Value, document: bool) -> Result<(), Value> {
+    let Some(id) = args["objectId"].as_str() else {
+        return Err(failure("invalid_request"));
+    };
+    if (document && id.starts_with("document:") && id.contains("/template:"))
+        || (!document && id.starts_with("common-template:") && !id.contains('/'))
+    {
+        Ok(())
+    } else {
+        Err(failure("invalid_request"))
+    }
+}
+
+fn spreadsheet_cell_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
 ) -> Result<Value, Value> {
     let bad = || failure("invalid_request");
-    let (path, read_only, apply) = match command {
-        MetadataCommand::CommonSpreadsheetCell(args) => (&args.input, true, false),
-        MetadataCommand::CommonSpreadsheetCellPreview(args) => (&args.input, false, false),
-        MetadataCommand::CommonSpreadsheetCellApply(args) => (&args.input, false, true),
+    let (path, read_only, apply, document) = match command {
+        MetadataCommand::CommonSpreadsheetCell(args) => (&args.input, true, false, false),
+        MetadataCommand::CommonSpreadsheetCellPreview(args) => (&args.input, false, false, false),
+        MetadataCommand::CommonSpreadsheetCellApply(args) => (&args.input, false, true, false),
+        MetadataCommand::DocumentSpreadsheetCell(args) => (&args.input, true, false, true),
+        MetadataCommand::DocumentSpreadsheetCellPreview(args) => (&args.input, false, false, true),
+        MetadataCommand::DocumentSpreadsheetCellApply(args) => (&args.input, false, true, true),
         _ => return Err(bad()),
     };
     let allowed = [
@@ -292,6 +319,7 @@ fn common_spreadsheet_cell_command(
             5
         }],
     )?;
+    require_cell_scope(&args, document)?;
     crate::ide::spreadsheet_cell(project, &args, read_only, apply)
 }
 

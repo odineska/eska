@@ -27,7 +27,7 @@ pub struct SpreadsheetCellState {
     pub snapshot: String,
     pub writable: bool,
     pub text: String,
-    pub paths: [PathBuf; 3],
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,6 +69,14 @@ pub struct SpreadsheetCellPage {
     next: Option<SpreadsheetCellCursor>,
 }
 
+fn target_for_cell(id: &ObjectId) -> Target<'static> {
+    if id.as_str().starts_with("document:") && id.as_str().contains("/template:") {
+        Target::DocumentSpreadsheet
+    } else {
+        Target::Spreadsheet
+    }
+}
+
 impl ProjectSession {
     /// Read a supported existing localized plain-text cell.
     /// # Errors
@@ -79,13 +87,18 @@ impl ProjectSession {
         address: &SpreadsheetCellAddress,
     ) -> Result<SpreadsheetCellState, ObjectError> {
         let source =
-            self.template_source(id, Target::Spreadsheet, TemplateText::spreadsheet_bytes)?;
+            self.template_source(id, target_for_cell(id), TemplateText::spreadsheet_bytes)?;
         let cell = locate(&source.bytes, address)?;
         Ok(SpreadsheetCellState {
             snapshot: source.state.snapshot,
             writable: source.state.writable,
             text: cell.text,
-            paths: source.state.source_paths,
+            paths: source
+                .state
+                .source_paths
+                .into_iter()
+                .chain(source.state.parent_descriptor)
+                .collect(),
         })
     }
 
@@ -98,7 +111,7 @@ impl ProjectSession {
         cursor: Option<&SpreadsheetCellCursor>,
     ) -> Result<SpreadsheetCellPage, ObjectError> {
         let source =
-            self.template_source(id, Target::Spreadsheet, TemplateText::spreadsheet_bytes)?;
+            self.template_source(id, target_for_cell(id), TemplateText::spreadsheet_bytes)?;
         if let Some(cursor) = cursor {
             if cursor.snapshot != source.state.snapshot {
                 return Err(EditError::Conflict.into());
@@ -137,6 +150,12 @@ impl ProjectSession {
         output: Option<&str>,
     ) -> Result<SpreadsheetCellEdit, ObjectError> {
         let escaped = escape(new_text)?;
+        let target = target_for_cell(id);
+        let operation = if matches!(target, Target::DocumentSpreadsheet) {
+            "document-spreadsheet-cell"
+        } else {
+            OPERATION
+        };
         let guard = output
             .map(|_| Guard::acquire(self.project().root()))
             .transpose()?;
@@ -148,7 +167,7 @@ impl ProjectSession {
             inputs,
             bytes,
             ..
-        } = self.template_source(id, Target::Spreadsheet, TemplateText::spreadsheet_bytes)?;
+        } = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
         if state.snapshot != snapshot {
             return Err(EditError::Conflict.into());
         }
@@ -158,7 +177,7 @@ impl ProjectSession {
         let cell = locate(&bytes, address)?;
         let changed = cell.text != new_text;
         let reviewed = snapshot_bytes(
-            &serde_json::to_vec(&(OPERATION, id, address, snapshot, new_text))
+            &serde_json::to_vec(&(operation, id, address, snapshot, new_text))
                 .map_err(|_| EditError::InvalidValue)?,
         );
         if output.is_some_and(|output| output != reviewed) {
@@ -174,7 +193,7 @@ impl ProjectSession {
             next.extend_from_slice(escaped.as_bytes());
             next.extend_from_slice(&bytes[cell.range.end..]);
             let result_snapshot =
-                inputs.snapshot_replacing(&(Target::Spreadsheet.key(), id), &state.path, &next)?;
+                inputs.snapshot_replacing(&(target.key(), id), &state.path, &next)?;
             let path = state.path;
             if let Some(guard) = guard {
                 self.publish_template_body(
