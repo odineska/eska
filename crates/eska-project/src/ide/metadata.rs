@@ -28,6 +28,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/renameApply"
                 | "metadata/roleRightsApply"
                 | "metadata/spreadsheetCellApply"
+                | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
                 | "metadata/predefinedMoveApply"
                 | "metadata/create"
@@ -51,6 +52,10 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetCellPreview"
             | "metadata/spreadsheetCellApply"
+            | "metadata/externalSpreadsheetCell"
+            | "metadata/externalSpreadsheetCells"
+            | "metadata/externalSpreadsheetCellPreview"
+            | "metadata/externalSpreadsheetCellApply"
             | "metadata/support"
             | "metadata/propertyEditing"
             | "metadata/propertyTypeChoices"
@@ -266,6 +271,8 @@ fn has_writable_field(method: &str) -> bool {
         "metadata/roleRights"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
+            | "metadata/externalSpreadsheetCell"
+            | "metadata/externalSpreadsheetCells"
             | "metadata/documentSpreadsheetTemplate"
             | "metadata/reportSpreadsheetTemplate"
             | "metadata/dataProcessorSpreadsheetTemplate"
@@ -296,6 +303,10 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
         method if role_method(method) => 86,
+        "metadata/externalSpreadsheetCells"
+        | "metadata/externalSpreadsheetCell"
+        | "metadata/externalSpreadsheetCellPreview"
+        | "metadata/externalSpreadsheetCellApply" => 92,
         "metadata/spreadsheetCells"
         | "metadata/spreadsheetCell"
         | "metadata/spreadsheetCellPreview"
@@ -627,15 +638,26 @@ fn metadata_request(
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
     match method {
-        "metadata/spreadsheetCells" => spreadsheet_cells(project, args),
-        "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false),
-        "metadata/spreadsheetCellPreview" => spreadsheet_cell(project, args, false, false),
-        "metadata/spreadsheetCellApply" => {
+        "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
+        "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
+        "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),
+        "metadata/externalSpreadsheetCell" => spreadsheet_cell(project, args, true, false, true),
+        "metadata/spreadsheetCellPreview" => spreadsheet_cell(project, args, false, false, false),
+        "metadata/externalSpreadsheetCellPreview" => {
+            spreadsheet_cell(project, args, false, false, true)
+        }
+        "metadata/spreadsheetCellApply" | "metadata/externalSpreadsheetCellApply" => {
             if state.event == u64::MAX {
                 return Err(domain("generation_exhausted", json!({})));
             }
             let generation = project.generation();
-            let result = spreadsheet_cell(project, args, false, true);
+            let result = spreadsheet_cell(
+                project,
+                args,
+                false,
+                true,
+                method == "metadata/externalSpreadsheetCellApply",
+            );
             let committed = result.as_ref().is_err_and(|failure| {
                 failure["data"]["kind"] == "object_committed_refresh_required"
             });
@@ -689,12 +711,19 @@ fn metadata_request(
     }
 }
 
-pub fn spreadsheet_cells(project: &ProjectSession, args: &Value) -> Result<Value, Value> {
+pub fn spreadsheet_cells(
+    project: &ProjectSession,
+    args: &Value,
+    external: bool,
+) -> Result<Value, Value> {
     let id = params::decode(&args["objectId"])?;
     let cursor: Option<SpreadsheetCellCursor> = params::decode(&args["cursor"])?;
-    let page = project
-        .spreadsheet_cells(&id, cursor.as_ref())
-        .map_err(super::authoring::object_failure)?;
+    let page = if external {
+        project.external_spreadsheet_cells(&id, cursor.as_ref())
+    } else {
+        project.spreadsheet_cells(&id, cursor.as_ref())
+    }
+    .map_err(super::authoring::object_failure)?;
     Ok(json!(page))
 }
 
@@ -703,12 +732,18 @@ pub fn spreadsheet_cell(
     args: &Value,
     read_only: bool,
     apply: bool,
+    external: bool,
 ) -> Result<Value, Value> {
     let id = params::decode(&args["objectId"])?;
     let address = params::decode(&args["cell"])?;
     let failure = super::authoring::object_failure;
     if read_only {
-        let state = project.spreadsheet_cell(&id, &address).map_err(failure)?;
+        let state = if external {
+            project.external_spreadsheet_cell(&id, &address)
+        } else {
+            project.spreadsheet_cell(&id, &address)
+        }
+        .map_err(failure)?;
         let mut result = json!(state);
         result["paths"] = json!(
             state
@@ -730,9 +765,12 @@ pub fn spreadsheet_cell(
     } else {
         None
     };
-    let edit = project
-        .edit_spreadsheet_cell(&id, &address, previous, text, output)
-        .map_err(failure)?;
+    let edit = if external {
+        project.edit_external_spreadsheet_cell(&id, &address, previous, text, output)
+    } else {
+        project.edit_spreadsheet_cell(&id, &address, previous, text, output)
+    }
+    .map_err(failure)?;
     let mut result = json!(edit);
     result["paths"] = json!(
         edit.paths

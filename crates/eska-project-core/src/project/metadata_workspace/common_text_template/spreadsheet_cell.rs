@@ -90,8 +90,27 @@ impl ProjectSession {
         id: &ObjectId,
         address: &SpreadsheetCellAddress,
     ) -> Result<SpreadsheetCellState, ObjectError> {
-        let source =
-            self.template_source(id, target_for_cell(id), TemplateText::spreadsheet_bytes)?;
+        self.spreadsheet_cell_in(id, address, target_for_cell(id))
+    }
+
+    /// Read a declared cell of an external processor or report.
+    /// # Errors
+    /// Rejects unsupported owners, layouts, coordinates and text records.
+    pub fn external_spreadsheet_cell(
+        &self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+    ) -> Result<SpreadsheetCellState, ObjectError> {
+        self.spreadsheet_cell_in(id, address, Target::ExternalSpreadsheet)
+    }
+
+    fn spreadsheet_cell_in(
+        &self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+        target: Target<'_>,
+    ) -> Result<SpreadsheetCellState, ObjectError> {
+        let source = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
         let cell = locate(&source.bytes, address)?;
         Ok(SpreadsheetCellState {
             snapshot: source.state.snapshot,
@@ -114,8 +133,27 @@ impl ProjectSession {
         id: &ObjectId,
         cursor: Option<&SpreadsheetCellCursor>,
     ) -> Result<SpreadsheetCellPage, ObjectError> {
-        let source =
-            self.template_source(id, target_for_cell(id), TemplateText::spreadsheet_bytes)?;
+        self.spreadsheet_cells_in(id, cursor, target_for_cell(id))
+    }
+
+    /// List editable cells of an external processor or report template.
+    /// # Errors
+    /// Rejects unsupported profiles, stale cursors or excessive merge complexity.
+    pub fn external_spreadsheet_cells(
+        &self,
+        id: &ObjectId,
+        cursor: Option<&SpreadsheetCellCursor>,
+    ) -> Result<SpreadsheetCellPage, ObjectError> {
+        self.spreadsheet_cells_in(id, cursor, Target::ExternalSpreadsheet)
+    }
+
+    fn spreadsheet_cells_in(
+        &self,
+        id: &ObjectId,
+        cursor: Option<&SpreadsheetCellCursor>,
+        target: Target<'_>,
+    ) -> Result<SpreadsheetCellPage, ObjectError> {
+        let source = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
         if let Some(cursor) = cursor {
             if cursor.snapshot != source.state.snapshot {
                 return Err(EditError::Conflict.into());
@@ -153,12 +191,45 @@ impl ProjectSession {
         new_text: &str,
         output: Option<&str>,
     ) -> Result<SpreadsheetCellEdit, ObjectError> {
+        self.edit_spreadsheet_cell_in(id, address, snapshot, new_text, output, target_for_cell(id))
+    }
+
+    /// Preview or edit one localized cell of an external processor or report.
+    /// # Errors
+    /// Rejects stale snapshots, unsupported text and protected files.
+    pub fn edit_external_spreadsheet_cell(
+        &mut self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+        snapshot: &str,
+        new_text: &str,
+        output: Option<&str>,
+    ) -> Result<SpreadsheetCellEdit, ObjectError> {
+        self.edit_spreadsheet_cell_in(
+            id,
+            address,
+            snapshot,
+            new_text,
+            output,
+            Target::ExternalSpreadsheet,
+        )
+    }
+
+    fn edit_spreadsheet_cell_in(
+        &mut self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+        snapshot: &str,
+        new_text: &str,
+        output: Option<&str>,
+        target: Target<'_>,
+    ) -> Result<SpreadsheetCellEdit, ObjectError> {
         let escaped = escape(new_text)?;
-        let target = target_for_cell(id);
         let operation = match target {
             Target::DocumentSpreadsheet => "document-spreadsheet-cell",
             Target::ReportSpreadsheet => "report-spreadsheet-cell",
             Target::DataProcessorSpreadsheet => "data-processor-spreadsheet-cell",
+            Target::ExternalSpreadsheet => "external-spreadsheet-cell",
             _ => OPERATION,
         };
         let guard = output

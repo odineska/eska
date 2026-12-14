@@ -86,82 +86,9 @@ impl MetadataHandler<'_> {
             MetadataCommand::XdtoTypes(_)
             | MetadataCommand::XdtoTypePreview(_)
             | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
-            MetadataCommand::CommonBinaryTemplate(_)
-            | MetadataCommand::CommonBinaryTemplatePreview(_)
-            | MetadataCommand::CommonBinaryTemplateApply(_)
-            | MetadataCommand::CommonBinaryTemplateCreatePreview(_)
-            | MetadataCommand::CommonBinaryTemplateCreateApply(_) => {
-                common_binary_template_command(project, &self.args.command)
+            command => {
+                resource_command(project, command).unwrap_or_else(|| self.execute_property(project))
             }
-            MetadataCommand::CommonSpreadsheetCells(_)
-            | MetadataCommand::DocumentSpreadsheetCells(_)
-            | MetadataCommand::ReportSpreadsheetCells(_)
-            | MetadataCommand::DataProcessorSpreadsheetCells(_) => {
-                spreadsheet_cell_list_command(project, &self.args.command)
-            }
-            MetadataCommand::CommonSpreadsheetCell(_)
-            | MetadataCommand::CommonSpreadsheetCellPreview(_)
-            | MetadataCommand::CommonSpreadsheetCellApply(_)
-            | MetadataCommand::DocumentSpreadsheetCell(_)
-            | MetadataCommand::DocumentSpreadsheetCellPreview(_)
-            | MetadataCommand::DocumentSpreadsheetCellApply(_)
-            | MetadataCommand::ReportSpreadsheetCell(_)
-            | MetadataCommand::ReportSpreadsheetCellPreview(_)
-            | MetadataCommand::ReportSpreadsheetCellApply(_)
-            | MetadataCommand::DataProcessorSpreadsheetCell(_)
-            | MetadataCommand::DataProcessorSpreadsheetCellPreview(_)
-            | MetadataCommand::DataProcessorSpreadsheetCellApply(_) => {
-                spreadsheet_cell_command(project, &self.args.command)
-            }
-            MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(_)
-            | MetadataCommand::DocumentSpreadsheetTemplateCreateApply(_)
-            | MetadataCommand::ReportSpreadsheetTemplateCreatePreview(_)
-            | MetadataCommand::ReportSpreadsheetTemplateCreateApply(_)
-            | MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(_)
-            | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(_) => {
-                nested_spreadsheet_creation(project, &self.args.command)
-            }
-            MetadataCommand::DocumentSpreadsheetTemplate(_)
-            | MetadataCommand::DocumentSpreadsheetTemplatePreview(_)
-            | MetadataCommand::DocumentSpreadsheetTemplateApply(_)
-            | MetadataCommand::ReportSpreadsheetTemplate(_)
-            | MetadataCommand::ReportSpreadsheetTemplatePreview(_)
-            | MetadataCommand::ReportSpreadsheetTemplateApply(_)
-            | MetadataCommand::DataProcessorSpreadsheetTemplate(_)
-            | MetadataCommand::DataProcessorSpreadsheetTemplatePreview(_)
-            | MetadataCommand::DataProcessorSpreadsheetTemplateApply(_)
-            | MetadataCommand::CommonSpreadsheetTemplate(_)
-            | MetadataCommand::CommonSpreadsheetTemplatePreview(_)
-            | MetadataCommand::CommonSpreadsheetTemplateApply(_)
-            | MetadataCommand::CommonSpreadsheetTemplateCreatePreview(_)
-            | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
-                spreadsheet_template_command(project, &self.args.command)
-            }
-            MetadataCommand::CommonTextTemplate(_)
-            | MetadataCommand::CommonTextTemplateCreatePreview(_)
-            | MetadataCommand::CommonTextTemplateCreateApply(_)
-            | MetadataCommand::CommonTextTemplatePreview(_)
-            | MetadataCommand::CommonTextTemplateApply(_) => {
-                common_text_template_command(project, &self.args.command)
-            }
-            MetadataCommand::CommonHtmlTemplate(_)
-            | MetadataCommand::CommonHtmlTemplateCreatePreview(_)
-            | MetadataCommand::CommonHtmlTemplateCreateApply(_)
-            | MetadataCommand::CommonHtmlTemplatePreview(_)
-            | MetadataCommand::CommonHtmlTemplateApply(_) => {
-                common_html_template_command(project, &self.args.command)
-            }
-            MetadataCommand::CommonPicture(_)
-            | MetadataCommand::CommonPicturePreview(_)
-            | MetadataCommand::CommonPictureApply(_) => {
-                common_picture_command(project, &self.args.command)
-            }
-            MetadataCommand::WsReference(_)
-            | MetadataCommand::WsReferencePreview(_)
-            | MetadataCommand::WsReferenceApply(_) => {
-                ws_reference_command(project, &self.args.command)
-            }
-            _ => self.execute_property(project),
         }
     }
 
@@ -284,6 +211,90 @@ fn common_binary_template_command(
     }
 }
 
+fn resource_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Option<Result<Value, Value>> {
+    Some(match command {
+        MetadataCommand::CommonBinaryTemplate(_)
+        | MetadataCommand::CommonBinaryTemplatePreview(_)
+        | MetadataCommand::CommonBinaryTemplateApply(_)
+        | MetadataCommand::CommonBinaryTemplateCreatePreview(_)
+        | MetadataCommand::CommonBinaryTemplateCreateApply(_) => {
+            common_binary_template_command(project, command)
+        }
+        MetadataCommand::CommonSpreadsheetCells(_)
+        | MetadataCommand::DocumentSpreadsheetCells(_)
+        | MetadataCommand::ReportSpreadsheetCells(_)
+        | MetadataCommand::DataProcessorSpreadsheetCells(_)
+        | MetadataCommand::ExternalSpreadsheetCells(_) => {
+            spreadsheet_cell_list_command(project, command)
+        }
+        MetadataCommand::CommonSpreadsheetCell(_)
+        | MetadataCommand::CommonSpreadsheetCellPreview(_)
+        | MetadataCommand::CommonSpreadsheetCellApply(_)
+        | MetadataCommand::DocumentSpreadsheetCell(_)
+        | MetadataCommand::DocumentSpreadsheetCellPreview(_)
+        | MetadataCommand::DocumentSpreadsheetCellApply(_)
+        | MetadataCommand::ReportSpreadsheetCell(_)
+        | MetadataCommand::ReportSpreadsheetCellPreview(_)
+        | MetadataCommand::ReportSpreadsheetCellApply(_)
+        | MetadataCommand::DataProcessorSpreadsheetCell(_)
+        | MetadataCommand::DataProcessorSpreadsheetCellPreview(_)
+        | MetadataCommand::DataProcessorSpreadsheetCellApply(_)
+        | MetadataCommand::ExternalSpreadsheetCell(_)
+        | MetadataCommand::ExternalSpreadsheetCellPreview(_)
+        | MetadataCommand::ExternalSpreadsheetCellApply(_) => {
+            spreadsheet_cell_command(project, command)
+        }
+        MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(_)
+        | MetadataCommand::DocumentSpreadsheetTemplateCreateApply(_)
+        | MetadataCommand::ReportSpreadsheetTemplateCreatePreview(_)
+        | MetadataCommand::ReportSpreadsheetTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorSpreadsheetTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(_) => {
+            nested_spreadsheet_creation(project, command)
+        }
+        MetadataCommand::DocumentSpreadsheetTemplate(_)
+        | MetadataCommand::DocumentSpreadsheetTemplatePreview(_)
+        | MetadataCommand::DocumentSpreadsheetTemplateApply(_)
+        | MetadataCommand::ReportSpreadsheetTemplate(_)
+        | MetadataCommand::ReportSpreadsheetTemplatePreview(_)
+        | MetadataCommand::ReportSpreadsheetTemplateApply(_)
+        | MetadataCommand::DataProcessorSpreadsheetTemplate(_)
+        | MetadataCommand::DataProcessorSpreadsheetTemplatePreview(_)
+        | MetadataCommand::DataProcessorSpreadsheetTemplateApply(_)
+        | MetadataCommand::CommonSpreadsheetTemplate(_)
+        | MetadataCommand::CommonSpreadsheetTemplatePreview(_)
+        | MetadataCommand::CommonSpreadsheetTemplateApply(_)
+        | MetadataCommand::CommonSpreadsheetTemplateCreatePreview(_)
+        | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
+            spreadsheet_template_command(project, command)
+        }
+        MetadataCommand::CommonTextTemplate(_)
+        | MetadataCommand::CommonTextTemplateCreatePreview(_)
+        | MetadataCommand::CommonTextTemplateCreateApply(_)
+        | MetadataCommand::CommonTextTemplatePreview(_)
+        | MetadataCommand::CommonTextTemplateApply(_) => {
+            common_text_template_command(project, command)
+        }
+        MetadataCommand::CommonHtmlTemplate(_)
+        | MetadataCommand::CommonHtmlTemplateCreatePreview(_)
+        | MetadataCommand::CommonHtmlTemplateCreateApply(_)
+        | MetadataCommand::CommonHtmlTemplatePreview(_)
+        | MetadataCommand::CommonHtmlTemplateApply(_) => {
+            common_html_template_command(project, command)
+        }
+        MetadataCommand::CommonPicture(_)
+        | MetadataCommand::CommonPicturePreview(_)
+        | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
+        MetadataCommand::WsReference(_)
+        | MetadataCommand::WsReferencePreview(_)
+        | MetadataCommand::WsReferenceApply(_) => ws_reference_command(project, command),
+        _ => return None,
+    })
+}
+
 fn require_cell_scope(args: &Value, owner: Option<&str>) -> Result<(), Value> {
     let Some(id) = args["objectId"].as_str() else {
         return Err(failure("invalid_request"));
@@ -308,28 +319,25 @@ fn require_cell_scope(args: &Value, owner: Option<&str>) -> Result<(), Value> {
     }
 }
 
-fn spreadsheet_cell_list(
-    project: &ProjectSession,
-    input: &Path,
-    owner: Option<&str>,
-) -> Result<Value, Value> {
-    let args = read_input(input, &["schemaVersion", "objectId", "cursor"])?;
-    require_cell_scope(&args, owner)?;
-    crate::ide::spreadsheet_cells(project, &args)
-}
-
 fn spreadsheet_cell_list_command(
     project: &ProjectSession,
     command: &MetadataCommand,
 ) -> Result<Value, Value> {
-    let (args, owner) = match command {
-        MetadataCommand::CommonSpreadsheetCells(args) => (args, None),
-        MetadataCommand::DocumentSpreadsheetCells(args) => (args, Some("document:")),
-        MetadataCommand::ReportSpreadsheetCells(args) => (args, Some("report:")),
-        MetadataCommand::DataProcessorSpreadsheetCells(args) => (args, Some("data-processor:")),
+    let (args, owner, external) = match command {
+        MetadataCommand::CommonSpreadsheetCells(args) => (args, None, false),
+        MetadataCommand::DocumentSpreadsheetCells(args) => (args, Some("document:"), false),
+        MetadataCommand::ReportSpreadsheetCells(args) => (args, Some("report:"), false),
+        MetadataCommand::DataProcessorSpreadsheetCells(args) => {
+            (args, Some("data-processor:"), false)
+        }
+        MetadataCommand::ExternalSpreadsheetCells(args) => (args, None, true),
         _ => return Err(failure("invalid_request")),
     };
-    spreadsheet_cell_list(project, &args.input, owner)
+    let args = read_input(&args.input, &["schemaVersion", "objectId", "cursor"])?;
+    if !external {
+        require_cell_scope(&args, owner)?;
+    }
+    crate::ide::spreadsheet_cells(project, &args, external)
 }
 
 fn spreadsheet_cell_command(
@@ -337,34 +345,47 @@ fn spreadsheet_cell_command(
     command: &MetadataCommand,
 ) -> Result<Value, Value> {
     let bad = || failure("invalid_request");
-    let (path, read_only, apply, owner) = match command {
-        MetadataCommand::CommonSpreadsheetCell(args) => (&args.input, true, false, None),
-        MetadataCommand::CommonSpreadsheetCellPreview(args) => (&args.input, false, false, None),
-        MetadataCommand::CommonSpreadsheetCellApply(args) => (&args.input, false, true, None),
+    let (path, read_only, apply, owner, external) = match command {
+        MetadataCommand::CommonSpreadsheetCell(args) => (&args.input, true, false, None, false),
+        MetadataCommand::CommonSpreadsheetCellPreview(args) => {
+            (&args.input, false, false, None, false)
+        }
+        MetadataCommand::CommonSpreadsheetCellApply(args) => {
+            (&args.input, false, true, None, false)
+        }
         MetadataCommand::DocumentSpreadsheetCell(args) => {
-            (&args.input, true, false, Some("document:"))
+            (&args.input, true, false, Some("document:"), false)
         }
         MetadataCommand::DocumentSpreadsheetCellPreview(args) => {
-            (&args.input, false, false, Some("document:"))
+            (&args.input, false, false, Some("document:"), false)
         }
         MetadataCommand::DocumentSpreadsheetCellApply(args) => {
-            (&args.input, false, true, Some("document:"))
+            (&args.input, false, true, Some("document:"), false)
         }
-        MetadataCommand::ReportSpreadsheetCell(args) => (&args.input, true, false, Some("report:")),
+        MetadataCommand::ReportSpreadsheetCell(args) => {
+            (&args.input, true, false, Some("report:"), false)
+        }
         MetadataCommand::ReportSpreadsheetCellPreview(args) => {
-            (&args.input, false, false, Some("report:"))
+            (&args.input, false, false, Some("report:"), false)
         }
         MetadataCommand::ReportSpreadsheetCellApply(args) => {
-            (&args.input, false, true, Some("report:"))
+            (&args.input, false, true, Some("report:"), false)
         }
         MetadataCommand::DataProcessorSpreadsheetCell(args) => {
-            (&args.input, true, false, Some("data-processor:"))
+            (&args.input, true, false, Some("data-processor:"), false)
         }
         MetadataCommand::DataProcessorSpreadsheetCellPreview(args) => {
-            (&args.input, false, false, Some("data-processor:"))
+            (&args.input, false, false, Some("data-processor:"), false)
         }
         MetadataCommand::DataProcessorSpreadsheetCellApply(args) => {
-            (&args.input, false, true, Some("data-processor:"))
+            (&args.input, false, true, Some("data-processor:"), false)
+        }
+        MetadataCommand::ExternalSpreadsheetCell(args) => (&args.input, true, false, None, true),
+        MetadataCommand::ExternalSpreadsheetCellPreview(args) => {
+            (&args.input, false, false, None, true)
+        }
+        MetadataCommand::ExternalSpreadsheetCellApply(args) => {
+            (&args.input, false, true, None, true)
         }
         _ => return Err(bad()),
     };
@@ -386,8 +407,10 @@ fn spreadsheet_cell_command(
             5
         }],
     )?;
-    require_cell_scope(&args, owner)?;
-    crate::ide::spreadsheet_cell(project, &args, read_only, apply)
+    if !external {
+        require_cell_scope(&args, owner)?;
+    }
+    crate::ide::spreadsheet_cell(project, &args, read_only, apply, external)
 }
 
 fn nested_spreadsheet_creation(

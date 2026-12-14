@@ -380,6 +380,9 @@ impl Kind {
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 92 {
+        result["externalSpreadsheetCellEditing"] = json!(true);
+    }
     if minor >= 90 {
         result["dataProcessorSpreadsheetCellEditing"] = json!(true);
     }

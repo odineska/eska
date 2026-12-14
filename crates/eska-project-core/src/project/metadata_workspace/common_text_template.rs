@@ -49,6 +49,7 @@ enum Target<'a> {
     DocumentSpreadsheet,
     ReportSpreadsheet,
     DataProcessorSpreadsheet,
+    ExternalSpreadsheet,
     Html(&'a str),
 }
 
@@ -58,7 +59,8 @@ impl Target<'_> {
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
-            | Self::DataProcessorSpreadsheet => "SpreadsheetDocument",
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => "SpreadsheetDocument",
             Self::Text => "TextDocument",
             Self::Binary => "BinaryData",
             Self::Html(_) => "HTMLDocument",
@@ -72,7 +74,8 @@ impl Target<'_> {
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
-            | Self::DataProcessorSpreadsheet => Some(XML_PAYLOAD),
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => Some(XML_PAYLOAD),
             Self::Html(_) => None,
         }
     }
@@ -83,6 +86,7 @@ impl Target<'_> {
             Self::DocumentSpreadsheet => "document-spreadsheet-template",
             Self::ReportSpreadsheet => "report-spreadsheet-template",
             Self::DataProcessorSpreadsheet => "data-processor-spreadsheet-template",
+            Self::ExternalSpreadsheet => "external-spreadsheet-template",
             Self::Text => "common-text-template",
             Self::Binary => "common-binary-template",
             Self::Html(_) => "common-html-template",
@@ -103,7 +107,8 @@ impl Target<'_> {
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
-            | Self::DataProcessorSpreadsheet => "spreadsheet",
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => "spreadsheet",
             Self::Text => "text",
             Self::Binary => "payload",
             Self::Html(_) => "html",
@@ -661,14 +666,19 @@ impl ProjectSession {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(id)?;
-        let kind = if target.parent().is_some() {
+        let external = matches!(target, Target::ExternalSpreadsheet);
+        let kind = if external || target.parent().is_some() {
             MetadataKind::Template
         } else {
             MetadataKind::CommonTemplate
         };
-        if entry.kind != kind
-            || current.project().configuration().project_type() != ProjectType::Configuration
-        {
+        let project_type = current.project().configuration().project_type();
+        let correct_scope = if external {
+            matches!(project_type, ProjectType::Processing | ProjectType::Report)
+        } else {
+            project_type == ProjectType::Configuration
+        };
+        if entry.kind != kind || !correct_scope {
             return Err(ObjectError::Unsupported(entry.kind));
         }
         let descriptor = current
@@ -683,7 +693,20 @@ impl ProjectSession {
         let mut inputs = Inputs::default();
         let root_xml = inputs.required(&root, &root_descriptor)?;
         let descriptor_xml = inputs.required(&root, &descriptor)?;
-        let parent_descriptor = if let Some((parent_kind, parent_tag)) = target.parent() {
+        let parent_descriptor = if external {
+            let parent = current.source.root().id();
+            if entry.parent.as_ref() != Some(parent) {
+                return Err(EditError::Conflict.into());
+            }
+            verify_external_spreadsheet(
+                project_type,
+                parent,
+                &root_xml,
+                &descriptor_xml,
+                &entry.name,
+            )?;
+            Some((parent.clone(), root_descriptor.clone()))
+        } else if let Some((parent_kind, parent_tag)) = target.parent() {
             let parent = entry.parent.as_ref().ok_or(EditError::Conflict)?;
             let record = current.reveal_declared_object(parent)?;
             if record.kind != parent_kind || record.parent.is_some() {
@@ -708,38 +731,7 @@ impl ProjectSession {
             verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
             None
         };
-        if !inputs.directory(&root, &owner)? {
-            return Err(invalid(target.field(), "unsupported_layout"));
-        }
-        let inventory = Inventory::read(&root.join(&owner), &[]).map_err(EditError::Io)?;
-        let manifest = if let Some(file) = target.single_payload() {
-            if inventory.files != [PathBuf::from(file)]
-                || inventory.directories.len() != 1
-                || !inventory.directories.contains(Path::new("Ext"))
-            {
-                return Err(invalid(target.field(), "unsupported_layout"));
-            }
-            None
-        } else {
-            let manifest = owner.join(HTML_MANIFEST);
-            let bytes = inputs
-                .read_with_limit(&root, &manifest, 64 * 1024)?
-                .ok_or_else(|| invalid("html", "unsupported_layout"))?;
-            let languages = html_languages(&bytes)?;
-            let mut expected = Vec::with_capacity(languages.len() + 1);
-            expected.push(PathBuf::from(HTML_MANIFEST));
-            expected.extend(languages.iter().map(|lang| html_path(lang)));
-            expected.sort();
-            if inventory.files != expected
-                || inventory.directories.len() != 2
-                || !inventory.directories.contains(Path::new("Ext"))
-                || !inventory.directories.contains(Path::new(HTML_PAGES))
-            {
-                return Err(invalid("html", "unsupported_layout"));
-            }
-            Some((manifest, languages))
-        };
-        inputs.observe_inventory(&owner, &[], &inventory);
+        let manifest = template_payload_layout(&root, &owner, target, &mut inputs)?;
         Ok(TemplateLayout {
             current,
             root,
@@ -788,7 +780,8 @@ impl ProjectSession {
                     Target::Spreadsheet
                     | Target::DocumentSpreadsheet
                     | Target::ReportSpreadsheet
-                    | Target::DataProcessorSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
+                    | Target::DataProcessorSpreadsheet
+                    | Target::ExternalSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
                     _ => MAX_COMMON_TEMPLATE_TEXT_BYTES,
                 } as u64,
             )?
@@ -817,8 +810,10 @@ impl ProjectSession {
             snapshot,
             writable,
             text,
+            parent_descriptor: parent_descriptor
+                .map(|(_, path)| path)
+                .filter(|path| path != &root_descriptor),
             source_paths: [root_descriptor, descriptor, path.clone()],
-            parent_descriptor: parent_descriptor.map(|(_, path)| path),
             path,
         };
         Ok(Source {
@@ -857,6 +852,47 @@ fn spreadsheet_xml(source: &str) -> Result<roxmltree::Document<'_>, ObjectError>
     Ok(document)
 }
 
+fn template_payload_layout(
+    root: &Path,
+    owner: &Path,
+    target: Target<'_>,
+    inputs: &mut Inputs,
+) -> Result<Option<(PathBuf, Vec<String>)>, ObjectError> {
+    if !inputs.directory(root, owner)? {
+        return Err(invalid(target.field(), "unsupported_layout"));
+    }
+    let inventory = Inventory::read(&root.join(owner), &[]).map_err(EditError::Io)?;
+    let manifest = if let Some(file) = target.single_payload() {
+        if inventory.files != [PathBuf::from(file)]
+            || inventory.directories.len() != 1
+            || !inventory.directories.contains(Path::new("Ext"))
+        {
+            return Err(invalid(target.field(), "unsupported_layout"));
+        }
+        None
+    } else {
+        let manifest = owner.join(HTML_MANIFEST);
+        let bytes = inputs
+            .read_with_limit(root, &manifest, 64 * 1024)?
+            .ok_or_else(|| invalid("html", "unsupported_layout"))?;
+        let languages = html_languages(&bytes)?;
+        let mut expected = Vec::with_capacity(languages.len() + 1);
+        expected.push(PathBuf::from(HTML_MANIFEST));
+        expected.extend(languages.iter().map(|lang| html_path(lang)));
+        expected.sort();
+        if inventory.files != expected
+            || inventory.directories.len() != 2
+            || !inventory.directories.contains(Path::new("Ext"))
+            || !inventory.directories.contains(Path::new(HTML_PAGES))
+        {
+            return Err(invalid("html", "unsupported_layout"));
+        }
+        Some((manifest, languages))
+    };
+    inputs.observe_inventory(owner, &[], &inventory);
+    Ok(manifest)
+}
+
 fn verify_descriptor(
     root: &[u8],
     descriptor: &[u8],
@@ -877,6 +913,7 @@ fn verify_descriptor(
         | Target::DataProcessorSpreadsheet => {
             matches!(version, Some("2.20" | "2.22"))
         }
+        Target::ExternalSpreadsheet => false, // Checked against the standalone root separately.
         Target::Html(_) | Target::Binary => version == Some("2.20"),
     };
     if !supported || body.attribute("version") != version {
@@ -906,7 +943,57 @@ fn verify_descriptor(
         verify_registration(root.root_element(), "Configuration", "CommonTemplate", name)?;
         "CommonTemplate"
     };
-    let object = sole_object(body, object_kind)?;
+    verify_template_type(body, object_kind, target, name)
+}
+
+fn verify_external_spreadsheet(
+    project_type: ProjectType,
+    owner: &ObjectId,
+    root: &[u8],
+    descriptor: &[u8],
+    name: &str,
+) -> Result<(), ObjectError> {
+    let (tag, kind) = match project_type {
+        ProjectType::Processing => ("ExternalDataProcessor", MetadataKind::DataProcessor),
+        ProjectType::Report => ("ExternalReport", MetadataKind::Report),
+        _ => return Err(EditError::UnsupportedValue.into()),
+    };
+    let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
+    let descriptor =
+        xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
+    let root = root.root_element();
+    let descriptor = descriptor.root_element();
+    let target = Target::ExternalSpreadsheet;
+    let version = root.attribute("version");
+    if !matches!(version, Some("2.20" | "2.21" | "2.22"))
+        || descriptor.attribute("version") != version
+    {
+        return Err(invalid(target.field(), "unsupported_version"));
+    }
+    let object = sole_object(root, tag)?;
+    let owner_name = xml::properties(object)?
+        .children()
+        .find(|field| field.has_tag_name((MD, "Name")))
+        .and_then(|field| field.text())
+        .map(str::trim)
+        .ok_or(EditError::Conflict)?;
+    if !exact_property(object, "Name", owner_name)?
+        || ObjectId::from_parts(None, kind.as_str(), owner_name) != *owner
+    {
+        return Err(EditError::Conflict.into());
+    }
+    reject_adopted(object)?;
+    verify_registration(root, tag, "Template", name)?;
+    verify_template_type(descriptor, "Template", target, name)
+}
+
+fn verify_template_type(
+    descriptor: roxmltree::Node<'_, '_>,
+    kind: &str,
+    target: Target<'_>,
+    name: &str,
+) -> Result<(), ObjectError> {
+    let object = sole_object(descriptor, kind)?;
     if !exact_property(object, "TemplateType", target.kind())?
         || !exact_property(object, "Name", name)?
     {
