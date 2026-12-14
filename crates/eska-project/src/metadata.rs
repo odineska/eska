@@ -93,19 +93,17 @@ impl MetadataHandler<'_> {
             | MetadataCommand::CommonBinaryTemplateCreateApply(_) => {
                 common_binary_template_command(project, &self.args.command)
             }
-            MetadataCommand::CommonSpreadsheetCells(args)
-            | MetadataCommand::DocumentSpreadsheetCells(args)
-            | MetadataCommand::ReportSpreadsheetCells(args) => {
-                let input = read_input(&args.input, &["schemaVersion", "objectId", "cursor"])?;
-                require_cell_scope(
-                    &input,
-                    match self.args.command {
-                        MetadataCommand::ReportSpreadsheetCells(_) => Some("report:"),
-                        MetadataCommand::DocumentSpreadsheetCells(_) => Some("document:"),
-                        _ => None,
-                    },
-                )?;
-                crate::ide::spreadsheet_cells(project, &input)
+            MetadataCommand::CommonSpreadsheetCells(args) => {
+                spreadsheet_cell_list(project, &args.input, None)
+            }
+            MetadataCommand::DocumentSpreadsheetCells(args) => {
+                spreadsheet_cell_list(project, &args.input, Some("document:"))
+            }
+            MetadataCommand::ReportSpreadsheetCells(args) => {
+                spreadsheet_cell_list(project, &args.input, Some("report:"))
+            }
+            MetadataCommand::DataProcessorSpreadsheetCells(args) => {
+                spreadsheet_cell_list(project, &args.input, Some("data-processor:"))
             }
             MetadataCommand::CommonSpreadsheetCell(_)
             | MetadataCommand::CommonSpreadsheetCellPreview(_)
@@ -115,7 +113,10 @@ impl MetadataHandler<'_> {
             | MetadataCommand::DocumentSpreadsheetCellApply(_)
             | MetadataCommand::ReportSpreadsheetCell(_)
             | MetadataCommand::ReportSpreadsheetCellPreview(_)
-            | MetadataCommand::ReportSpreadsheetCellApply(_) => {
+            | MetadataCommand::ReportSpreadsheetCellApply(_)
+            | MetadataCommand::DataProcessorSpreadsheetCell(_)
+            | MetadataCommand::DataProcessorSpreadsheetCellPreview(_)
+            | MetadataCommand::DataProcessorSpreadsheetCellApply(_) => {
                 spreadsheet_cell_command(project, &self.args.command)
             }
             MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(_)
@@ -308,6 +309,16 @@ fn require_cell_scope(args: &Value, owner: Option<&str>) -> Result<(), Value> {
     }
 }
 
+fn spreadsheet_cell_list(
+    project: &ProjectSession,
+    input: &Path,
+    owner: Option<&str>,
+) -> Result<Value, Value> {
+    let args = read_input(input, &["schemaVersion", "objectId", "cursor"])?;
+    require_cell_scope(&args, owner)?;
+    crate::ide::spreadsheet_cells(project, &args)
+}
+
 fn spreadsheet_cell_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
@@ -332,6 +343,15 @@ fn spreadsheet_cell_command(
         }
         MetadataCommand::ReportSpreadsheetCellApply(args) => {
             (&args.input, false, true, Some("report:"))
+        }
+        MetadataCommand::DataProcessorSpreadsheetCell(args) => {
+            (&args.input, true, false, Some("data-processor:"))
+        }
+        MetadataCommand::DataProcessorSpreadsheetCellPreview(args) => {
+            (&args.input, false, false, Some("data-processor:"))
+        }
+        MetadataCommand::DataProcessorSpreadsheetCellApply(args) => {
+            (&args.input, false, true, Some("data-processor:"))
         }
         _ => return Err(bad()),
     };

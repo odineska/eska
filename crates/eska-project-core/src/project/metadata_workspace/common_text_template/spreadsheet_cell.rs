@@ -74,6 +74,8 @@ fn target_for_cell(id: &ObjectId) -> Target<'static> {
         Target::DocumentSpreadsheet
     } else if id.as_str().starts_with("report:") && id.as_str().contains("/template:") {
         Target::ReportSpreadsheet
+    } else if id.as_str().starts_with("data-processor:") && id.as_str().contains("/template:") {
+        Target::DataProcessorSpreadsheet
     } else {
         Target::Spreadsheet
     }
@@ -156,6 +158,7 @@ impl ProjectSession {
         let operation = match target {
             Target::DocumentSpreadsheet => "document-spreadsheet-cell",
             Target::ReportSpreadsheet => "report-spreadsheet-cell",
+            Target::DataProcessorSpreadsheet => "data-processor-spreadsheet-cell",
             _ => OPERATION,
         };
         let guard = output

@@ -48,15 +48,17 @@ enum Target<'a> {
     Spreadsheet,
     DocumentSpreadsheet,
     ReportSpreadsheet,
+    DataProcessorSpreadsheet,
     Html(&'a str),
 }
 
 impl Target<'_> {
     const fn kind(self) -> &'static str {
         match self {
-            Self::Spreadsheet | Self::DocumentSpreadsheet | Self::ReportSpreadsheet => {
-                "SpreadsheetDocument"
-            }
+            Self::Spreadsheet
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet
+            | Self::DataProcessorSpreadsheet => "SpreadsheetDocument",
             Self::Text => "TextDocument",
             Self::Binary => "BinaryData",
             Self::Html(_) => "HTMLDocument",
@@ -67,9 +69,10 @@ impl Target<'_> {
         match self {
             Self::Text => Some(PAYLOAD),
             Self::Binary => Some(BINARY_PAYLOAD),
-            Self::Spreadsheet | Self::DocumentSpreadsheet | Self::ReportSpreadsheet => {
-                Some(XML_PAYLOAD)
-            }
+            Self::Spreadsheet
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet
+            | Self::DataProcessorSpreadsheet => Some(XML_PAYLOAD),
             Self::Html(_) => None,
         }
     }
@@ -79,6 +82,7 @@ impl Target<'_> {
             Self::Spreadsheet => "common-spreadsheet-template",
             Self::DocumentSpreadsheet => "document-spreadsheet-template",
             Self::ReportSpreadsheet => "report-spreadsheet-template",
+            Self::DataProcessorSpreadsheet => "data-processor-spreadsheet-template",
             Self::Text => "common-text-template",
             Self::Binary => "common-binary-template",
             Self::Html(_) => "common-html-template",
@@ -89,15 +93,17 @@ impl Target<'_> {
         match self {
             Self::DocumentSpreadsheet => Some((MetadataKind::Document, "Document")),
             Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
+            Self::DataProcessorSpreadsheet => Some((MetadataKind::DataProcessor, "DataProcessor")),
             _ => None,
         }
     }
 
     const fn field(self) -> &'static str {
         match self {
-            Self::Spreadsheet | Self::DocumentSpreadsheet | Self::ReportSpreadsheet => {
-                "spreadsheet"
-            }
+            Self::Spreadsheet
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet
+            | Self::DataProcessorSpreadsheet => "spreadsheet",
             Self::Text => "text",
             Self::Binary => "payload",
             Self::Html(_) => "html",
@@ -749,7 +755,8 @@ impl ProjectSession {
                     Target::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
                     Target::Spreadsheet
                     | Target::DocumentSpreadsheet
-                    | Target::ReportSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
+                    | Target::ReportSpreadsheet
+                    | Target::DataProcessorSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
                     _ => MAX_COMMON_TEMPLATE_TEXT_BYTES,
                 } as u64,
             )?
@@ -834,7 +841,8 @@ fn verify_descriptor(
         Target::Text
         | Target::Spreadsheet
         | Target::DocumentSpreadsheet
-        | Target::ReportSpreadsheet => {
+        | Target::ReportSpreadsheet
+        | Target::DataProcessorSpreadsheet => {
             matches!(version, Some("2.20" | "2.22"))
         }
         Target::Html(_) | Target::Binary => version == Some("2.20"),

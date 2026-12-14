@@ -71,6 +71,12 @@ fn report_spreadsheet_cell_rpc_requires_minor_88() {
 }
 
 #[test]
+fn data_processor_spreadsheet_cell_rpc_requires_minor_90() {
+    check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.20");
+    check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.22");
+}
+
+#[test]
 fn spreadsheet_cell_rpc_allows_matching_xml_222_profiles() {
     check_spreadsheet_cell_rpc(None, "2.22");
     check_spreadsheet_cell_rpc(Some("Document"), "2.22");
@@ -155,21 +161,19 @@ fn check_spreadsheet_cell_rpc(kind: Option<&str>, version: &str) {
     let (owner, payload) = cell_fixture(&root, kind, version);
     let body = CELL_BODY;
     let nested = kind.is_some();
-    let report = kind == Some("Report");
-    let versions = if report {
-        [(86, true), (87, true), (88, false), (88, true)]
-    } else if nested {
-        [(85, true), (86, true), (87, false), (87, true)]
-    } else {
-        [(81, true), (82, true), (83, false), (83, true)]
+    let (object_id, read_minor, list_minor) = match kind {
+        Some("DataProcessor") => ("data-processor:Notice/template:Sheet", 90, 90),
+        Some("Report") => ("report:Notice/template:Sheet", 88, 88),
+        Some("Document") => ("document:Notice/template:Sheet", 87, 87),
+        None => ("common-template:Sheet", 82, 83),
+        _ => unreachable!("not a test schema"),
     };
-    let (read_minor, list_minor) = if report {
-        (88, 88)
-    } else if nested {
-        (87, 87)
-    } else {
-        (82, 83)
-    };
+    let versions = [
+        (list_minor - 2, true),
+        (list_minor - 1, true),
+        (list_minor, false),
+        (list_minor, true),
+    ];
     for (minor, writable) in versions {
         fs::write(&payload, body).unwrap();
         let mut client = Client::new(&root, "ru");
@@ -186,13 +190,10 @@ fn check_spreadsheet_cell_rpc(kind: Option<&str>, version: &str) {
             hello["capabilities"]["reportSpreadsheetCellEditing"] == true,
             minor >= 88 && writable
         );
-        let object_id = if report {
-            "report:Notice/template:Sheet"
-        } else if nested {
-            "document:Notice/template:Sheet"
-        } else {
-            "common-template:Sheet"
-        };
+        assert_eq!(
+            hello["capabilities"]["dataProcessorSpreadsheetCellEditing"] == true,
+            minor >= 90 && writable
+        );
         let open=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":object_id,"cell":{"row":1,"column":0,"language":"ru"}});

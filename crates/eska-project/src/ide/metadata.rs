@@ -299,6 +299,16 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         | "metadata/spreadsheetCell"
         | "metadata/spreadsheetCellPreview"
         | "metadata/spreadsheetCellApply"
+            if args["objectId"].as_str().is_some_and(|id| {
+                id.starts_with("data-processor:") && id.contains("/template:")
+            }) =>
+        {
+            90
+        }
+        "metadata/spreadsheetCells"
+        | "metadata/spreadsheetCell"
+        | "metadata/spreadsheetCellPreview"
+        | "metadata/spreadsheetCellApply"
             if args["objectId"]
                 .as_str()
                 .is_some_and(|id| id.starts_with("report:") && id.contains("/template:")) =>
