@@ -77,8 +77,9 @@ impl<'a> InitialTemplate<'a> {
                 let root = project.project().source();
                 let configuration = inputs.required(root, project.source.descriptor())?;
                 let document = xml::document(text(&configuration)?)?;
+                let version = document.root_element().attribute("version");
                 if project.source.root().kind() != MetadataKind::Configuration
-                    || document.root_element().attribute("version") != Some("2.20")
+                    || !(version == Some("2.20") || spreadsheet && version == Some("2.22"))
                 {
                     return Err(invalid(
                         if spreadsheet {
@@ -130,10 +131,10 @@ fn verify_spreadsheet_document(
         .ok_or_else(|| invalid("document", "undeclared_document"))?;
     let owner_xml = inputs.required(root, &descriptor.path)?;
     let owner_xml = xml::document(text(&owner_xml)?)?;
+    let version = configuration.root_element().attribute("version");
     if project.source.root().kind() != MetadataKind::Configuration
-        || [configuration.root_element(), owner_xml.root_element()]
-            .iter()
-            .any(|root| root.attribute("version") != Some("2.20"))
+        || !matches!(version, Some("2.20" | "2.22"))
+        || owner_xml.root_element().attribute("version") != version
     {
         return Err(invalid("spreadsheet", "unsupported_version"));
     }

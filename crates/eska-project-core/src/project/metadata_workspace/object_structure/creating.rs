@@ -190,8 +190,7 @@ fn object_descriptor(
         && (!(owner.kind == MetadataKind::Configuration
             || (owner.kind == MetadataKind::Document
                 && kind == MetadataKind::Template
-                && template_type == "SpreadsheetDocument"
-                && owner_version == Some("2.20")))
+                && template_type == "SpreadsheetDocument"))
             || !matches!(owner_version, Some("2.20" | "2.22"))
             || template_type == "HTMLDocument" && owner_version != Some("2.20"))
     {

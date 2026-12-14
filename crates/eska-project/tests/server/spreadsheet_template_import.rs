@@ -365,6 +365,11 @@ fn document_spreadsheet_import_binds_document_registration_and_writes_only_body(
 
 #[test]
 fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
+    check_document_creation("2.20");
+    check_document_creation("2.22");
+}
+
+fn check_document_creation(version: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("create-document-spreadsheet");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -372,12 +377,12 @@ fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
     let owner = root.join("src/Documents/Notice.xml");
     let body = root.join("src/Documents/Notice/Templates/NewSheet/Ext/Template.xml");
     let module = root.join("src/Documents/Notice/Ext/ManagerModule.bsl");
-    let config_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>";
-    let doc_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects/></Document></MetaDataObject>";
+    let config_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>".replace("2.20", version);
+    let doc_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects/></Document></MetaDataObject>".replace("2.20", version);
     let xml = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
     fs::create_dir_all(module.parent().unwrap()).unwrap();
-    fs::write(&config, config_xml).unwrap();
-    fs::write(&owner, doc_xml).unwrap();
+    fs::write(&config, &config_xml).unwrap();
+    fs::write(&owner, &doc_xml).unwrap();
     fs::write(&module, b"// untouched\n").unwrap();
     let prefix = "metadata/documentSpreadsheetTemplateImport";
     for (minor, writable) in [(84, true), (85, false), (85, true)] {
@@ -402,6 +407,14 @@ fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
         args["offset"] = json!(0);
         args["data"] = json!(STANDARD.encode(xml));
         client.request(&format!("{prefix}Chunk"), &args);
+        let mixed = if version == "2.20" { "2.22" } else { "2.20" };
+        fs::write(&owner, doc_xml.replace(version, mixed)).unwrap();
+        assert_eq!(
+            client.response(&format!("{prefix}Preview"), &args)["error"]["data"]["details"]["reason"],
+            "unsupported_version"
+        );
+        assert!(!body.exists());
+        fs::write(&owner, &doc_xml).unwrap();
         let plan = client.request(&format!("{prefix}Preview"), &args);
         assert_eq!(plan["objectId"], "document:Notice/template:NewSheet");
         assert_eq!(plan["paths"].as_array().unwrap().len(), 3);
@@ -421,7 +434,12 @@ fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
         client.request(&format!("{prefix}Apply"), &args);
         assert_eq!(fs::read(&body).unwrap(), xml);
-        assert_eq!(fs::read(&config).unwrap(), config_xml);
+        let created =
+            fs::read_to_string(root.join("src/Documents/Notice/Templates/NewSheet.xml")).unwrap();
+        assert!(created.contains(&format!("version=\"{version}\">")));
+        assert!(created.contains("<Template uuid=\""));
+        assert!(!created.contains("22222222-2222-4222-8222-222222222222"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), config_xml);
         assert_eq!(fs::read(&module).unwrap(), b"// untouched\n");
         assert!(
             fs::read_to_string(&owner)

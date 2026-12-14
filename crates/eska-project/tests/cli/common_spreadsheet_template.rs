@@ -99,6 +99,11 @@ fn check_spreadsheet_import(version: &str) {
 
 #[test]
 fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selected_bytes() {
+    check_spreadsheet_creation("2.20");
+    check_spreadsheet_creation("2.22");
+}
+
+fn check_spreadsheet_creation(version: &str) {
     let stand = TestDir::new();
     let config = stand.0.join("src/Configuration.xml");
     let descriptor = stand.0.join("src/CommonTemplates/Таблица.xml");
@@ -111,9 +116,10 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
         "[project]\ntype='configuration'\n",
     )
     .unwrap();
-    let root = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    let initial = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    let root = initial.replace("2.20", version);
     let body = "\u{feff}<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\"/>\r\n";
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
     let call = |kind: &str, phase: &str, data: &Value| {
         fs::write(&request, serde_json::to_vec(data).unwrap()).unwrap();
         command(&stand.0, "en")
@@ -131,9 +137,12 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
     fs::write(&selected, "<document/>").unwrap();
     assert!(!call("spreadsheet", "preview", &input).status.success());
     fs::write(&selected, body).unwrap();
-    fs::write(&config, root.replace("2.20", "2.22")).unwrap();
+    fs::write(&config, initial.replace("2.20", "2.21")).unwrap();
     assert!(!call("spreadsheet", "preview", &input).status.success());
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
+    if version == "2.22" {
+        assert!(!call("binary", "preview", &input).status.success());
+    }
     let plan = success(&call("spreadsheet", "preview", &input));
     assert_eq!(plan["result"]["files"].as_array().unwrap().len(), 3);
     assert!(!descriptor.exists());
@@ -144,7 +153,7 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
     fs::write(&selected, body).unwrap();
     fs::write(&config, format!("{root}\n")).unwrap();
     assert!(!call("spreadsheet", "apply", &plan).status.success());
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
     fs::create_dir_all(payload.parent().unwrap()).unwrap();
     fs::write(&payload, "foreign").unwrap();
     assert!(!call("spreadsheet", "apply", &plan).status.success());
@@ -162,6 +171,10 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
             .unwrap()
             .contains("<TemplateType>SpreadsheetDocument</TemplateType>")
     );
+    let created = fs::read_to_string(&descriptor).unwrap();
+    assert!(created.contains(&format!("version=\"{version}\">")));
+    assert!(created.contains("<CommonTemplate uuid=\""));
+    assert!(!created.contains("11111111-1111-4111-8111-111111111111"));
     assert!(!call("spreadsheet", "apply", &plan).status.success());
 }
 
