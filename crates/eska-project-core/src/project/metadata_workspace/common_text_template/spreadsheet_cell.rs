@@ -72,6 +72,8 @@ pub struct SpreadsheetCellPage {
 fn target_for_cell(id: &ObjectId) -> Target<'static> {
     if id.as_str().starts_with("document:") && id.as_str().contains("/template:") {
         Target::DocumentSpreadsheet
+    } else if id.as_str().starts_with("report:") && id.as_str().contains("/template:") {
+        Target::ReportSpreadsheet
     } else {
         Target::Spreadsheet
     }
@@ -151,10 +153,10 @@ impl ProjectSession {
     ) -> Result<SpreadsheetCellEdit, ObjectError> {
         let escaped = escape(new_text)?;
         let target = target_for_cell(id);
-        let operation = if matches!(target, Target::DocumentSpreadsheet) {
-            "document-spreadsheet-cell"
-        } else {
-            OPERATION
+        let operation = match target {
+            Target::DocumentSpreadsheet => "document-spreadsheet-cell",
+            Target::ReportSpreadsheet => "report-spreadsheet-cell",
+            _ => OPERATION,
         };
         let guard = output
             .map(|_| Guard::acquire(self.project().root()))

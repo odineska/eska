@@ -47,13 +47,16 @@ enum Target<'a> {
     Binary,
     Spreadsheet,
     DocumentSpreadsheet,
+    ReportSpreadsheet,
     Html(&'a str),
 }
 
 impl Target<'_> {
     const fn kind(self) -> &'static str {
         match self {
-            Self::Spreadsheet | Self::DocumentSpreadsheet => "SpreadsheetDocument",
+            Self::Spreadsheet | Self::DocumentSpreadsheet | Self::ReportSpreadsheet => {
+                "SpreadsheetDocument"
+            }
             Self::Text => "TextDocument",
             Self::Binary => "BinaryData",
             Self::Html(_) => "HTMLDocument",
@@ -64,7 +67,9 @@ impl Target<'_> {
         match self {
             Self::Text => Some(PAYLOAD),
             Self::Binary => Some(BINARY_PAYLOAD),
-            Self::Spreadsheet | Self::DocumentSpreadsheet => Some(XML_PAYLOAD),
+            Self::Spreadsheet | Self::DocumentSpreadsheet | Self::ReportSpreadsheet => {
+                Some(XML_PAYLOAD)
+            }
             Self::Html(_) => None,
         }
     }
@@ -73,6 +78,7 @@ impl Target<'_> {
         match self {
             Self::Spreadsheet => "common-spreadsheet-template",
             Self::DocumentSpreadsheet => "document-spreadsheet-template",
+            Self::ReportSpreadsheet => "report-spreadsheet-template",
             Self::Text => "common-text-template",
             Self::Binary => "common-binary-template",
             Self::Html(_) => "common-html-template",
@@ -82,13 +88,16 @@ impl Target<'_> {
     const fn parent(self) -> Option<(MetadataKind, &'static str)> {
         match self {
             Self::DocumentSpreadsheet => Some((MetadataKind::Document, "Document")),
+            Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
             _ => None,
         }
     }
 
     const fn field(self) -> &'static str {
         match self {
-            Self::Spreadsheet | Self::DocumentSpreadsheet => "spreadsheet",
+            Self::Spreadsheet | Self::DocumentSpreadsheet | Self::ReportSpreadsheet => {
+                "spreadsheet"
+            }
             Self::Text => "text",
             Self::Binary => "payload",
             Self::Html(_) => "html",
@@ -706,9 +715,9 @@ impl ProjectSession {
                 &path,
                 match target {
                     Target::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
-                    Target::Spreadsheet | Target::DocumentSpreadsheet => {
-                        MAX_COMMON_SPREADSHEET_BYTES
-                    }
+                    Target::Spreadsheet
+                    | Target::DocumentSpreadsheet
+                    | Target::ReportSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
                     _ => MAX_COMMON_TEMPLATE_TEXT_BYTES,
                 } as u64,
             )?
@@ -790,7 +799,10 @@ fn verify_descriptor(
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
     let supported = match target {
-        Target::Text | Target::Spreadsheet | Target::DocumentSpreadsheet => {
+        Target::Text
+        | Target::Spreadsheet
+        | Target::DocumentSpreadsheet
+        | Target::ReportSpreadsheet => {
             matches!(version, Some("2.20" | "2.22"))
         }
         Target::Html(_) | Target::Binary => version == Some("2.20"),

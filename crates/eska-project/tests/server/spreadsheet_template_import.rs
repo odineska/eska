@@ -56,18 +56,24 @@ fn spreadsheet_creation_negotiates_81_and_publishes_only_the_reviewed_exact_payl
 
 #[test]
 fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
-    check_spreadsheet_cell_rpc(false, "2.20");
+    check_spreadsheet_cell_rpc(None, "2.20");
 }
 
 #[test]
 fn document_spreadsheet_cell_rpc_binds_owner_and_requires_minor_87() {
-    check_spreadsheet_cell_rpc(true, "2.20");
+    check_spreadsheet_cell_rpc(Some("Document"), "2.20");
+}
+
+#[test]
+fn report_spreadsheet_cell_rpc_requires_minor_88() {
+    check_spreadsheet_cell_rpc(Some("Report"), "2.20");
+    check_spreadsheet_cell_rpc(Some("Report"), "2.22");
 }
 
 #[test]
 fn spreadsheet_cell_rpc_allows_matching_xml_222_profiles() {
-    check_spreadsheet_cell_rpc(false, "2.22");
-    check_spreadsheet_cell_rpc(true, "2.22");
+    check_spreadsheet_cell_rpc(None, "2.22");
+    check_spreadsheet_cell_rpc(Some("Document"), "2.22");
 }
 
 #[test]
@@ -75,7 +81,7 @@ fn spreadsheet_cell_rpc_rejects_mixed_and_unknown_profiles() {
     let dir = support::TestDir::new();
     let root = dir.0.join("spreadsheet-mixed");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-    let (owner, payload) = cell_fixture(&root, true, "2.22");
+    let (owner, payload) = cell_fixture(&root, Some("Document"), "2.22");
     let config = root.join("src/Configuration.xml");
     let descriptor = root.join("src/Documents/Notice/Templates/Sheet.xml");
     for (path, other_version) in [(&owner, "2.20"), (&descriptor, "2.20"), (&config, "2.21")] {
@@ -98,32 +104,39 @@ const CELL_BODY: &str = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' 
 
 fn cell_fixture(
     root: &std::path::Path,
-    nested: bool,
+    kind: Option<&str>,
     version: &str,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
     let config = root.join("src/Configuration.xml");
-    let folder = if nested {
-        "Documents/Notice/Templates"
-    } else {
-        "CommonTemplates"
-    };
+    let nested = kind.is_some();
+    let folder = kind.map_or_else(
+        || "CommonTemplates".to_owned(),
+        |kind| format!("{kind}s/Notice/Templates"),
+    );
     let descriptor = root.join(format!("src/{folder}/Sheet.xml"));
     let payload = root.join(format!("src/{folder}/Sheet/Ext/Template.xml"));
-    let owner = root.join("src/Documents/Notice.xml");
+    let owner = root.join(format!("src/{}s/Notice.xml", kind.unwrap_or("Document")));
     let root_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Sheet</CommonTemplate></ChildObjects></Configuration></MetaDataObject>";
     let descriptor_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sheet</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>";
     fs::create_dir_all(payload.parent().unwrap()).unwrap();
-    if nested {
-        fs::write(&owner, CELL_OWNER_XML.replace("2.20", version)).unwrap();
-    }
-    let root_xml = if nested {
-        root_xml.replace(
-            "<CommonTemplate>Sheet</CommonTemplate>",
-            "<Document>Notice</Document>",
+    if let Some(kind) = kind {
+        fs::write(
+            &owner,
+            CELL_OWNER_XML
+                .replace("2.20", version)
+                .replace("Document", kind),
         )
-    } else {
-        root_xml.to_owned()
-    };
+        .unwrap();
+    }
+    let root_xml = kind.map_or_else(
+        || root_xml.to_owned(),
+        |kind| {
+            root_xml.replace(
+                "<CommonTemplate>Sheet</CommonTemplate>",
+                &format!("<{kind}>Notice</{kind}>"),
+            )
+        },
+    );
     let descriptor_xml = if nested {
         descriptor_xml.replace("CommonTemplate", "Template")
     } else {
@@ -135,18 +148,28 @@ fn cell_fixture(
     (owner, payload)
 }
 
-fn check_spreadsheet_cell_rpc(nested: bool, version: &str) {
+fn check_spreadsheet_cell_rpc(kind: Option<&str>, version: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("spreadsheet-cell");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-    let (owner, payload) = cell_fixture(&root, nested, version);
+    let (owner, payload) = cell_fixture(&root, kind, version);
     let body = CELL_BODY;
-    let versions = if nested {
+    let nested = kind.is_some();
+    let report = kind == Some("Report");
+    let versions = if report {
+        [(86, true), (87, true), (88, false), (88, true)]
+    } else if nested {
         [(85, true), (86, true), (87, false), (87, true)]
     } else {
         [(81, true), (82, true), (83, false), (83, true)]
     };
-    let (read_minor, list_minor) = if nested { (87, 87) } else { (82, 83) };
+    let (read_minor, list_minor) = if report {
+        (88, 88)
+    } else if nested {
+        (87, 87)
+    } else {
+        (82, 83)
+    };
     for (minor, writable) in versions {
         fs::write(&payload, body).unwrap();
         let mut client = Client::new(&root, "ru");
@@ -157,9 +180,15 @@ fn check_spreadsheet_cell_rpc(nested: bool, version: &str) {
         );
         assert_eq!(
             hello["capabilities"]["documentSpreadsheetCellEditing"] == true,
-            minor == 87 && writable
+            minor >= 87 && writable
         );
-        let object_id = if nested {
+        assert_eq!(
+            hello["capabilities"]["reportSpreadsheetCellEditing"] == true,
+            minor >= 88 && writable
+        );
+        let object_id = if report {
+            "report:Notice/template:Sheet"
+        } else if nested {
             "document:Notice/template:Sheet"
         } else {
             "common-template:Sheet"

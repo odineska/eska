@@ -94,14 +94,16 @@ impl MetadataHandler<'_> {
                 common_binary_template_command(project, &self.args.command)
             }
             MetadataCommand::CommonSpreadsheetCells(args)
-            | MetadataCommand::DocumentSpreadsheetCells(args) => {
+            | MetadataCommand::DocumentSpreadsheetCells(args)
+            | MetadataCommand::ReportSpreadsheetCells(args) => {
                 let input = read_input(&args.input, &["schemaVersion", "objectId", "cursor"])?;
                 require_cell_scope(
                     &input,
-                    matches!(
-                        self.args.command,
-                        MetadataCommand::DocumentSpreadsheetCells(_)
-                    ),
+                    match self.args.command {
+                        MetadataCommand::ReportSpreadsheetCells(_) => Some("report:"),
+                        MetadataCommand::DocumentSpreadsheetCells(_) => Some("document:"),
+                        _ => None,
+                    },
                 )?;
                 crate::ide::spreadsheet_cells(project, &input)
             }
@@ -110,7 +112,10 @@ impl MetadataHandler<'_> {
             | MetadataCommand::CommonSpreadsheetCellApply(_)
             | MetadataCommand::DocumentSpreadsheetCell(_)
             | MetadataCommand::DocumentSpreadsheetCellPreview(_)
-            | MetadataCommand::DocumentSpreadsheetCellApply(_) => {
+            | MetadataCommand::DocumentSpreadsheetCellApply(_)
+            | MetadataCommand::ReportSpreadsheetCell(_)
+            | MetadataCommand::ReportSpreadsheetCellPreview(_)
+            | MetadataCommand::ReportSpreadsheetCellApply(_) => {
                 spreadsheet_cell_command(project, &self.args.command)
             }
             MetadataCommand::DocumentSpreadsheetTemplateCreatePreview(_)
@@ -274,13 +279,24 @@ fn common_binary_template_command(
     }
 }
 
-fn require_cell_scope(args: &Value, document: bool) -> Result<(), Value> {
+fn require_cell_scope(args: &Value, owner: Option<&str>) -> Result<(), Value> {
     let Some(id) = args["objectId"].as_str() else {
         return Err(failure("invalid_request"));
     };
-    if (document && id.starts_with("document:") && id.contains("/template:"))
-        || (!document && id.starts_with("common-template:") && !id.contains('/'))
-    {
+    let matches = owner.map_or_else(
+        || id.starts_with("common-template:") && !id.contains('/'),
+        |owner| {
+            id.strip_prefix(owner)
+                .and_then(|nested| nested.split_once("/template:"))
+                .is_some_and(|(name, template)| {
+                    !name.is_empty()
+                        && !template.is_empty()
+                        && !name.contains('/')
+                        && !template.contains('/')
+                })
+        },
+    );
+    if matches {
         Ok(())
     } else {
         Err(failure("invalid_request"))
@@ -292,13 +308,26 @@ fn spreadsheet_cell_command(
     command: &MetadataCommand,
 ) -> Result<Value, Value> {
     let bad = || failure("invalid_request");
-    let (path, read_only, apply, document) = match command {
-        MetadataCommand::CommonSpreadsheetCell(args) => (&args.input, true, false, false),
-        MetadataCommand::CommonSpreadsheetCellPreview(args) => (&args.input, false, false, false),
-        MetadataCommand::CommonSpreadsheetCellApply(args) => (&args.input, false, true, false),
-        MetadataCommand::DocumentSpreadsheetCell(args) => (&args.input, true, false, true),
-        MetadataCommand::DocumentSpreadsheetCellPreview(args) => (&args.input, false, false, true),
-        MetadataCommand::DocumentSpreadsheetCellApply(args) => (&args.input, false, true, true),
+    let (path, read_only, apply, owner) = match command {
+        MetadataCommand::CommonSpreadsheetCell(args) => (&args.input, true, false, None),
+        MetadataCommand::CommonSpreadsheetCellPreview(args) => (&args.input, false, false, None),
+        MetadataCommand::CommonSpreadsheetCellApply(args) => (&args.input, false, true, None),
+        MetadataCommand::DocumentSpreadsheetCell(args) => {
+            (&args.input, true, false, Some("document:"))
+        }
+        MetadataCommand::DocumentSpreadsheetCellPreview(args) => {
+            (&args.input, false, false, Some("document:"))
+        }
+        MetadataCommand::DocumentSpreadsheetCellApply(args) => {
+            (&args.input, false, true, Some("document:"))
+        }
+        MetadataCommand::ReportSpreadsheetCell(args) => (&args.input, true, false, Some("report:")),
+        MetadataCommand::ReportSpreadsheetCellPreview(args) => {
+            (&args.input, false, false, Some("report:"))
+        }
+        MetadataCommand::ReportSpreadsheetCellApply(args) => {
+            (&args.input, false, true, Some("report:"))
+        }
         _ => return Err(bad()),
     };
     let allowed = [
@@ -319,7 +348,7 @@ fn spreadsheet_cell_command(
             5
         }],
     )?;
-    require_cell_scope(&args, document)?;
+    require_cell_scope(&args, owner)?;
     crate::ide::spreadsheet_cell(project, &args, read_only, apply)
 }
 

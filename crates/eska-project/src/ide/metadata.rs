@@ -300,6 +300,16 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         | "metadata/spreadsheetCellApply"
             if args["objectId"]
                 .as_str()
+                .is_some_and(|id| id.starts_with("report:") && id.contains("/template:")) =>
+        {
+            88
+        }
+        "metadata/spreadsheetCells"
+        | "metadata/spreadsheetCell"
+        | "metadata/spreadsheetCellPreview"
+        | "metadata/spreadsheetCellApply"
+            if args["objectId"]
+                .as_str()
                 .is_some_and(|id| id.starts_with("document:") && id.contains("/template:")) =>
         {
             87
