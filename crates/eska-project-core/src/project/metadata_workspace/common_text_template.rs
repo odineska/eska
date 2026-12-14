@@ -1,4 +1,12 @@
-//! Byte-preserving replacement of declared Designer text template payloads.
+//! Byte-preserving replacement of declared Designer template payloads.
+
+mod role_rights;
+pub use role_rights::{RoleChange, RoleRights};
+mod spreadsheet_cell;
+pub use spreadsheet_cell::{
+    SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
+    SpreadsheetCellState,
+};
 
 use std::{
     collections::BTreeSet,
@@ -24,35 +32,65 @@ use crate::project::{
 };
 
 pub const MAX_COMMON_TEMPLATE_TEXT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_COMMON_SPREADSHEET_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const BINARY_PAYLOAD: &str = "Ext/Template.bin";
+pub const MAX_COMMON_TEMPLATE_BINARY_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const PAYLOAD: &str = "Ext/Template.txt";
 pub(super) const HTML_MANIFEST: &str = "Ext/Template.xml";
+pub(super) const XML_PAYLOAD: &str = "Ext/Template.xml";
 const HTML_PAGES: &str = "Ext/Template";
 pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Text,
+    Binary,
+    Spreadsheet,
+    DocumentSpreadsheet,
     Html(&'a str),
 }
 
 impl Target<'_> {
     const fn kind(self) -> &'static str {
         match self {
+            Self::Spreadsheet | Self::DocumentSpreadsheet => "SpreadsheetDocument",
             Self::Text => "TextDocument",
+            Self::Binary => "BinaryData",
             Self::Html(_) => "HTMLDocument",
+        }
+    }
+
+    const fn single_payload(self) -> Option<&'static str> {
+        match self {
+            Self::Text => Some(PAYLOAD),
+            Self::Binary => Some(BINARY_PAYLOAD),
+            Self::Spreadsheet | Self::DocumentSpreadsheet => Some(XML_PAYLOAD),
+            Self::Html(_) => None,
         }
     }
 
     const fn key(self) -> &'static str {
         match self {
+            Self::Spreadsheet => "common-spreadsheet-template",
+            Self::DocumentSpreadsheet => "document-spreadsheet-template",
             Self::Text => "common-text-template",
+            Self::Binary => "common-binary-template",
             Self::Html(_) => "common-html-template",
+        }
+    }
+
+    const fn parent(self) -> Option<(MetadataKind, &'static str)> {
+        match self {
+            Self::DocumentSpreadsheet => Some((MetadataKind::Document, "Document")),
+            _ => None,
         }
     }
 
     const fn field(self) -> &'static str {
         match self {
+            Self::Spreadsheet | Self::DocumentSpreadsheet => "spreadsheet",
             Self::Text => "text",
+            Self::Binary => "payload",
             Self::Html(_) => "html",
         }
     }
@@ -125,7 +163,18 @@ impl TemplateText {
     /// # Errors
     /// Rejects empty, oversized, invalid UTF-8 and NUL-containing files.
     pub fn validate(bytes: &[u8]) -> Result<Self, ObjectError> {
-        if bytes.len() > MAX_COMMON_TEMPLATE_TEXT_BYTES {
+        Self::summarize(bytes, MAX_COMMON_TEMPLATE_TEXT_BYTES)
+    }
+
+    /// Describe spreadsheet XML bytes for a bounded review without reparsing the document.
+    /// # Errors
+    /// Rejects input over the spreadsheet limit, non-UTF-8 data and empty text.
+    pub fn spreadsheet_bytes(bytes: &[u8]) -> Result<Self, ObjectError> {
+        Self::summarize(bytes, MAX_COMMON_SPREADSHEET_BYTES)
+    }
+
+    fn summarize(bytes: &[u8], limit: usize) -> Result<Self, ObjectError> {
+        if bytes.len() > limit {
             return Err(invalid("text", "too_large"));
         }
         let bom = bytes.starts_with(b"\xef\xbb\xbf");
@@ -144,26 +193,63 @@ impl TemplateText {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CommonTextTemplateState {
+pub struct CommonTemplateState<T> {
     pub snapshot: String,
     pub writable: bool,
-    pub text: TemplateText,
+    pub text: T,
+    pub path: PathBuf,
+    #[serde(skip)]
+    pub source_paths: [PathBuf; 3],
+    #[serde(skip)]
+    pub parent_descriptor: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonTemplateEdit<T> {
+    pub snapshot: String,
+    pub output_snapshot: String,
+    pub result_snapshot: String,
+    pub changed: bool,
+    pub before: T,
+    pub after: T,
+    pub paths: Vec<PathBuf>,
+}
+
+pub type CommonTextTemplateState = CommonTemplateState<TemplateText>;
+pub type CommonTextTemplateEdit = CommonTemplateEdit<TemplateText>;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateBinary {
+    pub byte_length: usize,
+    pub sha256: String,
+}
+
+impl TemplateBinary {
+    pub(super) fn summarize(bytes: &[u8]) -> Result<Self, ObjectError> {
+        if bytes.is_empty() || bytes.len() > MAX_COMMON_TEMPLATE_BINARY_BYTES {
+            return Err(invalid("payload", "invalid_binary_size"));
+        }
+        Ok(Self {
+            byte_length: bytes.len(),
+            sha256: snapshot_bytes(bytes),
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommonBinaryTemplateState {
+    pub snapshot: String,
+    pub writable: bool,
+    pub payload: TemplateBinary,
     pub path: PathBuf,
     #[serde(skip)]
     pub source_paths: [PathBuf; 3],
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommonTextTemplateEdit {
-    pub snapshot: String,
-    pub output_snapshot: String,
-    pub result_snapshot: String,
-    pub changed: bool,
-    pub before: TemplateText,
-    pub after: TemplateText,
-    pub paths: Vec<PathBuf>,
-}
+pub type CommonBinaryTemplateEdit = CommonTemplateEdit<TemplateBinary>;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,13 +266,14 @@ struct TemplateLayout {
     root: PathBuf,
     owner: PathBuf,
     root_descriptor: PathBuf,
+    parent_descriptor: Option<(ObjectId, PathBuf)>,
     descriptor: PathBuf,
     inputs: Inputs,
     manifest: Option<(PathBuf, Vec<String>)>,
 }
 
-struct Source {
-    state: CommonTextTemplateState,
+struct Source<T> {
+    state: CommonTemplateState<T>,
     inputs: Inputs,
     bytes: Vec<u8>,
     manifest: Option<(PathBuf, Vec<String>)>,
@@ -201,7 +288,9 @@ impl ProjectSession {
         &self,
         id: &ObjectId,
     ) -> Result<CommonTextTemplateState, ObjectError> {
-        Ok(self.template_source(id, Target::Text)?.state)
+        Ok(self
+            .template_source(id, Target::Text, TemplateText::validate)?
+            .state)
     }
 
     /// Preview or apply an exact replacement of the existing text payload.
@@ -215,7 +304,14 @@ impl ProjectSession {
         bytes: &[u8],
         output: Option<&str>,
     ) -> Result<CommonTextTemplateEdit, ObjectError> {
-        self.replace_template_page(id, Target::Text, expected, bytes, output)
+        self.replace_template_page(
+            id,
+            Target::Text,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
     }
 
     /// Inspect one existing language page declared by a common HTML template.
@@ -227,7 +323,7 @@ impl ProjectSession {
         id: &ObjectId,
         language: &str,
     ) -> Result<CommonHtmlTemplateState, ObjectError> {
-        let source = self.template_source(id, Target::Html(language))?;
+        let source = self.template_source(id, Target::Html(language), TemplateText::validate)?;
         let (manifest, languages) = source.manifest.ok_or(EditError::Conflict)?;
         Ok(CommonHtmlTemplateState {
             page: source.state,
@@ -249,18 +345,131 @@ impl ProjectSession {
         bytes: &[u8],
         output: Option<&str>,
     ) -> Result<CommonTextTemplateEdit, ObjectError> {
-        self.replace_template_page(id, Target::Html(language), expected, bytes, output)
+        self.replace_template_page(
+            id,
+            Target::Html(language),
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
     }
 
-    fn replace_template_page(
+    /// Inspect an existing `BinaryData` template without interpreting its contents.
+    ///
+    /// # Errors
+    /// Rejects missing or unsupported layouts, descriptors and payload sizes.
+    pub fn common_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        let state = self
+            .template_source(id, Target::Binary, TemplateBinary::summarize)?
+            .state;
+        Ok(CommonBinaryTemplateState {
+            snapshot: state.snapshot,
+            writable: state.writable,
+            payload: state.text,
+            path: state.path,
+            source_paths: state.source_paths,
+        })
+    }
+
+    /// Preview or apply an exact replacement after verifying the source and reviewed bytes.
+    ///
+    /// # Errors
+    /// Rejects unreviewed output, stale plans, protected files and unsupported layouts.
+    pub fn replace_common_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::Binary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
+    }
+
+    /// Inspect a registered nested spreadsheet of a top-level document.
+    /// # Errors
+    /// Rejects unsupported ownership, formats, XML profiles and paths.
+    pub fn document_spreadsheet_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::DocumentSpreadsheet, validate_spreadsheet)?
+            .state)
+    }
+
+    /// Preview or replace a document spreadsheet's existing XML body.
+    /// # Errors
+    /// Rejects unsupported layouts, stale registrations, invalid XML and protected sources.
+    pub fn replace_document_spreadsheet_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DocumentSpreadsheet,
+            expected,
+            bytes,
+            output,
+            validate_spreadsheet,
+        )
+    }
+
+    /// Inspect a common `SpreadsheetDocument` in a supported Designer XML export.
+    /// # Errors
+    /// Rejects invalid XML, unsupported ownership, type, profile and file layout.
+    pub fn common_spreadsheet_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::Spreadsheet, validate_spreadsheet)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of the spreadsheet's XML body.
+    /// # Errors
+    /// Rejects unsupported input, stale previews and protected files.
+    pub fn replace_common_spreadsheet_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::Spreadsheet,
+            expected,
+            bytes,
+            output,
+            validate_spreadsheet,
+        )
+    }
+
+    fn replace_template_page<T>(
         &mut self,
         id: &ObjectId,
         target: Target<'_>,
         expected: &str,
         bytes: &[u8],
         output: Option<&str>,
-    ) -> Result<CommonTextTemplateEdit, ObjectError> {
-        let after = TemplateText::validate(bytes)?;
+        summarize: fn(&[u8]) -> Result<T, ObjectError>,
+    ) -> Result<CommonTemplateEdit<T>, ObjectError> {
+        let after = summarize(bytes)?;
         // Acquire the transaction guard before reopening the source for publication.
         let guard = output
             .map(|_| Guard::acquire(self.project().root()))
@@ -273,7 +482,7 @@ impl ProjectSession {
             inputs,
             bytes: previous,
             ..
-        } = self.template_source(id, target)?;
+        } = self.template_source(id, target, summarize)?;
         if expected != state.snapshot {
             return Err(EditError::Conflict.into());
         }
@@ -282,7 +491,7 @@ impl ProjectSession {
         }
         let changed = previous != bytes;
         let reviewed = snapshot_bytes(
-            &serde_json::to_vec(&(target.key(), expected, &state.path, &after.snapshot))
+            &serde_json::to_vec(&(target.key(), expected, &state.path, snapshot_bytes(bytes)))
                 .map_err(|_| EditError::InvalidValue)?,
         );
         if let Some(output) = output
@@ -303,34 +512,17 @@ impl ProjectSession {
         if let Some(guard) = guard
             && changed
         {
-            let root = self.project().source();
-            let dependencies: Vec<_> = inputs.files.keys().map(|path| root.join(path)).collect();
-            let _lease = SourceLease::acquire_batch(self.project().root(), &dependencies).map_err(
-                |error| {
-                    if error.kind() == std::io::ErrorKind::WouldBlock {
-                        EditError::Busy
-                    } else {
-                        EditError::Io(error)
-                    }
-                },
-            )?;
-            InputChecks::capture(&inputs)?.verify(root)?;
-            self.generation
-                .checked_add(1)
-                .ok_or(WorkspaceError::GenerationExhausted)?;
-            guard.publish_files(
-                root,
-                &[FileChange {
+            self.publish_template_body(
+                &guard,
+                &inputs,
+                FileChange {
                     path: state.path,
                     before: Some(previous),
                     after: Some(bytes.to_vec()),
-                }],
-                &[],
+                },
             )?;
-            self.changed_paths(&paths)
-                .map_err(|error| ObjectError::Committed(Box::new(error)))?;
         }
-        Ok(CommonTextTemplateEdit {
+        Ok(CommonTemplateEdit {
             snapshot: state.snapshot,
             output_snapshot: reviewed,
             result_snapshot,
@@ -339,6 +531,33 @@ impl ProjectSession {
             after,
             paths,
         })
+    }
+
+    fn publish_template_body(
+        &mut self,
+        guard: &Guard,
+        inputs: &Inputs,
+        change: FileChange,
+    ) -> Result<(), ObjectError> {
+        let root = self.project().source();
+        let dependencies: Vec<_> = inputs.files.keys().map(|path| root.join(path)).collect();
+        let _lease =
+            SourceLease::acquire_batch(self.project().root(), &dependencies).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    EditError::Busy
+                } else {
+                    EditError::Io(error)
+                }
+            })?;
+        InputChecks::capture(inputs)?.verify(root)?;
+        self.generation
+            .checked_add(1)
+            .ok_or(WorkspaceError::GenerationExhausted)?;
+        let path = change.path.clone();
+        guard.publish_files(root, &[change], &[])?;
+        self.changed_paths(&[path])
+            .map_err(|error| ObjectError::Committed(Box::new(error)))?;
+        Ok(())
     }
 
     /// Discover language codes from the existing verified manifest without loading a page.
@@ -363,7 +582,12 @@ impl ProjectSession {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(id)?;
-        if entry.kind != MetadataKind::CommonTemplate
+        let kind = if target.parent().is_some() {
+            MetadataKind::Template
+        } else {
+            MetadataKind::CommonTemplate
+        };
+        if entry.kind != kind
             || current.project().configuration().project_type() != ProjectType::Configuration
         {
             return Err(ObjectError::Unsupported(entry.kind));
@@ -380,40 +604,61 @@ impl ProjectSession {
         let mut inputs = Inputs::default();
         let root_xml = inputs.required(&root, &root_descriptor)?;
         let descriptor_xml = inputs.required(&root, &descriptor)?;
-        verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target)?;
+        let parent_descriptor = if let Some((parent_kind, parent_tag)) = target.parent() {
+            let parent = entry.parent.as_ref().ok_or(EditError::Conflict)?;
+            let record = current.reveal_declared_object(parent)?;
+            if record.kind != parent_kind || record.parent.is_some() {
+                return Err(ObjectError::Unsupported(record.kind));
+            }
+            let path = current
+                .source
+                .object_descriptor(parent)
+                .map_err(WorkspaceError::Source)?
+                .ok_or(EditError::Conflict)?
+                .path;
+            let parent_xml = inputs.required(&root, &path)?;
+            verify_descriptor(
+                &root_xml,
+                &descriptor_xml,
+                &entry.name,
+                target,
+                Some((parent_tag, &record.name, &parent_xml)),
+            )?;
+            Some((parent.clone(), path))
+        } else {
+            verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
+            None
+        };
         if !inputs.directory(&root, &owner)? {
             return Err(invalid(target.field(), "unsupported_layout"));
         }
         let inventory = Inventory::read(&root.join(&owner), &[]).map_err(EditError::Io)?;
-        let manifest = match target {
-            Target::Text => {
-                if inventory.files != [PathBuf::from(PAYLOAD)]
-                    || inventory.directories.len() != 1
-                    || !inventory.directories.contains(Path::new("Ext"))
-                {
-                    return Err(invalid("text", "unsupported_layout"));
-                }
-                None
+        let manifest = if let Some(file) = target.single_payload() {
+            if inventory.files != [PathBuf::from(file)]
+                || inventory.directories.len() != 1
+                || !inventory.directories.contains(Path::new("Ext"))
+            {
+                return Err(invalid(target.field(), "unsupported_layout"));
             }
-            Target::Html(_) => {
-                let manifest = owner.join(HTML_MANIFEST);
-                let bytes = inputs
-                    .read_with_limit(&root, &manifest, 64 * 1024)?
-                    .ok_or_else(|| invalid("html", "unsupported_layout"))?;
-                let languages = html_languages(&bytes)?;
-                let mut expected = Vec::with_capacity(languages.len() + 1);
-                expected.push(PathBuf::from(HTML_MANIFEST));
-                expected.extend(languages.iter().map(|lang| html_path(lang)));
-                expected.sort();
-                if inventory.files != expected
-                    || inventory.directories.len() != 2
-                    || !inventory.directories.contains(Path::new("Ext"))
-                    || !inventory.directories.contains(Path::new(HTML_PAGES))
-                {
-                    return Err(invalid("html", "unsupported_layout"));
-                }
-                Some((manifest, languages))
+            None
+        } else {
+            let manifest = owner.join(HTML_MANIFEST);
+            let bytes = inputs
+                .read_with_limit(&root, &manifest, 64 * 1024)?
+                .ok_or_else(|| invalid("html", "unsupported_layout"))?;
+            let languages = html_languages(&bytes)?;
+            let mut expected = Vec::with_capacity(languages.len() + 1);
+            expected.push(PathBuf::from(HTML_MANIFEST));
+            expected.extend(languages.iter().map(|lang| html_path(lang)));
+            expected.sort();
+            if inventory.files != expected
+                || inventory.directories.len() != 2
+                || !inventory.directories.contains(Path::new("Ext"))
+                || !inventory.directories.contains(Path::new(HTML_PAGES))
+            {
+                return Err(invalid("html", "unsupported_layout"));
             }
+            Some((manifest, languages))
         };
         inputs.observe_inventory(&owner, &[], &inventory);
         Ok(TemplateLayout {
@@ -421,38 +666,54 @@ impl ProjectSession {
             root,
             owner,
             root_descriptor,
+            parent_descriptor,
             descriptor,
             inputs,
             manifest,
         })
     }
 
-    fn template_source(&self, id: &ObjectId, target: Target<'_>) -> Result<Source, ObjectError> {
+    fn template_source<T>(
+        &self,
+        id: &ObjectId,
+        target: Target<'_>,
+        summarize: fn(&[u8]) -> Result<T, ObjectError>,
+    ) -> Result<Source<T>, ObjectError> {
         let TemplateLayout {
             mut current,
             root,
             owner,
             root_descriptor,
+            parent_descriptor,
             descriptor,
             mut inputs,
             manifest,
         } = self.template_layout(id, target)?;
-        let path = match target {
-            Target::Text => owner.join(PAYLOAD),
-            Target::Html(language) => {
-                if !manifest
-                    .as_ref()
-                    .is_some_and(|(_, languages)| languages.iter().any(|entry| entry == language))
-                {
-                    return Err(invalid("language", "undeclared_language"));
-                }
-                owner.join(html_path(language))
+        let path = if let Target::Html(language) = target {
+            if !manifest
+                .as_ref()
+                .is_some_and(|(_, languages)| languages.iter().any(|entry| entry == language))
+            {
+                return Err(invalid("language", "undeclared_language"));
             }
+            owner.join(html_path(language))
+        } else {
+            owner.join(target.single_payload().ok_or(EditError::InvalidValue)?)
         };
         let bytes = inputs
-            .read_with_limit(&root, &path, MAX_COMMON_TEMPLATE_TEXT_BYTES as u64)?
+            .read_with_limit(
+                &root,
+                &path,
+                match target {
+                    Target::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
+                    Target::Spreadsheet | Target::DocumentSpreadsheet => {
+                        MAX_COMMON_SPREADSHEET_BYTES
+                    }
+                    _ => MAX_COMMON_TEMPLATE_TEXT_BYTES,
+                } as u64,
+            )?
             .ok_or(EditError::Conflict)?;
-        let text = TemplateText::validate(&bytes)?;
+        let text = summarize(&bytes)?;
         let writable = [&descriptor, &path]
             .into_iter()
             .try_fold(true, |writable, relative| {
@@ -465,12 +726,19 @@ impl ProjectSession {
                             .readonly(),
                 )
             })?;
+        let writable = writable
+            && if let Some((parent, descriptor)) = &parent_descriptor {
+                current.can_edit(parent, descriptor)?
+            } else {
+                true
+            };
         let snapshot = inputs.snapshot(&(target.key(), id))?;
-        let state = CommonTextTemplateState {
+        let state = CommonTemplateState {
             snapshot,
             writable,
             text,
             source_paths: [root_descriptor, descriptor, path.clone()],
+            parent_descriptor: parent_descriptor.map(|(_, path)| path),
             path,
         };
         Ok(Source {
@@ -482,11 +750,39 @@ impl ProjectSession {
     }
 }
 
+pub(super) fn validate_spreadsheet(bytes: &[u8]) -> Result<TemplateText, ObjectError> {
+    let summary = TemplateText::spreadsheet_bytes(bytes)?;
+    spreadsheet_xml(std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?)?;
+    Ok(summary)
+}
+
+const SPREADSHEET: &str = "http://v8.1c.ru/8.2/data/spreadsheet";
+
+fn spreadsheet_xml(source: &str) -> Result<roxmltree::Document<'_>, ObjectError> {
+    let bad = || invalid("spreadsheet", "invalid_spreadsheet_xml");
+    let document = roxmltree::Document::parse_with_options(
+        source,
+        roxmltree::ParsingOptions {
+            nodes_limit: 250_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| bad())?;
+    if !document
+        .root_element()
+        .has_tag_name((SPREADSHEET, "document"))
+    {
+        return Err(bad());
+    }
+    Ok(document)
+}
+
 fn verify_descriptor(
     root: &[u8],
     descriptor: &[u8],
     name: &str,
     target: Target<'_>,
+    parent: Option<(&str, &str, &[u8])>,
 ) -> Result<(), ObjectError> {
     let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
     let descriptor =
@@ -495,35 +791,89 @@ fn verify_descriptor(
     let body = descriptor.root_element();
     let supported = match target {
         Target::Text => matches!(version, Some("2.20" | "2.22")),
-        Target::Html(_) => version == Some("2.20"),
+        Target::Html(_) | Target::Binary | Target::Spreadsheet | Target::DocumentSpreadsheet => {
+            version == Some("2.20")
+        }
     };
     if !supported || body.attribute("version") != version {
         return Err(invalid(target.field(), "unsupported_version"));
     }
-    let mut declared = root
-        .root_element()
-        .children()
-        .filter(|node| node.has_tag_name((MD, "Configuration")))
-        .flat_map(|node| {
-            node.children()
-                .filter(|node| node.has_tag_name((MD, "ChildObjects")))
-        })
-        .flat_map(|node| {
-            node.children()
-                .filter(|node| node.has_tag_name((MD, "CommonTemplate")))
-        })
-        .filter(|node| node.text().map(str::trim) == Some(name));
-    if declared.next().is_none() || declared.next().is_some() {
-        return Err(EditError::Conflict.into());
+    let object_kind = if let Some((parent_tag, parent_name, parent_bytes)) = parent {
+        verify_registration(
+            root.root_element(),
+            "Configuration",
+            parent_tag,
+            parent_name,
+        )?;
+        let parent =
+            xml::document(std::str::from_utf8(parent_bytes).map_err(|_| EditError::InvalidXml)?)?;
+        let parent_root = parent.root_element();
+        if parent_root.attribute("version") != version {
+            return Err(invalid(target.field(), "unsupported_version"));
+        }
+        let parent_object = sole_object(parent_root, parent_tag)?;
+        if !exact_property(parent_object, "Name", parent_name)? {
+            return Err(EditError::Conflict.into());
+        }
+        reject_adopted(parent_object)?;
+        verify_registration(parent_root, parent_tag, "Template", name)?;
+        "Template"
+    } else {
+        verify_registration(root.root_element(), "Configuration", "CommonTemplate", name)?;
+        "CommonTemplate"
+    };
+    let object = sole_object(body, object_kind)?;
+    if !exact_property(object, "TemplateType", target.kind())?
+        || !exact_property(object, "Name", name)?
+    {
+        return Err(invalid(target.field(), "unsupported_type"));
     }
-    let mut objects = body.children().filter(roxmltree::Node::is_element);
-    let object = objects
+    reject_adopted(object)
+}
+
+pub(super) fn sole_object<'a>(
+    root: roxmltree::Node<'a, 'a>,
+    kind: &str,
+) -> Result<roxmltree::Node<'a, 'a>, ObjectError> {
+    let mut objects = root.children().filter(roxmltree::Node::is_element);
+    let result = objects
         .next()
-        .filter(|node| node.has_tag_name((MD, "CommonTemplate")))
+        .filter(|node| node.has_tag_name((MD, kind)))
         .ok_or(EditError::InvalidXml)?;
     if objects.next().is_some() {
         return Err(EditError::InvalidXml.into());
     }
+    Ok(result)
+}
+
+pub(super) fn verify_registration(
+    root: roxmltree::Node<'_, '_>,
+    owner: &str,
+    kind: &str,
+    name: &str,
+) -> Result<(), ObjectError> {
+    let owner = sole_object(root, owner)?;
+    let mut collections = owner
+        .children()
+        .filter(|node| node.has_tag_name((MD, "ChildObjects")));
+    let collection = collections.next().ok_or(EditError::Conflict)?;
+    if collections.next().is_some() {
+        return Err(EditError::Conflict.into());
+    }
+    let mut declared = collection
+        .children()
+        .filter(|node| node.has_tag_name((MD, kind)) && node.text().map(str::trim) == Some(name));
+    if declared.next().is_none() || declared.next().is_some() {
+        return Err(EditError::Conflict.into());
+    }
+    Ok(())
+}
+
+pub(super) fn exact_property(
+    object: roxmltree::Node<'_, '_>,
+    key: &str,
+    value: &str,
+) -> Result<bool, ObjectError> {
     let mut properties = object
         .children()
         .filter(|node| node.has_tag_name((MD, "Properties")));
@@ -531,14 +881,14 @@ fn verify_descriptor(
     if properties.next().is_some() {
         return Err(EditError::InvalidXml.into());
     }
-    let field = |key, value| {
-        let mut fields = props.children().filter(|node| node.has_tag_name((MD, key)));
+    let mut fields = props.children().filter(|node| node.has_tag_name((MD, key)));
+    Ok(
         fields.next().and_then(|node| node.text()).map(str::trim) == Some(value)
-            && fields.next().is_none()
-    };
-    if !field("TemplateType", target.kind()) || !field("Name", name) {
-        return Err(invalid(target.field(), "unsupported_type"));
-    }
+            && fields.next().is_none(),
+    )
+}
+
+pub(super) fn reject_adopted(object: roxmltree::Node<'_, '_>) -> Result<(), ObjectError> {
     if object.descendants().any(|node| {
         node.has_tag_name((MD, "ObjectBelonging")) && node.text().map(str::trim) == Some("Adopted")
     }) {

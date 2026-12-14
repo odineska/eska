@@ -1531,3 +1531,26 @@ metadata-common-picture-about = Показать состояние обычно
 metadata-common-picture-preview-about = Подготовить добавление или замену PNG без записи.
 metadata-common-picture-apply-about = Применить проверенный PNG общей картинки.
 metadata-picture-png-help = Локальный статический PNG, до 4 МиБ
+
+metadata-common-binary-template-about = Показать двоичный макет BinaryData без открытия содержимого
+metadata-common-binary-template-preview-about = Предпросмотр точной замены двоичного макета
+metadata-common-binary-template-apply-about = Применить проверенную замену двоичного макета
+metadata-common-binary-template-create-preview-about = Предпросмотр создания двоичного макета BinaryData
+metadata-common-binary-template-create-apply-about = Создать двоичный макет BinaryData по проверенному плану
+metadata-template-binary-file-help = Локальный файл двоичного макета размером до 4 МиБ
+
+metadata-common-spreadsheet-cells-about = Найти ячейки общего табличного макета с обычным текстом
+metadata-common-spreadsheet-cell-about = Показать текст ячейки общего табличного макета
+metadata-common-spreadsheet-cell-preview-about = Предпросмотр правки текста ячейки
+metadata-common-spreadsheet-cell-apply-about = Применить проверенную правку текста ячейки
+metadata-document-spreadsheet-template-create-preview-about = Предпросмотр создания табличного макета документа
+metadata-document-spreadsheet-template-create-apply-about = Создать табличный макет документа по проверенному плану
+metadata-document-spreadsheet-template-about = Показать вложенный табличный макет документа
+metadata-document-spreadsheet-template-preview-about = Предпросмотр замены табличного макета документа
+metadata-document-spreadsheet-template-apply-about = Заменить проверенный XML табличного макета документа
+metadata-common-spreadsheet-template-about = Показать сведения об общем табличном макете
+metadata-common-spreadsheet-template-preview-about = Предпросмотр замены XML общего табличного макета
+metadata-common-spreadsheet-template-apply-about = Заменить XML общего табличного макета по проверенному плану
+metadata-common-spreadsheet-template-create-preview-about = Предпросмотр создания общего табличного макета
+metadata-common-spreadsheet-template-create-apply-about = Создать общий табличный макет по проверенному плану
+metadata-spreadsheet-template-file-help = Файл XML табличного макета (UTF-8)

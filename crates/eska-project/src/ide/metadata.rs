@@ -10,7 +10,7 @@ use eska_project_core::project::{
     configurator::TreeOptions,
     metadata_model::{NodeId, ObjectId},
     metadata_workspace::{
-        ProjectSession,
+        ProjectSession, SpreadsheetCellCursor,
         search::{IndexFailure, SearchOptions},
     },
 };
@@ -26,6 +26,8 @@ pub(super) fn writes(method: &str) -> bool {
             "metadata/updateProperty"
                 | "metadata/undoProperty"
                 | "metadata/renameApply"
+                | "metadata/roleRightsApply"
+                | "metadata/spreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
                 | "metadata/predefinedMoveApply"
                 | "metadata/create"
@@ -42,7 +44,14 @@ pub(super) fn is_method(method: &str) -> bool {
     }
     matches!(
         method,
-        "metadata/support"
+        "metadata/roleRights"
+            | "metadata/roleRightsPreview"
+            | "metadata/roleRightsApply"
+            | "metadata/spreadsheetCell"
+            | "metadata/spreadsheetCells"
+            | "metadata/spreadsheetCellPreview"
+            | "metadata/spreadsheetCellApply"
+            | "metadata/support"
             | "metadata/propertyEditing"
             | "metadata/propertyTypeChoices"
             | "metadata/propertyReferenceChoices"
@@ -122,7 +131,15 @@ impl Server {
             .workspace
             .project_mut(&state.scope)
             .map_err(|failure| errors::workspace(&failure))?;
-        let result = if let Some(action) = super::resource_import::method(method) {
+        let result = if role_method(method) {
+            if method != "metadata/roleRights" && !self.property_editing {
+                return Err(domain(
+                    "property_read_only",
+                    json!({"reason":"client_read_only"}),
+                ));
+            }
+            role_request(project, state, &session.id, method, args, events)
+        } else if let Some(action) = super::resource_import::method(method) {
             let access = check_resource_access(
                 self.property_editing,
                 action.1,
@@ -149,15 +166,7 @@ impl Server {
         };
         result
             .and_then(|mut result| {
-                if matches!(
-                    method,
-                    "metadata/xdtoTypes"
-                        | "metadata/wsReference"
-                        | "metadata/commonPicture"
-                        | "metadata/commonTextTemplate"
-                        | "metadata/commonHtmlTemplate"
-                ) && !self.property_editing
-                {
+                if !self.property_editing && has_writable_field(method) {
                     result["writable"] = json!(false);
                 }
                 if method == "metadata/formEditSchema"
@@ -244,11 +253,30 @@ fn check_resource_access(
     }
 }
 
-fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
-    if minor < 54 && is_standard_node(&args["node"]) {
-        return Err(error(-32602));
-    }
-    let required = match method {
+fn role_method(method: &str) -> bool {
+    matches!(
+        method,
+        "metadata/roleRights" | "metadata/roleRightsPreview" | "metadata/roleRightsApply"
+    )
+}
+
+fn has_writable_field(method: &str) -> bool {
+    matches!(
+        method,
+        "metadata/roleRights"
+            | "metadata/spreadsheetCell"
+            | "metadata/spreadsheetCells"
+            | "metadata/documentSpreadsheetTemplate"
+            | "metadata/xdtoTypes"
+            | "metadata/wsReference"
+            | "metadata/commonPicture"
+            | "metadata/commonTextTemplate"
+            | "metadata/commonHtmlTemplate"
+    )
+}
+
+fn required_minor(method: &str, args: &Value) -> u32 {
+    match method {
         "metadata/objectSchema"
         | "metadata/previewObject"
         | "metadata/applyObject"
@@ -265,13 +293,28 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         "metadata/predefinedMoveTargets"
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
+        method if role_method(method) => 86,
+        "metadata/spreadsheetCells" => 83,
+        "metadata/spreadsheetCell"
+        | "metadata/spreadsheetCellPreview"
+        | "metadata/spreadsheetCellApply" => 82,
         "metadata/xdtoTypes" | "metadata/previewXdtoEdit" | "metadata/applyXdtoEdit" => 68,
         "metadata/propertyReferenceChoices" => 7,
         "metadata/propertyValueChoices" => 8,
         "metadata/htmlTemplateCreateLanguages" => 73,
         "metadata/htmlTemplateImportBegin" if args.get("name").is_some() => 73,
+        "metadata/binaryTemplateImportBegin" if args.get("name").is_some() => 75,
+        "metadata/spreadsheetTemplateImportBegin" if args.get("name").is_some() => 81,
+        "metadata/documentSpreadsheetTemplateImportBegin" if args.get("name").is_some() => 85,
         _ => super::resource_import::method(method).map_or(0, |(kind, _)| kind.api_minor()),
-    };
+    }
+}
+
+fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
+    if minor < 54 && is_standard_node(&args["node"]) {
+        return Err(error(-32602));
+    }
+    let required = required_minor(method, args);
     if minor < 50
         && (args["request"]["operation"] == "create-module"
             || args["prepared"]["request"]["operation"] == "create-module")
@@ -552,6 +595,26 @@ fn metadata_request(
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
     match method {
+        "metadata/spreadsheetCells" => spreadsheet_cells(project, args),
+        "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false),
+        "metadata/spreadsheetCellPreview" => spreadsheet_cell(project, args, false, false),
+        "metadata/spreadsheetCellApply" => {
+            if state.event == u64::MAX {
+                return Err(domain("generation_exhausted", json!({})));
+            }
+            let generation = project.generation();
+            let result = spreadsheet_cell(project, args, false, true);
+            let committed = result.as_ref().is_err_and(|failure| {
+                failure["data"]["kind"] == "object_committed_refresh_required"
+            });
+            if project.generation() != generation || committed {
+                state.refresh = result.is_err();
+                changed(session, state, project, Value::Null, events)?;
+                Server::progress_event(session, state, project, events);
+            }
+            result
+        }
+
         "metadata/propertyEditing"
         | "metadata/propertyTypeChoices"
         | "metadata/propertyReferenceChoices"
@@ -592,6 +655,112 @@ fn metadata_request(
         }
         _ => metadata_read(labels, session, state, project, method, args, events),
     }
+}
+
+pub fn spreadsheet_cells(project: &ProjectSession, args: &Value) -> Result<Value, Value> {
+    let id = params::decode(&args["objectId"])?;
+    let cursor: Option<SpreadsheetCellCursor> = params::decode(&args["cursor"])?;
+    let page = project
+        .spreadsheet_cells(&id, cursor.as_ref())
+        .map_err(super::authoring::object_failure)?;
+    Ok(json!(page))
+}
+
+pub fn spreadsheet_cell(
+    project: &mut ProjectSession,
+    args: &Value,
+    read_only: bool,
+    apply: bool,
+) -> Result<Value, Value> {
+    let id = params::decode(&args["objectId"])?;
+    let address = params::decode(&args["cell"])?;
+    let failure = super::authoring::object_failure;
+    if read_only {
+        let state = project.spreadsheet_cell(&id, &address).map_err(failure)?;
+        let mut result = json!(state);
+        result["paths"] = json!(state.paths.each_ref().map(|path| dto::path(path)));
+        return Ok(result);
+    }
+    let previous = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let text = args["text"].as_str().ok_or_else(|| error(-32602))?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        None
+    };
+    let edit = project
+        .edit_spreadsheet_cell(&id, &address, previous, text, output)
+        .map_err(failure)?;
+    let mut result = json!(edit);
+    result["paths"] = json!(
+        edit.paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(result)
+}
+
+fn role_request(
+    project: &mut ProjectSession,
+    state: &mut ProjectState,
+    session: &str,
+    method: &str,
+    args: &Value,
+    events: &mut Vec<Value>,
+) -> Result<Value, Value> {
+    check_metadata_request(project, state, method, args)?;
+    let ids = (
+        params::decode::<Option<ObjectId>>(&args["objectId"])?,
+        params::decode::<Option<ObjectId>>(&args["roleId"])?,
+    );
+    let fail = super::authoring::object_failure;
+    if method == "metadata/roleRights" {
+        let read = project
+            .role_rights(ids.0.as_ref(), ids.1.as_ref())
+            .map_err(fail)?;
+        let mut result = json!(read);
+        result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
+        return Ok(result);
+    }
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let (Some(object), Some(role)) = ids else {
+        return Err(error(-32602));
+    };
+    let changes: Vec<eska_project_core::project::metadata_workspace::RoleChange> =
+        params::decode(&args["changes"])?;
+    let output = if method == "metadata/roleRightsApply" {
+        if state.event == u64::MAX {
+            return Err(domain("generation_exhausted", json!({})));
+        }
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        None
+    };
+    let generation = project.generation();
+    let result = project
+        .edit_role_rights(&object, &role, snapshot, &changes, output)
+        .map_err(fail);
+    let committed = result
+        .as_ref()
+        .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");
+    if generation != project.generation() || committed {
+        state.refresh = result.is_err();
+        changed(session, state, project, Value::Null, events)?;
+        Server::progress_event(session, state, project, events);
+    }
+    let edit = result?;
+    let mut result = json!(edit);
+    result["paths"] = json!(edit.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
+    Ok(result)
 }
 
 /// The client supplies a typed intent and hashes only; all paths and replacements are Rust-owned.

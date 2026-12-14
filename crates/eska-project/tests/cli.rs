@@ -14,8 +14,12 @@ use support::TestDir;
 
 #[path = "cli/add.rs"]
 mod add;
+#[path = "cli/common_binary_template.rs"]
+mod common_binary_template;
 #[path = "cli/common_picture.rs"]
 mod common_picture;
+#[path = "cli/common_spreadsheet_template.rs"]
+mod common_spreadsheet_template;
 #[path = "cli/common_text_template.rs"]
 mod common_text_template;
 #[path = "cli/libraries.rs"]
@@ -728,4 +732,19 @@ fn analyzer_migration_process_uses_real_check_config_and_stable_json() {
     );
     assert_eq!(en, ru);
     assert_eq!(en["changed"], false);
+}
+
+#[test]
+fn metadata_help_does_not_publish_unreleased_schema_template_commands() {
+    let dir = TestDir::new();
+    let output = command(&dir.0, "en")
+        .args(["metadata", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(!help.contains("dcs-template"), "{help}");
+    assert!(help.contains("common-binary-template"));
+    assert!(help.contains("common-spreadsheet-cell"));
+    assert!(help.contains("document-spreadsheet-template"));
 }

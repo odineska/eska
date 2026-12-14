@@ -6,8 +6,9 @@ use eska_project_core::project::{
     metadata_model::ObjectId,
     metadata_objects::{ObjectError, PreparedObject},
     metadata_workspace::{
-        MAX_COMMON_PNG_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES, ProjectSession,
-        PropertyEditError, TemplateText, WsReferenceError,
+        MAX_COMMON_PNG_BYTES, MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES,
+        MAX_COMMON_TEMPLATE_TEXT_BYTES, MAX_WSDL_BYTES, ProjectSession, PropertyEditError,
+        TemplateText, WsReferenceError,
     },
 };
 use serde_json::{Value, json};
@@ -47,6 +48,7 @@ enum Target {
     },
     NewTemplate {
         name: String,
+        parent: Option<ObjectId>,
         language: Option<HtmlTarget>,
         prepared: Option<Box<PreparedObject>>,
     },
@@ -100,6 +102,7 @@ impl Upload {
             } => (object, previous, language),
             Target::NewTemplate {
                 name,
+                parent,
                 language,
                 prepared,
             } => {
@@ -109,6 +112,12 @@ impl Upload {
                         .ok_or_else(|| (self.kind.invalid(), false))?;
                     let result = if let Some(target) = language {
                         project.apply_create_common_html_template(plan, &target.object, data)
+                    } else if self.kind == Kind::DocumentSpreadsheet {
+                        project.apply_create_document_spreadsheet_template(plan, data)
+                    } else if self.kind == Kind::Spreadsheet {
+                        project.apply_create_common_spreadsheet_template(plan, data)
+                    } else if self.kind == Kind::Binary {
+                        project.apply_create_common_binary_template(plan, data)
                     } else {
                         project.apply_create_common_text_template(plan, data)
                     }
@@ -121,6 +130,12 @@ impl Upload {
                 }
                 let plan = if let Some(target) = language {
                     project.preview_create_common_html_template(name, &target.object, data)
+                } else if let Some(parent) = parent {
+                    project.preview_create_document_spreadsheet_template(parent, name, data)
+                } else if self.kind == Kind::Spreadsheet {
+                    project.preview_create_common_spreadsheet_template(name, data)
+                } else if self.kind == Kind::Binary {
+                    project.preview_create_common_binary_template(name, data)
                 } else {
                     project.preview_create_common_text_template(name, data)
                 }
@@ -135,14 +150,17 @@ impl Upload {
                 {
                     return Err((self.kind.stale(), false));
                 }
+                let after = creation_summary(self.kind, data, &self.digest)?;
                 let mut result = json!({
                     "changed":true, "objectId":plan.object_id,
-                    "after": TemplateText::validate(data).map_err(object_failure)?,
+                    "after": after,
                     "outputSnapshot":plan.prepared.expected_output_snapshot,
                     "paths":plan.files.iter().map(|file| dto::path(&file.path)).collect::<Vec<_>>(),
                 });
                 if let Some(target) = language {
                     result["language"] = json!(target.code);
+                }
+                if language.is_some() || parent.is_some() {
                     result["inputs"] = json!(
                         plan.inputs
                             .iter()
@@ -154,41 +172,81 @@ impl Upload {
                 return Ok(result);
             }
         };
-        match self.kind {
-            Kind::Wsdl => {
-                let content = std::str::from_utf8(data)
-                    .map_err(|_| (domain("wsdl_invalid_contract", json!({})), false))?;
-                project
-                    .ws_replace(object, previous, content, output)
-                    .map(|value| json!(value))
-                    .map_err(|error| {
-                        let committed = matches!(
-                            &error,
-                            WsReferenceError::Source(PropertyEditError::Committed(_))
-                        );
-                        (failure(error), committed)
-                    })
-            }
-            Kind::Picture => project
-                .common_picture_png(object, previous, data, output)
+        edit_existing(
+            self.kind,
+            project,
+            object,
+            previous,
+            language.as_deref(),
+            data,
+            output,
+        )
+    }
+}
+
+fn creation_summary(kind: Kind, data: &[u8], digest: &str) -> Result<Value, (Value, bool)> {
+    match kind {
+        Kind::Binary => return Ok(json!({"byteLength":data.len(),"sha256":digest})),
+        Kind::Spreadsheet | Kind::DocumentSpreadsheet => TemplateText::spreadsheet_bytes(data),
+        _ => TemplateText::validate(data),
+    }
+    .map(|summary| json!(summary))
+    .map_err(object_failure)
+}
+
+fn edit_existing(
+    kind: Kind,
+    project: &mut ProjectSession,
+    object: &ObjectId,
+    previous: &str,
+    language: Option<&str>,
+    data: &[u8],
+    output: Option<&str>,
+) -> Result<Value, (Value, bool)> {
+    match kind {
+        Kind::Wsdl => {
+            let content = std::str::from_utf8(data)
+                .map_err(|_| (domain("wsdl_invalid_contract", json!({})), false))?;
+            project
+                .ws_replace(object, previous, content, output)
                 .map(|value| json!(value))
-                .map_err(object_failure),
-            Kind::Html => {
-                let language = language
-                    .as_deref()
-                    .ok_or_else(|| (self.kind.invalid(), false))?;
-                let edit = project
-                    .replace_common_html_template(object, language, previous, data, output)
-                    .map_err(object_failure)?;
-                let mut value = json!(edit);
-                value["language"] = json!(language);
-                Ok(value)
-            }
-            Kind::Text => project
-                .replace_common_text_template(object, previous, data, output)
-                .map(|value| json!(value))
-                .map_err(object_failure),
+                .map_err(|error| {
+                    let committed = matches!(
+                        &error,
+                        WsReferenceError::Source(PropertyEditError::Committed(_))
+                    );
+                    (failure(error), committed)
+                })
         }
+        Kind::Picture => project
+            .common_picture_png(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
+        Kind::Html => {
+            let language = language.ok_or_else(|| (kind.invalid(), false))?;
+            let edit = project
+                .replace_common_html_template(object, language, previous, data, output)
+                .map_err(object_failure)?;
+            let mut value = json!(edit);
+            value["language"] = json!(language);
+            Ok(value)
+        }
+        Kind::Binary => project
+            .replace_common_binary_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
+        Kind::Spreadsheet => project
+            .replace_common_spreadsheet_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
+        Kind::DocumentSpreadsheet => project
+            .replace_document_spreadsheet_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
+        Kind::Text => project
+            .replace_common_text_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
     }
 }
 
@@ -198,6 +256,9 @@ pub(super) enum Kind {
     Picture,
     Text,
     Html,
+    Binary,
+    Spreadsheet,
+    DocumentSpreadsheet,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -217,6 +278,9 @@ impl Kind {
             Self::Picture => 70,
             Self::Text => 71,
             Self::Html => 72,
+            Self::Binary => 74,
+            Self::Spreadsheet => 80,
+            Self::DocumentSpreadsheet => 84,
         }
     }
 
@@ -225,13 +289,19 @@ impl Kind {
             Self::Wsdl => MAX_WSDL_BYTES,
             Self::Picture => MAX_COMMON_PNG_BYTES,
             Self::Text | Self::Html => MAX_COMMON_TEMPLATE_TEXT_BYTES,
+            Self::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
+            Self::Spreadsheet | Self::DocumentSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
         }
     }
     fn invalid(self) -> Value {
         let code = match self {
             Self::Wsdl => "wsdl_upload_invalid",
             Self::Picture => "picture_upload_invalid",
-            Self::Text | Self::Html => "template_upload_invalid",
+            Self::Text
+            | Self::Html
+            | Self::Binary
+            | Self::Spreadsheet
+            | Self::DocumentSpreadsheet => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -239,13 +309,35 @@ impl Kind {
         let code = match self {
             Self::Wsdl => "wsdl_upload_stale",
             Self::Picture => "picture_upload_stale",
-            Self::Text | Self::Html => "template_upload_stale",
+            Self::Text
+            | Self::Html
+            | Self::Binary
+            | Self::Spreadsheet
+            | Self::DocumentSpreadsheet => "template_upload_stale",
         };
         domain(code, json!({}))
     }
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 86 {
+        result["roleRightsEditor"] = json!(true);
+    }
+    if minor >= 85 {
+        result["documentSpreadsheetTemplateCreate"] = json!(true);
+    }
+    if minor >= 83 {
+        result["spreadsheetCells"] = json!(true);
+    }
+    if minor >= 82 {
+        result["spreadsheetCellEditing"] = json!(true);
+    }
+    if minor >= 81 {
+        result["spreadsheetTemplateCreate"] = json!(true);
+    }
+    if minor >= 75 {
+        result["binaryTemplateCreate"] = json!(true);
+    }
     if minor >= 73 {
         result["htmlTemplateCreate"] = json!(true);
     }
@@ -254,6 +346,12 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::Picture, "pictureImport"),
         (Kind::Text, "textTemplateImport"),
         (Kind::Html, "htmlTemplateImport"),
+        (Kind::Binary, "binaryTemplateImport"),
+        (Kind::Spreadsheet, "spreadsheetTemplateImport"),
+        (
+            Kind::DocumentSpreadsheet,
+            "documentSpreadsheetTemplateImport",
+        ),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -263,7 +361,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
-    use Kind::{Html, Picture, Text, Wsdl};
+    use Kind::{Binary, DocumentSpreadsheet, Html, Picture, Spreadsheet, Text, Wsdl};
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
         "metadata/wsImportBegin" => (Wsdl, Begin),
@@ -277,6 +375,24 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/pictureImportPreview" => (Picture, Preview),
         "metadata/pictureImportApply" => (Picture, Apply),
         "metadata/pictureImportClose" => (Picture, Close),
+        "metadata/documentSpreadsheetTemplate" => (DocumentSpreadsheet, Info),
+        "metadata/documentSpreadsheetTemplateImportBegin" => (DocumentSpreadsheet, Begin),
+        "metadata/documentSpreadsheetTemplateImportChunk" => (DocumentSpreadsheet, Chunk),
+        "metadata/documentSpreadsheetTemplateImportPreview" => (DocumentSpreadsheet, Preview),
+        "metadata/documentSpreadsheetTemplateImportApply" => (DocumentSpreadsheet, Apply),
+        "metadata/documentSpreadsheetTemplateImportClose" => (DocumentSpreadsheet, Close),
+        "metadata/commonSpreadsheetTemplate" => (Spreadsheet, Info),
+        "metadata/spreadsheetTemplateImportBegin" => (Spreadsheet, Begin),
+        "metadata/spreadsheetTemplateImportChunk" => (Spreadsheet, Chunk),
+        "metadata/spreadsheetTemplateImportPreview" => (Spreadsheet, Preview),
+        "metadata/spreadsheetTemplateImportApply" => (Spreadsheet, Apply),
+        "metadata/spreadsheetTemplateImportClose" => (Spreadsheet, Close),
+        "metadata/commonBinaryTemplate" => (Binary, Info),
+        "metadata/binaryTemplateImportBegin" => (Binary, Begin),
+        "metadata/binaryTemplateImportChunk" => (Binary, Chunk),
+        "metadata/binaryTemplateImportPreview" => (Binary, Preview),
+        "metadata/binaryTemplateImportApply" => (Binary, Apply),
+        "metadata/binaryTemplateImportClose" => (Binary, Close),
         "metadata/commonTextTemplate" => (Text, Info),
         "metadata/textTemplateImportBegin" => (Text, Begin),
         "metadata/textTemplateImportChunk" => (Text, Chunk),
@@ -345,12 +461,25 @@ impl State {
         project_id: &str,
         args: &Value,
     ) -> Result<Value, Value> {
+        if (args.get("document").is_some()
+            && (kind != Kind::DocumentSpreadsheet || args.get("name").is_none()))
+            || (matches!(
+                kind,
+                Kind::Binary | Kind::Spreadsheet | Kind::DocumentSpreadsheet
+            ) && (args.get("language").is_some() || args.get("languageObject").is_some()))
+        {
+            return Err(kind.invalid());
+        }
         let digest = string(args, "digest")?;
         let bytes: usize = params::decode(&args["bytes"])?;
         if bytes == 0 || bytes > kind.max_bytes() || !hash(digest) {
             return Err(kind.invalid());
         }
-        let target = if matches!(kind, Kind::Text | Kind::Html) && args.get("name").is_some() {
+        let target = if matches!(
+            kind,
+            Kind::Text | Kind::Html | Kind::Binary | Kind::Spreadsheet | Kind::DocumentSpreadsheet
+        ) && args.get("name").is_some()
+        {
             if args.get("objectId").is_some() || args.get("snapshot").is_some() {
                 return Err(kind.invalid());
             }
@@ -379,6 +508,7 @@ impl State {
             };
             Target::NewTemplate {
                 name: name.into(),
+                parent: creation_parent(kind, args)?,
                 language,
                 prepared: None,
             }
@@ -468,6 +598,14 @@ impl State {
     }
 }
 
+fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> {
+    let field = match kind {
+        Kind::DocumentSpreadsheet => "document",
+        _ => return Ok(None),
+    };
+    params::decode(&args[field]).map(Some)
+}
+
 fn existing_state(
     kind: Kind,
     project: &ProjectSession,
@@ -491,10 +629,21 @@ fn existing_state(
                 .map_err(super::authoring::object_failure)?;
             (owner.page.snapshot, owner.page.writable)
         }
-        Kind::Text => {
+        Kind::Binary => {
             let owner = project
-                .common_text_template(object)
+                .common_binary_template(object)
                 .map_err(super::authoring::object_failure)?;
+            (owner.snapshot, owner.writable)
+        }
+        Kind::Text | Kind::Spreadsheet | Kind::DocumentSpreadsheet => {
+            let owner = if kind == Kind::Spreadsheet {
+                project.common_spreadsheet_template(object)
+            } else if kind == Kind::DocumentSpreadsheet {
+                project.document_spreadsheet_template(object)
+            } else {
+                project.common_text_template(object)
+            }
+            .map_err(super::authoring::object_failure)?;
             (owner.snapshot, owner.writable)
         }
     })
@@ -545,12 +694,31 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             );
             Ok(result)
         }
-        Kind::Text => {
+        Kind::Binary => {
             let owner = project
-                .common_text_template(&object)
+                .common_binary_template(&object)
                 .map_err(super::authoring::object_failure)?;
             let mut result = json!(owner);
             result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
+            Ok(result)
+        }
+        Kind::Text | Kind::Spreadsheet | Kind::DocumentSpreadsheet => {
+            let owner = if kind == Kind::Spreadsheet {
+                project.common_spreadsheet_template(&object)
+            } else if kind == Kind::DocumentSpreadsheet {
+                project.document_spreadsheet_template(&object)
+            } else {
+                project.common_text_template(&object)
+            }
+            .map_err(super::authoring::object_failure)?;
+            let paths: Vec<_> = owner
+                .source_paths
+                .iter()
+                .chain(owner.parent_descriptor.iter())
+                .map(|path| dto::path(path))
+                .collect();
+            let mut result = json!(owner);
+            result["paths"] = json!(paths);
             Ok(result)
         }
     }

@@ -1,0 +1,307 @@
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use eska_project_core::project::metadata_edit::snapshot_bytes;
+
+#[test]
+fn spreadsheet_creation_negotiates_81_and_publishes_only_the_reviewed_exact_payload() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("spreadsheet-create");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let config = root.join("src/Configuration.xml");
+    let payload = root.join("src/CommonTemplates/NewSheet/Ext/Template.xml");
+    let initial=b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>";
+    let bytes = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
+    fs::write(&config, initial).unwrap();
+    for (minor, writable) in [(80, true), (81, false), (81, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"schema-create-test","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["spreadsheetTemplateCreate"] == true,
+            minor == 81 && writable
+        );
+        let open=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"name":"NewSheet","digest":snapshot_bytes(bytes),"bytes":bytes.len()});
+        let response = client.response("metadata/spreadsheetTemplateImportBegin", &args);
+        if minor < 81 || !writable {
+            assert!(response["error"].is_object());
+            assert!(!payload.exists());
+            client.finish();
+            continue;
+        }
+        args["uploadId"] = response["result"]["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(bytes));
+        client.request("metadata/spreadsheetTemplateImportChunk", &args);
+        let plan = client.request("metadata/spreadsheetTemplateImportPreview", &args);
+        assert_eq!(plan["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(plan["after"]["snapshot"], args["digest"]);
+        assert!(!payload.exists());
+        assert_eq!(fs::read(&config).unwrap(), initial);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"other"));
+        assert!(
+            client.response("metadata/spreadsheetTemplateImportApply", &args)["error"].is_object()
+        );
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let applied = client.request("metadata/spreadsheetTemplateImportApply", &args);
+        assert_eq!(applied["objectId"], plan["objectId"]);
+        assert_eq!(fs::read(&payload).unwrap(), bytes);
+        args["generation"] = applied["generation"].clone();
+        assert!(
+            client.response("metadata/spreadsheetTemplateImportApply", &args)["error"].is_object()
+        );
+        client.finish();
+    }
+}
+
+#[test]
+fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("spreadsheet-cell");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let config = root.join("src/Configuration.xml");
+    let descriptor = root.join("src/CommonTemplates/Sheet.xml");
+    let payload = root.join("src/CommonTemplates/Sheet/Ext/Template.xml");
+    let root_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Sheet</CommonTemplate></ChildObjects></Configuration></MetaDataObject>";
+    let descriptor_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sheet</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>";
+    let body = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' xmlns:v8='http://v8.1c.ru/8.1/data/core'><rowsItem><index>1</index><row><c><c><tl><v8:item><v8:lang>ru</v8:lang><v8:content>До</v8:content></v8:item></tl></c></c></row></rowsItem></document>";
+    fs::create_dir_all(payload.parent().unwrap()).unwrap();
+    fs::write(&config, root_xml).unwrap();
+    fs::write(&descriptor, descriptor_xml).unwrap();
+    fs::write(&payload, body).unwrap();
+    for (minor, writable) in [(81, true), (82, true), (83, false), (83, true)] {
+        fs::write(&payload, body).unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"cell","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["spreadsheetCellEditing"] == true,
+            minor >= 82 && writable
+        );
+        let open=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet","cell":{"row":1,"column":0,"language":"ru"}});
+        let mut list = args.clone();
+        list.as_object_mut().unwrap().remove("cell");
+        assert_eq!(
+            hello["capabilities"]["spreadsheetCells"] == true,
+            minor == 83 && writable
+        );
+        if minor < 83 {
+            assert_eq!(
+                client.response("metadata/spreadsheetCells", &list)["error"]["code"],
+                -32601
+            );
+        } else {
+            let page = client.request("metadata/spreadsheetCells", &list);
+            assert_eq!(page["writable"], writable);
+            assert_eq!(
+                page["items"],
+                json!([{"address":args["cell"],"excerpt":"До"}])
+            );
+            assert!(page["next"].is_null());
+        }
+        if minor < 82 {
+            assert_eq!(
+                client.response("metadata/spreadsheetCell", &args)["error"]["code"],
+                -32601
+            );
+            client.finish();
+            continue;
+        }
+        let current = client.request("metadata/spreadsheetCell", &args);
+        assert_eq!(current["writable"], writable);
+        assert_eq!(current["text"], "До");
+        args["snapshot"] = current["snapshot"].clone();
+        args["text"] = json!("После");
+        if !writable {
+            assert!(client.response("metadata/spreadsheetCellApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), body);
+            client.finish();
+            continue;
+        }
+        let plan = client.request("metadata/spreadsheetCellPreview", &args);
+        assert_eq!(plan["before"], "До");
+        assert_eq!(plan["after"], "После");
+        assert_eq!(fs::read_to_string(&payload).unwrap(), body);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response("metadata/spreadsheetCellApply", &args)["error"].is_object());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/spreadsheetCellApply", &args);
+        assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
+        assert_ne!(result["generation"], args["generation"]);
+        assert!(client.response("metadata/spreadsheetCellApply", &args)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&payload).unwrap(),
+            body.replace("До", "После")
+        );
+        client.finish();
+    }
+}
+
+#[test]
+fn document_spreadsheet_import_binds_document_registration_and_writes_only_body() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("nested-spreadsheet");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let config = root.join("src/Configuration.xml");
+    let owner = root.join("src/Documents/Notice.xml");
+    let descriptor = root.join("src/Documents/Notice/Templates/Letter.xml");
+    let payload = root.join("src/Documents/Notice/Templates/Letter/Ext/Template.xml");
+    let config_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>";
+    let doc_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Letter</Template></ChildObjects></Document></MetaDataObject>";
+    let template_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Letter</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></Template></MetaDataObject>";
+    let old = b"<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>";
+    let updated = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
+    fs::create_dir_all(payload.parent().unwrap()).unwrap();
+    for (path, bytes) in [
+        (&config, config_xml.as_slice()),
+        (&owner, doc_xml.as_slice()),
+        (&descriptor, template_xml.as_slice()),
+        (&payload, old.as_slice()),
+    ] {
+        fs::write(path, bytes).unwrap();
+    }
+    for (minor, writable) in [(83, true), (84, false), (84, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"document-spreadsheet","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["documentSpreadsheetTemplateImport"].is_object(),
+            minor == 84 && writable
+        );
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Notice/template:Letter"});
+        let read = client.response("metadata/documentSpreadsheetTemplate", &args);
+        if minor < 84 {
+            assert_eq!(read["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        let info = &read["result"];
+        assert_eq!(info["writable"], writable);
+        assert_eq!(info["paths"][3]["value"], "Documents/Notice.xml");
+        assert!(client.response("metadata/commonSpreadsheetTemplate", &args)["error"].is_object());
+        args["snapshot"] = info["snapshot"].clone();
+        args["bytes"] = json!(updated.len());
+        args["digest"] = json!(snapshot_bytes(updated));
+        let begin = client.response("metadata/documentSpreadsheetTemplateImportBegin", &args);
+        if !writable {
+            assert!(begin["error"].is_object());
+            client.finish();
+            continue;
+        }
+        args["uploadId"] = begin["result"]["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(updated));
+        assert!(
+            client.response("metadata/spreadsheetTemplateImportChunk", &args)["error"].is_object()
+        );
+        client.request("metadata/documentSpreadsheetTemplateImportChunk", &args);
+        let plan = client.request("metadata/documentSpreadsheetTemplateImportPreview", &args);
+        assert_eq!(
+            plan["paths"][0],
+            "Documents/Notice/Templates/Letter/Ext/Template.xml"
+        );
+        assert_eq!(plan["paths"].as_array().unwrap().len(), 1);
+        assert_eq!(fs::read(&payload).unwrap(), old);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        fs::write(&owner, [doc_xml.as_slice(), b"\n"].concat()).unwrap();
+        assert!(
+            client.response("metadata/documentSpreadsheetTemplateImportApply", &args)["error"]
+                .is_object()
+        );
+        assert_eq!(fs::read(&payload).unwrap(), old);
+        fs::write(&owner, doc_xml).unwrap();
+        // Open a fresh upload after the stale attempt so the server never retries a write.
+        let new = client.request("metadata/documentSpreadsheetTemplateImportBegin", &args);
+        args["uploadId"] = new["uploadId"].clone();
+        client.request("metadata/documentSpreadsheetTemplateImportChunk", &args);
+        let plan = client.request("metadata/documentSpreadsheetTemplateImportPreview", &args);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/documentSpreadsheetTemplateImportApply", &args);
+        assert_eq!(result["outputSnapshot"], plan["outputSnapshot"]);
+        args["generation"] = result["generation"].clone();
+        assert!(
+            client.response("metadata/documentSpreadsheetTemplateImportApply", &args)["error"]
+                .is_object()
+        );
+        assert_eq!(fs::read(&payload).unwrap(), updated);
+        for (path, bytes) in [
+            (&config, config_xml.as_slice()),
+            (&owner, doc_xml.as_slice()),
+            (&descriptor, template_xml.as_slice()),
+        ] {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("create-document-spreadsheet");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let config = root.join("src/Configuration.xml");
+    let owner = root.join("src/Documents/Notice.xml");
+    let body = root.join("src/Documents/Notice/Templates/NewSheet/Ext/Template.xml");
+    let module = root.join("src/Documents/Notice/Ext/ManagerModule.bsl");
+    let config_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>";
+    let doc_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects/></Document></MetaDataObject>";
+    let xml = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
+    fs::create_dir_all(module.parent().unwrap()).unwrap();
+    fs::write(&config, config_xml).unwrap();
+    fs::write(&owner, doc_xml).unwrap();
+    fs::write(&module, b"// untouched\n").unwrap();
+    let prefix = "metadata/documentSpreadsheetTemplateImport";
+    for (minor, writable) in [(84, true), (85, false), (85, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"document-spreadsheet-create","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["documentSpreadsheetTemplateCreate"] == true,
+            minor == 85 && writable
+        );
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "document":"document:Notice","name":"NewSheet","digest":snapshot_bytes(xml),"bytes":xml.len()});
+        let begin = client.response(&format!("{prefix}Begin"), &args);
+        assert!(!body.exists());
+        if minor < 85 || !writable {
+            assert!(begin["error"].is_object());
+            client.finish();
+            continue;
+        }
+        args["uploadId"] = begin["result"]["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(xml));
+        client.request(&format!("{prefix}Chunk"), &args);
+        let plan = client.request(&format!("{prefix}Preview"), &args);
+        assert_eq!(plan["objectId"], "document:Notice/template:NewSheet");
+        assert_eq!(plan["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(plan["after"]["snapshot"], args["digest"]);
+        for expected in ["Configuration.xml", "Documents/Notice.xml"] {
+            assert!(
+                plan["inputs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|path| path["value"] == expected)
+            );
+        }
+        assert!(!body.exists());
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response(&format!("{prefix}Apply"), &args)["error"].is_object());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        client.request(&format!("{prefix}Apply"), &args);
+        assert_eq!(fs::read(&body).unwrap(), xml);
+        assert_eq!(fs::read(&config).unwrap(), config_xml);
+        assert_eq!(fs::read(&module).unwrap(), b"// untouched\n");
+        assert!(
+            fs::read_to_string(&owner)
+                .unwrap()
+                .contains("<Template>NewSheet</Template>")
+        );
+        client.finish();
+    }
+}

@@ -223,6 +223,97 @@ impl ProjectSession {
         self.preview_create_template(name, InitialTemplate::Html { language, bytes })
     }
 
+    /// Plan registration, descriptor and opaque payload for a common binary template.
+    ///
+    /// # Errors
+    /// Rejects unsupported profiles, invalid payload size and occupied destinations.
+    pub fn preview_create_common_binary_template(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_template(name, InitialTemplate::Binary(bytes))
+    }
+
+    /// Apply a reviewed binary template creation using the exact same bytes.
+    ///
+    /// # Errors
+    /// Rejects stale source, protected destinations and changed payloads.
+    pub fn apply_create_common_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, Some(InitialTemplate::Binary(bytes)))
+    }
+
+    /// Plan registration, descriptor and exact XML for a common spreadsheet template.
+    /// # Errors
+    /// Rejects unsupported versions, malformed spreadsheet XML and occupied destinations.
+    pub fn preview_create_common_spreadsheet_template(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_template(name, InitialTemplate::Spreadsheet(bytes))
+    }
+
+    /// Create a common spreadsheet from a reviewed plan and identical XML bytes.
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payloads.
+    pub fn apply_create_common_spreadsheet_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.publish_object_plan(prepared, Some(InitialTemplate::Spreadsheet(bytes)))
+    }
+
+    /// Plan creation of a nested spreadsheet under a registered own document.
+    /// # Errors
+    /// Rejects invalid XML, unsupported ownership or profile, and occupied paths.
+    pub fn preview_create_document_spreadsheet_template(
+        &self,
+        document: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.object_plan(
+            &ObjectRequest::Create {
+                kind: MetadataKind::Template,
+                name: name.to_owned(),
+                parent: Some(document.clone()),
+                template: None,
+                property_values: BTreeMap::new(),
+                property_references: BTreeMap::new(),
+                property_types: BTreeMap::new(),
+            },
+            None,
+            Some(InitialTemplate::DocumentSpreadsheet(bytes, document)),
+        )
+    }
+
+    /// Apply a reviewed document spreadsheet creation with identical XML bytes.
+    /// # Errors
+    /// Rejects invalid or stale plans, changed bytes and protected destinations.
+    pub fn apply_create_document_spreadsheet_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        let ObjectRequest::Create {
+            parent: Some(document),
+            ..
+        } = &prepared.request
+        else {
+            return Err(EditError::UnsupportedValue.into());
+        };
+        self.publish_object_plan(
+            prepared,
+            Some(InitialTemplate::DocumentSpreadsheet(bytes, document)),
+        )
+    }
+
     fn preview_create_template(
         &self,
         name: &str,
@@ -381,7 +472,7 @@ impl ProjectSession {
         current.source_protections = self.source_protections.clone();
         let mut inputs = Inputs::default();
         let payload = if let Some(initial) = initial_template {
-            current.validate_template_creation(request)?;
+            current.validate_template_creation(request, initial)?;
             Some(initial.resolve(&current, &mut inputs)?)
         } else {
             None
@@ -498,22 +589,46 @@ impl ProjectSession {
         Ok(plan)
     }
 
-    fn validate_template_creation(&self, request: &ObjectRequest) -> Result<(), ObjectError> {
+    fn validate_template_creation(
+        &mut self,
+        request: &ObjectRequest,
+        initial: InitialTemplate<'_>,
+    ) -> Result<(), ObjectError> {
+        let ObjectRequest::Create {
+            kind,
+            parent,
+            template: None,
+            property_values,
+            property_references,
+            property_types,
+            ..
+        } = request
+        else {
+            return Err(EditError::UnsupportedValue.into());
+        };
         if self.structural_extension()
-            || !matches!(
-                request,
-                ObjectRequest::Create {
-                    kind: MetadataKind::CommonTemplate,
-                    parent: None,
-                    template: None,
-                    property_values,
-                    property_references,
-                    property_types,
-                    ..
-                } if property_values.is_empty() && property_references.is_empty() && property_types.is_empty()
-            )
+            || !property_values.is_empty()
+            || !property_references.is_empty()
+            || !property_types.is_empty()
         {
             return Err(EditError::UnsupportedValue.into());
+        }
+        match (initial, *kind, parent.as_ref()) {
+            (
+                InitialTemplate::DocumentSpreadsheet(_, document),
+                MetadataKind::Template,
+                Some(parent),
+            ) if document == parent => {
+                let owner = self.reveal_declared_object(document)?;
+                if owner.kind != MetadataKind::Document || owner.parent.is_some() {
+                    return Err(ObjectError::Unsupported(owner.kind));
+                }
+            }
+            (InitialTemplate::DocumentSpreadsheet(..), _, _) => {
+                return Err(EditError::UnsupportedValue.into());
+            }
+            (_, MetadataKind::CommonTemplate, None) => {}
+            _ => return Err(EditError::UnsupportedValue.into()),
         }
         Ok(())
     }
