@@ -392,6 +392,10 @@ fn edit_existing(
             .replace_external_text_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
+        Kind::DocumentText => project
+            .replace_document_text_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
         Kind::Text => project
             .replace_common_text_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -404,6 +408,7 @@ pub(super) enum Kind {
     Wsdl,
     Picture,
     Text,
+    DocumentText,
     Html,
     Binary,
     Spreadsheet,
@@ -452,6 +457,7 @@ impl Kind {
             Self::ExternalHtml => 99,
             Self::ExternalHtmlCreate => 100,
             Self::HtmlPageAdd => 101,
+            Self::DocumentText => 102,
         }
     }
 
@@ -460,6 +466,7 @@ impl Kind {
             Self::Wsdl => MAX_WSDL_BYTES,
             Self::Picture => MAX_COMMON_PNG_BYTES,
             Self::Text
+            | Self::DocumentText
             | Self::Html
             | Self::ExternalHtml
             | Self::ExternalHtmlCreate
@@ -482,6 +489,7 @@ impl Kind {
         if (matches!(
             self,
             Self::ExternalSpreadsheet
+                | Self::DocumentText
                 | Self::ExternalText
                 | Self::ExternalBinary
                 | Self::ExternalHtml
@@ -517,6 +525,7 @@ impl Kind {
                     | Self::DataProcessorSpreadsheet
                     | Self::ExternalSpreadsheet
                     | Self::ExternalSpreadsheetCreate
+                    | Self::DocumentText
                     | Self::ExternalText
                     | Self::ExternalTextCreate
                     | Self::ExternalBinary
@@ -533,6 +542,7 @@ impl Kind {
             Self::Wsdl => "wsdl_upload_invalid",
             Self::Picture => "picture_upload_invalid",
             Self::Text
+            | Self::DocumentText
             | Self::Html
             | Self::ExternalHtml
             | Self::ExternalHtmlCreate
@@ -556,6 +566,7 @@ impl Kind {
             Self::Wsdl => "wsdl_upload_stale",
             Self::Picture => "picture_upload_stale",
             Self::Text
+            | Self::DocumentText
             | Self::Html
             | Self::ExternalHtml
             | Self::ExternalHtmlCreate
@@ -614,6 +625,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::Wsdl, "wsImport"),
         (Kind::Picture, "pictureImport"),
         (Kind::Text, "textTemplateImport"),
+        (Kind::DocumentText, "documentTextTemplateImport"),
         (Kind::Html, "htmlTemplateImport"),
         (Kind::Binary, "binaryTemplateImport"),
         (Kind::Spreadsheet, "spreadsheetTemplateImport"),
@@ -668,6 +680,12 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/pictureImportPreview" => (Picture, Preview),
         "metadata/pictureImportApply" => (Picture, Apply),
         "metadata/pictureImportClose" => (Picture, Close),
+        "metadata/documentTextTemplate" => (Kind::DocumentText, Info),
+        "metadata/documentTextTemplateImportBegin" => (Kind::DocumentText, Begin),
+        "metadata/documentTextTemplateImportChunk" => (Kind::DocumentText, Chunk),
+        "metadata/documentTextTemplateImportPreview" => (Kind::DocumentText, Preview),
+        "metadata/documentTextTemplateImportApply" => (Kind::DocumentText, Apply),
+        "metadata/documentTextTemplateImportClose" => (Kind::DocumentText, Close),
         "metadata/documentSpreadsheetTemplate" => (DocumentSpreadsheet, Info),
         "metadata/documentSpreadsheetTemplateImportBegin" => (DocumentSpreadsheet, Begin),
         "metadata/documentSpreadsheetTemplateImportChunk" => (DocumentSpreadsheet, Chunk),
@@ -1052,6 +1070,7 @@ fn existing_state(
             (owner.snapshot, owner.writable)
         }
         Kind::Text
+        | Kind::DocumentText
         | Kind::ExternalText
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet
@@ -1098,6 +1117,7 @@ fn text_template_state(
 ) -> Result<CommonTextTemplateState, Value> {
     match kind {
         Kind::Text => project.common_text_template(object),
+        Kind::DocumentText => project.document_text_template(object),
         Kind::ExternalText => project.external_text_template(object),
         Kind::Spreadsheet => project.common_spreadsheet_template(object),
         Kind::DocumentSpreadsheet => project.document_spreadsheet_template(object),
@@ -1170,6 +1190,7 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             Ok(result)
         }
         Kind::Text
+        | Kind::DocumentText
         | Kind::ExternalText
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet
