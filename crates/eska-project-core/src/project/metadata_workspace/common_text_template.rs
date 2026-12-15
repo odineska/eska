@@ -1,5 +1,7 @@
 //! Byte-preserving replacement of declared Designer template payloads.
 
+mod html_page_add;
+pub use html_page_add::{HtmlPageAddEdit, HtmlPageAddState};
 mod role_rights;
 pub use role_rights::{RoleChange, RoleRights};
 mod spreadsheet_cell;
@@ -38,6 +40,7 @@ pub const MAX_COMMON_TEMPLATE_BINARY_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const PAYLOAD: &str = "Ext/Template.txt";
 pub(super) const HTML_MANIFEST: &str = "Ext/Template.xml";
 pub(super) const XML_PAYLOAD: &str = "Ext/Template.xml";
+const MAX_HTML_PAGES: usize = 32;
 const HTML_PAGES: &str = "Ext/Template";
 pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 
@@ -47,25 +50,39 @@ enum Target<'a> {
     Binary,
     Spreadsheet,
     DocumentSpreadsheet,
+    ReportSpreadsheet,
+    DataProcessorSpreadsheet,
+    ExternalSpreadsheet,
+    ExternalText,
+    ExternalBinary,
     Html(&'a str),
+    ExternalHtml(&'a str),
 }
 
 impl Target<'_> {
     const fn kind(self) -> &'static str {
         match self {
-            Self::Spreadsheet | Self::DocumentSpreadsheet => "SpreadsheetDocument",
-            Self::Text => "TextDocument",
-            Self::Binary => "BinaryData",
-            Self::Html(_) => "HTMLDocument",
+            Self::Spreadsheet
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => "SpreadsheetDocument",
+            Self::Text | Self::ExternalText => "TextDocument",
+            Self::Binary | Self::ExternalBinary => "BinaryData",
+            Self::Html(_) | Self::ExternalHtml(_) => "HTMLDocument",
         }
     }
 
     const fn single_payload(self) -> Option<&'static str> {
         match self {
-            Self::Text => Some(PAYLOAD),
-            Self::Binary => Some(BINARY_PAYLOAD),
-            Self::Spreadsheet | Self::DocumentSpreadsheet => Some(XML_PAYLOAD),
-            Self::Html(_) => None,
+            Self::Text | Self::ExternalText => Some(PAYLOAD),
+            Self::Binary | Self::ExternalBinary => Some(BINARY_PAYLOAD),
+            Self::Spreadsheet
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => Some(XML_PAYLOAD),
+            Self::Html(_) | Self::ExternalHtml(_) => None,
         }
     }
 
@@ -73,25 +90,47 @@ impl Target<'_> {
         match self {
             Self::Spreadsheet => "common-spreadsheet-template",
             Self::DocumentSpreadsheet => "document-spreadsheet-template",
+            Self::ReportSpreadsheet => "report-spreadsheet-template",
+            Self::DataProcessorSpreadsheet => "data-processor-spreadsheet-template",
+            Self::ExternalSpreadsheet => "external-spreadsheet-template",
             Self::Text => "common-text-template",
+            Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
+            Self::ExternalBinary => "external-binary-template",
             Self::Html(_) => "common-html-template",
+            Self::ExternalHtml(_) => "external-html-template",
         }
+    }
+
+    const fn is_external(self) -> bool {
+        matches!(
+            self,
+            Self::ExternalSpreadsheet
+                | Self::ExternalText
+                | Self::ExternalBinary
+                | Self::ExternalHtml(_)
+        )
     }
 
     const fn parent(self) -> Option<(MetadataKind, &'static str)> {
         match self {
             Self::DocumentSpreadsheet => Some((MetadataKind::Document, "Document")),
+            Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
+            Self::DataProcessorSpreadsheet => Some((MetadataKind::DataProcessor, "DataProcessor")),
             _ => None,
         }
     }
 
     const fn field(self) -> &'static str {
         match self {
-            Self::Spreadsheet | Self::DocumentSpreadsheet => "spreadsheet",
-            Self::Text => "text",
-            Self::Binary => "payload",
-            Self::Html(_) => "html",
+            Self::Spreadsheet
+            | Self::DocumentSpreadsheet
+            | Self::ReportSpreadsheet
+            | Self::DataProcessorSpreadsheet
+            | Self::ExternalSpreadsheet => "spreadsheet",
+            Self::Text | Self::ExternalText => "text",
+            Self::Binary | Self::ExternalBinary => "payload",
+            Self::Html(_) | Self::ExternalHtml(_) => "html",
         }
     }
 }
@@ -314,6 +353,40 @@ impl ProjectSession {
         )
     }
 
+    /// Inspect an existing declared text template in the standalone external report or processor.
+    ///
+    /// # Errors
+    /// Rejects unknown templates and unsupported layouts, versions and encodings.
+    pub fn external_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::ExternalText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of the existing text payload.
+    ///
+    /// # Errors
+    /// Rejects invalid text, protected sources and any mismatch with the reviewed byte digests.
+    pub fn replace_external_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ExternalText,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
     /// Inspect one existing language page declared by a common HTML template.
     ///
     /// # Errors
@@ -323,7 +396,27 @@ impl ProjectSession {
         id: &ObjectId,
         language: &str,
     ) -> Result<CommonHtmlTemplateState, ObjectError> {
-        let source = self.template_source(id, Target::Html(language), TemplateText::validate)?;
+        self.html_template_page(id, Target::Html(language), language)
+    }
+
+    /// Inspect a declared HTML page of a standalone external processor.
+    /// # Errors
+    /// Rejects unverified profiles, ownership and inconsistent page inventories.
+    pub fn external_html_template(
+        &self,
+        id: &ObjectId,
+        language: &str,
+    ) -> Result<CommonHtmlTemplateState, ObjectError> {
+        self.html_template_page(id, Target::ExternalHtml(language), language)
+    }
+
+    fn html_template_page(
+        &self,
+        id: &ObjectId,
+        target: Target<'_>,
+        language: &str,
+    ) -> Result<CommonHtmlTemplateState, ObjectError> {
+        let source = self.template_source(id, target, TemplateText::validate)?;
         let (manifest, languages) = source.manifest.ok_or(EditError::Conflict)?;
         Ok(CommonHtmlTemplateState {
             page: source.state,
@@ -355,6 +448,28 @@ impl ProjectSession {
         )
     }
 
+    /// Preview or apply an exact UTF-8 byte replacement for one declared page.
+    ///
+    /// # Errors
+    /// Rejects unsupported layouts, stale previews, invalid encodings and protected sources.
+    pub fn replace_external_html_template(
+        &mut self,
+        id: &ObjectId,
+        language: &str,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ExternalHtml(language),
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
     /// Inspect an existing `BinaryData` template without interpreting its contents.
     ///
     /// # Errors
@@ -363,8 +478,26 @@ impl ProjectSession {
         &self,
         id: &ObjectId,
     ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::Binary)
+    }
+
+    /// Inspect a registered external `BinaryData` template without opening its payload.
+    /// # Errors
+    /// Rejects unsupported ownership, XML profiles, type, layout and size.
+    pub fn external_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::ExternalBinary)
+    }
+
+    fn binary_template_state(
+        &self,
+        id: &ObjectId,
+        target: Target<'_>,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
         let state = self
-            .template_source(id, Target::Binary, TemplateBinary::summarize)?
+            .template_source(id, target, TemplateBinary::summarize)?
             .state;
         Ok(CommonBinaryTemplateState {
             snapshot: state.snapshot,
@@ -389,6 +522,27 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::Binary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
+    }
+
+    /// Preview or apply an exact replacement after verifying the source and reviewed bytes.
+    ///
+    /// # Errors
+    /// Rejects unreviewed output, stale plans, protected files and unsupported layouts.
+    pub fn replace_external_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ExternalBinary,
             expected,
             bytes,
             output,
@@ -421,6 +575,102 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::DocumentSpreadsheet,
+            expected,
+            bytes,
+            output,
+            validate_spreadsheet,
+        )
+    }
+
+    /// Inspect a registered nested spreadsheet of a top-level report.
+    /// # Errors
+    /// Rejects unsupported ownership, formats, XML profiles and paths.
+    pub fn report_spreadsheet_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::ReportSpreadsheet, validate_spreadsheet)?
+            .state)
+    }
+
+    /// Preview or replace a report spreadsheet's existing XML body.
+    /// # Errors
+    /// Rejects unsupported layouts, stale registrations, invalid XML and protected sources.
+    pub fn replace_report_spreadsheet_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ReportSpreadsheet,
+            expected,
+            bytes,
+            output,
+            validate_spreadsheet,
+        )
+    }
+
+    /// Inspect a registered nested spreadsheet of a top-level data processor.
+    /// # Errors
+    /// Rejects unsupported ownership, formats, XML profiles and paths.
+    pub fn data_processor_spreadsheet_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::DataProcessorSpreadsheet, validate_spreadsheet)?
+            .state)
+    }
+
+    /// Preview or replace a data processor spreadsheet's existing XML body.
+    /// # Errors
+    /// Rejects unsupported layouts, stale registrations, invalid XML and protected sources.
+    pub fn replace_data_processor_spreadsheet_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DataProcessorSpreadsheet,
+            expected,
+            bytes,
+            output,
+            validate_spreadsheet,
+        )
+    }
+
+    /// Inspect a registered nested spreadsheet of a standalone external processor or report.
+    /// # Errors
+    /// Rejects unsupported ownership, formats, XML profiles and paths.
+    pub fn external_spreadsheet_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::ExternalSpreadsheet, validate_spreadsheet)?
+            .state)
+    }
+
+    /// Preview or replace an external spreadsheet's existing XML body.
+    /// # Errors
+    /// Rejects unsupported layouts, stale registrations, invalid XML and protected sources.
+    pub fn replace_external_spreadsheet_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ExternalSpreadsheet,
             expected,
             bytes,
             output,
@@ -539,8 +789,21 @@ impl ProjectSession {
         inputs: &Inputs,
         change: FileChange,
     ) -> Result<(), ObjectError> {
+        self.publish_template_files(guard, inputs, &[change])
+    }
+
+    fn publish_template_files(
+        &mut self,
+        guard: &Guard,
+        inputs: &Inputs,
+        changes: &[FileChange],
+    ) -> Result<(), ObjectError> {
         let root = self.project().source();
-        let dependencies: Vec<_> = inputs.files.keys().map(|path| root.join(path)).collect();
+        let dependencies: Vec<_> = inputs
+            .files
+            .iter()
+            .filter_map(|(path, bytes)| bytes.as_ref().map(|_| root.join(path)))
+            .collect();
         let _lease =
             SourceLease::acquire_batch(self.project().root(), &dependencies).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -553,9 +816,9 @@ impl ProjectSession {
         self.generation
             .checked_add(1)
             .ok_or(WorkspaceError::GenerationExhausted)?;
-        let path = change.path.clone();
-        guard.publish_files(root, &[change], &[])?;
-        self.changed_paths(&[path])
+        let paths: Vec<_> = changes.iter().map(|change| change.path.clone()).collect();
+        guard.publish_files(root, changes, &[])?;
+        self.changed_paths(&paths)
             .map_err(|error| ObjectError::Committed(Box::new(error)))?;
         Ok(())
     }
@@ -574,6 +837,19 @@ impl ProjectSession {
             .ok_or_else(|| EditError::Conflict.into())
     }
 
+    /// Discover declared pages of a standalone external processor HTML template.
+    /// # Errors
+    /// Rejects unverified profiles, ownership and inconsistent page inventories.
+    pub fn external_html_template_languages(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Vec<String>, ObjectError> {
+        self.template_layout(id, Target::ExternalHtml(""))?
+            .manifest
+            .map(|(_, languages)| languages)
+            .ok_or_else(|| EditError::Conflict.into())
+    }
+
     fn template_layout(
         &self,
         id: &ObjectId,
@@ -582,14 +858,21 @@ impl ProjectSession {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(id)?;
-        let kind = if target.parent().is_some() {
+        let external = target.is_external();
+        let kind = if external || target.parent().is_some() {
             MetadataKind::Template
         } else {
             MetadataKind::CommonTemplate
         };
-        if entry.kind != kind
-            || current.project().configuration().project_type() != ProjectType::Configuration
-        {
+        let project_type = current.project().configuration().project_type();
+        let correct_scope = if matches!(target, Target::ExternalHtml(_)) {
+            project_type == ProjectType::Processing
+        } else if external {
+            matches!(project_type, ProjectType::Processing | ProjectType::Report)
+        } else {
+            project_type == ProjectType::Configuration
+        };
+        if entry.kind != kind || !correct_scope {
             return Err(ObjectError::Unsupported(entry.kind));
         }
         let descriptor = current
@@ -604,7 +887,21 @@ impl ProjectSession {
         let mut inputs = Inputs::default();
         let root_xml = inputs.required(&root, &root_descriptor)?;
         let descriptor_xml = inputs.required(&root, &descriptor)?;
-        let parent_descriptor = if let Some((parent_kind, parent_tag)) = target.parent() {
+        let parent_descriptor = if external {
+            let parent = current.source.root().id();
+            if entry.parent.as_ref() != Some(parent) {
+                return Err(EditError::Conflict.into());
+            }
+            verify_external_template(
+                project_type,
+                parent,
+                &root_xml,
+                &descriptor_xml,
+                &entry.name,
+                target,
+            )?;
+            Some((parent.clone(), root_descriptor.clone()))
+        } else if let Some((parent_kind, parent_tag)) = target.parent() {
             let parent = entry.parent.as_ref().ok_or(EditError::Conflict)?;
             let record = current.reveal_declared_object(parent)?;
             if record.kind != parent_kind || record.parent.is_some() {
@@ -629,38 +926,7 @@ impl ProjectSession {
             verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
             None
         };
-        if !inputs.directory(&root, &owner)? {
-            return Err(invalid(target.field(), "unsupported_layout"));
-        }
-        let inventory = Inventory::read(&root.join(&owner), &[]).map_err(EditError::Io)?;
-        let manifest = if let Some(file) = target.single_payload() {
-            if inventory.files != [PathBuf::from(file)]
-                || inventory.directories.len() != 1
-                || !inventory.directories.contains(Path::new("Ext"))
-            {
-                return Err(invalid(target.field(), "unsupported_layout"));
-            }
-            None
-        } else {
-            let manifest = owner.join(HTML_MANIFEST);
-            let bytes = inputs
-                .read_with_limit(&root, &manifest, 64 * 1024)?
-                .ok_or_else(|| invalid("html", "unsupported_layout"))?;
-            let languages = html_languages(&bytes)?;
-            let mut expected = Vec::with_capacity(languages.len() + 1);
-            expected.push(PathBuf::from(HTML_MANIFEST));
-            expected.extend(languages.iter().map(|lang| html_path(lang)));
-            expected.sort();
-            if inventory.files != expected
-                || inventory.directories.len() != 2
-                || !inventory.directories.contains(Path::new("Ext"))
-                || !inventory.directories.contains(Path::new(HTML_PAGES))
-            {
-                return Err(invalid("html", "unsupported_layout"));
-            }
-            Some((manifest, languages))
-        };
-        inputs.observe_inventory(&owner, &[], &inventory);
+        let manifest = template_payload_layout(&root, &owner, target, &mut inputs)?;
         Ok(TemplateLayout {
             current,
             root,
@@ -689,7 +955,7 @@ impl ProjectSession {
             mut inputs,
             manifest,
         } = self.template_layout(id, target)?;
-        let path = if let Target::Html(language) = target {
+        let path = if let Target::Html(language) | Target::ExternalHtml(language) = target {
             if !manifest
                 .as_ref()
                 .is_some_and(|(_, languages)| languages.iter().any(|entry| entry == language))
@@ -705,10 +971,12 @@ impl ProjectSession {
                 &root,
                 &path,
                 match target {
-                    Target::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
-                    Target::Spreadsheet | Target::DocumentSpreadsheet => {
-                        MAX_COMMON_SPREADSHEET_BYTES
-                    }
+                    Target::Binary | Target::ExternalBinary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
+                    Target::Spreadsheet
+                    | Target::DocumentSpreadsheet
+                    | Target::ReportSpreadsheet
+                    | Target::DataProcessorSpreadsheet
+                    | Target::ExternalSpreadsheet => MAX_COMMON_SPREADSHEET_BYTES,
                     _ => MAX_COMMON_TEMPLATE_TEXT_BYTES,
                 } as u64,
             )?
@@ -737,8 +1005,10 @@ impl ProjectSession {
             snapshot,
             writable,
             text,
+            parent_descriptor: parent_descriptor
+                .map(|(_, path)| path)
+                .filter(|path| path != &root_descriptor),
             source_paths: [root_descriptor, descriptor, path.clone()],
-            parent_descriptor: parent_descriptor.map(|(_, path)| path),
             path,
         };
         Ok(Source {
@@ -777,6 +1047,47 @@ fn spreadsheet_xml(source: &str) -> Result<roxmltree::Document<'_>, ObjectError>
     Ok(document)
 }
 
+fn template_payload_layout(
+    root: &Path,
+    owner: &Path,
+    target: Target<'_>,
+    inputs: &mut Inputs,
+) -> Result<Option<(PathBuf, Vec<String>)>, ObjectError> {
+    if !inputs.directory(root, owner)? {
+        return Err(invalid(target.field(), "unsupported_layout"));
+    }
+    let inventory = Inventory::read(&root.join(owner), &[]).map_err(EditError::Io)?;
+    let manifest = if let Some(file) = target.single_payload() {
+        if inventory.files != [PathBuf::from(file)]
+            || inventory.directories.len() != 1
+            || !inventory.directories.contains(Path::new("Ext"))
+        {
+            return Err(invalid(target.field(), "unsupported_layout"));
+        }
+        None
+    } else {
+        let manifest = owner.join(HTML_MANIFEST);
+        let bytes = inputs
+            .read_with_limit(root, &manifest, 64 * 1024)?
+            .ok_or_else(|| invalid("html", "unsupported_layout"))?;
+        let languages = html_languages(&bytes)?;
+        let mut expected = Vec::with_capacity(languages.len() + 1);
+        expected.push(PathBuf::from(HTML_MANIFEST));
+        expected.extend(languages.iter().map(|lang| html_path(lang)));
+        expected.sort();
+        if inventory.files != expected
+            || inventory.directories.len() != 2
+            || !inventory.directories.contains(Path::new("Ext"))
+            || !inventory.directories.contains(Path::new(HTML_PAGES))
+        {
+            return Err(invalid("html", "unsupported_layout"));
+        }
+        Some((manifest, languages))
+    };
+    inputs.observe_inventory(owner, &[], &inventory);
+    Ok(manifest)
+}
+
 fn verify_descriptor(
     root: &[u8],
     descriptor: &[u8],
@@ -790,10 +1101,18 @@ fn verify_descriptor(
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
     let supported = match target {
-        Target::Text => matches!(version, Some("2.20" | "2.22")),
-        Target::Html(_) | Target::Binary | Target::Spreadsheet | Target::DocumentSpreadsheet => {
-            version == Some("2.20")
+        Target::Text
+        | Target::Spreadsheet
+        | Target::DocumentSpreadsheet
+        | Target::ReportSpreadsheet
+        | Target::DataProcessorSpreadsheet => {
+            matches!(version, Some("2.20" | "2.22"))
         }
+        Target::ExternalSpreadsheet
+        | Target::ExternalText
+        | Target::ExternalBinary
+        | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
+        Target::Html(_) | Target::Binary => version == Some("2.20"),
     };
     if !supported || body.attribute("version") != version {
         return Err(invalid(target.field(), "unsupported_version"));
@@ -822,7 +1141,69 @@ fn verify_descriptor(
         verify_registration(root.root_element(), "Configuration", "CommonTemplate", name)?;
         "CommonTemplate"
     };
-    let object = sole_object(body, object_kind)?;
+    verify_template_type(body, object_kind, target, name)
+}
+
+fn verify_external_template(
+    project_type: ProjectType,
+    owner: &ObjectId,
+    root: &[u8],
+    descriptor: &[u8],
+    name: &str,
+    target: Target<'_>,
+) -> Result<(), ObjectError> {
+    let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
+    let descriptor =
+        xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
+    let root = root.root_element();
+    let descriptor = descriptor.root_element();
+    let tag = verify_external_template_owner(project_type, owner, root, target.field())?;
+    if descriptor.attribute("version") != root.attribute("version")
+        || matches!(target, Target::ExternalHtml(_)) && root.attribute("version") != Some("2.20")
+    {
+        return Err(invalid(target.field(), "unsupported_version"));
+    }
+    verify_registration(root, tag, "Template", name)?;
+    verify_template_type(descriptor, "Template", target, name)
+}
+
+pub(super) fn verify_external_template_owner(
+    project_type: ProjectType,
+    owner: &ObjectId,
+    root: roxmltree::Node<'_, '_>,
+    field: &'static str,
+) -> Result<&'static str, ObjectError> {
+    let (tag, kind) = match project_type {
+        ProjectType::Processing => ("ExternalDataProcessor", MetadataKind::DataProcessor),
+        ProjectType::Report => ("ExternalReport", MetadataKind::Report),
+        _ => return Err(EditError::UnsupportedValue.into()),
+    };
+    if !matches!(root.attribute("version"), Some("2.20" | "2.21" | "2.22")) {
+        return Err(invalid(field, "unsupported_version"));
+    }
+    let object = sole_object(root, tag)?;
+    let owner_name = xml::properties(object)?
+        .children()
+        .find(|field| field.has_tag_name((MD, "Name")))
+        .and_then(|field| field.text())
+        .map(str::trim)
+        .ok_or(EditError::Conflict)?;
+    if !exact_property(object, "Name", owner_name)?
+        || ObjectId::from_parts(None, kind.as_str(), owner_name) != *owner
+    {
+        return Err(EditError::Conflict.into());
+    }
+    reject_adopted(object)?;
+    Ok(tag)
+}
+
+fn verify_template_type(
+    descriptor: roxmltree::Node<'_, '_>,
+    kind: &str,
+    target: Target<'_>,
+    name: &str,
+) -> Result<(), ObjectError> {
+    let object = sole_object(descriptor, kind)?;
     if !exact_property(object, "TemplateType", target.kind())?
         || !exact_property(object, "Name", name)?
     {
@@ -863,7 +1244,7 @@ pub(super) fn verify_registration(
     let mut declared = collection
         .children()
         .filter(|node| node.has_tag_name((MD, kind)) && node.text().map(str::trim) == Some(name));
-    if declared.next().is_none() || declared.next().is_some() {
+    if declared.next().is_none_or(|node| !is_scalar_xml(node)) || declared.next().is_some() {
         return Err(EditError::Conflict.into());
     }
     Ok(())
@@ -882,10 +1263,18 @@ pub(super) fn exact_property(
         return Err(EditError::InvalidXml.into());
     }
     let mut fields = props.children().filter(|node| node.has_tag_name((MD, key)));
-    Ok(
-        fields.next().and_then(|node| node.text()).map(str::trim) == Some(value)
-            && fields.next().is_none(),
-    )
+    Ok(fields
+        .next()
+        .filter(|node| is_scalar_xml(*node))
+        .and_then(|node| node.text())
+        .map(str::trim)
+        == Some(value)
+        && fields.next().is_none())
+}
+
+fn is_scalar_xml(node: roxmltree::Node<'_, '_>) -> bool {
+    let mut content = node.children().filter(|child| !child.is_comment());
+    content.next().is_some_and(|child| child.is_text()) && content.next().is_none()
 }
 
 pub(super) fn reject_adopted(object: roxmltree::Node<'_, '_>) -> Result<(), ObjectError> {
@@ -923,7 +1312,7 @@ fn html_languages(bytes: &[u8]) -> Result<Vec<String>, ObjectError> {
         if !entry.has_tag_name((EXTRNPROPS, "Page"))
             || entry.attributes().len() != 0
             || entry.children().count() != 1
-            || languages.len() == 32
+            || languages.len() == MAX_HTML_PAGES
         {
             return Err(bad());
         }
@@ -958,4 +1347,32 @@ pub(super) fn portable_language(language: &str) -> bool {
         && parts.all(|part| {
             (1..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
+}
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_registration_and_template_type_must_be_scalar() {
+        let source = format!(
+            "<MetaDataObject xmlns='{MD}'><Configuration><ChildObjects><CommonTemplate>Example<Unexpected/></CommonTemplate></ChildObjects></Configuration></MetaDataObject>",
+        );
+        let doc = xml::document(&source).unwrap();
+        assert!(
+            verify_registration(
+                doc.root_element(),
+                "Configuration",
+                "CommonTemplate",
+                "Example"
+            )
+            .is_err()
+        );
+        let source = format!(
+            "<MetaDataObject xmlns='{MD}'><CommonTemplate><Properties><TemplateType>HTMLDocument<Unexpected/></TemplateType></Properties></CommonTemplate></MetaDataObject>",
+        );
+        let doc = xml::document(&source).unwrap();
+        let object = sole_object(doc.root_element(), "CommonTemplate").unwrap();
+        assert!(!exact_property(object, "TemplateType", "HTMLDocument").unwrap());
+    }
 }

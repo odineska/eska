@@ -28,7 +28,7 @@ use crate::project::{
     source_lock::SourceLease,
 };
 pub use template_payload::HtmlCreationLanguage;
-use template_payload::InitialTemplate;
+use template_payload::{ExternalTemplateKind, InitialTemplate, NestedTemplateKind};
 
 impl ProjectSession {
     /// Discover valid owner/kind pairs from the existing configurator schema.
@@ -278,18 +278,143 @@ impl ProjectSession {
         name: &str,
         bytes: &[u8],
     ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            document,
+            name,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Document),
+        )
+    }
+
+    /// Plan creation of a nested spreadsheet under a registered own report.
+    /// # Errors
+    /// Rejects invalid XML, unsupported ownership or profile, and occupied paths.
+    pub fn preview_create_report_spreadsheet_template(
+        &self,
+        report: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            report,
+            name,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Report),
+        )
+    }
+
+    /// Plan creation of a nested spreadsheet under a registered own data processor.
+    /// # Errors
+    /// Rejects invalid XML, unsupported ownership or profile, and occupied paths.
+    pub fn preview_create_data_processor_spreadsheet_template(
+        &self,
+        processor: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            processor,
+            name,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::DataProcessor),
+        )
+    }
+
+    /// Plan creation of a spreadsheet in a standalone external report or processor.
+    /// # Errors
+    /// Rejects unsupported ownership, XML, profile or occupied paths.
+    pub fn preview_create_external_spreadsheet_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Spreadsheet),
+        )
+    }
+
+    /// Plan creation of a text template in a standalone external report or processor.
+    /// # Errors
+    /// Rejects unsupported ownership, encoding, profile or occupied paths.
+    pub fn preview_create_external_text_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Text),
+        )
+    }
+
+    /// Plan creation of a binary template in a standalone external report or processor.
+    /// # Errors
+    /// Rejects unsupported ownership, payload size, profile or occupied paths.
+    pub fn preview_create_external_binary_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Binary),
+        )
+    }
+
+    /// Plan a standalone EPF XML 2.20 HTML template with one explicitly selected Russian page.
+    ///
+    /// # Errors
+    /// Rejects unsupported language, ownership, profile, encoding or occupied paths.
+    pub fn preview_create_external_html_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        language: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        if language != "ru" {
+            return Err(crate::project::metadata_objects::invalid(
+                "language",
+                "unsupported_language",
+            ));
+        }
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::HtmlRu),
+        )
+    }
+
+    fn preview_create_nested_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+        template: NestedTemplateKind,
+    ) -> Result<ObjectPlan, ObjectError> {
         self.object_plan(
             &ObjectRequest::Create {
                 kind: MetadataKind::Template,
                 name: name.to_owned(),
-                parent: Some(document.clone()),
+                parent: Some(owner.clone()),
                 template: None,
                 property_values: BTreeMap::new(),
                 property_references: BTreeMap::new(),
                 property_types: BTreeMap::new(),
             },
             None,
-            Some(InitialTemplate::DocumentSpreadsheet(bytes, document)),
+            Some(template.initial(bytes, owner)),
         )
     }
 
@@ -301,17 +426,125 @@ impl ProjectSession {
         prepared: &PreparedObject,
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Document),
+        )
+    }
+
+    /// Apply a reviewed report spreadsheet creation with identical XML bytes.
+    /// # Errors
+    /// Rejects invalid or stale plans, changed bytes and protected destinations.
+    pub fn apply_create_report_spreadsheet_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Report),
+        )
+    }
+
+    /// Apply a reviewed data processor spreadsheet creation with identical XML bytes.
+    /// # Errors
+    /// Rejects invalid or stale plans, changed bytes and protected destinations.
+    pub fn apply_create_data_processor_spreadsheet_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::DataProcessor),
+        )
+    }
+
+    /// Apply a reviewed external spreadsheet creation with identical XML bytes.
+    /// # Errors
+    /// Rejects stale plans, changed bytes, and unsupported or protected owners.
+    pub fn apply_create_external_spreadsheet_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Spreadsheet),
+        )
+    }
+
+    /// Apply a reviewed external text template creation with identical bytes.
+    /// # Errors
+    /// Rejects stale plans, changed bytes, and unsupported or protected owners.
+    pub fn apply_create_external_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Text),
+        )
+    }
+
+    /// Apply a reviewed external binary template creation with identical bytes.
+    /// # Errors
+    /// Rejects stale plans, changed bytes, and unsupported or protected owners.
+    pub fn apply_create_external_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Binary),
+        )
+    }
+
+    /// Apply a reviewed standalone EPF HTML template plan with identical page bytes.
+    ///
+    /// # Errors
+    /// Rejects unsupported language, changed bytes, stale plans or protected owners.
+    pub fn apply_create_external_html_template(
+        &mut self,
+        prepared: &PreparedObject,
+        language: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        if language != "ru" {
+            return Err(crate::project::metadata_objects::invalid(
+                "language",
+                "unsupported_language",
+            ));
+        }
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::HtmlRu),
+        )
+    }
+
+    fn apply_create_nested_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+        template: NestedTemplateKind,
+    ) -> Result<ObjectResult, ObjectError> {
         let ObjectRequest::Create {
-            parent: Some(document),
+            parent: Some(owner),
             ..
         } = &prepared.request
         else {
             return Err(EditError::UnsupportedValue.into());
         };
-        self.publish_object_plan(
-            prepared,
-            Some(InitialTemplate::DocumentSpreadsheet(bytes, document)),
-        )
+        self.publish_object_plan(prepared, Some(template.initial(bytes, owner)))
     }
 
     fn preview_create_template(
@@ -615,16 +848,18 @@ impl ProjectSession {
         }
         match (initial, *kind, parent.as_ref()) {
             (
-                InitialTemplate::DocumentSpreadsheet(_, document),
+                InitialTemplate::NestedSpreadsheet(_, owner, owner_kind),
                 MetadataKind::Template,
                 Some(parent),
-            ) if document == parent => {
-                let owner = self.reveal_declared_object(document)?;
-                if owner.kind != MetadataKind::Document || owner.parent.is_some() {
+            ) if owner == parent => {
+                let owner = self.reveal_declared_object(owner)?;
+                if owner.kind != owner_kind || owner.parent.is_some() {
                     return Err(ObjectError::Unsupported(owner.kind));
                 }
             }
-            (InitialTemplate::DocumentSpreadsheet(..), _, _) => {
+            (InitialTemplate::External(_, owner, _), MetadataKind::Template, Some(parent))
+                if owner == parent && self.source.root().id() == owner => {}
+            (InitialTemplate::NestedSpreadsheet(..) | InitialTemplate::External(..), _, _) => {
                 return Err(EditError::UnsupportedValue.into());
             }
             (_, MetadataKind::CommonTemplate, None) => {}

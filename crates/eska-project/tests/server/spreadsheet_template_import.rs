@@ -56,20 +56,125 @@ fn spreadsheet_creation_negotiates_81_and_publishes_only_the_reviewed_exact_payl
 
 #[test]
 fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
+    check_spreadsheet_cell_rpc(None, "2.20");
+}
+
+#[test]
+fn document_spreadsheet_cell_rpc_binds_owner_and_requires_minor_87() {
+    check_spreadsheet_cell_rpc(Some("Document"), "2.20");
+}
+
+#[test]
+fn report_spreadsheet_cell_rpc_requires_minor_88() {
+    check_spreadsheet_cell_rpc(Some("Report"), "2.20");
+    check_spreadsheet_cell_rpc(Some("Report"), "2.22");
+}
+
+#[test]
+fn data_processor_spreadsheet_cell_rpc_requires_minor_90() {
+    check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.20");
+    check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.22");
+}
+
+#[test]
+fn spreadsheet_cell_rpc_allows_matching_xml_222_profiles() {
+    check_spreadsheet_cell_rpc(None, "2.22");
+    check_spreadsheet_cell_rpc(Some("Document"), "2.22");
+}
+
+#[test]
+fn spreadsheet_cell_rpc_rejects_mixed_and_unknown_profiles() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("spreadsheet-mixed");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (owner, payload) = cell_fixture(&root, Some("Document"), "2.22");
+    let config = root.join("src/Configuration.xml");
+    let descriptor = root.join("src/Documents/Notice/Templates/Sheet.xml");
+    for (path, other_version) in [(&owner, "2.20"), (&descriptor, "2.20"), (&config, "2.21")] {
+        let initial = fs::read_to_string(path).unwrap();
+        fs::write(path, initial.replace("2.22", other_version)).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":87},"client":{"name":"mixed","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Notice/template:Sheet","cell":{"row":1,"column":0,"language":"ru"}});
+        assert!(client.response("metadata/spreadsheetCell", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&payload).unwrap(), CELL_BODY);
+        client.finish();
+        fs::write(path, initial).unwrap();
+    }
+}
+
+const CELL_OWNER_XML: &str = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Sheet</Template></ChildObjects></Document></MetaDataObject>";
+const CELL_BODY: &str = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' xmlns:v8='http://v8.1c.ru/8.1/data/core'><rowsItem><index>1</index><row><c><c><tl><v8:item><v8:lang>ru</v8:lang><v8:content>До</v8:content></v8:item></tl></c></c></row></rowsItem></document>";
+
+fn cell_fixture(
+    root: &std::path::Path,
+    kind: Option<&str>,
+    version: &str,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let config = root.join("src/Configuration.xml");
+    let nested = kind.is_some();
+    let folder = kind.map_or_else(
+        || "CommonTemplates".to_owned(),
+        |kind| format!("{kind}s/Notice/Templates"),
+    );
+    let descriptor = root.join(format!("src/{folder}/Sheet.xml"));
+    let payload = root.join(format!("src/{folder}/Sheet/Ext/Template.xml"));
+    let owner = root.join(format!("src/{}s/Notice.xml", kind.unwrap_or("Document")));
+    let root_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Sheet</CommonTemplate></ChildObjects></Configuration></MetaDataObject>";
+    let descriptor_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sheet</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>";
+    fs::create_dir_all(payload.parent().unwrap()).unwrap();
+    if let Some(kind) = kind {
+        fs::write(
+            &owner,
+            CELL_OWNER_XML
+                .replace("2.20", version)
+                .replace("Document", kind),
+        )
+        .unwrap();
+    }
+    let root_xml = kind.map_or_else(
+        || root_xml.to_owned(),
+        |kind| {
+            root_xml.replace(
+                "<CommonTemplate>Sheet</CommonTemplate>",
+                &format!("<{kind}>Notice</{kind}>"),
+            )
+        },
+    );
+    let descriptor_xml = if nested {
+        descriptor_xml.replace("CommonTemplate", "Template")
+    } else {
+        descriptor_xml.to_owned()
+    };
+    fs::write(&config, root_xml.replace("2.20", version)).unwrap();
+    fs::write(&descriptor, descriptor_xml.replace("2.20", version)).unwrap();
+    fs::write(&payload, CELL_BODY).unwrap();
+    (owner, payload)
+}
+
+fn check_spreadsheet_cell_rpc(kind: Option<&str>, version: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("spreadsheet-cell");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-    let config = root.join("src/Configuration.xml");
-    let descriptor = root.join("src/CommonTemplates/Sheet.xml");
-    let payload = root.join("src/CommonTemplates/Sheet/Ext/Template.xml");
-    let root_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Sheet</CommonTemplate></ChildObjects></Configuration></MetaDataObject>";
-    let descriptor_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sheet</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>";
-    let body = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' xmlns:v8='http://v8.1c.ru/8.1/data/core'><rowsItem><index>1</index><row><c><c><tl><v8:item><v8:lang>ru</v8:lang><v8:content>До</v8:content></v8:item></tl></c></c></row></rowsItem></document>";
-    fs::create_dir_all(payload.parent().unwrap()).unwrap();
-    fs::write(&config, root_xml).unwrap();
-    fs::write(&descriptor, descriptor_xml).unwrap();
-    fs::write(&payload, body).unwrap();
-    for (minor, writable) in [(81, true), (82, true), (83, false), (83, true)] {
+    let (owner, payload) = cell_fixture(&root, kind, version);
+    let body = CELL_BODY;
+    let nested = kind.is_some();
+    let (object_id, read_minor, list_minor) = match kind {
+        Some("DataProcessor") => ("data-processor:Notice/template:Sheet", 90, 90),
+        Some("Report") => ("report:Notice/template:Sheet", 88, 88),
+        Some("Document") => ("document:Notice/template:Sheet", 87, 87),
+        None => ("common-template:Sheet", 82, 83),
+        _ => unreachable!("not a test schema"),
+    };
+    let versions = [
+        (list_minor - 2, true),
+        (list_minor - 1, true),
+        (list_minor, false),
+        (list_minor, true),
+    ];
+    for (minor, writable) in versions {
         fs::write(&payload, body).unwrap();
         let mut client = Client::new(&root, "ru");
         let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"cell","version":"1"},"allowPropertyEdits":writable}));
@@ -77,30 +182,23 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
             hello["capabilities"]["spreadsheetCellEditing"] == true,
             minor >= 82 && writable
         );
+        assert_eq!(
+            hello["capabilities"]["documentSpreadsheetCellEditing"] == true,
+            minor >= 87 && writable
+        );
+        assert_eq!(
+            hello["capabilities"]["reportSpreadsheetCellEditing"] == true,
+            minor >= 88 && writable
+        );
+        assert_eq!(
+            hello["capabilities"]["dataProcessorSpreadsheetCellEditing"] == true,
+            minor >= 90 && writable
+        );
         let open=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet","cell":{"row":1,"column":0,"language":"ru"}});
-        let mut list = args.clone();
-        list.as_object_mut().unwrap().remove("cell");
-        assert_eq!(
-            hello["capabilities"]["spreadsheetCells"] == true,
-            minor == 83 && writable
-        );
-        if minor < 83 {
-            assert_eq!(
-                client.response("metadata/spreadsheetCells", &list)["error"]["code"],
-                -32601
-            );
-        } else {
-            let page = client.request("metadata/spreadsheetCells", &list);
-            assert_eq!(page["writable"], writable);
-            assert_eq!(
-                page["items"],
-                json!([{"address":args["cell"],"excerpt":"До"}])
-            );
-            assert!(page["next"].is_null());
-        }
-        if minor < 82 {
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":object_id,"cell":{"row":1,"column":0,"language":"ru"}});
+        assert_cell_listing(&mut client, &args, &hello, minor, list_minor, writable);
+        if minor < read_minor {
             assert_eq!(
                 client.response("metadata/spreadsheetCell", &args)["error"]["code"],
                 -32601
@@ -111,6 +209,18 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
         let current = client.request("metadata/spreadsheetCell", &args);
         assert_eq!(current["writable"], writable);
         assert_eq!(current["text"], "До");
+        assert_eq!(
+            current["paths"].as_array().unwrap().len(),
+            if nested { 4 } else { 3 }
+        );
+        if nested {
+            assert!(
+                current["paths"][3]["value"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Notice.xml")
+            );
+        }
         args["snapshot"] = current["snapshot"].clone();
         args["text"] = json!("После");
         if !writable {
@@ -126,6 +236,9 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
         args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
         assert!(client.response("metadata/spreadsheetCellApply", &args)["error"].is_object());
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        if nested {
+            assert_stale_cell_owner(&mut client, &args, &owner, &payload);
+        }
         let result = client.request("metadata/spreadsheetCellApply", &args);
         assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
         assert_ne!(result["generation"], args["generation"]);
@@ -138,17 +251,96 @@ fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
     }
 }
 
+fn assert_cell_listing(
+    client: &mut Client,
+    args: &Value,
+    hello: &Value,
+    minor: u32,
+    required: u32,
+    writable: bool,
+) {
+    let mut list = args.clone();
+    list.as_object_mut().unwrap().remove("cell");
+    assert_eq!(
+        hello["capabilities"]["spreadsheetCells"] == true,
+        minor >= 83 && writable
+    );
+    if minor < required {
+        assert_eq!(
+            client.response("metadata/spreadsheetCells", &list)["error"]["code"],
+            -32601
+        );
+    } else {
+        let page = client.request("metadata/spreadsheetCells", &list);
+        assert_eq!(page["writable"], writable);
+        assert_eq!(
+            page["items"],
+            json!([{"address":args["cell"],"excerpt":"До"}])
+        );
+        assert!(page["next"].is_null());
+    }
+}
+
+fn assert_stale_cell_owner(
+    client: &mut Client,
+    args: &Value,
+    owner: &std::path::Path,
+    payload: &std::path::Path,
+) {
+    let initial = fs::read_to_string(owner).unwrap();
+    fs::write(owner, format!("{initial}\n")).unwrap();
+    assert!(client.response("metadata/spreadsheetCellApply", args)["error"].is_object());
+    assert_eq!(fs::read_to_string(payload).unwrap(), CELL_BODY);
+    fs::write(owner, initial).unwrap();
+}
+
 #[test]
 fn document_spreadsheet_import_binds_document_registration_and_writes_only_body() {
+    check_nested_spreadsheet_import("Document", 84);
+}
+
+#[test]
+fn report_spreadsheet_import_binds_report_registration_and_writes_only_body() {
+    check_nested_spreadsheet_import("Report", 89);
+}
+
+#[test]
+fn data_processor_spreadsheet_import_checks_api_and_preserves_owner() {
+    check_nested_spreadsheet_import("DataProcessor", 91);
+}
+
+fn owner_field(kind: &str) -> &str {
+    match kind {
+        "Document" => "document",
+        "Report" => "report",
+        "DataProcessor" => "dataProcessor",
+        _ => unreachable!("not a test owner"),
+    }
+}
+
+fn owner_id_kind(kind: &str) -> &str {
+    if kind == "DataProcessor" {
+        "data-processor"
+    } else {
+        owner_field(kind)
+    }
+}
+
+fn check_nested_spreadsheet_import(kind: &str, required: u32) {
+    let owner_kind = owner_field(kind);
+    let id_kind = owner_id_kind(kind);
+    let prefix = format!("metadata/{owner_kind}SpreadsheetTemplateImport");
     let dir = support::TestDir::new();
     let root = dir.0.join("nested-spreadsheet");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let config = root.join("src/Configuration.xml");
-    let owner = root.join("src/Documents/Notice.xml");
-    let descriptor = root.join("src/Documents/Notice/Templates/Letter.xml");
-    let payload = root.join("src/Documents/Notice/Templates/Letter/Ext/Template.xml");
-    let config_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>";
-    let doc_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Letter</Template></ChildObjects></Document></MetaDataObject>";
+    let owner = root.join(format!("src/{kind}s/Notice.xml"));
+    let descriptor = root.join(format!("src/{kind}s/Notice/Templates/Letter.xml"));
+    let payload = root.join(format!(
+        "src/{kind}s/Notice/Templates/Letter/Ext/Template.xml"
+    ));
+    let config_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>".replace("Document", kind).into_bytes();
+    let doc_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Letter</Template></ChildObjects></Document></MetaDataObject>".replace("Document", kind).into_bytes();
     let template_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Letter</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></Template></MetaDataObject>";
     let old = b"<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>";
     let updated = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
@@ -161,30 +353,30 @@ fn document_spreadsheet_import_binds_document_registration_and_writes_only_body(
     ] {
         fs::write(path, bytes).unwrap();
     }
-    for (minor, writable) in [(83, true), (84, false), (84, true)] {
+    for (minor, writable) in [(required - 1, true), (required, false), (required, true)] {
         let mut client = Client::new(&root, "ru");
         let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"document-spreadsheet","version":"1"},"allowPropertyEdits":writable}));
         assert_eq!(
-            hello["capabilities"]["documentSpreadsheetTemplateImport"].is_object(),
-            minor == 84 && writable
+            hello["capabilities"][format!("{owner_kind}SpreadsheetTemplateImport")].is_object(),
+            minor == required && writable
         );
         let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Notice/template:Letter"});
-        let read = client.response("metadata/documentSpreadsheetTemplate", &args);
-        if minor < 84 {
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":format!("{id_kind}:Notice/template:Letter")});
+        let read = client.response(&format!("metadata/{owner_kind}SpreadsheetTemplate"), &args);
+        if minor < required {
             assert_eq!(read["error"]["code"], -32601);
             client.finish();
             continue;
         }
         let info = &read["result"];
         assert_eq!(info["writable"], writable);
-        assert_eq!(info["paths"][3]["value"], "Documents/Notice.xml");
+        assert_eq!(info["paths"][3]["value"], format!("{kind}s/Notice.xml"));
         assert!(client.response("metadata/commonSpreadsheetTemplate", &args)["error"].is_object());
         args["snapshot"] = info["snapshot"].clone();
         args["bytes"] = json!(updated.len());
         args["digest"] = json!(snapshot_bytes(updated));
-        let begin = client.response("metadata/documentSpreadsheetTemplateImportBegin", &args);
+        let begin = client.response(&format!("{prefix}Begin"), &args);
         if !writable {
             assert!(begin["error"].is_object());
             client.finish();
@@ -196,35 +388,29 @@ fn document_spreadsheet_import_binds_document_registration_and_writes_only_body(
         assert!(
             client.response("metadata/spreadsheetTemplateImportChunk", &args)["error"].is_object()
         );
-        client.request("metadata/documentSpreadsheetTemplateImportChunk", &args);
-        let plan = client.request("metadata/documentSpreadsheetTemplateImportPreview", &args);
+        client.request(&format!("{prefix}Chunk"), &args);
+        let plan = client.request(&format!("{prefix}Preview"), &args);
         assert_eq!(
             plan["paths"][0],
-            "Documents/Notice/Templates/Letter/Ext/Template.xml"
+            format!("{kind}s/Notice/Templates/Letter/Ext/Template.xml")
         );
         assert_eq!(plan["paths"].as_array().unwrap().len(), 1);
         assert_eq!(fs::read(&payload).unwrap(), old);
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
         fs::write(&owner, [doc_xml.as_slice(), b"\n"].concat()).unwrap();
-        assert!(
-            client.response("metadata/documentSpreadsheetTemplateImportApply", &args)["error"]
-                .is_object()
-        );
+        assert!(client.response(&format!("{prefix}Apply"), &args)["error"].is_object());
         assert_eq!(fs::read(&payload).unwrap(), old);
-        fs::write(&owner, doc_xml).unwrap();
+        fs::write(&owner, &doc_xml).unwrap();
         // Open a fresh upload after the stale attempt so the server never retries a write.
-        let new = client.request("metadata/documentSpreadsheetTemplateImportBegin", &args);
+        let new = client.request(&format!("{prefix}Begin"), &args);
         args["uploadId"] = new["uploadId"].clone();
-        client.request("metadata/documentSpreadsheetTemplateImportChunk", &args);
-        let plan = client.request("metadata/documentSpreadsheetTemplateImportPreview", &args);
+        client.request(&format!("{prefix}Chunk"), &args);
+        let plan = client.request(&format!("{prefix}Preview"), &args);
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
-        let result = client.request("metadata/documentSpreadsheetTemplateImportApply", &args);
+        let result = client.request(&format!("{prefix}Apply"), &args);
         assert_eq!(result["outputSnapshot"], plan["outputSnapshot"]);
         args["generation"] = result["generation"].clone();
-        assert!(
-            client.response("metadata/documentSpreadsheetTemplateImportApply", &args)["error"]
-                .is_object()
-        );
+        assert!(client.response(&format!("{prefix}Apply"), &args)["error"].is_object());
         assert_eq!(fs::read(&payload).unwrap(), updated);
         for (path, bytes) in [
             (&config, config_xml.as_slice()),
@@ -239,35 +425,67 @@ fn document_spreadsheet_import_binds_document_registration_and_writes_only_body(
 
 #[test]
 fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
+    check_nested_creation("2.20", "Document", 85);
+    check_nested_creation("2.22", "Document", 85);
+}
+
+#[test]
+fn report_spreadsheet_creation_is_opt_in_and_does_not_assign_a_main_schema() {
+    check_nested_creation("2.20", "Report", 89);
+    check_nested_creation("2.22", "Report", 89);
+}
+
+#[test]
+fn data_processor_spreadsheet_creation_is_opt_in_for_both_supported_xml_profiles() {
+    check_nested_creation("2.20", "DataProcessor", 91);
+    check_nested_creation("2.22", "DataProcessor", 91);
+}
+
+fn check_nested_creation(version: &str, kind: &str, required: u32) {
+    let owner_kind = owner_field(kind);
+    let id_kind = owner_id_kind(kind);
+    let capability = match kind {
+        "Report" => "reportSpreadsheetTemplateImport",
+        "DataProcessor" => "dataProcessorSpreadsheetTemplateImport",
+        _ => "documentSpreadsheetTemplateCreate",
+    };
     let dir = support::TestDir::new();
     let root = dir.0.join("create-document-spreadsheet");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let config = root.join("src/Configuration.xml");
-    let owner = root.join("src/Documents/Notice.xml");
-    let body = root.join("src/Documents/Notice/Templates/NewSheet/Ext/Template.xml");
-    let module = root.join("src/Documents/Notice/Ext/ManagerModule.bsl");
-    let config_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>";
-    let doc_xml = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects/></Document></MetaDataObject>";
+    let owner = root.join(format!("src/{kind}s/Notice.xml"));
+    let body = root.join(format!(
+        "src/{kind}s/Notice/Templates/NewSheet/Ext/Template.xml"
+    ));
+    let module = root.join(format!("src/{kind}s/Notice/Ext/ManagerModule.bsl"));
+    let config_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Notice</Document></ChildObjects></Configuration></MetaDataObject>".replace("2.20", version).replace("Document", kind);
+    let doc_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notice</Name></Properties><ChildObjects/></Document></MetaDataObject>".replace("2.20", version).replace("Document", kind);
+    let doc_xml = if kind == "Report" {
+        doc_xml.replace("</Properties>", "<MainDataCompositionSchema/></Properties>")
+    } else {
+        doc_xml
+    };
     let xml = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
     fs::create_dir_all(module.parent().unwrap()).unwrap();
-    fs::write(&config, config_xml).unwrap();
-    fs::write(&owner, doc_xml).unwrap();
+    fs::write(&config, &config_xml).unwrap();
+    fs::write(&owner, &doc_xml).unwrap();
     fs::write(&module, b"// untouched\n").unwrap();
-    let prefix = "metadata/documentSpreadsheetTemplateImport";
-    for (minor, writable) in [(84, true), (85, false), (85, true)] {
+    let prefix = format!("metadata/{owner_kind}SpreadsheetTemplateImport");
+    for (minor, writable) in [(required - 1, true), (required, false), (required, true)] {
         let mut client = Client::new(&root, "ru");
         let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"document-spreadsheet-create","version":"1"},"allowPropertyEdits":writable}));
         assert_eq!(
-            hello["capabilities"]["documentSpreadsheetTemplateCreate"] == true,
-            minor == 85 && writable
+            hello["capabilities"].get(capability).is_some(),
+            minor == required && writable
         );
         let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &opened["projects"][0];
         let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-            "document":"document:Notice","name":"NewSheet","digest":snapshot_bytes(xml),"bytes":xml.len()});
+            "name":"NewSheet","digest":snapshot_bytes(xml),"bytes":xml.len()});
+        args[owner_kind] = json!(format!("{id_kind}:Notice"));
         let begin = client.response(&format!("{prefix}Begin"), &args);
         assert!(!body.exists());
-        if minor < 85 || !writable {
+        if minor < required || !writable {
             assert!(begin["error"].is_object());
             client.finish();
             continue;
@@ -276,11 +494,25 @@ fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
         args["offset"] = json!(0);
         args["data"] = json!(STANDARD.encode(xml));
         client.request(&format!("{prefix}Chunk"), &args);
+        let mixed = if version == "2.20" { "2.22" } else { "2.20" };
+        fs::write(&owner, doc_xml.replace(version, mixed)).unwrap();
+        assert_eq!(
+            client.response(&format!("{prefix}Preview"), &args)["error"]["data"]["details"]["reason"],
+            "unsupported_version"
+        );
+        assert!(!body.exists());
+        fs::write(&owner, &doc_xml).unwrap();
         let plan = client.request(&format!("{prefix}Preview"), &args);
-        assert_eq!(plan["objectId"], "document:Notice/template:NewSheet");
+        assert_eq!(
+            plan["objectId"],
+            format!("{id_kind}:Notice/template:NewSheet")
+        );
         assert_eq!(plan["paths"].as_array().unwrap().len(), 3);
         assert_eq!(plan["after"]["snapshot"], args["digest"]);
-        for expected in ["Configuration.xml", "Documents/Notice.xml"] {
+        for expected in [
+            "Configuration.xml".to_owned(),
+            format!("{kind}s/Notice.xml"),
+        ] {
             assert!(
                 plan["inputs"]
                     .as_array()
@@ -295,13 +527,403 @@ fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
         client.request(&format!("{prefix}Apply"), &args);
         assert_eq!(fs::read(&body).unwrap(), xml);
-        assert_eq!(fs::read(&config).unwrap(), config_xml);
+        let created =
+            fs::read_to_string(root.join(format!("src/{kind}s/Notice/Templates/NewSheet.xml")))
+                .unwrap();
+        assert!(created.contains(&format!("version=\"{version}\">")));
+        assert!(created.contains("<Template uuid=\""));
+        assert!(!created.contains("22222222-2222-4222-8222-222222222222"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), config_xml);
         assert_eq!(fs::read(&module).unwrap(), b"// untouched\n");
+        let owner_after = fs::read_to_string(&owner).unwrap();
+        assert!(owner_after.contains("<Template>NewSheet</Template>"));
+        if kind == "Report" {
+            assert!(owner_after.contains("<MainDataCompositionSchema/>"));
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn external_spreadsheet_rpc_binds_standalone_root_and_write_permission() {
+    check_external_cells(
+        ProjectType::Processing,
+        "ExternalDataProcessor",
+        "data-processor",
+        "2.20",
+    );
+    check_external_cells(ProjectType::Report, "ExternalReport", "report", "2.21");
+    check_external_cells(ProjectType::Report, "ExternalReport", "report", "2.22");
+}
+
+fn external_sheet_fixture(
+    root: &std::path::Path,
+    project_type: ProjectType,
+    tag: &str,
+    version: &str,
+) -> [std::path::PathBuf; 3] {
+    let source = root.join("src");
+    let owner = source.join("Notice.xml");
+    let template = source.join("Notice/Templates/Layout.xml");
+    let body = source.join("Notice/Templates/Layout/Ext/Template.xml");
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        format!("[project]\ntype = {:?}\n", project_type.as_str()),
+    )
+    .unwrap();
+    let owner_xml = format!(
+        "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><{tag} uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Layout</Template></ChildObjects></{tag}></MetaDataObject>"
+    );
+    let template_xml = format!(
+        "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Template uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Layout</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></Template></MetaDataObject>"
+    );
+    fs::write(&owner, &owner_xml).unwrap();
+    fs::write(&template, &template_xml).unwrap();
+    fs::write(&body, CELL_BODY).unwrap();
+    [owner, template, body]
+}
+
+fn check_external_cells(project_type: ProjectType, tag: &str, id_kind: &str, version: &str) {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("external-sheet");
+    let [owner, template, body] = external_sheet_fixture(&root, project_type, tag, version);
+    let owner_xml = fs::read_to_string(&owner).unwrap();
+    let template_xml = fs::read_to_string(&template).unwrap();
+    for (minor, writable) in [(91, true), (92, false), (92, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"external-spreadsheet","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["externalSpreadsheetCellEditing"] == true,
+            minor == 92 && writable
+        );
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{id_kind}:Notice/template:Layout")});
+        let list = client.response("metadata/externalSpreadsheetCells", &args);
+        if minor < 92 {
+            assert_eq!(list["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        assert_eq!(list["result"]["writable"], writable);
+        args["cell"] = json!({"row":1,"column":0,"language":"ru"});
+        assert!(client.response("metadata/spreadsheetCell", &args)["error"].is_object());
+        let cell = client.request("metadata/externalSpreadsheetCell", &args);
+        assert_eq!(cell["writable"], writable);
+        assert_eq!(cell["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(cell["paths"][0]["value"], "Notice.xml");
+        assert_eq!(
+            cell["paths"][2]["value"],
+            "Notice/Templates/Layout/Ext/Template.xml"
+        );
+        args["snapshot"] = cell["snapshot"].clone();
+        args["text"] = json!("После");
+        if !writable {
+            assert!(
+                client.response("metadata/externalSpreadsheetCellApply", &args)["error"]
+                    .is_object()
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), CELL_BODY);
+            client.finish();
+            continue;
+        }
+        let review = client.request("metadata/externalSpreadsheetCellPreview", &args);
+        args["outputSnapshot"] = review["outputSnapshot"].clone();
+        assert!(client.response("metadata/spreadsheetCellApply", &args)["error"].is_object());
+        fs::write(&owner, format!("{owner_xml}\n")).unwrap();
+        assert!(
+            client.response("metadata/externalSpreadsheetCellApply", &args)["error"].is_object()
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), CELL_BODY);
+        fs::write(&owner, &owner_xml).unwrap();
+        let applied = client.request("metadata/externalSpreadsheetCellApply", &args);
+        assert_eq!(applied["resultSnapshot"], review["resultSnapshot"]);
+        args["generation"] = applied["generation"].clone();
+        assert!(
+            client.response("metadata/externalSpreadsheetCellApply", &args)["error"].is_object()
+        );
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            CELL_BODY.replace("До", "После")
+        );
+        assert_eq!(fs::read_to_string(&owner).unwrap(), owner_xml);
+        assert_eq!(fs::read_to_string(&template).unwrap(), template_xml);
+        client.finish();
+    }
+}
+
+#[test]
+fn external_spreadsheet_replacement_is_opt_in_and_only_writes_reviewed_body() {
+    check_external_replacement(
+        ProjectType::Processing,
+        "ExternalDataProcessor",
+        "data-processor",
+        "2.20",
+    );
+    check_external_replacement(ProjectType::Report, "ExternalReport", "report", "2.21");
+    check_external_replacement(ProjectType::Report, "ExternalReport", "report", "2.22");
+}
+
+fn check_external_replacement(project_type: ProjectType, tag: &str, id_kind: &str, version: &str) {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("replace-external-sheet");
+    let [owner, template, body] = external_sheet_fixture(&root, project_type, tag, version);
+    let owner_xml = fs::read_to_string(&owner).unwrap();
+    let template_xml = fs::read_to_string(&template).unwrap();
+    let updated = b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n";
+    for (minor, writable) in [(92, true), (93, false), (93, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"replace-external","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["externalSpreadsheetTemplateImport"].is_object(),
+            minor == 93 && writable
+        );
+        assert_eq!(
+            hello["capabilities"]["externalSpreadsheetCellEditing"] == true,
+            writable
+        );
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{id_kind}:Notice/template:Layout")});
+        let read = client.response("metadata/externalSpreadsheetTemplate", &args);
+        if minor < 93 {
+            assert_eq!(read["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        let info = &read["result"];
+        assert_eq!(info["writable"], writable);
+        assert_eq!(info["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(info["paths"][0]["value"], "Notice.xml");
+        assert_eq!(
+            info["paths"][2]["value"],
+            "Notice/Templates/Layout/Ext/Template.xml"
+        );
+        args["snapshot"] = info["snapshot"].clone();
+        args["bytes"] = json!(updated.len());
+        args["digest"] = json!(snapshot_bytes(updated));
+        let mut creation = args.clone();
+        creation["name"] = json!("NotACreateRoute");
+        assert!(
+            client.response("metadata/externalSpreadsheetTemplateImportBegin", &creation)["error"]
+                .is_object()
+        );
+        let begin = client.response("metadata/externalSpreadsheetTemplateImportBegin", &args);
+        if !writable {
+            assert!(begin["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), CELL_BODY);
+            client.finish();
+            continue;
+        }
+        args["uploadId"] = begin["result"]["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(updated));
+        assert!(
+            client.response("metadata/reportSpreadsheetTemplateImportChunk", &args)["error"]
+                .is_object()
+        );
+        client.request("metadata/externalSpreadsheetTemplateImportChunk", &args);
+        let plan = client.request("metadata/externalSpreadsheetTemplateImportPreview", &args);
+        assert_eq!(
+            plan["paths"],
+            json!(["Notice/Templates/Layout/Ext/Template.xml"])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), CELL_BODY);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(
+            client.response("metadata/externalSpreadsheetTemplateImportApply", &args)["error"]
+                .is_object()
+        );
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let applied = client.request("metadata/externalSpreadsheetTemplateImportApply", &args);
+        assert_eq!(applied["resultSnapshot"], plan["resultSnapshot"]);
+        args["generation"] = applied["generation"].clone();
+        assert!(
+            client.response("metadata/externalSpreadsheetTemplateImportApply", &args)["error"]
+                .is_object()
+        );
+        assert_eq!(fs::read(&body).unwrap(), updated);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), owner_xml);
+        assert_eq!(fs::read_to_string(&template).unwrap(), template_xml);
+        client.finish();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CreatedExternalTemplate {
+    Spreadsheet,
+    Text,
+    Binary,
+}
+
+#[test]
+fn external_template_creation_is_separate_and_preserves_existing_templates() {
+    for kind in [
+        CreatedExternalTemplate::Spreadsheet,
+        CreatedExternalTemplate::Text,
+        CreatedExternalTemplate::Binary,
+    ] {
+        check_external_creation(
+            ProjectType::Processing,
+            "ExternalDataProcessor",
+            "data-processor",
+            "2.20",
+            kind,
+        );
+        check_external_creation(
+            ProjectType::Report,
+            "ExternalReport",
+            "report",
+            "2.21",
+            kind,
+        );
+        check_external_creation(
+            ProjectType::Processing,
+            "ExternalDataProcessor",
+            "data-processor",
+            "2.22",
+            kind,
+        );
+    }
+}
+
+fn upload_external_creation(
+    client: &mut Client,
+    args: &mut serde_json::Value,
+    candidate: &[u8],
+    prefix: &str,
+) -> serde_json::Value {
+    let begin = client.request(&format!("{prefix}CreateBegin"), args);
+    args["uploadId"] = begin["uploadId"].clone();
+    args["offset"] = json!(0);
+    args["data"] = json!(STANDARD.encode(candidate));
+    assert!(client.response(&format!("{prefix}ImportChunk"), args)["error"].is_object());
+    client.request(&format!("{prefix}CreateChunk"), args);
+    client.request(&format!("{prefix}CreatePreview"), args)
+}
+
+const fn external_creation_case(
+    kind: CreatedExternalTemplate,
+) -> (u32, &'static str, &'static str, &'static [u8], &'static str) {
+    match kind {
+        CreatedExternalTemplate::Text => (
+            96,
+            "TextDocument",
+            "txt",
+            "\u{feff}Первая\r\nВторая".as_bytes(),
+            "externalTextTemplate",
+        ),
+        CreatedExternalTemplate::Spreadsheet => (
+            94,
+            "SpreadsheetDocument",
+            "xml",
+            b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n",
+            "externalSpreadsheetTemplate",
+        ),
+        CreatedExternalTemplate::Binary => (
+            98,
+            "BinaryData",
+            "bin",
+            b"\x00\xffopaque",
+            "externalBinaryTemplate",
+        ),
+    }
+}
+
+fn check_external_creation(
+    project_type: ProjectType,
+    tag: &str,
+    id_kind: &str,
+    version: &str,
+    kind: CreatedExternalTemplate,
+) {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("create-external-sheet");
+    let [owner, template, existing_body] =
+        external_sheet_fixture(&root, project_type, tag, version);
+    let owner_xml = fs::read_to_string(&owner).unwrap();
+    let template_xml = fs::read_to_string(&template).unwrap();
+    let (api, template_type, ext, candidate, capability) = external_creation_case(kind);
+    let prefix = format!("metadata/{capability}");
+    let payload = format!("Notice/Templates/NewSheet/Ext/Template.{ext}");
+    let created_body = root.join("src").join(&payload);
+    for (minor, writable) in [(api - 1, true), (api, false), (api, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"create-external","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"][format!("{capability}Create")].is_object(),
+            minor == api && writable
+        );
+        assert_eq!(
+            hello["capabilities"][format!("{capability}Import")].is_object(),
+            writable
+        );
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "externalObject":format!("{id_kind}:Notice"),"name":"NewSheet","bytes":candidate.len(),"digest":snapshot_bytes(candidate)});
+        let begin = client.response(&format!("{prefix}CreateBegin"), &args);
+        if minor < api || !writable {
+            assert!(begin["error"].is_object());
+            if minor < api {
+                assert_eq!(begin["error"]["code"], -32601);
+            }
+            assert!(!created_body.exists());
+            client.finish();
+            continue;
+        }
+        let plan = upload_external_creation(&mut client, &mut args, candidate, &prefix);
+        assert_eq!(
+            plan["objectId"],
+            format!("{id_kind}:Notice/template:NewSheet")
+        );
+        let paths = |field: &str| {
+            plan[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|path| path["value"].as_str().unwrap())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            paths("paths"),
+            std::collections::BTreeSet::from([
+                "Notice/Templates/NewSheet.xml",
+                payload.as_str(),
+                "Notice.xml"
+            ])
+        );
+        assert!(paths("inputs").contains("Notice.xml"));
+        assert!(!created_body.exists());
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response(&format!("{prefix}CreateApply"), &args)["error"].is_object());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        fs::write(&owner, format!("{owner_xml}\n")).unwrap();
+        assert!(client.response(&format!("{prefix}CreateApply"), &args)["error"].is_object());
+        assert!(!created_body.exists());
+        fs::write(&owner, &owner_xml).unwrap();
+        let plan = upload_external_creation(&mut client, &mut args, candidate, &prefix);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let saved = client.request(&format!("{prefix}CreateApply"), &args);
+        assert_eq!(saved["objectId"], plan["objectId"]);
+        assert_eq!(saved["outputSnapshot"], plan["outputSnapshot"]);
+        args["generation"] = saved["generation"].clone();
+        assert!(client.response(&format!("{prefix}CreateApply"), &args)["error"].is_object());
+        assert_eq!(fs::read(&created_body).unwrap(), candidate);
+        let new_descriptor =
+            fs::read_to_string(root.join("src/Notice/Templates/NewSheet.xml")).unwrap();
+        assert!(new_descriptor.contains(&format!("version=\"{version}\">")));
+        assert!(new_descriptor.contains(&format!("<TemplateType>{template_type}</TemplateType>")));
         assert!(
             fs::read_to_string(&owner)
                 .unwrap()
                 .contains("<Template>NewSheet</Template>")
         );
+        assert_eq!(fs::read_to_string(&template).unwrap(), template_xml);
+        assert_eq!(fs::read_to_string(&existing_body).unwrap(), CELL_BODY);
         client.finish();
     }
 }

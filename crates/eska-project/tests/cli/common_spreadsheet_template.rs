@@ -3,6 +3,11 @@ use serde_json::{Value, json};
 
 #[test]
 fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats() {
+    check_spreadsheet_import("2.20");
+    check_spreadsheet_import("2.22");
+}
+
+fn check_spreadsheet_import(version: &str) {
     let stand = TestDir::new();
     let config = stand.0.join("src/Configuration.xml");
     let descriptor = stand.0.join("src/CommonTemplates/Таблица.xml");
@@ -15,11 +20,13 @@ fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats()
         "[project]\ntype='configuration'\n",
     )
     .unwrap();
-    let root = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects><CommonTemplate>Таблица</CommonTemplate></ChildObjects></Configuration></MetaDataObject>"#;
-    let metadata = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Таблица</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>"#;
+    let root_xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects><CommonTemplate>Таблица</CommonTemplate></ChildObjects></Configuration></MetaDataObject>"#;
+    let template_xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Таблица</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>"#;
     let body = "\u{feff}<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\"/>\r\n";
-    fs::write(&config, root).unwrap();
-    fs::write(&descriptor, metadata).unwrap();
+    let root = root_xml.replace("2.20", version);
+    let metadata = template_xml.replace("2.20", version);
+    fs::write(&config, &root).unwrap();
+    fs::write(&descriptor, &metadata).unwrap();
     fs::write(&payload, body).unwrap();
     let inspect = || {
         command(&stand.0, "en")
@@ -48,14 +55,13 @@ fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats()
     )
     .unwrap();
     assert!(!inspect().status.success());
-    fs::write(&descriptor, metadata).unwrap();
-    for path in [&config, &descriptor] {
-        let data = fs::read_to_string(path).unwrap().replace("2.20", "2.22");
-        fs::write(path, data).unwrap();
-    }
+    fs::write(&descriptor, &metadata).unwrap();
+    fs::write(&descriptor, template_xml.replace("2.20", "2.21")).unwrap();
     assert!(!inspect().status.success());
-    fs::write(&config, root).unwrap();
-    fs::write(&descriptor, metadata).unwrap();
+    fs::write(&config, root_xml.replace("2.20", "2.21")).unwrap();
+    assert!(!inspect().status.success());
+    fs::write(&config, &root).unwrap();
+    fs::write(&descriptor, &metadata).unwrap();
     let current = success(&inspect());
     let mut input = json!({"schemaVersion":1,"objectId":"common-template:Таблица","snapshot":current["result"]["snapshot"]});
     for invalid in [
@@ -84,7 +90,7 @@ fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats()
     fs::write(&selected, &large).unwrap();
     fs::write(&config, format!("{root}\n")).unwrap();
     assert!(!call("apply", &input).status.success());
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
     success(&call("apply", &input));
     assert_eq!(fs::read(&payload).unwrap(), large.as_bytes());
     assert_eq!(fs::read_to_string(&config).unwrap(), root);
@@ -93,6 +99,11 @@ fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats()
 
 #[test]
 fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selected_bytes() {
+    check_spreadsheet_creation("2.20");
+    check_spreadsheet_creation("2.22");
+}
+
+fn check_spreadsheet_creation(version: &str) {
     let stand = TestDir::new();
     let config = stand.0.join("src/Configuration.xml");
     let descriptor = stand.0.join("src/CommonTemplates/Таблица.xml");
@@ -105,9 +116,10 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
         "[project]\ntype='configuration'\n",
     )
     .unwrap();
-    let root = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    let initial = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    let root = initial.replace("2.20", version);
     let body = "\u{feff}<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\"/>\r\n";
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
     let call = |kind: &str, phase: &str, data: &Value| {
         fs::write(&request, serde_json::to_vec(data).unwrap()).unwrap();
         command(&stand.0, "en")
@@ -125,9 +137,12 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
     fs::write(&selected, "<document/>").unwrap();
     assert!(!call("spreadsheet", "preview", &input).status.success());
     fs::write(&selected, body).unwrap();
-    fs::write(&config, root.replace("2.20", "2.22")).unwrap();
+    fs::write(&config, initial.replace("2.20", "2.21")).unwrap();
     assert!(!call("spreadsheet", "preview", &input).status.success());
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
+    if version == "2.22" {
+        assert!(!call("binary", "preview", &input).status.success());
+    }
     let plan = success(&call("spreadsheet", "preview", &input));
     assert_eq!(plan["result"]["files"].as_array().unwrap().len(), 3);
     assert!(!descriptor.exists());
@@ -138,7 +153,7 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
     fs::write(&selected, body).unwrap();
     fs::write(&config, format!("{root}\n")).unwrap();
     assert!(!call("spreadsheet", "apply", &plan).status.success());
-    fs::write(&config, root).unwrap();
+    fs::write(&config, &root).unwrap();
     fs::create_dir_all(payload.parent().unwrap()).unwrap();
     fs::write(&payload, "foreign").unwrap();
     assert!(!call("spreadsheet", "apply", &plan).status.success());
@@ -156,15 +171,31 @@ fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selec
             .unwrap()
             .contains("<TemplateType>SpreadsheetDocument</TemplateType>")
     );
+    let created = fs::read_to_string(&descriptor).unwrap();
+    assert!(created.contains(&format!("version=\"{version}\">")));
+    assert!(created.contains("<CommonTemplate uuid=\""));
+    assert!(!created.contains("11111111-1111-4111-8111-111111111111"));
     assert!(!call("spreadsheet", "apply", &plan).status.success());
 }
 
 #[test]
 fn spreadsheet_cell_text_keeps_other_languages_cells_and_shared_formats_exact() {
+    check_spreadsheet_cell_text(false);
+    check_spreadsheet_cell_text(true);
+}
+
+fn check_spreadsheet_cell_text(report: bool) {
     let stand = TestDir::new();
     let config = stand.0.join("src/Configuration.xml");
-    let descriptor = stand.0.join("src/CommonTemplates/Таблица.xml");
-    let payload = stand.0.join("src/CommonTemplates/Таблица/Ext/Template.xml");
+    let folder = if report {
+        "Reports/Report/Templates"
+    } else {
+        "CommonTemplates"
+    };
+    let descriptor = stand.0.join(format!("src/{folder}/Таблица.xml"));
+    let payload = stand
+        .0
+        .join(format!("src/{folder}/Таблица/Ext/Template.xml"));
     let input = stand.0.join("cell.json");
     fs::create_dir_all(payload.parent().unwrap()).unwrap();
     fs::write(
@@ -189,19 +220,67 @@ fn spreadsheet_cell_text_keeps_other_languages_cells_and_shared_formats_exact() 
         "<namedItem><name>Печать</name></namedItem><format><font>1</font></format><format><fillType>Template</fillType></format>",
         "</document>\r\n",
     );
-    fs::write(&config, root).unwrap();
-    fs::write(&descriptor, metadata).unwrap();
+    let owner = stand.0.join("src/Reports/Report.xml");
+    let owner_xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Report uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Report</Name></Properties><ChildObjects><Template>Таблица</Template></ChildObjects></Report></MetaDataObject>"#;
+    let (root, metadata, scope, object_id) = if report {
+        fs::write(&owner, owner_xml).unwrap();
+        (
+            root.replace(
+                "<CommonTemplate>Таблица</CommonTemplate>",
+                "<Report>Report</Report>",
+            ),
+            metadata.replace("CommonTemplate", "Template"),
+            "report",
+            "report:Report/template:Таблица",
+        )
+    } else {
+        (
+            root.to_owned(),
+            metadata.to_owned(),
+            "common",
+            "common-template:Таблица",
+        )
+    };
+    fs::write(&config, &root).unwrap();
+    fs::write(&descriptor, &metadata).unwrap();
     fs::write(&payload, body).unwrap();
     let invoke = |suffix: &str, args: &Value| {
         fs::write(&input, serde_json::to_vec(args).unwrap()).unwrap();
         command(&stand.0, "en")
-            .args(["metadata", &format!("common-spreadsheet-cell{suffix}")])
+            .args(["metadata", &format!("{scope}-spreadsheet-cell{suffix}")])
             .arg(&input)
             .output()
             .unwrap()
     };
-    let cell = |column: u32, language: &str| json!({"schemaVersion":1,"objectId":"common-template:Таблица","cell":{"row":4,"column":column,"language":language}});
-    check_spreadsheet_cell_listing(&invoke, &payload, body);
+    let cell = |column: u32, language: &str| json!({"schemaVersion":1,"objectId":object_id,"cell":{"row":4,"column":column,"language":language}});
+    check_spreadsheet_cell_listing(&invoke, &payload, body, object_id);
+    if report {
+        assert!(
+            !command(&stand.0, "en")
+                .args(["metadata", "document-spreadsheet-cells"])
+                .arg(&input)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    check_spreadsheet_cell_patch(&invoke, &cell, &payload, &descriptor, body, &metadata);
+    assert_eq!(fs::read_to_string(&config).unwrap(), root);
+    assert_eq!(fs::read_to_string(&descriptor).unwrap(), metadata);
+    if report {
+        assert_eq!(fs::read_to_string(owner).unwrap(), owner_xml);
+    }
+}
+
+fn check_spreadsheet_cell_patch(
+    invoke: &impl Fn(&str, &Value) -> std::process::Output,
+    cell: &impl Fn(u32, &str) -> Value,
+    payload: &std::path::Path,
+    descriptor: &std::path::Path,
+    body: &str,
+    metadata: &str,
+) {
     let mut request = cell(5, "ru");
     let state = success(&invoke("", &request));
     assert_eq!(state["result"]["text"], "Один & два");
@@ -219,10 +298,10 @@ fn spreadsheet_cell_text_keeps_other_languages_cells_and_shared_formats_exact() 
         body.replace("</document>", "<columns><columnsItem><index>5</index><column><formatIndex>2</formatIndex></column></columnsItem></columns></document>"),
         body.replace("<f>1</f>", "<f>9999</f>"),
     ] {
-        fs::write(&payload, variant).unwrap();
+        fs::write(payload, variant).unwrap();
         assert!(!invoke("", &cell(5, "ru")).status.success());
     }
-    fs::write(&payload, body).unwrap();
+    fs::write(payload, body).unwrap();
     request["snapshot"] = state["result"]["snapshot"].clone();
     request["text"] = json!("Один & два");
     let noop = success(&invoke("-preview", &request));
@@ -230,7 +309,7 @@ fn spreadsheet_cell_text_keeps_other_languages_cells_and_shared_formats_exact() 
     assert_eq!(noop["result"]["paths"], json!([]));
     request["outputSnapshot"] = noop["result"]["outputSnapshot"].clone();
     success(&invoke("-apply", &request));
-    assert_eq!(fs::read_to_string(&payload).unwrap(), body);
+    assert_eq!(fs::read_to_string(payload).unwrap(), body);
     request.as_object_mut().unwrap().remove("outputSnapshot");
     request["text"] = json!("Новый <&>\r\nтекст");
     let plan = success(&invoke("-preview", &request));
@@ -238,12 +317,12 @@ fn spreadsheet_cell_text_keeps_other_languages_cells_and_shared_formats_exact() 
     let mut wrong = request.clone();
     wrong["cell"]["language"] = json!("en");
     assert!(!invoke("-apply", &wrong).status.success());
-    fs::write(&descriptor, format!("{metadata}\n")).unwrap();
+    fs::write(descriptor, format!("{metadata}\n")).unwrap();
     assert!(!invoke("-apply", &request).status.success());
-    fs::write(&descriptor, metadata).unwrap();
+    fs::write(descriptor, metadata).unwrap();
     success(&invoke("-apply", &request));
     assert_eq!(
-        fs::read_to_string(&payload).unwrap(),
+        fs::read_to_string(payload).unwrap(),
         body.replace("Один &amp; два", "Новый &lt;&amp;&gt;&#xD;&#xA;текст")
     );
     assert_eq!(
@@ -251,16 +330,15 @@ fn spreadsheet_cell_text_keeps_other_languages_cells_and_shared_formats_exact() 
         request["text"]
     );
     assert!(!invoke("-apply", &request).status.success());
-    assert_eq!(fs::read_to_string(&config).unwrap(), root);
-    assert_eq!(fs::read_to_string(&descriptor).unwrap(), metadata);
 }
 
 fn check_spreadsheet_cell_listing(
     invoke: &impl Fn(&str, &Value) -> std::process::Output,
     payload: &std::path::Path,
     body: &str,
+    object_id: &str,
 ) {
-    let mut list = json!({"schemaVersion":1,"objectId":"common-template:Таблица"});
+    let mut list = json!({"schemaVersion":1,"objectId":object_id});
     let page = success(&invoke("s", &list));
     assert_eq!(
         page["result"]["items"],

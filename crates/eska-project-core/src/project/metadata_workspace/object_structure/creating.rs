@@ -67,14 +67,7 @@ impl ProjectSession {
     ) -> Result<ObjectPlan, ObjectError> {
         let (id, owner) = self.target_identity(kind, name, parent, inputs)?;
         let identities = templates::allocate(kind, data.identities)?;
-        let descriptor = object_descriptor(
-            kind,
-            name,
-            request,
-            &owner,
-            &identities,
-            data.payload.map(TemplatePayload::kind),
-        )?;
+        let descriptor = object_descriptor(kind, name, request, &owner, &identities, data.payload)?;
         let mut plan = empty_plan(request, Some(id.clone()), identities);
         let root = self.project().source().to_path_buf();
         let after = if let Some(path) = self.new_descriptor(&id, &owner)? {
@@ -150,7 +143,7 @@ fn object_descriptor(
     request: &ObjectRequest,
     owner: &super::context::Context,
     identities: &BTreeMap<String, String>,
-    template_type: Option<&str>,
+    payload: Option<&TemplatePayload<'_>>,
 ) -> Result<String, ObjectError> {
     let table_mode = match request {
         ObjectRequest::Create {
@@ -171,6 +164,8 @@ fn object_descriptor(
         }
         _ => None,
     };
+    let template_type = payload.map(TemplatePayload::kind);
+    let external = matches!(payload, Some(TemplatePayload::External(..)));
     let owner_document = (template_type.is_some()
         || matches!(
             kind,
@@ -188,11 +183,13 @@ fn object_descriptor(
         .and_then(|document| document.root_element().attribute("version"));
     if let Some(template_type) = template_type
         && (!(owner.kind == MetadataKind::Configuration
-            || (owner.kind == MetadataKind::Document
-                && kind == MetadataKind::Template
-                && template_type == "SpreadsheetDocument"
-                && owner_version == Some("2.20")))
-            || !matches!(owner_version, Some("2.20" | "2.22"))
+            || (matches!(
+                owner.kind,
+                MetadataKind::Document | MetadataKind::Report | MetadataKind::DataProcessor
+            ) && kind == MetadataKind::Template
+                && (external || template_type == "SpreadsheetDocument")))
+            || !(matches!(owner_version, Some("2.20" | "2.22"))
+                || external && owner_version == Some("2.21"))
             || template_type == "HTMLDocument" && owner_version != Some("2.20"))
     {
         return Err(crate::project::metadata_objects::invalid(

@@ -27,7 +27,7 @@ pub struct SpreadsheetCellState {
     pub snapshot: String,
     pub writable: bool,
     pub text: String,
-    pub paths: [PathBuf; 3],
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,6 +69,18 @@ pub struct SpreadsheetCellPage {
     next: Option<SpreadsheetCellCursor>,
 }
 
+fn target_for_cell(id: &ObjectId) -> Target<'static> {
+    if id.as_str().starts_with("document:") && id.as_str().contains("/template:") {
+        Target::DocumentSpreadsheet
+    } else if id.as_str().starts_with("report:") && id.as_str().contains("/template:") {
+        Target::ReportSpreadsheet
+    } else if id.as_str().starts_with("data-processor:") && id.as_str().contains("/template:") {
+        Target::DataProcessorSpreadsheet
+    } else {
+        Target::Spreadsheet
+    }
+}
+
 impl ProjectSession {
     /// Read a supported existing localized plain-text cell.
     /// # Errors
@@ -78,14 +90,38 @@ impl ProjectSession {
         id: &ObjectId,
         address: &SpreadsheetCellAddress,
     ) -> Result<SpreadsheetCellState, ObjectError> {
-        let source =
-            self.template_source(id, Target::Spreadsheet, TemplateText::spreadsheet_bytes)?;
+        self.spreadsheet_cell_in(id, address, target_for_cell(id))
+    }
+
+    /// Read a declared cell of an external processor or report.
+    /// # Errors
+    /// Rejects unsupported owners, layouts, coordinates and text records.
+    pub fn external_spreadsheet_cell(
+        &self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+    ) -> Result<SpreadsheetCellState, ObjectError> {
+        self.spreadsheet_cell_in(id, address, Target::ExternalSpreadsheet)
+    }
+
+    fn spreadsheet_cell_in(
+        &self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+        target: Target<'_>,
+    ) -> Result<SpreadsheetCellState, ObjectError> {
+        let source = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
         let cell = locate(&source.bytes, address)?;
         Ok(SpreadsheetCellState {
             snapshot: source.state.snapshot,
             writable: source.state.writable,
             text: cell.text,
-            paths: source.state.source_paths,
+            paths: source
+                .state
+                .source_paths
+                .into_iter()
+                .chain(source.state.parent_descriptor)
+                .collect(),
         })
     }
 
@@ -97,8 +133,27 @@ impl ProjectSession {
         id: &ObjectId,
         cursor: Option<&SpreadsheetCellCursor>,
     ) -> Result<SpreadsheetCellPage, ObjectError> {
-        let source =
-            self.template_source(id, Target::Spreadsheet, TemplateText::spreadsheet_bytes)?;
+        self.spreadsheet_cells_in(id, cursor, target_for_cell(id))
+    }
+
+    /// List editable cells of an external processor or report template.
+    /// # Errors
+    /// Rejects unsupported profiles, stale cursors or excessive merge complexity.
+    pub fn external_spreadsheet_cells(
+        &self,
+        id: &ObjectId,
+        cursor: Option<&SpreadsheetCellCursor>,
+    ) -> Result<SpreadsheetCellPage, ObjectError> {
+        self.spreadsheet_cells_in(id, cursor, Target::ExternalSpreadsheet)
+    }
+
+    fn spreadsheet_cells_in(
+        &self,
+        id: &ObjectId,
+        cursor: Option<&SpreadsheetCellCursor>,
+        target: Target<'_>,
+    ) -> Result<SpreadsheetCellPage, ObjectError> {
+        let source = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
         if let Some(cursor) = cursor {
             if cursor.snapshot != source.state.snapshot {
                 return Err(EditError::Conflict.into());
@@ -136,7 +191,47 @@ impl ProjectSession {
         new_text: &str,
         output: Option<&str>,
     ) -> Result<SpreadsheetCellEdit, ObjectError> {
+        self.edit_spreadsheet_cell_in(id, address, snapshot, new_text, output, target_for_cell(id))
+    }
+
+    /// Preview or edit one localized cell of an external processor or report.
+    /// # Errors
+    /// Rejects stale snapshots, unsupported text and protected files.
+    pub fn edit_external_spreadsheet_cell(
+        &mut self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+        snapshot: &str,
+        new_text: &str,
+        output: Option<&str>,
+    ) -> Result<SpreadsheetCellEdit, ObjectError> {
+        self.edit_spreadsheet_cell_in(
+            id,
+            address,
+            snapshot,
+            new_text,
+            output,
+            Target::ExternalSpreadsheet,
+        )
+    }
+
+    fn edit_spreadsheet_cell_in(
+        &mut self,
+        id: &ObjectId,
+        address: &SpreadsheetCellAddress,
+        snapshot: &str,
+        new_text: &str,
+        output: Option<&str>,
+        target: Target<'_>,
+    ) -> Result<SpreadsheetCellEdit, ObjectError> {
         let escaped = escape(new_text)?;
+        let operation = match target {
+            Target::DocumentSpreadsheet => "document-spreadsheet-cell",
+            Target::ReportSpreadsheet => "report-spreadsheet-cell",
+            Target::DataProcessorSpreadsheet => "data-processor-spreadsheet-cell",
+            Target::ExternalSpreadsheet => "external-spreadsheet-cell",
+            _ => OPERATION,
+        };
         let guard = output
             .map(|_| Guard::acquire(self.project().root()))
             .transpose()?;
@@ -148,7 +243,7 @@ impl ProjectSession {
             inputs,
             bytes,
             ..
-        } = self.template_source(id, Target::Spreadsheet, TemplateText::spreadsheet_bytes)?;
+        } = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
         if state.snapshot != snapshot {
             return Err(EditError::Conflict.into());
         }
@@ -158,7 +253,7 @@ impl ProjectSession {
         let cell = locate(&bytes, address)?;
         let changed = cell.text != new_text;
         let reviewed = snapshot_bytes(
-            &serde_json::to_vec(&(OPERATION, id, address, snapshot, new_text))
+            &serde_json::to_vec(&(operation, id, address, snapshot, new_text))
                 .map_err(|_| EditError::InvalidValue)?,
         );
         if output.is_some_and(|output| output != reviewed) {
@@ -174,7 +269,7 @@ impl ProjectSession {
             next.extend_from_slice(escaped.as_bytes());
             next.extend_from_slice(&bytes[cell.range.end..]);
             let result_snapshot =
-                inputs.snapshot_replacing(&(Target::Spreadsheet.key(), id), &state.path, &next)?;
+                inputs.snapshot_replacing(&(target.key(), id), &state.path, &next)?;
             let path = state.path;
             if let Some(guard) = guard {
                 self.publish_template_body(
@@ -263,11 +358,76 @@ fn index(node: Node<'_, '_>, key: &'static str) -> Result<Option<u32>, ObjectErr
 // The descriptor's cell <tl> is also used for substitution templates. An
 // absent fillType on a verified style does not prove that inherited styles
 // are text. Check the applicable row, column and default styles as well.
+#[derive(Default)]
+struct ColumnFormats {
+    default: Option<u32>,
+    columns: BTreeMap<u32, Option<u32>>,
+}
+
+impl ColumnFormats {
+    fn read(set: Node<'_, '_>) -> Result<Self, ObjectError> {
+        let mut default = None;
+        let mut columns = BTreeMap::new();
+        for entry in children(set, SPREADSHEET, "columnsItem") {
+            let col = scalar(entry, "index")?.ok_or_else(unsupported)?;
+            let format = index(required(entry, SPREADSHEET, "column")?, "formatIndex")?;
+            if col == "-1" {
+                if default.replace(format).is_some() {
+                    return Err(unsupported());
+                }
+            } else {
+                let col = col.parse().map_err(|_| unsupported())?;
+                // Platform exports may retain format records at or past the set's size.
+                if columns.insert(col, format).is_some() {
+                    return Err(unsupported());
+                }
+            }
+        }
+        Ok(Self {
+            default: default.flatten(),
+            columns,
+        })
+    }
+
+    fn at(&self, column: u32) -> Option<u32> {
+        self.columns.get(&column).copied().flatten()
+    }
+}
+
 struct PlainFormats {
     formats: Vec<bool>,
     default: Option<u32>,
-    default_column: Option<u32>,
-    columns: BTreeMap<u32, Option<u32>>,
+    main: ColumnFormats,
+    named: BTreeMap<u128, ColumnFormats>,
+}
+
+fn column_set_id(id: &str) -> Result<u128, ObjectError> {
+    if id.len() != 36 {
+        return Err(unsupported());
+    }
+    id.bytes().enumerate().try_fold(0_u128, |value, (i, ch)| {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            return if ch == b'-' {
+                Ok(value)
+            } else {
+                Err(unsupported())
+            };
+        }
+        let digit = char::from(ch).to_digit(16).ok_or_else(unsupported)?;
+        Ok((value << 4) | u128::from(digit))
+    })
+}
+
+// Other spellings or namespace lookalikes must never silently select the main layout.
+fn column_scope(node: Node<'_, '_>, supported: &'static str) -> Result<Option<u128>, ObjectError> {
+    if node.children().filter(Node::is_element).any(|field| {
+        let tag = field.tag_name();
+        matches!(tag.name(), "id" | "columnsID" | "columnsId" | "columnSetID")
+            && (tag.name() != supported || tag.namespace() != Some(SPREADSHEET))
+    }) {
+        return Err(unsupported());
+    }
+    scalar(node, supported)?.map(column_set_id).transpose()
 }
 
 impl PlainFormats {
@@ -285,43 +445,51 @@ impl PlainFormats {
                     && matches!(scalar(format, "fillType")?, None | Some("Text")))
             })
             .collect::<Result<_, ObjectError>>()?;
-        let mut default_column = None;
-        let mut columns = BTreeMap::new();
-        if let Some(set) = unique(root, SPREADSHEET, "columns")? {
-            for entry in children(set, SPREADSHEET, "columnsItem") {
-                let col = scalar(entry, "index")?.ok_or_else(unsupported)?;
-                let format = index(required(entry, SPREADSHEET, "column")?, "formatIndex")?;
-                if col == "-1" {
-                    if default_column.replace(format).is_some() {
-                        return Err(unsupported());
-                    }
-                } else {
-                    let col = col.parse().map_err(|_| unsupported())?;
-                    if columns.insert(col, format).is_some() {
-                        return Err(unsupported());
-                    }
+        let mut main = None;
+        let mut named = BTreeMap::new();
+        for set in children(root, SPREADSHEET, "columns") {
+            let columns = ColumnFormats::read(set)?;
+            if let Some(id) = column_scope(set, "id")? {
+                if named.insert(id, columns).is_some() {
+                    return Err(unsupported());
                 }
+            } else if main.replace(columns).is_some() {
+                return Err(unsupported());
             }
         }
         Ok(Self {
             formats,
             default: index(root, "defaultFormatIndex")?,
-            default_column: default_column.flatten(),
-            columns,
+            main: main.unwrap_or_default(),
+            named,
         })
+    }
+
+    fn row_formats(
+        &self,
+        row: Node<'_, '_>,
+    ) -> Result<(Option<u32>, Option<&ColumnFormats>), ObjectError> {
+        let columns = column_scope(row, "columnsID")?
+            .map(|id| self.named.get(&id).ok_or_else(unsupported))
+            .transpose()?;
+        Ok((index(row, "formatIndex")?, columns))
     }
 
     fn require_text(
         &self,
-        row_format: Option<u32>,
+        (row, selected): (Option<u32>, Option<&ColumnFormats>),
         cell: Node<'_, '_>,
         column: u32,
     ) -> Result<(), ObjectError> {
+        // Check both the selected layout and main layout conservatively; an unverified
+        // override must not make an inherited template/parameter look like literal text.
         let candidates = [
             index(cell, "f")?,
-            row_format,
-            self.columns.get(&column).copied().flatten(),
-            self.default_column,
+            row,
+            selected.and_then(|set| set.at(column)),
+            selected.and_then(|set| set.default),
+            self.main.at(column),
+            self.main.default,
             self.default,
         ];
         if candidates.into_iter().flatten().any(|index| {
@@ -336,18 +504,6 @@ impl PlainFormats {
         }
         Ok(())
     }
-}
-
-fn row_format(row: Node<'_, '_>) -> Result<Option<u32>, ObjectError> {
-    if row.children().filter(Node::is_element).any(|child| {
-        matches!(
-            child.tag_name().name(),
-            "columnsID" | "columnsId" | "columnSetID"
-        )
-    }) {
-        return Err(unsupported());
-    }
-    index(row, "formatIndex")
 }
 
 type IndexedNodes<'a, 'input> = Vec<(u32, Node<'a, 'input>)>;
@@ -386,6 +542,11 @@ struct Merge {
 fn merges(root: Node<'_, '_>) -> Result<Vec<Merge>, ObjectError> {
     children(root, SPREADSHEET, "merge")
         .map(|merge| {
+            // Untagged merges still cover their coordinates on named rows.
+            // Do not infer the meaning of layout-scoped merges.
+            if column_scope(merge, "columnsID")?.is_some() {
+                return Err(unsupported());
+            }
             let row = index(merge, "r")?.ok_or_else(unsupported)?;
             let column = index(merge, "c")?.ok_or_else(unsupported)?;
             let end_row = row
@@ -491,7 +652,8 @@ fn locate(bytes: &[u8], address: &SpreadsheetCellAddress) -> Result<Cell, Object
         .ok_or_else(unsupported)?
         .1;
     let cell = required(cell, SPREADSHEET, "c")?;
-    PlainFormats::read(root)?.require_text(row_format(row)?, cell, address.column)?;
+    let formats = PlainFormats::read(root)?;
+    formats.require_text(formats.row_formats(row)?, cell, address.column)?;
     let content = translations(cell)?
         .get(address.language.as_str())
         .copied()
@@ -518,7 +680,7 @@ fn choices(
         let Ok(row) = required(row, SPREADSHEET, "row") else {
             continue;
         };
-        let Ok(row_format) = row_format(row) else {
+        let Ok(row_formats) = formats.row_formats(row) else {
             continue;
         };
         let Ok(columns) = indexed(children(row, SPREADSHEET, "c"), "i", true) else {
@@ -534,7 +696,7 @@ fn choices(
             let Ok(items) = translations(cell) else {
                 continue;
             };
-            if formats.require_text(row_format, cell, column).is_err() {
+            if formats.require_text(row_formats, cell, column).is_err() {
                 continue;
             }
             budget = budget
@@ -601,4 +763,80 @@ fn escape(value: &str) -> Result<String, ObjectError> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    const SET: &str = "ec5659fd-ece2-4768-986a-fec291d05381";
+    const MAIN: &str = "<columns><size>12</size></columns>";
+    const LAYOUTS: &str = "<columns><id>ec5659fd-ece2-4768-986a-fec291d05381</id><size>1</size><columnsItem><index>1</index><column><formatIndex>2</formatIndex></column></columnsItem></columns>";
+    const TEXT: &str =
+        "<c><tl><v8:item><v8:lang>ru</v8:lang><v8:content>Строка</v8:content></v8:item></tl></c>";
+    const MERGE: &str = "<merge><r>4</r><c>2</c><w>1</w></merge>";
+
+    fn sheet(layouts: &str, reference: &str, merge: &str) -> String {
+        format!(
+            "<document xmlns='{SPREADSHEET}' xmlns:v8='{CORE}'>{MAIN}{layouts}             <rowsItem><index>4</index><row>{reference}             <c>{TEXT}</c><c>{TEXT}</c><c>{TEXT}</c><c>{TEXT}</c></row></rowsItem>             <format/><format><fillType>Parameter</fillType></format>{merge}</document>"
+        )
+    }
+
+    fn address(column: u32) -> SpreadsheetCellAddress {
+        SpreadsheetCellAddress {
+            row: 4,
+            column,
+            language: "ru".to_owned(),
+        }
+    }
+
+    #[test]
+    fn named_layout_checks_column_style_and_untagged_merge() {
+        let linked = format!("<columnsID>{SET}</columnsID>");
+        let source = sheet(LAYOUTS, &linked, MERGE);
+        let source = source.as_bytes();
+        assert_eq!(locate(source, &address(0)).ok().unwrap().text, "Строка");
+        assert!(
+            locate(source, &address(1)).is_err(),
+            "named column parameter style, even at index=size"
+        );
+        assert!(locate(source, &address(2)).is_ok(), "merge anchor");
+        assert!(locate(source, &address(3)).is_err(), "covered slot");
+        assert_eq!(
+            choices(source, None)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.address.column)
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+        let ordinary = sheet(LAYOUTS, "", MERGE);
+        assert!(
+            locate(ordinary.as_bytes(), &address(1)).is_ok(),
+            "unreferenced named format must not leak"
+        );
+    }
+
+    #[test]
+    fn unknown_duplicate_or_ambiguous_column_ids_are_not_assumed_to_be_default() {
+        let linked = format!("<columnsID>{SET}</columnsID>");
+        let wrong = linked.replace(SET, "8c5659fd-ece2-4768-986a-fec291d05381");
+        let alias = linked.replace("columnsID", "columnsId");
+        let duplicate = format!(
+            "{LAYOUTS}{}",
+            LAYOUTS.replace(SET, &SET.to_ascii_uppercase())
+        );
+        let tagged = format!("<merge><r>4</r><c>2</c><w>1</w>{linked}</merge>");
+        for source in [
+            sheet(LAYOUTS, &wrong, MERGE),
+            sheet(LAYOUTS, &alias, MERGE),
+            sheet(LAYOUTS, &format!("{linked}{linked}"), MERGE),
+            sheet(&duplicate, &linked, MERGE),
+            sheet(MAIN, "", MERGE),
+            sheet(LAYOUTS, &linked, &tagged),
+        ] {
+            assert!(locate(source.as_bytes(), &address(0)).is_err());
+            assert!(choices(source.as_bytes(), None).map_or(true, |choices| choices.is_empty()));
+        }
+    }
 }

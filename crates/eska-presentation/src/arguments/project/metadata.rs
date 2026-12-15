@@ -77,6 +77,38 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonSpreadsheetCellApply(InputArgs),
     #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCells(InputArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCell(InputArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCellPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    DocumentSpreadsheetCellApply(InputArgs),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetCells(InputArgs),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetCell(InputArgs),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetCellPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetCellApply(InputArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetCells(InputArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetCell(InputArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetCellPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetCellApply(InputArgs),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetCells(InputArgs),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetCell(InputArgs),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetCellPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetCellApply(InputArgs),
+    #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     DocumentSpreadsheetTemplate(InspectArgs),
@@ -88,6 +120,36 @@ pub enum MetadataCommand {
     DocumentSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
     DocumentSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalSpreadsheetTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
     CommonSpreadsheetTemplatePreview(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
@@ -105,6 +167,16 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonBinaryTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    ExternalBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    ExternalBinaryTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalBinaryTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalBinaryTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ExternalBinaryTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     CommonTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     CommonTextTemplateCreatePreview(CommonTextTemplateInput),
@@ -115,15 +187,41 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonTextTemplateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
+    ExternalTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    ExternalTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalTextTemplateCreateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     CommonHtmlTemplate(CommonHtmlTemplateArgs),
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateCreatePreview(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateCreateApply(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
+    CommonHtmlPageAdd(InspectArgs),
+    #[command(disable_help_flag = true)]
+    CommonHtmlPageAddPreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    CommonHtmlPageAddApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
     CommonHtmlTemplatePreview(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalHtmlTemplate(CommonHtmlTemplateArgs),
+    #[command(disable_help_flag = true)]
+    ExternalHtmlTemplatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalHtmlTemplateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalHtmlTemplateCreatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalHtmlTemplateCreateApply(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
     WsReferencePreview(WsReferenceInput),
     #[command(disable_help_flag = true)]
