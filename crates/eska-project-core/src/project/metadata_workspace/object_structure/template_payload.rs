@@ -20,6 +20,7 @@ use serde::Serialize;
 pub(super) enum ExternalTemplateKind {
     Spreadsheet,
     Text,
+    Binary,
 }
 
 impl ExternalTemplateKind {
@@ -27,6 +28,7 @@ impl ExternalTemplateKind {
         match self {
             Self::Spreadsheet => "SpreadsheetDocument",
             Self::Text => "TextDocument",
+            Self::Binary => "BinaryData",
         }
     }
 
@@ -34,6 +36,7 @@ impl ExternalTemplateKind {
         match self {
             Self::Spreadsheet => XML_PAYLOAD,
             Self::Text => PAYLOAD,
+            Self::Binary => BINARY_PAYLOAD,
         }
     }
 
@@ -41,6 +44,7 @@ impl ExternalTemplateKind {
         match self {
             Self::Spreadsheet => "spreadsheet",
             Self::Text => "text",
+            Self::Binary => "payload",
         }
     }
 
@@ -48,6 +52,7 @@ impl ExternalTemplateKind {
         match self {
             Self::Spreadsheet => validate_spreadsheet(bytes).map(|_| ()),
             Self::Text => TemplateText::validate(bytes).map(|_| ()),
+            Self::Binary => TemplateBinary::summarize(bytes).map(|_| ()),
         }
     }
 }

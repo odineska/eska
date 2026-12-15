@@ -752,29 +752,40 @@ fn check_external_replacement(project_type: ProjectType, tag: &str, id_kind: &st
     }
 }
 
+#[derive(Clone, Copy)]
+enum CreatedExternalTemplate {
+    Spreadsheet,
+    Text,
+    Binary,
+}
+
 #[test]
 fn external_template_creation_is_separate_and_preserves_existing_templates() {
-    for text in [false, true] {
+    for kind in [
+        CreatedExternalTemplate::Spreadsheet,
+        CreatedExternalTemplate::Text,
+        CreatedExternalTemplate::Binary,
+    ] {
         check_external_creation(
             ProjectType::Processing,
             "ExternalDataProcessor",
             "data-processor",
             "2.20",
-            text,
+            kind,
         );
         check_external_creation(
             ProjectType::Report,
             "ExternalReport",
             "report",
             "2.21",
-            text,
+            kind,
         );
         check_external_creation(
             ProjectType::Processing,
             "ExternalDataProcessor",
             "data-processor",
             "2.22",
-            text,
+            kind,
         );
     }
 }
@@ -795,24 +806,30 @@ fn upload_external_creation(
 }
 
 const fn external_creation_case(
-    text: bool,
+    kind: CreatedExternalTemplate,
 ) -> (u32, &'static str, &'static str, &'static [u8], &'static str) {
-    if text {
-        (
+    match kind {
+        CreatedExternalTemplate::Text => (
             96,
             "TextDocument",
             "txt",
             "\u{feff}Первая\r\nВторая".as_bytes(),
             "externalTextTemplate",
-        )
-    } else {
-        (
+        ),
+        CreatedExternalTemplate::Spreadsheet => (
             94,
             "SpreadsheetDocument",
             "xml",
             b"\xef\xbb\xbf<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'/>\r\n",
             "externalSpreadsheetTemplate",
-        )
+        ),
+        CreatedExternalTemplate::Binary => (
+            98,
+            "BinaryData",
+            "bin",
+            b"\x00\xffopaque",
+            "externalBinaryTemplate",
+        ),
     }
 }
 
@@ -821,7 +838,7 @@ fn check_external_creation(
     tag: &str,
     id_kind: &str,
     version: &str,
-    text: bool,
+    kind: CreatedExternalTemplate,
 ) {
     let dir = support::TestDir::new();
     let root = dir.0.join("create-external-sheet");
@@ -829,7 +846,7 @@ fn check_external_creation(
         external_sheet_fixture(&root, project_type, tag, version);
     let owner_xml = fs::read_to_string(&owner).unwrap();
     let template_xml = fs::read_to_string(&template).unwrap();
-    let (api, template_type, ext, candidate, capability) = external_creation_case(text);
+    let (api, template_type, ext, candidate, capability) = external_creation_case(kind);
     let prefix = format!("metadata/{capability}");
     let payload = format!("Notice/Templates/NewSheet/Ext/Template.{ext}");
     let created_body = root.join("src").join(&payload);

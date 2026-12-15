@@ -350,7 +350,7 @@ fn defaults(kind: MetadataKind, name: &str, creation_variant: Option<&str>) -> S
         K::PaletteColor => "<Color>#000000</Color>".to_owned(),
         K::CommonTemplate | K::Template if creation_variant == Some("TextDocument") => "<TemplateType>TextDocument</TemplateType>".to_owned(),
         K::CommonTemplate | K::Template if creation_variant == Some("SpreadsheetDocument") => "<TemplateType>SpreadsheetDocument</TemplateType>".to_owned(),
-        K::CommonTemplate if creation_variant == Some("BinaryData") => "<TemplateType>BinaryData</TemplateType>".to_owned(),
+        K::CommonTemplate | K::Template if creation_variant == Some("BinaryData") => "<TemplateType>BinaryData</TemplateType>".to_owned(),
         K::CommonTemplate if creation_variant == Some("HTMLDocument") => "<TemplateType>HTMLDocument</TemplateType>".to_owned(),
         K::CommonPicture => "<AvailabilityForChoice>false</AvailabilityForChoice><AvailabilityForAppearance>false</AvailabilityForAppearance>".to_owned(),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),

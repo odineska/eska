@@ -165,28 +165,46 @@ fn common_binary_template_command(
     let parse_id = |id: &Value| serde_json::from_value(id.clone()).map_err(|_| bad());
     let object_failure = crate::ide::authoring::object_failure;
     match command {
-        MetadataCommand::CommonBinaryTemplateCreatePreview(args) => {
-            let input = read_input(&args.input, &["schemaVersion", "name"])?;
+        MetadataCommand::CommonBinaryTemplateCreatePreview(args)
+        | MetadataCommand::ExternalBinaryTemplateCreatePreview(args) => {
+            let external = matches!(
+                command,
+                MetadataCommand::ExternalBinaryTemplateCreatePreview(_)
+            );
+            let fields: &[&str] = if external {
+                &["schemaVersion", "name", "externalObject"]
+            } else {
+                &["schemaVersion", "name"]
+            };
+            let input = read_input(&args.input, fields)?;
             let name = input["name"].as_str().ok_or_else(bad)?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
-            project
-                .preview_create_common_binary_template(name, &bytes)
-                .map(|plan| crate::ide::authoring::object_plan(&plan))
-                .map_err(object_failure)
-        }
-        MetadataCommand::CommonBinaryTemplateCreateApply(args) => {
-            let input = read_json(&args.input)?;
-            let plan = &input["result"];
-            if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
-                return Err(bad());
+            if external {
+                project.preview_create_external_binary_template(
+                    &parse_id(&input["externalObject"])?,
+                    name,
+                    &bytes,
+                )
+            } else {
+                project.preview_create_common_binary_template(name, &bytes)
             }
-            let prepared: PreparedObject =
-                serde_json::from_value(plan["prepared"].clone()).map_err(|_| bad())?;
+            .map(|plan| crate::ide::authoring::object_plan(&plan))
+            .map_err(object_failure)
+        }
+        MetadataCommand::CommonBinaryTemplateCreateApply(args)
+        | MetadataCommand::ExternalBinaryTemplateCreateApply(args) => {
+            let prepared = read_template_creation_plan(&args.input)?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
-            project
-                .apply_create_common_binary_template(&prepared, &bytes)
-                .map(|result| crate::ide::authoring::object_result(&result))
-                .map_err(object_failure)
+            if matches!(
+                command,
+                MetadataCommand::ExternalBinaryTemplateCreateApply(_)
+            ) {
+                project.apply_create_external_binary_template(&prepared, &bytes)
+            } else {
+                project.apply_create_common_binary_template(&prepared, &bytes)
+            }
+            .map(|result| crate::ide::authoring::object_result(&result))
+            .map_err(object_failure)
         }
         MetadataCommand::CommonBinaryTemplate(args)
         | MetadataCommand::ExternalBinaryTemplate(args) => {
@@ -241,7 +259,9 @@ fn resource_command(
         | MetadataCommand::CommonBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplate(_)
         | MetadataCommand::ExternalBinaryTemplatePreview(_)
-        | MetadataCommand::ExternalBinaryTemplateApply(_) => {
+        | MetadataCommand::ExternalBinaryTemplateApply(_)
+        | MetadataCommand::ExternalBinaryTemplateCreatePreview(_)
+        | MetadataCommand::ExternalBinaryTemplateCreateApply(_) => {
             common_binary_template_command(project, command)
         }
         MetadataCommand::CommonSpreadsheetCells(_)

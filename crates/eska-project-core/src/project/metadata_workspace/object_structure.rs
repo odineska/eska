@@ -354,6 +354,23 @@ impl ProjectSession {
         )
     }
 
+    /// Plan creation of a binary template in a standalone external report or processor.
+    /// # Errors
+    /// Rejects unsupported ownership, payload size, profile or occupied paths.
+    pub fn preview_create_external_binary_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Binary),
+        )
+    }
+
     fn preview_create_nested_template(
         &self,
         owner: &ObjectId,
@@ -448,6 +465,21 @@ impl ProjectSession {
             prepared,
             bytes,
             NestedTemplateKind::External(ExternalTemplateKind::Text),
+        )
+    }
+
+    /// Apply a reviewed external binary template creation with identical bytes.
+    /// # Errors
+    /// Rejects stale plans, changed bytes, and unsupported or protected owners.
+    pub fn apply_create_external_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Binary),
         )
     }
 
