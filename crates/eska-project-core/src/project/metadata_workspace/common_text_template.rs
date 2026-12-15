@@ -1101,10 +1101,7 @@ fn verify_descriptor(
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
     let supported = match target {
-        Target::Spreadsheet
-        | Target::DocumentSpreadsheet
-        | Target::ReportSpreadsheet
-        | Target::DataProcessorSpreadsheet => {
+        Target::Spreadsheet | Target::DocumentSpreadsheet | Target::DataProcessorSpreadsheet => {
             matches!(version, Some("2.20" | "2.22"))
         }
         Target::ExternalSpreadsheet
@@ -1112,7 +1109,9 @@ fn verify_descriptor(
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) => version == Some("2.20"),
-        Target::Text | Target::Binary => matches!(version, Some("2.20" | "2.21" | "2.22")),
+        Target::Text | Target::Binary | Target::ReportSpreadsheet => {
+            matches!(version, Some("2.20" | "2.21" | "2.22"))
+        }
     };
     if !supported || body.attribute("version") != version {
         return Err(invalid(target.field(), "unsupported_version"));

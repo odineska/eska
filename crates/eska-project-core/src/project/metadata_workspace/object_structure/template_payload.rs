@@ -235,8 +235,10 @@ fn verify_spreadsheet_owner(
     let owner_xml = inputs.required(root, &descriptor.path)?;
     let owner_xml = xml::document(text(&owner_xml)?)?;
     let version = configuration.root_element().attribute("version");
+    let supported_version = matches!(version, Some("2.20" | "2.22"))
+        || kind == MetadataKind::Report && version == Some("2.21");
     if project.source.root().kind() != MetadataKind::Configuration
-        || !matches!(version, Some("2.20" | "2.22"))
+        || !supported_version
         || owner_xml.root_element().attribute("version") != version
     {
         return Err(invalid("spreadsheet", "unsupported_version"));

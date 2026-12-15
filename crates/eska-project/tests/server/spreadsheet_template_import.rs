@@ -67,6 +67,7 @@ fn document_spreadsheet_cell_rpc_binds_owner_and_requires_minor_87() {
 #[test]
 fn report_spreadsheet_cell_rpc_requires_minor_88() {
     check_spreadsheet_cell_rpc(Some("Report"), "2.20");
+    check_spreadsheet_cell_rpc(Some("Report"), "2.21");
     check_spreadsheet_cell_rpc(Some("Report"), "2.22");
 }
 
@@ -432,6 +433,7 @@ fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
 #[test]
 fn report_spreadsheet_creation_is_opt_in_and_does_not_assign_a_main_schema() {
     check_nested_creation("2.20", "Report", 89);
+    check_nested_creation("2.21", "Report", 89);
     check_nested_creation("2.22", "Report", 89);
 }
 
