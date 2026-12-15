@@ -934,7 +934,7 @@ XML 2.20 с исходным одностраничным макетом БСП.
 ### Замена текстового макета документа
 
 Для зарегистрированного `TextDocument` документа основной конфигурации XML
-2.21: `metadata document-text-template --object document:Имя/template:Макет`.
+2.20 или 2.21: `metadata document-text-template --object document:Имя/template:Макет`.
 Команды `document-text-template-preview запрос.json --text файл.txt` и
 `document-text-template-apply утверждённый-запрос.json --text файл.txt` меняют
 только `Ext/Template.txt`. Снимок привязан к конфигурации, документу,
@@ -947,7 +947,7 @@ XML 2.20 с исходным одностраничным макетом БСП.
 ### Замена двоичного макета документа
 
 Для зарегистрированного `BinaryData` документа основной конфигурации XML
-2.21: `metadata document-binary-template --object document:Имя/template:Макет`.
+2.20 или 2.21: `metadata document-binary-template --object document:Имя/template:Макет`.
 Команды `document-binary-template-preview запрос.json --file файл.bin` и
 `document-binary-template-apply утверждённый-запрос.json --file файл.bin`
 меняют только `Ext/Template.bin`; содержимое не распаковывается и не
@@ -962,7 +962,7 @@ XML 2.20 с исходным одностраничным макетом БСП.
 
 ### Создание текстового или двоичного макета документа
 
-В основной конфигурации XML 2.21 команды
+В основной конфигурации XML 2.20 или 2.21 команды
 `document-text-template-create-preview запрос.json --text файл.txt` и
 `document-binary-template-create-preview запрос.json --file файл.bin`
 принимают `schemaVersion: 1`, `name` и `document` (например, `document:Счёт`).

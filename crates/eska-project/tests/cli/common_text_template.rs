@@ -758,93 +758,137 @@ fn check_document_template_replacement(
     before: &[u8],
     after: &[u8],
 ) {
-    let inspect = format!("document-{resource}-template");
-    let preview = format!("{inspect}-preview");
-    let apply = format!("{inspect}-apply");
-    let common_apply = format!("common-{resource}-template-apply");
-    let stand = TestDir::new();
-    let root = stand.0.as_path();
-    let (config, _, _, neighbor) = setup(root, "2.21");
-    let source = root.join("src");
-    let xml = fs::read_to_string(&config).unwrap().replace(
-        "</ChildObjects>",
-        "<Document>Owner</Document></ChildObjects>",
-    );
-    fs::write(&config, &xml).unwrap();
+    for version in ["2.20", "2.21"] {
+        let inspect = format!("document-{resource}-template");
+        let preview = format!("{inspect}-preview");
+        let apply = format!("{inspect}-apply");
+        let common_apply = format!("common-{resource}-template-apply");
+        let stand = TestDir::new();
+        let root = stand.0.as_path();
+        let (config, _, _, neighbor) = setup(root, version);
+        let source = root.join("src");
+        let xml = fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            "<Document>Owner</Document></ChildObjects>",
+        );
+        fs::write(&config, &xml).unwrap();
+        let owner = source.join("Documents/Owner.xml");
+        let owner_xml = format!(
+            "<MetaDataObject xmlns='{NS}' version='{version}'><Document uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>Owner</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></Document></MetaDataObject>"
+        );
+        let desc = source.join("Documents/Owner/Templates/Probe.xml");
+        let desc_xml = format!(
+            "<MetaDataObject xmlns='{NS}' version='{version}'><Template uuid='55555555-5555-4555-8555-555555555555'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType></Properties></Template></MetaDataObject>"
+        );
+        let relative = format!("Documents/Owner/Templates/Probe/Ext/Template.{suffix}");
+        let body = source.join(&relative);
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::write(&owner, &owner_xml).unwrap();
+        fs::write(&desc, &desc_xml).unwrap();
+        fs::write(&body, before).unwrap();
+        let object = "document:Owner/template:Probe";
+        let info = || {
+            command(root, "ru")
+                .args(["metadata", &inspect, "--object", object])
+                .output()
+                .unwrap()
+        };
+        let input = root.join("new.txt");
+        let request = root.join("request.json");
+        let run = |op: &str, data: &Value| {
+            fs::write(&request, data.to_string()).unwrap();
+            command(root, "ru")
+                .args(["metadata", op])
+                .arg(&request)
+                .arg(flag)
+                .arg(&input)
+                .output()
+                .unwrap()
+        };
+        let initial = success(&info());
+        assert_eq!(initial["result"]["path"], relative);
+        fs::write(&input, after).unwrap();
+        let mut data =
+            json!({"schemaVersion":1,"objectId":object,"snapshot":initial["result"]["snapshot"]});
+        let reviewed = success(&run(&preview, &data));
+        assert_eq!(reviewed["result"]["paths"], json!([relative]));
+        assert_eq!(fs::read(&body).unwrap(), before);
+        data["outputSnapshot"] = reviewed["result"]["outputSnapshot"].clone();
+        for invalid_owner in [
+            owner_xml.replace(version, if version == "2.20" { "2.21" } else { "2.20" }),
+            owner_xml.replace("<Template>Probe</Template>", ""),
+            format!("{owner_xml}\n"),
+        ] {
+            fs::write(&owner, invalid_owner).unwrap();
+            assert!(!run(&apply, &data).status.success());
+            assert_eq!(fs::read(&body).unwrap(), before);
+        }
+        fs::write(&owner, &owner_xml).unwrap();
+        for invalid_desc in [
+            desc_xml.replace(version, "2.22"),
+            desc_xml.replace(kind, forbidden),
+        ] {
+            fs::write(&desc, invalid_desc).unwrap();
+            assert!(!info().status.success());
+            assert!(!run(&apply, &data).status.success());
+            assert_eq!(fs::read(&body).unwrap(), before);
+        }
+        fs::write(&desc, &desc_xml).unwrap();
+        assert!(!run(&common_apply, &data).status.success());
+        let saved = success(&run(&apply, &data));
+        assert_eq!(fs::read(&body).unwrap(), after);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), owner_xml);
+        assert_eq!(fs::read_to_string(&desc).unwrap(), desc_xml);
+        assert_eq!(fs::read_to_string(&config).unwrap(), xml);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+        fs::write(&input, before).unwrap();
+        data["snapshot"] = saved["result"]["resultSnapshot"].clone();
+        data.as_object_mut().unwrap().remove("outputSnapshot");
+        let restore = success(&run(&preview, &data));
+        data["outputSnapshot"] = restore["result"]["outputSnapshot"].clone();
+        success(&run(&apply, &data));
+        assert_eq!(fs::read(&body).unwrap(), before);
+
+        check_document_template_creation(
+            &run,
+            &source,
+            &inspect,
+            (kind, version),
+            suffix,
+            &owner_xml,
+            before,
+        );
+    }
+}
+
+fn check_document_template_creation(
+    run: &impl Fn(&str, &Value) -> Output,
+    source: &Path,
+    inspect: &str,
+    (kind, version): (&str, &str),
+    suffix: &str,
+    owner_xml: &str,
+    payload: &[u8],
+) {
     let owner = source.join("Documents/Owner.xml");
-    let owner_xml = format!(
-        "<MetaDataObject xmlns='{NS}' version='2.21'><Document uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>Owner</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></Document></MetaDataObject>"
-    );
-    let desc = source.join("Documents/Owner/Templates/Probe.xml");
-    let desc_xml = format!(
-        "<MetaDataObject xmlns='{NS}' version='2.21'><Template uuid='55555555-5555-4555-8555-555555555555'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType></Properties></Template></MetaDataObject>"
-    );
-    let relative = format!("Documents/Owner/Templates/Probe/Ext/Template.{suffix}");
-    let body = source.join(&relative);
-    fs::create_dir_all(body.parent().unwrap()).unwrap();
-    fs::write(&owner, &owner_xml).unwrap();
-    fs::write(&desc, &desc_xml).unwrap();
-    fs::write(&body, before).unwrap();
-    let object = "document:Owner/template:Probe";
-    let info = || {
-        command(root, "ru")
-            .args(["metadata", &inspect, "--object", object])
-            .output()
-            .unwrap()
-    };
-    let input = root.join("new.txt");
-    let request = root.join("request.json");
-    let run = |op: &str, data: &Value| {
-        fs::write(&request, data.to_string()).unwrap();
-        command(root, "ru")
-            .args(["metadata", op])
-            .arg(&request)
-            .arg(flag)
-            .arg(&input)
-            .output()
-            .unwrap()
-    };
-    let initial = success(&info());
-    assert_eq!(initial["result"]["path"], relative);
-    fs::write(&input, after).unwrap();
-    let mut data =
-        json!({"schemaVersion":1,"objectId":object,"snapshot":initial["result"]["snapshot"]});
-    let reviewed = success(&run(&preview, &data));
-    assert_eq!(reviewed["result"]["paths"], json!([relative]));
-    assert_eq!(fs::read(&body).unwrap(), before);
-    data["outputSnapshot"] = reviewed["result"]["outputSnapshot"].clone();
-    for invalid_owner in [
-        owner_xml.replace("2.21", "2.20"),
-        owner_xml.replace("<Template>Probe</Template>", ""),
-        format!("{owner_xml}\n"),
-    ] {
-        fs::write(&owner, invalid_owner).unwrap();
-        assert!(!run(&apply, &data).status.success());
-        assert_eq!(fs::read(&body).unwrap(), before);
-    }
-    fs::write(&owner, &owner_xml).unwrap();
-    for invalid_desc in [
-        desc_xml.replace("2.21", "2.22"),
-        desc_xml.replace(kind, forbidden),
-    ] {
-        fs::write(&desc, invalid_desc).unwrap();
-        assert!(!info().status.success());
-        assert!(!run(&apply, &data).status.success());
-        assert_eq!(fs::read(&body).unwrap(), before);
-    }
-    fs::write(&desc, &desc_xml).unwrap();
-    assert!(!run(&common_apply, &data).status.success());
-    let saved = success(&run(&apply, &data));
-    assert_eq!(fs::read(&body).unwrap(), after);
-    assert_eq!(fs::read_to_string(&owner).unwrap(), owner_xml);
-    assert_eq!(fs::read_to_string(&desc).unwrap(), desc_xml);
-    assert_eq!(fs::read_to_string(&config).unwrap(), xml);
-    assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
-    fs::write(&input, before).unwrap();
-    data["snapshot"] = saved["result"]["resultSnapshot"].clone();
-    data.as_object_mut().unwrap().remove("outputSnapshot");
-    let restore = success(&run(&preview, &data));
-    data["outputSnapshot"] = restore["result"]["outputSnapshot"].clone();
-    success(&run(&apply, &data));
-    assert_eq!(fs::read(&body).unwrap(), before);
+    let create_preview = format!("{inspect}-create-preview");
+    let create_apply = format!("{inspect}-create-apply");
+    let creation = json!({"schemaVersion":1,"document":"document:Owner","name":"Created"});
+    let planned = success(&run(&create_preview, &creation));
+    let created_descriptor = source.join("Documents/Owner/Templates/Created.xml");
+    let created_payload = source.join(format!(
+        "Documents/Owner/Templates/Created/Ext/Template.{suffix}"
+    ));
+    assert!(!created_descriptor.exists());
+    fs::write(&owner, format!("{owner_xml}\n")).unwrap();
+    assert!(!run(&create_apply, &planned).status.success());
+    assert!(!created_descriptor.exists());
+    assert!(!created_payload.exists());
+    fs::write(&owner, owner_xml).unwrap();
+    success(&run(&create_apply, &planned));
+    let created_xml = fs::read_to_string(&created_descriptor).unwrap();
+    assert!(created_xml.contains(&format!("version=\"{version}\"")));
+    assert!(created_xml.contains(&format!("<TemplateType>{kind}</TemplateType>")));
+    assert_eq!(fs::read(&created_payload).unwrap(), payload);
+    assert!(!run(&create_preview, &creation).status.success());
 }

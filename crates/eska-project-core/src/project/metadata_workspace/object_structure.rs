@@ -398,7 +398,7 @@ impl ProjectSession {
         )
     }
 
-    /// Prepare a document text template with reviewed initial bytes in XML 2.21.
+    /// Prepare a document text template with reviewed initial bytes in XML 2.20 or 2.21.
     ///
     /// # Errors
     /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
@@ -432,7 +432,7 @@ impl ProjectSession {
         )
     }
 
-    /// Prepare a document binary template with reviewed initial bytes in XML 2.21.
+    /// Prepare a document binary template with reviewed initial bytes in XML 2.20 or 2.21.
     ///
     /// # Errors
     /// Rejects unsupported ownership and profiles, occupied names and invalid contents.

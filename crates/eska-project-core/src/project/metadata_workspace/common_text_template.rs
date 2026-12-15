@@ -361,7 +361,7 @@ impl ProjectSession {
         )
     }
 
-    /// Inspect an owned text template of a registered document in XML 2.21.
+    /// Inspect an owned text template of a registered document in XML 2.20 or 2.21.
     ///
     /// # Errors
     /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
@@ -523,7 +523,7 @@ impl ProjectSession {
         self.binary_template_state(id, Target::Binary)
     }
 
-    /// Inspect an existing `BinaryData` template of an owned document in XML 2.21.
+    /// Inspect an existing `BinaryData` template of an owned document in XML 2.20 or 2.21.
     ///
     /// # Errors
     /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
@@ -1190,7 +1190,9 @@ fn verify_descriptor(
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) => html_version.is_some(),
-        Target::DocumentText | Target::DocumentBinary => version == Some("2.21"),
+        Target::DocumentText | Target::DocumentBinary => {
+            version.is_some_and(|version| DOCUMENT_RESOURCE_VERSIONS.contains(&version))
+        }
         Target::Text
         | Target::Binary
         | Target::Spreadsheet
@@ -1376,6 +1378,8 @@ pub(super) fn reject_adopted(object: roxmltree::Node<'_, '_>) -> Result<(), Obje
 pub(super) fn html_path(language: &str) -> PathBuf {
     Path::new(HTML_PAGES).join(format!("{language}.html"))
 }
+
+pub(super) const DOCUMENT_RESOURCE_VERSIONS: &[&str] = &["2.20", "2.21"];
 
 pub(super) fn common_html_version(version: Option<&str>) -> Option<&'static str> {
     match version {

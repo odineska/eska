@@ -192,7 +192,10 @@ fn object_descriptor(
                     || template_type == "SpreadsheetDocument"
                     || (document_resource
                         && owner.kind == MetadataKind::Document
-                        && owner_version == Some("2.21")))))
+                        && owner_version.is_some_and(|version| {
+                            super::super::common_text_template::DOCUMENT_RESOURCE_VERSIONS
+                                .contains(&version)
+                        })))))
             || !matches!(owner_version, Some("2.20" | "2.21" | "2.22"))
             || template_type == "HTMLDocument"
                 && if external {

@@ -237,7 +237,7 @@ impl<'a> InitialTemplate<'a> {
                     inputs,
                     owner,
                     MetadataKind::Document,
-                    &["2.21"],
+                    super::super::common_text_template::DOCUMENT_RESOURCE_VERSIONS,
                     field,
                 )?;
                 kind.validate(bytes)?;
