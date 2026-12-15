@@ -215,9 +215,15 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DataProcessorTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
+    ReportTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
     DataProcessorTextTemplatePreview(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
+    ReportTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     DataProcessorTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ReportTextTemplateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     DocumentTextTemplateCreatePreview(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
@@ -225,7 +231,11 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DataProcessorTextTemplateCreatePreview(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
+    ReportTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     DataProcessorTextTemplateCreateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ReportTextTemplateCreateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     ExternalTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]

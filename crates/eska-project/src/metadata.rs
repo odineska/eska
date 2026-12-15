@@ -441,14 +441,19 @@ fn text_resource_command(
         | MetadataCommand::CommonTextTemplateApply(_)
         | MetadataCommand::DocumentTextTemplate(_)
         | MetadataCommand::DataProcessorTextTemplate(_)
+        | MetadataCommand::ReportTextTemplate(_)
         | MetadataCommand::DocumentTextTemplatePreview(_)
         | MetadataCommand::DataProcessorTextTemplatePreview(_)
+        | MetadataCommand::ReportTextTemplatePreview(_)
         | MetadataCommand::DocumentTextTemplateApply(_)
         | MetadataCommand::DataProcessorTextTemplateApply(_)
+        | MetadataCommand::ReportTextTemplateApply(_)
         | MetadataCommand::DocumentTextTemplateCreatePreview(_)
         | MetadataCommand::DocumentTextTemplateCreateApply(_)
         | MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
+        | MetadataCommand::ReportTextTemplateCreatePreview(_)
         | MetadataCommand::DataProcessorTextTemplateCreateApply(_)
+        | MetadataCommand::ReportTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplate(_)
         | MetadataCommand::ExternalTextTemplatePreview(_)
         | MetadataCommand::ExternalTextTemplateApply(_)
@@ -834,13 +839,16 @@ fn common_text_template_command(
         | MetadataCommand::DocumentTextTemplateCreatePreview(_)
         | MetadataCommand::DocumentTextTemplateCreateApply(_)
         | MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
+        | MetadataCommand::ReportTextTemplateCreatePreview(_)
         | MetadataCommand::DataProcessorTextTemplateCreateApply(_)
+        | MetadataCommand::ReportTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
             create_text_template_command(project, command)
         }
         MetadataCommand::CommonTextTemplate(args)
         | MetadataCommand::DocumentTextTemplate(args)
         | MetadataCommand::DataProcessorTextTemplate(args)
+        | MetadataCommand::ReportTextTemplate(args)
         | MetadataCommand::ExternalTextTemplate(args) => {
             let id = args
                 .object
@@ -852,6 +860,7 @@ fn common_text_template_command(
                 MetadataCommand::DataProcessorTextTemplate(_) => {
                     project.data_processor_text_template(&id)
                 }
+                MetadataCommand::ReportTextTemplate(_) => project.report_text_template(&id),
                 MetadataCommand::ExternalTextTemplate(_) => project.external_text_template(&id),
                 _ => project.common_text_template(&id),
             }
@@ -862,8 +871,10 @@ fn common_text_template_command(
         | MetadataCommand::CommonTextTemplateApply(args)
         | MetadataCommand::DocumentTextTemplatePreview(args)
         | MetadataCommand::DataProcessorTextTemplatePreview(args)
+        | MetadataCommand::ReportTextTemplatePreview(args)
         | MetadataCommand::DocumentTextTemplateApply(args)
         | MetadataCommand::DataProcessorTextTemplateApply(args)
+        | MetadataCommand::ReportTextTemplateApply(args)
         | MetadataCommand::ExternalTextTemplatePreview(args)
         | MetadataCommand::ExternalTextTemplateApply(args) => {
             let input = read_input(
@@ -879,6 +890,7 @@ fn common_text_template_command(
                 MetadataCommand::CommonTextTemplateApply(_)
                     | MetadataCommand::DocumentTextTemplateApply(_)
                     | MetadataCommand::DataProcessorTextTemplateApply(_)
+                    | MetadataCommand::ReportTextTemplateApply(_)
                     | MetadataCommand::ExternalTextTemplateApply(_)
             ) {
                 Some(
@@ -898,6 +910,10 @@ fn common_text_template_command(
                 MetadataCommand::DataProcessorTextTemplatePreview(_)
                 | MetadataCommand::DataProcessorTextTemplateApply(_) => {
                     project.replace_data_processor_text_template(&id, snapshot, &text, output)
+                }
+                MetadataCommand::ReportTextTemplatePreview(_)
+                | MetadataCommand::ReportTextTemplateApply(_) => {
+                    project.replace_report_text_template(&id, snapshot, &text, output)
                 }
                 MetadataCommand::ExternalTextTemplatePreview(_)
                 | MetadataCommand::ExternalTextTemplateApply(_) => {
@@ -920,15 +936,12 @@ fn create_text_template_command(
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
         MetadataCommand::DocumentTextTemplateCreatePreview(args)
-        | MetadataCommand::DataProcessorTextTemplateCreatePreview(args) => {
-            let processor = matches!(
-                command,
-                MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
-            );
-            let field = if processor {
-                "dataProcessor"
-            } else {
-                "document"
+        | MetadataCommand::DataProcessorTextTemplateCreatePreview(args)
+        | MetadataCommand::ReportTextTemplateCreatePreview(args) => {
+            let field = match command {
+                MetadataCommand::ReportTextTemplateCreatePreview(_) => "report",
+                MetadataCommand::DataProcessorTextTemplateCreatePreview(_) => "dataProcessor",
+                _ => "document",
             };
             let input = read_input(&args.input, &["schemaVersion", "name", field])?;
             let name = input["name"]
@@ -936,25 +949,29 @@ fn create_text_template_command(
                 .ok_or_else(|| failure("invalid_request"))?;
             let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
             let parent = parse_id(&input[field])?;
-            if processor {
-                project.preview_create_data_processor_text_template(&parent, name, &bytes)
-            } else {
-                project.preview_create_document_text_template(&parent, name, &bytes)
+            match field {
+                "report" => project.preview_create_report_text_template(&parent, name, &bytes),
+                "dataProcessor" => {
+                    project.preview_create_data_processor_text_template(&parent, name, &bytes)
+                }
+                _ => project.preview_create_document_text_template(&parent, name, &bytes),
             }
             .map(|plan| crate::ide::authoring::object_plan(&plan))
             .map_err(crate::ide::authoring::object_failure)
         }
         MetadataCommand::DocumentTextTemplateCreateApply(args)
-        | MetadataCommand::DataProcessorTextTemplateCreateApply(args) => {
+        | MetadataCommand::DataProcessorTextTemplateCreateApply(args)
+        | MetadataCommand::ReportTextTemplateCreateApply(args) => {
             let prepared = read_template_creation_plan(&args.input)?;
             let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            if matches!(
-                command,
-                MetadataCommand::DataProcessorTextTemplateCreateApply(_)
-            ) {
-                project.apply_create_data_processor_text_template(&prepared, &bytes)
-            } else {
-                project.apply_create_document_text_template(&prepared, &bytes)
+            match command {
+                MetadataCommand::ReportTextTemplateCreateApply(_) => {
+                    project.apply_create_report_text_template(&prepared, &bytes)
+                }
+                MetadataCommand::DataProcessorTextTemplateCreateApply(_) => {
+                    project.apply_create_data_processor_text_template(&prepared, &bytes)
+                }
+                _ => project.apply_create_document_text_template(&prepared, &bytes),
             }
             .map(|result| crate::ide::authoring::object_result(&result))
             .map_err(crate::ide::authoring::object_failure)

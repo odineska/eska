@@ -48,6 +48,7 @@ pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 enum Target<'a> {
     Text,
     DocumentText,
+    ReportText,
     DataProcessorText,
     Binary,
     DocumentBinary,
@@ -72,9 +73,11 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
-            Self::Text | Self::DocumentText | Self::DataProcessorText | Self::ExternalText => {
-                "TextDocument"
-            }
+            Self::Text
+            | Self::ReportText
+            | Self::DocumentText
+            | Self::DataProcessorText
+            | Self::ExternalText => "TextDocument",
             Self::Binary
             | Self::DocumentBinary
             | Self::DataProcessorBinary
@@ -85,9 +88,11 @@ impl Target<'_> {
 
     const fn single_payload(self) -> Option<&'static str> {
         match self {
-            Self::Text | Self::DocumentText | Self::DataProcessorText | Self::ExternalText => {
-                Some(PAYLOAD)
-            }
+            Self::Text
+            | Self::ReportText
+            | Self::DocumentText
+            | Self::DataProcessorText
+            | Self::ExternalText => Some(PAYLOAD),
             Self::Binary
             | Self::DocumentBinary
             | Self::DataProcessorBinary
@@ -110,6 +115,7 @@ impl Target<'_> {
             Self::ExternalSpreadsheet => "external-spreadsheet-template",
             Self::Text => "common-text-template",
             Self::DocumentText => "document-text-template",
+            Self::ReportText => "report-text-template",
             Self::DataProcessorText => "data-processor-text-template",
             Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
@@ -137,7 +143,7 @@ impl Target<'_> {
             Self::DocumentSpreadsheet | Self::DocumentText | Self::DocumentBinary => {
                 Some((MetadataKind::Document, "Document"))
             }
-            Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
+            Self::ReportSpreadsheet | Self::ReportText => Some((MetadataKind::Report, "Report")),
             Self::DataProcessorSpreadsheet
             | Self::DataProcessorText
             | Self::DataProcessorBinary
@@ -153,9 +159,11 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "spreadsheet",
-            Self::Text | Self::DocumentText | Self::DataProcessorText | Self::ExternalText => {
-                "text"
-            }
+            Self::Text
+            | Self::ReportText
+            | Self::DocumentText
+            | Self::DataProcessorText
+            | Self::ExternalText => "text",
             Self::Binary
             | Self::DocumentBinary
             | Self::DataProcessorBinary
@@ -412,6 +420,40 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::DocumentText,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Inspect an owned text template of a registered report in XML 2.20 or 2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn report_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::ReportText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of a report's existing text payload.
+    ///
+    /// # Errors
+    /// Rejects protected or stale sources and candidates changed after review.
+    pub fn replace_report_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ReportText,
             expected,
             bytes,
             output,
@@ -1332,6 +1374,7 @@ fn verify_descriptor(
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) | Target::DataProcessorHtml(_) => html_version.is_some(),
+        Target::ReportText => version.is_some_and(|v| REPORT_TEXT_VERSIONS.contains(&v)),
         Target::DocumentText => version.is_some_and(|v| DOCUMENT_TEXT_VERSIONS.contains(&v)),
         Target::DataProcessorText => {
             version.is_some_and(|v| DATA_PROCESSOR_TEXT_VERSIONS.contains(&v))
@@ -1528,6 +1571,7 @@ pub(super) fn html_path(language: &str) -> PathBuf {
 
 pub(super) const DATA_PROCESSOR_BINARY_VERSIONS: &[&str] = &["2.20", "2.21"];
 pub(super) const DATA_PROCESSOR_TEXT_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
+pub(super) const REPORT_TEXT_VERSIONS: &[&str] = &["2.20", "2.21"];
 pub(super) const DOCUMENT_TEXT_VERSIONS: &[&str] = &["2.20", "2.21"];
 pub(super) const DOCUMENT_BINARY_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
 

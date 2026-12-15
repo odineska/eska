@@ -216,6 +216,7 @@ fn apply_template_creation(
             Kind::DocumentSpreadsheet => ProjectSession::apply_create_document_spreadsheet_template,
             Kind::DocumentText => ProjectSession::apply_create_document_text_template,
             Kind::DataProcessorText => ProjectSession::apply_create_data_processor_text_template,
+            Kind::ReportText => ProjectSession::apply_create_report_text_template,
             Kind::DocumentBinary => ProjectSession::apply_create_document_binary_template,
             Kind::DataProcessorBinary => {
                 ProjectSession::apply_create_data_processor_binary_template
@@ -276,6 +277,7 @@ fn preview_nested_creation(
         Kind::DocumentSpreadsheet => ProjectSession::preview_create_document_spreadsheet_template,
         Kind::DocumentText => ProjectSession::preview_create_document_text_template,
         Kind::DataProcessorText => ProjectSession::preview_create_data_processor_text_template,
+        Kind::ReportText => ProjectSession::preview_create_report_text_template,
         Kind::DocumentBinary => ProjectSession::preview_create_document_binary_template,
         Kind::DataProcessorBinary => ProjectSession::preview_create_data_processor_binary_template,
         _ => {
@@ -433,6 +435,10 @@ fn edit_existing(
             .replace_document_text_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
+        Kind::ReportText => project
+            .replace_report_text_template(object, previous, data, output)
+            .map(|result| json!(result))
+            .map_err(object_failure),
         Kind::DataProcessorText => project
             .replace_data_processor_text_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -451,6 +457,7 @@ pub(super) enum Kind {
     Text,
     DocumentText,
     DataProcessorText,
+    ReportText,
     Html,
     Binary,
     DocumentBinary,
@@ -505,6 +512,7 @@ impl Kind {
             Self::HtmlPageAdd => 101,
             Self::DocumentText => 102,
             Self::DataProcessorText => 105,
+            Self::ReportText => 110,
             Self::DocumentBinary => 103,
             Self::DataProcessorBinary => 107,
         }
@@ -517,6 +525,7 @@ impl Kind {
             Self::Text
             | Self::DocumentText
             | Self::DataProcessorText
+            | Self::ReportText
             | Self::Html
             | Self::ExternalHtml
             | Self::DataProcessorHtml
@@ -569,7 +578,8 @@ impl Kind {
                     self,
                     Self::DocumentSpreadsheet | Self::DocumentText | Self::DocumentBinary
                 ) || !creation))
-            || (args.get("report").is_some() && (self != Self::ReportSpreadsheet || !creation))
+            || (args.get("report").is_some()
+                && (!matches!(self, Self::ReportSpreadsheet | Self::ReportText) || !creation))
             || (args.get("dataProcessor").is_some()
                 && (!matches!(
                     self,
@@ -591,6 +601,7 @@ impl Kind {
                     | Self::ExternalSpreadsheetCreate
                     | Self::DocumentText
                     | Self::DataProcessorText
+                    | Self::ReportText
                     | Self::ExternalText
                     | Self::ExternalTextCreate
                     | Self::ExternalBinary
@@ -623,6 +634,7 @@ impl Kind {
             Self::Text
             | Self::DocumentText
             | Self::DataProcessorText
+            | Self::ReportText
             | Self::Html
             | Self::ExternalHtml
             | Self::DataProcessorHtml
@@ -651,6 +663,7 @@ impl Kind {
             Self::Text
             | Self::DocumentText
             | Self::DataProcessorText
+            | Self::ReportText
             | Self::Html
             | Self::ExternalHtml
             | Self::DataProcessorHtml
@@ -675,6 +688,9 @@ impl Kind {
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 110 {
+        result["reportTextTemplateCreate"] = json!(true);
+    }
     if minor >= 109 {
         result["dataProcessorHtmlTemplateCreate"] = json!(true);
     }
@@ -727,6 +743,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::Text, "textTemplateImport"),
         (Kind::DocumentText, "documentTextTemplateImport"),
         (Kind::DataProcessorText, "dataProcessorTextTemplateImport"),
+        (Kind::ReportText, "reportTextTemplateImport"),
         (Kind::Html, "htmlTemplateImport"),
         (Kind::Binary, "binaryTemplateImport"),
         (Kind::DocumentBinary, "documentBinaryTemplateImport"),
@@ -864,6 +881,7 @@ fn nested_template_method(name: &str) -> Option<(Kind, Action)> {
             Kind::DataProcessorBinary,
         ),
         ("metadata/documentTextTemplate", Kind::DocumentText),
+        ("metadata/reportTextTemplate", Kind::ReportText),
         (
             "metadata/dataProcessorTextTemplate",
             Kind::DataProcessorText,
@@ -998,6 +1016,7 @@ impl State {
                 | Kind::ReportSpreadsheet
                 | Kind::DataProcessorSpreadsheet
                 | Kind::DataProcessorText
+                | Kind::ReportText
                 | Kind::ExternalSpreadsheetCreate
                 | Kind::ExternalTextCreate
                 | Kind::ExternalBinaryCreate
@@ -1151,7 +1170,7 @@ fn begin_html_page_add(
 fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> {
     let field = match kind {
         Kind::DocumentSpreadsheet | Kind::DocumentText | Kind::DocumentBinary => "document",
-        Kind::ReportSpreadsheet => "report",
+        Kind::ReportSpreadsheet | Kind::ReportText => "report",
         Kind::DataProcessorSpreadsheet
         | Kind::DataProcessorText
         | Kind::DataProcessorBinary
@@ -1205,6 +1224,7 @@ fn existing_state(
         Kind::Text
         | Kind::DocumentText
         | Kind::DataProcessorText
+        | Kind::ReportText
         | Kind::ExternalText
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet
@@ -1254,6 +1274,7 @@ fn text_template_state(
         Kind::Text => project.common_text_template(object),
         Kind::DocumentText => project.document_text_template(object),
         Kind::DataProcessorText => project.data_processor_text_template(object),
+        Kind::ReportText => project.report_text_template(object),
         Kind::ExternalText => project.external_text_template(object),
         Kind::Spreadsheet => project.common_spreadsheet_template(object),
         Kind::DocumentSpreadsheet => project.document_spreadsheet_template(object),
@@ -1337,6 +1358,7 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
         Kind::Text
         | Kind::DocumentText
         | Kind::DataProcessorText
+        | Kind::ReportText
         | Kind::ExternalText
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet

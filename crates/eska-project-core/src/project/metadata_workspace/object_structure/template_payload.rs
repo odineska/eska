@@ -64,6 +64,7 @@ impl ExternalTemplateKind {
 #[derive(Clone, Copy)]
 pub(super) enum OwnedTemplateResource {
     DocumentText,
+    ReportText,
     DataProcessorText,
     DocumentBinary,
     DataProcessorBinary,
@@ -73,10 +74,11 @@ impl OwnedTemplateResource {
     pub(super) const fn versions(self) -> &'static [&'static str] {
         use super::super::common_text_template::{
             DATA_PROCESSOR_BINARY_VERSIONS, DATA_PROCESSOR_TEXT_VERSIONS, DOCUMENT_BINARY_VERSIONS,
-            DOCUMENT_TEXT_VERSIONS,
+            DOCUMENT_TEXT_VERSIONS, REPORT_TEXT_VERSIONS,
         };
         match self {
             Self::DocumentText => DOCUMENT_TEXT_VERSIONS,
+            Self::ReportText => REPORT_TEXT_VERSIONS,
             Self::DataProcessorText => DATA_PROCESSOR_TEXT_VERSIONS,
             Self::DocumentBinary => DOCUMENT_BINARY_VERSIONS,
             Self::DataProcessorBinary => DATA_PROCESSOR_BINARY_VERSIONS,
@@ -85,6 +87,7 @@ impl OwnedTemplateResource {
 
     pub(super) const fn owner(self) -> MetadataKind {
         match self {
+            Self::ReportText => MetadataKind::Report,
             Self::DocumentText | Self::DocumentBinary => MetadataKind::Document,
             Self::DataProcessorText | Self::DataProcessorBinary => MetadataKind::DataProcessor,
         }
@@ -92,21 +95,21 @@ impl OwnedTemplateResource {
 
     const fn descriptor_type(self) -> &'static str {
         match self {
-            Self::DocumentText | Self::DataProcessorText => "TextDocument",
+            Self::DocumentText | Self::ReportText | Self::DataProcessorText => "TextDocument",
             Self::DocumentBinary | Self::DataProcessorBinary => "BinaryData",
         }
     }
 
     const fn payload(self) -> &'static str {
         match self {
-            Self::DocumentText | Self::DataProcessorText => PAYLOAD,
+            Self::DocumentText | Self::ReportText | Self::DataProcessorText => PAYLOAD,
             Self::DocumentBinary | Self::DataProcessorBinary => BINARY_PAYLOAD,
         }
     }
 
     fn validate(self, bytes: &[u8]) -> Result<(), ObjectError> {
         match self {
-            Self::DocumentText | Self::DataProcessorText => {
+            Self::DocumentText | Self::ReportText | Self::DataProcessorText => {
                 TemplateText::validate(bytes).map(|_| ())
             }
             Self::DocumentBinary | Self::DataProcessorBinary => {
@@ -268,6 +271,7 @@ impl<'a> InitialTemplate<'a> {
             Self::OwnedResource(bytes, owner, kind) => {
                 let field = match kind {
                     OwnedTemplateResource::DocumentText
+                    | OwnedTemplateResource::ReportText
                     | OwnedTemplateResource::DataProcessorText => "text",
                     OwnedTemplateResource::DocumentBinary
                     | OwnedTemplateResource::DataProcessorBinary => "payload",

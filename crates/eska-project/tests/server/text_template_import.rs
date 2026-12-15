@@ -193,21 +193,35 @@ fn check_external_text(project_type: ProjectType, tag: &str, id_kind: &str, vers
 }
 
 #[test]
+fn report_text_template_uploads_negotiate_minor_and_preserve_unrelated_files() {
+    for version in ["2.20", "2.21"] {
+        check_nested_template_upload(false, NestedOwner::Report, version);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NestedOwner {
+    Document,
+    DataProcessor,
+    Report,
+}
+
+#[test]
 fn document_template_uploads_negotiate_their_minors_and_only_write_the_reviewed_payload() {
-    check_nested_template_upload(false, false, "2.21");
-    check_nested_template_upload(true, false, "2.21");
+    check_nested_template_upload(false, NestedOwner::Document, "2.21");
+    check_nested_template_upload(true, NestedOwner::Document, "2.21");
 }
 
 #[test]
 fn processor_text_template_rpc_105_is_replacement_only_and_checks_write_permission() {
     for xml_version in ["2.20", "2.21", "2.22"] {
-        check_nested_template_upload(false, true, xml_version);
+        check_nested_template_upload(false, NestedOwner::DataProcessor, xml_version);
     }
 }
 
 #[test]
 fn processor_binary_template_rpc_107_supports_create_and_replace() {
-    check_nested_template_upload(true, true, "2.20");
+    check_nested_template_upload(true, NestedOwner::DataProcessor, "2.20");
 }
 
 struct NestedTemplateCase {
@@ -219,7 +233,8 @@ struct NestedTemplateCase {
     edited: &'static [u8],
 }
 
-const fn nested_template_case(binary: bool, processor: bool) -> NestedTemplateCase {
+const fn nested_template_case(binary: bool, owner: NestedOwner) -> NestedTemplateCase {
+    let processor = matches!(owner, NestedOwner::DataProcessor);
     if binary {
         return NestedTemplateCase {
             kind: "BinaryData",
@@ -237,26 +252,31 @@ const fn nested_template_case(binary: bool, processor: bool) -> NestedTemplateCa
     NestedTemplateCase {
         kind: "TextDocument",
         suffix: "txt",
-        method: if processor {
-            "dataProcessorTextTemplate"
-        } else {
-            "documentTextTemplate"
+        method: match owner {
+            NestedOwner::Document => "documentTextTemplate",
+            NestedOwner::DataProcessor => "dataProcessorTextTemplate",
+            NestedOwner::Report => "reportTextTemplate",
         },
-        version: if processor { 105 } else { 102 },
+        version: match owner {
+            NestedOwner::Document => 102,
+            NestedOwner::DataProcessor => 105,
+            NestedOwner::Report => 110,
+        },
         original: INITIAL,
         edited: "Изменено\r\n".as_bytes(),
     }
 }
 
-const fn nested_template_owner(processor: bool) -> (&'static str, &'static str, &'static str) {
-    if processor {
-        ("DataProcessors", "DataProcessor", "data-processor")
-    } else {
-        ("Documents", "Document", "document")
+const fn nested_template_owner(owner: NestedOwner) -> (&'static str, &'static str, &'static str) {
+    match owner {
+        NestedOwner::DataProcessor => ("DataProcessors", "DataProcessor", "data-processor"),
+        NestedOwner::Document => ("Documents", "Document", "document"),
+        NestedOwner::Report => ("Reports", "Report", "report"),
     }
 }
 
-fn check_nested_template_upload(binary: bool, processor: bool, xml_version: &str) {
+fn check_nested_template_upload(binary: bool, object_owner: NestedOwner, xml_version: &str) {
+    let processor = object_owner == NestedOwner::DataProcessor;
     let NestedTemplateCase {
         kind,
         suffix,
@@ -264,7 +284,7 @@ fn check_nested_template_upload(binary: bool, processor: bool, xml_version: &str
         version,
         original,
         edited,
-    } = nested_template_case(binary, processor);
+    } = nested_template_case(binary, object_owner);
     let capability = format!("{method}Import");
     let action = |step| format!("metadata/{capability}{step}");
     let info = format!("metadata/{method}");
@@ -273,7 +293,7 @@ fn check_nested_template_upload(binary: bool, processor: bool, xml_version: &str
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
     let config = src.join("Configuration.xml");
-    let (dir_name, owner_tag, owner_kind) = nested_template_owner(processor);
+    let (dir_name, owner_tag, owner_kind) = nested_template_owner(object_owner);
     let owner_path = format!("{dir_name}/Demo.xml");
     let desc_path = format!("{dir_name}/Demo/Templates/Probe.xml");
     let owner = src.join(&owner_path);
@@ -301,7 +321,7 @@ fn check_nested_template_upload(binary: bool, processor: bool, xml_version: &str
             client.finish();
             continue;
         }
-        if !(processor && binary) {
+        if !(processor && binary) && object_owner != NestedOwner::Report {
             assert_nested_creation_unavailable(
                 &mut client,
                 &args,
@@ -352,7 +372,7 @@ fn check_nested_template_upload(binary: bool, processor: bool, xml_version: &str
         );
         client.finish();
     }
-    check_nested_template_creation(&root, method, suffix, edited, processor);
+    check_nested_template_creation(&root, method, suffix, edited, object_owner);
 }
 
 fn assert_nested_template_bad_options(
@@ -397,10 +417,12 @@ fn check_nested_template_creation(
     method: &str,
     suffix: &str,
     bytes: &[u8],
-    processor: bool,
+    object_owner: NestedOwner,
 ) {
     let source = root.join("src");
-    let (parent, directory, field, minor) = if processor {
+    let (parent, directory, field, minor) = if object_owner == NestedOwner::Report {
+        ("report:Demo", "Reports", "report", 110)
+    } else if object_owner == NestedOwner::DataProcessor {
         (
             "data-processor:Demo",
             "DataProcessors",
