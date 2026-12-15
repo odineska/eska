@@ -1244,7 +1244,7 @@ pub(super) fn verify_registration(
     let mut declared = collection
         .children()
         .filter(|node| node.has_tag_name((MD, kind)) && node.text().map(str::trim) == Some(name));
-    if declared.next().is_none() || declared.next().is_some() {
+    if declared.next().is_none_or(|node| !is_scalar_xml(node)) || declared.next().is_some() {
         return Err(EditError::Conflict.into());
     }
     Ok(())
@@ -1263,10 +1263,18 @@ pub(super) fn exact_property(
         return Err(EditError::InvalidXml.into());
     }
     let mut fields = props.children().filter(|node| node.has_tag_name((MD, key)));
-    Ok(
-        fields.next().and_then(|node| node.text()).map(str::trim) == Some(value)
-            && fields.next().is_none(),
-    )
+    Ok(fields
+        .next()
+        .filter(|node| is_scalar_xml(*node))
+        .and_then(|node| node.text())
+        .map(str::trim)
+        == Some(value)
+        && fields.next().is_none())
+}
+
+fn is_scalar_xml(node: roxmltree::Node<'_, '_>) -> bool {
+    let mut content = node.children().filter(|child| !child.is_comment());
+    content.next().is_some_and(|child| child.is_text()) && content.next().is_none()
 }
 
 pub(super) fn reject_adopted(object: roxmltree::Node<'_, '_>) -> Result<(), ObjectError> {
@@ -1339,4 +1347,32 @@ pub(super) fn portable_language(language: &str) -> bool {
         && parts.all(|part| {
             (1..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
+}
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_registration_and_template_type_must_be_scalar() {
+        let source = format!(
+            "<MetaDataObject xmlns='{MD}'><Configuration><ChildObjects><CommonTemplate>Example<Unexpected/></CommonTemplate></ChildObjects></Configuration></MetaDataObject>",
+        );
+        let doc = xml::document(&source).unwrap();
+        assert!(
+            verify_registration(
+                doc.root_element(),
+                "Configuration",
+                "CommonTemplate",
+                "Example"
+            )
+            .is_err()
+        );
+        let source = format!(
+            "<MetaDataObject xmlns='{MD}'><CommonTemplate><Properties><TemplateType>HTMLDocument<Unexpected/></TemplateType></Properties></CommonTemplate></MetaDataObject>",
+        );
+        let doc = xml::document(&source).unwrap();
+        let object = sole_object(doc.root_element(), "CommonTemplate").unwrap();
+        assert!(!exact_property(object, "TemplateType", "HTMLDocument").unwrap());
+    }
 }
