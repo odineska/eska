@@ -339,6 +339,10 @@ fn resource_command(
         | MetadataCommand::ExternalHtmlTemplateApply(_) => {
             common_html_template_command(project, command)
         }
+        MetadataCommand::ExternalHtmlTemplateCreatePreview(_)
+        | MetadataCommand::ExternalHtmlTemplateCreateApply(_) => {
+            external_html_template_creation(project, command)
+        }
         MetadataCommand::CommonPicture(_)
         | MetadataCommand::CommonPicturePreview(_)
         | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
@@ -775,6 +779,50 @@ fn common_text_template_command(
             }
             .map(|edit| json!(edit))
             .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
+fn external_html_template_creation(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let object_failure = crate::ide::authoring::object_failure;
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    match command {
+        MetadataCommand::ExternalHtmlTemplateCreatePreview(args) => {
+            let input = read_input(
+                &args.input,
+                &["schemaVersion", "name", "externalObject", "language"],
+            )?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let language = input["language"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let owner = parse_id(&input["externalObject"])?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let plan = project
+                .preview_create_external_html_template(&owner, name, language, &html)
+                .map_err(object_failure)?;
+            let mut result = crate::ide::authoring::object_plan(&plan);
+            result["language"] = json!(language);
+            Ok(result)
+        }
+        MetadataCommand::ExternalHtmlTemplateCreateApply(args) => {
+            let input = read_json(&args.input)?;
+            let prepared = template_creation_plan(&input)?;
+            let language = input["result"]["language"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .apply_create_external_html_template(&prepared, language, &html)
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(object_failure)
         }
         _ => Err(failure("invalid_request")),
     }

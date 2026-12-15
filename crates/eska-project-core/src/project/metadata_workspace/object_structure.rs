@@ -371,6 +371,31 @@ impl ProjectSession {
         )
     }
 
+    /// Plan a standalone EPF XML 2.20 HTML template with one explicitly selected Russian page.
+    ///
+    /// # Errors
+    /// Rejects unsupported language, ownership, profile, encoding or occupied paths.
+    pub fn preview_create_external_html_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        language: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        if language != "ru" {
+            return Err(crate::project::metadata_objects::invalid(
+                "language",
+                "unsupported_language",
+            ));
+        }
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::HtmlRu),
+        )
+    }
+
     fn preview_create_nested_template(
         &self,
         owner: &ObjectId,
@@ -480,6 +505,29 @@ impl ProjectSession {
             prepared,
             bytes,
             NestedTemplateKind::External(ExternalTemplateKind::Binary),
+        )
+    }
+
+    /// Apply a reviewed standalone EPF HTML template plan with identical page bytes.
+    ///
+    /// # Errors
+    /// Rejects unsupported language, changed bytes, stale plans or protected owners.
+    pub fn apply_create_external_html_template(
+        &mut self,
+        prepared: &PreparedObject,
+        language: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        if language != "ru" {
+            return Err(crate::project::metadata_objects::invalid(
+                "language",
+                "unsupported_language",
+            ));
+        }
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::HtmlRu),
         )
     }
 

@@ -40,7 +40,11 @@ fn connect(
     let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"external-html","version":"1"},"allowPropertyEdits":writable}));
     assert_eq!(
         hello["capabilities"]["externalHtmlTemplateImport"].is_object(),
-        minor == 99 && writable
+        minor >= 99 && writable
+    );
+    assert_eq!(
+        hello["capabilities"]["externalHtmlTemplateCreate"].is_object(),
+        minor >= 100 && writable
     );
     let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
     let project = &opened["projects"][0];
@@ -68,9 +72,25 @@ fn external_html_is_processing_220_only_and_never_uses_unregistered_pages() {
         let root = dir.0.join("unsupported");
         let files = fixture(&root, tag, project_type, version);
         let before = files.each_ref().map(|p| fs::read(p).unwrap());
-        let (mut client, mut args) = connect(&root, id, 99, true);
+        let (mut client, mut args) = connect(&root, id, 100, true);
         args["language"] = json!("ru");
         assert!(client.response("metadata/externalHtmlTemplate", &args)["error"].is_object());
+        let page = b"<p>new page</p>";
+        args.as_object_mut().unwrap().remove("objectId");
+        args["name"] = json!("NewLetter");
+        args["externalObject"] = json!(id.split_once('/').unwrap().0);
+        args["bytes"] = json!(page.len());
+        args["digest"] = json!(snapshot_bytes(page));
+        args["uploadId"] =
+            client.request("metadata/externalHtmlTemplateCreateBegin", &args)["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(page));
+        client.request("metadata/externalHtmlTemplateCreateChunk", &args);
+        assert!(
+            client.response("metadata/externalHtmlTemplateCreatePreview", &args)["error"]
+                .is_object()
+        );
+        assert!(!root.join("src/Demo/Templates/NewLetter.xml").exists());
         assert_eq!(files.each_ref().map(|p| fs::read(p).unwrap()), before);
         client.finish();
     }
@@ -150,6 +170,65 @@ fn external_html_replacement_binds_declared_page_manifest_and_review() {
                 .map(|p| fs::read(p).unwrap())
                 .collect::<Vec<_>>(),
             before[..3]
+        );
+        client.finish();
+    }
+}
+
+#[test]
+fn external_html_creation_requires_100_and_explicit_ru() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("external-html-create");
+    let files = fixture(&root, "ExternalDataProcessor", "processing", "2.20");
+    let before = files.each_ref().map(|p| fs::read(p).unwrap());
+    let candidate = b"<p>new page</p>";
+    for (minor, writable) in [(99, true), (100, false), (100, true)] {
+        let (mut client, mut args) = connect(&root, "data-processor:Demo", minor, writable);
+        args.as_object_mut().unwrap().remove("objectId");
+        args["name"] = json!("NewLetter");
+        args["externalObject"] = json!("data-processor:Demo");
+        args["language"] = json!("ru");
+        args["bytes"] = json!(candidate.len());
+        args["digest"] = json!(snapshot_bytes(candidate));
+        let begin = "metadata/externalHtmlTemplateCreateBegin";
+        if minor < 100 || !writable {
+            assert!(client.response(begin, &args)["error"].is_object());
+            client.finish();
+            continue;
+        }
+        let mut wrong = args.clone();
+        wrong["language"] = json!("en");
+        assert!(client.response(begin, &wrong)["error"].is_object());
+        wrong["language"] = json!("ru");
+        wrong["languageObject"] = json!("language:Russian");
+        assert!(client.response(begin, &wrong)["error"].is_object());
+        let upload = client.request(begin, &args);
+        args["uploadId"] = upload["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(candidate));
+        assert!(
+            client.response("metadata/externalHtmlTemplateImportChunk", &args)["error"].is_object()
+        );
+        client.request("metadata/externalHtmlTemplateCreateChunk", &args);
+        let plan = client.request("metadata/externalHtmlTemplateCreatePreview", &args);
+        assert_eq!(plan["objectId"], "data-processor:Demo/template:NewLetter");
+        assert_eq!(plan["language"], "ru");
+        assert_eq!(plan["paths"].as_array().unwrap().len(), 4);
+        assert_eq!(files.each_ref().map(|p| fs::read(p).unwrap()), before);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let saved = client.request("metadata/externalHtmlTemplateCreateApply", &args);
+        assert_eq!(saved["language"], "ru");
+        assert_eq!(saved["objectId"], plan["objectId"]);
+        let ext = root.join("src/Demo/Templates/NewLetter/Ext");
+        assert_eq!(fs::read(ext.join("Template/ru.html")).unwrap(), candidate);
+        assert!(
+            fs::read_to_string(ext.join("Template.xml"))
+                .unwrap()
+                .contains("<Page>ru</Page>")
+        );
+        assert_eq!(
+            &files.each_ref().map(|p| fs::read(p).unwrap())[1..],
+            &before[1..]
         );
         client.finish();
     }

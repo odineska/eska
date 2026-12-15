@@ -112,6 +112,8 @@ impl Upload {
                         .ok_or_else(|| (self.kind.invalid(), false))?;
                     let result = if let Some(target) = language {
                         project.apply_create_common_html_template(plan, &target.object, data)
+                    } else if self.kind == Kind::ExternalHtmlCreate {
+                        project.apply_create_external_html_template(plan, "ru", data)
                     } else {
                         let apply = match self.kind {
                             Kind::ExternalBinaryCreate => {
@@ -142,8 +144,8 @@ impl Upload {
                     }
                     .map_err(object_failure)?;
                     let mut response = json!({"changed":true,"outputSnapshot":result.snapshot,"objectId":result.object_id});
-                    if let Some(target) = language {
-                        response["language"] = json!(target.code);
+                    if let Some(code) = creation_language(self.kind, language.as_ref()) {
+                        response["language"] = json!(code);
                     }
                     return Ok(response);
                 }
@@ -200,6 +202,9 @@ fn preview_nested_creation(
     name: &str,
     data: &[u8],
 ) -> Result<ObjectPlan, ObjectError> {
+    if kind == Kind::ExternalHtmlCreate {
+        return project.preview_create_external_html_template(parent, name, "ru", data);
+    }
     let preview = match kind {
         Kind::ExternalTextCreate => ProjectSession::preview_create_external_text_template,
         Kind::ExternalBinaryCreate => ProjectSession::preview_create_external_binary_template,
@@ -235,8 +240,8 @@ fn creation_plan(
         "outputSnapshot":plan.prepared.expected_output_snapshot,
         "paths":plan.files.iter().map(|file| dto::path(&file.path)).collect::<Vec<_>>(),
     });
-    if let Some(target) = language {
-        result["language"] = json!(target.code);
+    if let Some(code) = creation_language(kind, language) {
+        result["language"] = json!(code);
     }
     if language.is_some() || nested {
         result["inputs"] = json!(
@@ -247,6 +252,14 @@ fn creation_plan(
         );
     }
     Ok(result)
+}
+
+fn creation_language(kind: Kind, target: Option<&HtmlTarget>) -> Option<&str> {
+    if kind == Kind::ExternalHtmlCreate {
+        Some("ru")
+    } else {
+        target.map(|target| target.code.as_str())
+    }
 }
 
 fn creation_summary(kind: Kind, data: &[u8], digest: &str) -> Result<Value, (Value, bool)> {
@@ -321,9 +334,10 @@ fn edit_existing(
             .replace_data_processor_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
-        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate | Kind::ExternalBinaryCreate => {
-            Err((kind.invalid(), false))
-        }
+        Kind::ExternalSpreadsheetCreate
+        | Kind::ExternalTextCreate
+        | Kind::ExternalBinaryCreate
+        | Kind::ExternalHtmlCreate => Err((kind.invalid(), false)),
         Kind::ExternalSpreadsheet => project
             .replace_external_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -365,6 +379,7 @@ pub(super) enum Kind {
     ExternalBinary,
     ExternalBinaryCreate,
     ExternalHtml,
+    ExternalHtmlCreate,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -396,6 +411,7 @@ impl Kind {
             Self::ExternalBinary => 97,
             Self::ExternalBinaryCreate => 98,
             Self::ExternalHtml => 99,
+            Self::ExternalHtmlCreate => 100,
         }
     }
 
@@ -406,6 +422,7 @@ impl Kind {
             Self::Text
             | Self::Html
             | Self::ExternalHtml
+            | Self::ExternalHtmlCreate
             | Self::ExternalText
             | Self::ExternalTextCreate => MAX_COMMON_TEMPLATE_TEXT_BYTES,
             Self::Binary | Self::ExternalBinary | Self::ExternalBinaryCreate => {
@@ -433,6 +450,7 @@ impl Kind {
                 Self::ExternalSpreadsheetCreate
                     | Self::ExternalTextCreate
                     | Self::ExternalBinaryCreate
+                    | Self::ExternalHtmlCreate
             ) && !creation)
             || (args.get("externalObject").is_some()
                 && !matches!(
@@ -440,7 +458,10 @@ impl Kind {
                     Self::ExternalSpreadsheetCreate
                         | Self::ExternalTextCreate
                         | Self::ExternalBinaryCreate
+                        | Self::ExternalHtmlCreate
                 ))
+            || (self == Self::ExternalHtmlCreate
+                && (args.get("languageObject").is_some() || args["language"] != "ru"))
             || (args.get("document").is_some() && (self != Self::DocumentSpreadsheet || !creation))
             || (args.get("report").is_some() && (self != Self::ReportSpreadsheet || !creation))
             || (args.get("dataProcessor").is_some()
@@ -472,6 +493,7 @@ impl Kind {
             Self::Text
             | Self::Html
             | Self::ExternalHtml
+            | Self::ExternalHtmlCreate
             | Self::Binary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -493,6 +515,7 @@ impl Kind {
             Self::Text
             | Self::Html
             | Self::ExternalHtml
+            | Self::ExternalHtmlCreate
             | Self::Binary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -572,6 +595,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::ExternalBinary, "externalBinaryTemplateImport"),
         (Kind::ExternalBinaryCreate, "externalBinaryTemplateCreate"),
         (Kind::ExternalHtml, "externalHtmlTemplateImport"),
+        (Kind::ExternalHtmlCreate, "externalHtmlTemplateCreate"),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -676,10 +700,15 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
 
 fn html_method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
-    use Kind::{ExternalHtml, Html};
+    use Kind::{ExternalHtml, ExternalHtmlCreate, Html};
     Some(match name {
         "metadata/commonHtmlTemplate" => (Html, Info),
         "metadata/externalHtmlTemplate" => (ExternalHtml, Info),
+        "metadata/externalHtmlTemplateCreateBegin" => (ExternalHtmlCreate, Begin),
+        "metadata/externalHtmlTemplateCreateChunk" => (ExternalHtmlCreate, Chunk),
+        "metadata/externalHtmlTemplateCreatePreview" => (ExternalHtmlCreate, Preview),
+        "metadata/externalHtmlTemplateCreateApply" => (ExternalHtmlCreate, Apply),
+        "metadata/externalHtmlTemplateCreateClose" => (ExternalHtmlCreate, Close),
         "metadata/externalHtmlTemplateImportBegin" => (ExternalHtml, Begin),
         "metadata/externalHtmlTemplateImportChunk" => (ExternalHtml, Chunk),
         "metadata/externalHtmlTemplateImportPreview" => (ExternalHtml, Preview),
@@ -764,6 +793,7 @@ impl State {
                 | Kind::ExternalSpreadsheetCreate
                 | Kind::ExternalTextCreate
                 | Kind::ExternalBinaryCreate
+                | Kind::ExternalHtmlCreate
         ) && creation
         {
             if args.get("objectId").is_some() || args.get("snapshot").is_some() {
@@ -892,9 +922,10 @@ fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> 
         Kind::DocumentSpreadsheet => "document",
         Kind::ReportSpreadsheet => "report",
         Kind::DataProcessorSpreadsheet => "dataProcessor",
-        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate | Kind::ExternalBinaryCreate => {
-            "externalObject"
-        }
+        Kind::ExternalSpreadsheetCreate
+        | Kind::ExternalTextCreate
+        | Kind::ExternalBinaryCreate
+        | Kind::ExternalHtmlCreate => "externalObject",
         _ => return Ok(None),
     };
     params::decode(&args[field]).map(Some)
@@ -907,7 +938,10 @@ fn existing_state(
     language: Option<&str>,
 ) -> Result<(String, bool), Value> {
     Ok(match kind {
-        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate | Kind::ExternalBinaryCreate => {
+        Kind::ExternalSpreadsheetCreate
+        | Kind::ExternalTextCreate
+        | Kind::ExternalBinaryCreate
+        | Kind::ExternalHtmlCreate => {
             return Err(kind.invalid());
         }
         Kind::Wsdl => {
@@ -999,9 +1033,10 @@ fn object_failure(error: ObjectError) -> (Value, bool) {
 fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Value> {
     let object = params::decode(&args["objectId"])?;
     match kind {
-        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate | Kind::ExternalBinaryCreate => {
-            Err(kind.invalid())
-        }
+        Kind::ExternalSpreadsheetCreate
+        | Kind::ExternalTextCreate
+        | Kind::ExternalBinaryCreate
+        | Kind::ExternalHtmlCreate => Err(kind.invalid()),
         Kind::Wsdl => {
             let owner = project.ws_reference(&object).map_err(failure)?;
             let mut result = json!(owner);

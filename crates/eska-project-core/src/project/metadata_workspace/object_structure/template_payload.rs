@@ -21,6 +21,7 @@ pub(super) enum ExternalTemplateKind {
     Spreadsheet,
     Text,
     Binary,
+    HtmlRu,
 }
 
 impl ExternalTemplateKind {
@@ -29,6 +30,7 @@ impl ExternalTemplateKind {
             Self::Spreadsheet => "SpreadsheetDocument",
             Self::Text => "TextDocument",
             Self::Binary => "BinaryData",
+            Self::HtmlRu => "HTMLDocument",
         }
     }
 
@@ -37,6 +39,7 @@ impl ExternalTemplateKind {
             Self::Spreadsheet => XML_PAYLOAD,
             Self::Text => PAYLOAD,
             Self::Binary => BINARY_PAYLOAD,
+            Self::HtmlRu => HTML_MANIFEST,
         }
     }
 
@@ -45,13 +48,14 @@ impl ExternalTemplateKind {
             Self::Spreadsheet => "spreadsheet",
             Self::Text => "text",
             Self::Binary => "payload",
+            Self::HtmlRu => "html",
         }
     }
 
     fn validate(self, bytes: &[u8]) -> Result<(), ObjectError> {
         match self {
             Self::Spreadsheet => validate_spreadsheet(bytes).map(|_| ()),
-            Self::Text => TemplateText::validate(bytes).map(|_| ()),
+            Self::Text | Self::HtmlRu => TemplateText::validate(bytes).map(|_| ()),
             Self::Binary => TemplateBinary::summarize(bytes).map(|_| ()),
         }
     }
@@ -111,6 +115,11 @@ impl TemplatePayload<'_> {
     pub(super) fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         match self {
             Self::Binary(bytes) => vec![(PathBuf::from(BINARY_PAYLOAD), bytes.to_vec())],
+            Self::External(bytes, ExternalTemplateKind::HtmlRu) => Self::Html {
+                bytes,
+                code: "ru".into(),
+            }
+            .files(),
             Self::External(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
             Self::Spreadsheet(bytes) => {
                 vec![(PathBuf::from(XML_PAYLOAD), bytes.to_vec())]
@@ -174,12 +183,18 @@ impl<'a> InitialTemplate<'a> {
                 let root =
                     inputs.required(project.project().source(), project.source.descriptor())?;
                 let xml = xml::document(text(&root)?)?;
-                verify_external_template_owner(
+                let tag = verify_external_template_owner(
                     project.project().configuration().project_type(),
                     owner,
                     xml.root_element(),
                     kind.field(),
                 )?;
+                if matches!(kind, ExternalTemplateKind::HtmlRu)
+                    && (tag != "ExternalDataProcessor"
+                        || xml.root_element().attribute("version") != Some("2.20"))
+                {
+                    return Err(invalid(kind.field(), "unsupported_version"));
+                }
                 kind.validate(bytes)?;
                 Ok(TemplatePayload::External(bytes, kind))
             }
