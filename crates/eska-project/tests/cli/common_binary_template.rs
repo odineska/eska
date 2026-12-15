@@ -140,7 +140,10 @@ fn binary_replacement_refuses_addin_wrong_version_extra_files_and_invalid_size()
     fs::write(&stand.descriptor, descriptor.replace("BinaryData", "AddIn")).unwrap();
     assert!(!stand.inspect("en").status.success());
     fs::write(&stand.root_xml, root_xml.replace("2.20", "2.22")).unwrap();
-    fs::write(&stand.descriptor, descriptor.replace("2.20", "2.22")).unwrap();
+    fs::write(&stand.descriptor, descriptor.replace("2.20", "2.21")).unwrap();
+    assert!(!stand.inspect("en").status.success());
+    fs::write(&stand.root_xml, root_xml.replace("2.20", "2.23")).unwrap();
+    fs::write(&stand.descriptor, descriptor.replace("2.20", "2.23")).unwrap();
     assert!(!stand.inspect("en").status.success());
     fs::write(&stand.root_xml, root_xml).unwrap();
     fs::write(&stand.descriptor, descriptor).unwrap();

@@ -4,6 +4,12 @@ use eska_project_core::project::metadata_edit::snapshot_bytes;
 
 #[test]
 fn binary_template_upload_checks_version_preview_and_exact_byte_snapshot() {
+    for version in ["2.20", "2.21", "2.22"] {
+        check_common_binary_template_upload(version);
+    }
+}
+
+fn check_common_binary_template_upload(version: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("binary");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -11,8 +17,8 @@ fn binary_template_upload_checks_version_preview_and_exact_byte_snapshot() {
     let payload = src.join("CommonTemplates/Blob/Ext/Template.bin");
     let descriptor = src.join("CommonTemplates/Blob.xml");
     fs::create_dir_all(payload.parent().unwrap()).unwrap();
-    fs::write(src.join("Configuration.xml"), "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Blob</CommonTemplate></ChildObjects></Configuration></MetaDataObject>").unwrap();
-    fs::write(&descriptor, "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Blob</Name><TemplateType>BinaryData</TemplateType></Properties></CommonTemplate></MetaDataObject>").unwrap();
+    fs::write(src.join("Configuration.xml"), format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><CommonTemplate>Blob</CommonTemplate></ChildObjects></Configuration></MetaDataObject>")).unwrap();
+    fs::write(&descriptor, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Blob</Name><TemplateType>BinaryData</TemplateType></Properties></CommonTemplate></MetaDataObject>")).unwrap();
     let old_xml = fs::read(&descriptor).unwrap();
     fs::write(&payload, b"\0binary\xff").unwrap();
     let open_args = json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false});

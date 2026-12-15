@@ -1112,7 +1112,8 @@ fn verify_descriptor(
         | Target::ExternalText
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
-        Target::Html(_) | Target::Binary => version == Some("2.20"),
+        Target::Html(_) => version == Some("2.20"),
+        Target::Binary => matches!(version, Some("2.20" | "2.21" | "2.22")),
     };
     if !supported || body.attribute("version") != version {
         return Err(invalid(target.field(), "unsupported_version"));
@@ -1352,6 +1353,50 @@ pub(super) fn portable_language(language: &str) -> bool {
 #[cfg(test)]
 mod scalar_tests {
     use super::*;
+
+    #[test]
+    fn common_binary_requires_matching_profiles_and_owned_binary_data() {
+        let config = |version| {
+            format!(
+                "<MetaDataObject xmlns='{MD}' version='{version}'><Configuration><ChildObjects><CommonTemplate>Probe</CommonTemplate></ChildObjects></Configuration></MetaDataObject>"
+            )
+        };
+        let descriptor = |version, kind, extra| {
+            format!(
+                "<MetaDataObject xmlns='{MD}' version='{version}'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType>{extra}</Properties></CommonTemplate></MetaDataObject>"
+            )
+        };
+        for profile in ["2.20", "2.21", "2.22"] {
+            let root = config(profile);
+            let verify = |desc: String| {
+                verify_descriptor(
+                    root.as_bytes(),
+                    desc.as_bytes(),
+                    "Probe",
+                    Target::Binary,
+                    None,
+                )
+            };
+            assert!(verify(descriptor(profile, "BinaryData", "")).is_ok());
+            assert!(verify(descriptor(profile, "AddIn", "")).is_err());
+            for other in ["2.19", "2.20", "2.21", "2.22", "2.23"] {
+                if other != profile {
+                    assert!(verify(descriptor(other, "BinaryData", "")).is_err());
+                }
+            }
+        }
+        let root = config("2.23");
+        assert!(
+            verify_descriptor(
+                root.as_bytes(),
+                descriptor("2.23", "BinaryData", "").as_bytes(),
+                "Probe",
+                Target::Binary,
+                None,
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn metadata_registration_and_template_type_must_be_scalar() {
