@@ -75,14 +75,22 @@ fn check_common_binary_template_upload(version: &str) {
 
 #[test]
 fn binary_creation_requires_api_75_and_one_reviewed_upload() {
+    for version in ["2.20", "2.21", "2.22"] {
+        check_binary_creation_upload(version);
+    }
+}
+
+fn check_binary_creation_upload(version: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("binary-create");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
     let config = src.join("Configuration.xml");
     let bytes = b"\0opaque\xff\r\n";
-    let original = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>";
-    fs::write(&config, original).unwrap();
+    let original = format!(
+        "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>"
+    );
+    fs::write(&config, &original).unwrap();
     let output = src.join("CommonTemplates/Blob/Ext/Template.bin");
     for (minor, writable) in [(74, true), (75, false), (75, true)] {
         let mut client = Client::new(&root, "ru");
@@ -97,7 +105,7 @@ fn binary_creation_requires_api_75_and_one_reviewed_upload() {
         let method = "metadata/binaryTemplateImportBegin";
         if minor < 75 || !writable {
             assert!(client.response(method, &args)["error"].is_object());
-            assert_eq!(fs::read(&config).unwrap(), original);
+            assert_eq!(fs::read(&config).unwrap(), original.as_bytes());
             client.finish();
             continue;
         }
@@ -112,7 +120,7 @@ fn binary_creation_requires_api_75_and_one_reviewed_upload() {
         );
         assert_eq!(preview["paths"].as_array().unwrap().len(), 3);
         assert!(!output.exists());
-        assert_eq!(fs::read(&config).unwrap(), original);
+        assert_eq!(fs::read(&config).unwrap(), original.as_bytes());
         args["outputSnapshot"] = args["digest"].clone();
         assert!(client.response("metadata/binaryTemplateImportApply", &args)["error"].is_object());
         args["outputSnapshot"] = preview["outputSnapshot"].clone();
@@ -120,6 +128,9 @@ fn binary_creation_requires_api_75_and_one_reviewed_upload() {
         assert_eq!(applied["outputSnapshot"], preview["outputSnapshot"]);
         assert_eq!(applied["objectId"], preview["objectId"]);
         assert_eq!(fs::read(&output).unwrap(), bytes);
+        let descriptor = fs::read_to_string(src.join("CommonTemplates/Blob.xml")).unwrap();
+        assert!(descriptor.contains(&format!("version=\"{version}\"")));
+        assert!(descriptor.contains("<TemplateType>BinaryData</TemplateType>"));
         args["generation"] = applied["generation"].clone();
         assert!(client.response("metadata/binaryTemplateImportApply", &args)["error"].is_object());
         client.finish();

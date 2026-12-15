@@ -181,6 +181,9 @@ fn object_descriptor(
     let owner_version = owner_document
         .as_ref()
         .and_then(|document| document.root_element().attribute("version"));
+    let common_binary = owner.kind == MetadataKind::Configuration
+        && kind == MetadataKind::CommonTemplate
+        && matches!(payload, Some(TemplatePayload::Binary(_)));
     if let Some(template_type) = template_type
         && (!(owner.kind == MetadataKind::Configuration
             || (matches!(
@@ -189,7 +192,7 @@ fn object_descriptor(
             ) && kind == MetadataKind::Template
                 && (external || template_type == "SpreadsheetDocument")))
             || !(matches!(owner_version, Some("2.20" | "2.22"))
-                || external && owner_version == Some("2.21"))
+                || (external || common_binary) && owner_version == Some("2.21"))
             || template_type == "HTMLDocument" && owner_version != Some("2.20"))
     {
         return Err(crate::project::metadata_objects::invalid(

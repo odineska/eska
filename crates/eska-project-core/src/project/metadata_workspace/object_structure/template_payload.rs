@@ -151,8 +151,9 @@ impl<'a> InitialTemplate<'a> {
                 let configuration = inputs.required(root, project.source.descriptor())?;
                 let document = xml::document(text(&configuration)?)?;
                 let version = document.root_element().attribute("version");
-                if project.source.root().kind() != MetadataKind::Configuration
-                    || !(version == Some("2.20") || spreadsheet && version == Some("2.22"))
+                let supported_version = matches!(version, Some("2.20" | "2.22"))
+                    || !spreadsheet && version == Some("2.21");
+                if project.source.root().kind() != MetadataKind::Configuration || !supported_version
                 {
                     return Err(invalid(
                         if spreadsheet {

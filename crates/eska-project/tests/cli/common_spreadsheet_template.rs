@@ -140,9 +140,6 @@ fn check_spreadsheet_creation(version: &str) {
     fs::write(&config, initial.replace("2.20", "2.21")).unwrap();
     assert!(!call("spreadsheet", "preview", &input).status.success());
     fs::write(&config, &root).unwrap();
-    if version == "2.22" {
-        assert!(!call("binary", "preview", &input).status.success());
-    }
     let plan = success(&call("spreadsheet", "preview", &input));
     assert_eq!(plan["result"]["files"].as_array().unwrap().len(), 3);
     assert!(!descriptor.exists());
