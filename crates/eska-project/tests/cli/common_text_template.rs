@@ -9,7 +9,7 @@ const AFTER: &[u8] = "<Значение>После\r\nбез закрывающ�
 
 #[test]
 fn template_text_replacement_pins_both_sides_and_preserves_non_target_files() {
-    for version in ["2.20", "2.22"] {
+    for version in ["2.20", "2.21", "2.22"] {
         let stand = TestDir::new();
         let root = stand.0.as_path();
         let (configuration, descriptor, body, neighbor) = setup(root, version);
@@ -73,6 +73,9 @@ fn template_text_replacement_pins_both_sides_and_preserves_non_target_files() {
             original.replace("TextDocument", "DataCompositionSchema"),
         )
         .unwrap();
+        assert!(!inspect(root).status.success());
+        let mismatched = if version == "2.21" { "2.22" } else { "2.21" };
+        fs::write(&descriptor, original.replace(version, mismatched)).unwrap();
         assert!(!inspect(root).status.success());
         fs::write(&descriptor, format!("{original}\n")).unwrap();
         assert!(!run(root, "apply", &request).status.success());
@@ -182,7 +185,7 @@ fn template_byte_only_changes_have_distinct_preview_facts_and_reversible_bytes()
 
 #[test]
 fn template_creation_publishes_all_three_files_only_after_review() {
-    for version in ["2.20", "2.22"] {
+    for version in ["2.20", "2.21", "2.22"] {
         let stand = TestDir::new();
         let root = stand.0.as_path();
         let (config, _, _, neighbor) = setup(root, version);
@@ -271,7 +274,7 @@ fn template_creation_publishes_all_three_files_only_after_review() {
 fn template_creation_rejects_unverified_profile() {
     let stand = TestDir::new();
     let root = stand.0.as_path();
-    let (config, _, _, _) = setup(root, "2.21");
+    let (config, _, _, _) = setup(root, "2.23");
     let before = fs::read(&config).unwrap();
     fs::write(root.join("input.txt"), BEFORE).unwrap();
     assert!(

@@ -7,11 +7,17 @@ const INITIAL: &[u8] = "\u{feff}Строка\r\nВторая\nТретья".as_b
 
 #[test]
 fn text_template_import_scopes_creation_and_exact_replacement_to_one_review() {
+    for profile in ["2.20", "2.21", "2.22"] {
+        check_common_text_template_import(profile);
+    }
+}
+
+fn check_common_text_template_import(profile: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("template");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
-    fs::write(src.join("Configuration.xml"), "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.22'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>").unwrap();
+    fs::write(src.join("Configuration.xml"), format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{profile}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>")).unwrap();
     let mut client = Client::new(&root, "ru");
     let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":71},"client":{"name":"text-test","version":"1"},"allowPropertyEdits":true}));
     assert_eq!(
@@ -34,6 +40,9 @@ fn text_template_import_scopes_creation_and_exact_replacement_to_one_review() {
     assert_eq!(saved["objectId"], ID);
     assert_eq!(fs::read(&file).unwrap(), INITIAL);
     let original = fs::read(&descriptor).unwrap();
+    let xml = std::str::from_utf8(&original).unwrap();
+    assert!(xml.contains(&format!("version=\"{profile}\"")));
+    assert!(xml.contains("<TemplateType>TextDocument</TemplateType>"));
 
     args.as_object_mut().unwrap().remove("name");
     args["objectId"] = json!(ID);
