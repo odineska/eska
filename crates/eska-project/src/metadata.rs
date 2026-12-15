@@ -169,16 +169,22 @@ fn common_binary_template_command(
         | MetadataCommand::CommonBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplateCreatePreview(_)
         | MetadataCommand::DocumentBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreatePreview(_)
         | MetadataCommand::DocumentBinaryTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplateCreateApply(_) => {
             create_binary_template_command(project, command)
         }
         MetadataCommand::CommonBinaryTemplate(args)
         | MetadataCommand::DocumentBinaryTemplate(args)
+        | MetadataCommand::DataProcessorBinaryTemplate(args)
         | MetadataCommand::ExternalBinaryTemplate(args) => {
             let id = args.object.as_ref().ok_or_else(bad)?;
             let id = parse_id(&json!(id))?;
             match command {
+                MetadataCommand::DataProcessorBinaryTemplate(_) => {
+                    project.data_processor_binary_template(&id)
+                }
                 MetadataCommand::DocumentBinaryTemplate(_) => project.document_binary_template(&id),
                 MetadataCommand::ExternalBinaryTemplate(_) => project.external_binary_template(&id),
                 _ => project.common_binary_template(&id),
@@ -189,7 +195,9 @@ fn common_binary_template_command(
         MetadataCommand::CommonBinaryTemplatePreview(args)
         | MetadataCommand::CommonBinaryTemplateApply(args)
         | MetadataCommand::DocumentBinaryTemplatePreview(args)
+        | MetadataCommand::DataProcessorBinaryTemplatePreview(args)
         | MetadataCommand::DocumentBinaryTemplateApply(args)
+        | MetadataCommand::DataProcessorBinaryTemplateApply(args)
         | MetadataCommand::ExternalBinaryTemplatePreview(args)
         | MetadataCommand::ExternalBinaryTemplateApply(args) => {
             let (id, expected, output) = read_template_request(
@@ -198,11 +206,20 @@ fn common_binary_template_command(
                     command,
                     MetadataCommand::CommonBinaryTemplateApply(_)
                         | MetadataCommand::DocumentBinaryTemplateApply(_)
+                        | MetadataCommand::DataProcessorBinaryTemplateApply(_)
                         | MetadataCommand::ExternalBinaryTemplateApply(_)
                 ),
             )?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
             match command {
+                MetadataCommand::DataProcessorBinaryTemplatePreview(_)
+                | MetadataCommand::DataProcessorBinaryTemplateApply(_) => project
+                    .replace_data_processor_binary_template(
+                        &id,
+                        &expected,
+                        &bytes,
+                        output.as_deref(),
+                    ),
                 MetadataCommand::DocumentBinaryTemplatePreview(_)
                 | MetadataCommand::DocumentBinaryTemplateApply(_) => project
                     .replace_document_binary_template(&id, &expected, &bytes, output.as_deref()),
@@ -251,6 +268,29 @@ fn create_binary_template_command(
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
             project
                 .apply_create_document_binary_template(&prepared, &bytes)
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(crate::ide::authoring::object_failure)
+        }
+        MetadataCommand::DataProcessorBinaryTemplateCreatePreview(args) => {
+            let input = read_input(&args.input, &["schemaVersion", "name", "dataProcessor"])?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            project
+                .preview_create_data_processor_binary_template(
+                    &parse_id(&input["dataProcessor"])?,
+                    name,
+                    &bytes,
+                )
+                .map(|plan| crate::ide::authoring::object_plan(&plan))
+                .map_err(crate::ide::authoring::object_failure)
+        }
+        MetadataCommand::DataProcessorBinaryTemplateCreateApply(args) => {
+            let prepared = read_template_creation_plan(&args.input)?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            project
+                .apply_create_data_processor_binary_template(&prepared, &bytes)
                 .map(|result| crate::ide::authoring::object_result(&result))
                 .map_err(crate::ide::authoring::object_failure)
         }
@@ -310,10 +350,15 @@ fn resource_command(
         | MetadataCommand::CommonBinaryTemplateCreatePreview(_)
         | MetadataCommand::CommonBinaryTemplateCreateApply(_)
         | MetadataCommand::DocumentBinaryTemplate(_)
+        | MetadataCommand::DataProcessorBinaryTemplate(_)
         | MetadataCommand::DocumentBinaryTemplatePreview(_)
+        | MetadataCommand::DataProcessorBinaryTemplatePreview(_)
         | MetadataCommand::DocumentBinaryTemplateApply(_)
+        | MetadataCommand::DataProcessorBinaryTemplateApply(_)
         | MetadataCommand::DocumentBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreatePreview(_)
         | MetadataCommand::DocumentBinaryTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplate(_)
         | MetadataCommand::ExternalBinaryTemplatePreview(_)
         | MetadataCommand::ExternalBinaryTemplateApply(_)

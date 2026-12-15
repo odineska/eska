@@ -500,6 +500,40 @@ impl ProjectSession {
         )
     }
 
+    /// Prepare a data processor binary template with reviewed initial bytes in XML 2.20–2.21.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_data_processor_binary_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorBinary),
+        )
+    }
+
+    /// Publish a reviewed document binary template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_data_processor_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorBinary),
+        )
+    }
+
     fn preview_create_nested_template(
         &self,
         owner: &ObjectId,

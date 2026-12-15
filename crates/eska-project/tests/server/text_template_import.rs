@@ -203,6 +203,11 @@ fn processor_text_template_rpc_105_is_replacement_only_and_checks_write_permissi
     check_nested_template_upload(false, true);
 }
 
+#[test]
+fn processor_binary_template_rpc_107_supports_create_and_replace() {
+    check_nested_template_upload(true, true);
+}
+
 struct NestedTemplateCase {
     kind: &'static str,
     suffix: &'static str,
@@ -217,8 +222,12 @@ const fn nested_template_case(binary: bool, processor: bool) -> NestedTemplateCa
         return NestedTemplateCase {
             kind: "BinaryData",
             suffix: "bin",
-            method: "documentBinaryTemplate",
-            version: 103,
+            method: if processor {
+                "dataProcessorBinaryTemplate"
+            } else {
+                "documentBinaryTemplate"
+            },
+            version: if processor { 107 } else { 103 },
             original: b"\0\xffold",
             edited: b"\xff\0new",
         };
@@ -234,6 +243,22 @@ const fn nested_template_case(binary: bool, processor: bool) -> NestedTemplateCa
         version: if processor { 105 } else { 102 },
         original: INITIAL,
         edited: "Изменено\r\n".as_bytes(),
+    }
+}
+
+const fn nested_template_owner(
+    binary: bool,
+    processor: bool,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    if processor {
+        (
+            "DataProcessors",
+            "DataProcessor",
+            "data-processor",
+            if binary { "2.20" } else { "2.22" },
+        )
+    } else {
+        ("Documents", "Document", "document", "2.21")
     }
 }
 
@@ -254,11 +279,7 @@ fn check_nested_template_upload(binary: bool, processor: bool) {
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
     let config = src.join("Configuration.xml");
-    let (dir_name, owner_tag, owner_kind, xml_version) = if processor {
-        ("DataProcessors", "DataProcessor", "data-processor", "2.22")
-    } else {
-        ("Documents", "Document", "document", "2.21")
-    };
+    let (dir_name, owner_tag, owner_kind, xml_version) = nested_template_owner(binary, processor);
     let owner_path = format!("{dir_name}/Demo.xml");
     let desc_path = format!("{dir_name}/Demo/Templates/Probe.xml");
     let owner = src.join(&owner_path);
@@ -286,7 +307,15 @@ fn check_nested_template_upload(binary: bool, processor: bool) {
             client.finish();
             continue;
         }
-        assert_nested_creation_unavailable(&mut client, &args, &action("Begin"), edited, processor);
+        if !(processor && binary) {
+            assert_nested_creation_unavailable(
+                &mut client,
+                &args,
+                &action("Begin"),
+                edited,
+                processor,
+            );
+        }
         let info = client.request(&info, &args);
         let paths: Vec<_> = info["paths"]
             .as_array()
@@ -382,7 +411,7 @@ fn check_nested_template_creation(
             "data-processor:Demo",
             "DataProcessors",
             "dataProcessor",
-            106,
+            if suffix == "bin" { 107 } else { 106 },
         )
     } else {
         ("document:Demo", "Documents", "document", 104)

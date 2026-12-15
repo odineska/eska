@@ -66,38 +66,41 @@ pub(super) enum OwnedTemplateResource {
     DocumentText,
     DataProcessorText,
     DocumentBinary,
+    DataProcessorBinary,
 }
 
 impl OwnedTemplateResource {
     pub(super) const fn versions(self) -> &'static [&'static str] {
         use super::super::common_text_template::{
-            DATA_PROCESSOR_TEXT_VERSIONS, DOCUMENT_BINARY_VERSIONS, DOCUMENT_TEXT_VERSIONS,
+            DATA_PROCESSOR_BINARY_VERSIONS, DATA_PROCESSOR_TEXT_VERSIONS, DOCUMENT_BINARY_VERSIONS,
+            DOCUMENT_TEXT_VERSIONS,
         };
         match self {
             Self::DocumentText => DOCUMENT_TEXT_VERSIONS,
             Self::DataProcessorText => DATA_PROCESSOR_TEXT_VERSIONS,
             Self::DocumentBinary => DOCUMENT_BINARY_VERSIONS,
+            Self::DataProcessorBinary => DATA_PROCESSOR_BINARY_VERSIONS,
         }
     }
 
     pub(super) const fn owner(self) -> MetadataKind {
         match self {
             Self::DocumentText | Self::DocumentBinary => MetadataKind::Document,
-            Self::DataProcessorText => MetadataKind::DataProcessor,
+            Self::DataProcessorText | Self::DataProcessorBinary => MetadataKind::DataProcessor,
         }
     }
 
     const fn descriptor_type(self) -> &'static str {
         match self {
             Self::DocumentText | Self::DataProcessorText => "TextDocument",
-            Self::DocumentBinary => "BinaryData",
+            Self::DocumentBinary | Self::DataProcessorBinary => "BinaryData",
         }
     }
 
     const fn payload(self) -> &'static str {
         match self {
             Self::DocumentText | Self::DataProcessorText => PAYLOAD,
-            Self::DocumentBinary => BINARY_PAYLOAD,
+            Self::DocumentBinary | Self::DataProcessorBinary => BINARY_PAYLOAD,
         }
     }
 
@@ -106,7 +109,9 @@ impl OwnedTemplateResource {
             Self::DocumentText | Self::DataProcessorText => {
                 TemplateText::validate(bytes).map(|_| ())
             }
-            Self::DocumentBinary => TemplateBinary::summarize(bytes).map(|_| ()),
+            Self::DocumentBinary | Self::DataProcessorBinary => {
+                TemplateBinary::summarize(bytes).map(|_| ())
+            }
         }
     }
 }
@@ -254,7 +259,8 @@ impl<'a> InitialTemplate<'a> {
                 let field = match kind {
                     OwnedTemplateResource::DocumentText
                     | OwnedTemplateResource::DataProcessorText => "text",
-                    OwnedTemplateResource::DocumentBinary => "payload",
+                    OwnedTemplateResource::DocumentBinary
+                    | OwnedTemplateResource::DataProcessorBinary => "payload",
                 };
                 verify_nested_owner(project, inputs, owner, kind.owner(), kind.versions(), field)?;
                 kind.validate(bytes)?;
