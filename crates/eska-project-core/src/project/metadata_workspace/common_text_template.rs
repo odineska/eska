@@ -416,7 +416,7 @@ impl ProjectSession {
         )
     }
 
-    /// Inspect an owned text template of a registered data processor in XML 2.22.
+    /// Inspect an owned text template of a registered data processor in XML 2.20–2.22.
     ///
     /// # Errors
     /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
@@ -1473,7 +1473,7 @@ pub(super) fn html_path(language: &str) -> PathBuf {
 }
 
 pub(super) const DATA_PROCESSOR_BINARY_VERSIONS: &[&str] = &["2.20", "2.21"];
-pub(super) const DATA_PROCESSOR_TEXT_VERSIONS: &[&str] = &["2.22"];
+pub(super) const DATA_PROCESSOR_TEXT_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
 pub(super) const DOCUMENT_TEXT_VERSIONS: &[&str] = &["2.20", "2.21"];
 pub(super) const DOCUMENT_BINARY_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
 

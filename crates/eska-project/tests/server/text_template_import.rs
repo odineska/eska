@@ -194,18 +194,20 @@ fn check_external_text(project_type: ProjectType, tag: &str, id_kind: &str, vers
 
 #[test]
 fn document_template_uploads_negotiate_their_minors_and_only_write_the_reviewed_payload() {
-    check_nested_template_upload(false, false);
-    check_nested_template_upload(true, false);
+    check_nested_template_upload(false, false, "2.21");
+    check_nested_template_upload(true, false, "2.21");
 }
 
 #[test]
 fn processor_text_template_rpc_105_is_replacement_only_and_checks_write_permission() {
-    check_nested_template_upload(false, true);
+    for xml_version in ["2.20", "2.21", "2.22"] {
+        check_nested_template_upload(false, true, xml_version);
+    }
 }
 
 #[test]
 fn processor_binary_template_rpc_107_supports_create_and_replace() {
-    check_nested_template_upload(true, true);
+    check_nested_template_upload(true, true, "2.20");
 }
 
 struct NestedTemplateCase {
@@ -246,23 +248,15 @@ const fn nested_template_case(binary: bool, processor: bool) -> NestedTemplateCa
     }
 }
 
-const fn nested_template_owner(
-    binary: bool,
-    processor: bool,
-) -> (&'static str, &'static str, &'static str, &'static str) {
+const fn nested_template_owner(processor: bool) -> (&'static str, &'static str, &'static str) {
     if processor {
-        (
-            "DataProcessors",
-            "DataProcessor",
-            "data-processor",
-            if binary { "2.20" } else { "2.22" },
-        )
+        ("DataProcessors", "DataProcessor", "data-processor")
     } else {
-        ("Documents", "Document", "document", "2.21")
+        ("Documents", "Document", "document")
     }
 }
 
-fn check_nested_template_upload(binary: bool, processor: bool) {
+fn check_nested_template_upload(binary: bool, processor: bool, xml_version: &str) {
     let NestedTemplateCase {
         kind,
         suffix,
@@ -279,7 +273,7 @@ fn check_nested_template_upload(binary: bool, processor: bool) {
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
     let config = src.join("Configuration.xml");
-    let (dir_name, owner_tag, owner_kind, xml_version) = nested_template_owner(binary, processor);
+    let (dir_name, owner_tag, owner_kind) = nested_template_owner(processor);
     let owner_path = format!("{dir_name}/Demo.xml");
     let desc_path = format!("{dir_name}/Demo/Templates/Probe.xml");
     let owner = src.join(&owner_path);
