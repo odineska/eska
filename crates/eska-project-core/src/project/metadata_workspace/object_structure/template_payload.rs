@@ -117,22 +117,24 @@ impl OwnedTemplateResource {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum NestedTemplateKind {
+pub(super) enum NestedTemplateKind<'a> {
     Spreadsheet(MetadataKind),
     OwnedResource(OwnedTemplateResource),
     External(ExternalTemplateKind),
+    DataProcessorHtml(&'a ObjectId),
 }
 
-impl NestedTemplateKind {
-    pub(super) const fn initial<'a>(
-        self,
-        bytes: &'a [u8],
-        owner: &'a ObjectId,
-    ) -> InitialTemplate<'a> {
+impl<'a> NestedTemplateKind<'a> {
+    pub(super) const fn initial(self, bytes: &'a [u8], owner: &'a ObjectId) -> InitialTemplate<'a> {
         match self {
             Self::Spreadsheet(kind) => InitialTemplate::NestedSpreadsheet(bytes, owner, kind),
             Self::External(kind) => InitialTemplate::External(bytes, owner, kind),
             Self::OwnedResource(kind) => InitialTemplate::OwnedResource(bytes, owner, kind),
+            Self::DataProcessorHtml(language) => InitialTemplate::DataProcessorHtml {
+                bytes,
+                owner,
+                language,
+            },
         }
     }
 }
@@ -145,6 +147,11 @@ pub(super) enum InitialTemplate<'a> {
     OwnedResource(&'a [u8], &'a ObjectId, OwnedTemplateResource),
     External(&'a [u8], &'a ObjectId, ExternalTemplateKind),
     Text(&'a [u8]),
+    DataProcessorHtml {
+        bytes: &'a [u8],
+        owner: &'a ObjectId,
+        language: &'a ObjectId,
+    },
     Html {
         bytes: &'a [u8],
         language: &'a ObjectId,
@@ -161,6 +168,7 @@ pub(super) enum TemplatePayload<'a> {
         bytes: &'a [u8],
         code: String,
         version: &'static str,
+        owned: bool,
     },
 }
 
@@ -183,6 +191,7 @@ impl TemplatePayload<'_> {
                 bytes,
                 code: "ru".into(),
                 version: "2.20",
+                owned: false,
             }
             .files(),
             Self::External(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
@@ -197,6 +206,7 @@ impl TemplatePayload<'_> {
                 bytes,
                 code,
                 version,
+                ..
             } => {
                 let manifest = format!(
                     "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Help xmlns=\"{EXTRNPROPS}\" version=\"{version}\">\n\t<Page>{code}</Page>\n</Help>\n"
@@ -292,17 +302,41 @@ impl<'a> InitialTemplate<'a> {
                 TemplateText::validate(bytes)?;
                 Ok(TemplatePayload::Text(bytes))
             }
-            Self::Html { bytes, language } => {
-                TemplateText::validate(bytes)?;
-                let (code, version) = project.html_creation_code(language, inputs)?;
-                Ok(TemplatePayload::Html {
-                    bytes,
-                    code,
-                    version,
-                })
-            }
+            Self::Html { bytes, language } => resolve_html(project, inputs, None, language, bytes),
+            Self::DataProcessorHtml {
+                owner,
+                bytes,
+                language,
+            } => resolve_html(project, inputs, Some(owner), language, bytes),
         }
     }
+}
+
+fn resolve_html<'a>(
+    project: &ProjectSession,
+    inputs: &mut Inputs,
+    owner: Option<&ObjectId>,
+    language: &ObjectId,
+    bytes: &'a [u8],
+) -> Result<TemplatePayload<'a>, ObjectError> {
+    if let Some(owner) = owner {
+        verify_nested_owner(
+            project,
+            inputs,
+            owner,
+            MetadataKind::DataProcessor,
+            &["2.20", "2.21"],
+            "html",
+        )?;
+    }
+    TemplateText::validate(bytes)?;
+    let (code, version) = project.html_creation_code(language, inputs)?;
+    Ok(TemplatePayload::Html {
+        bytes,
+        code,
+        version,
+        owned: owner.is_some(),
+    })
 }
 
 fn verify_nested_owner(

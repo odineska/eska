@@ -534,12 +534,46 @@ impl ProjectSession {
         )
     }
 
+    /// Plan an owned data processor HTML template with one registered language.
+    /// # Errors
+    /// Rejects unsupported ownership, XML profiles, language, name or input bytes.
+    pub fn preview_create_data_processor_html_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::DataProcessorHtml(language),
+        )
+    }
+
+    /// Apply a reviewed one-page HTML template creation.
+    /// # Errors
+    /// Rejects stale snapshots, protected destinations and modified input bytes.
+    pub fn apply_create_data_processor_html_template(
+        &mut self,
+        prepared: &PreparedObject,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::DataProcessorHtml(language),
+        )
+    }
+
     fn preview_create_nested_template(
         &self,
         owner: &ObjectId,
         name: &str,
         bytes: &[u8],
-        template: NestedTemplateKind,
+        template: NestedTemplateKind<'_>,
     ) -> Result<ObjectPlan, ObjectError> {
         self.object_plan(
             &ObjectRequest::Create {
@@ -673,7 +707,7 @@ impl ProjectSession {
         &mut self,
         prepared: &PreparedObject,
         bytes: &[u8],
-        template: NestedTemplateKind,
+        template: NestedTemplateKind<'_>,
     ) -> Result<ObjectResult, ObjectError> {
         let ObjectRequest::Create {
             parent: Some(owner),
@@ -995,6 +1029,11 @@ impl ProjectSession {
                 MetadataKind::Template,
                 Some(parent),
             ) if owner == parent => Some((owner, resource.owner())),
+            (
+                InitialTemplate::DataProcessorHtml { owner, .. },
+                MetadataKind::Template,
+                Some(parent),
+            ) if owner == parent => Some((owner, MetadataKind::DataProcessor)),
             (InitialTemplate::External(_, owner, _), MetadataKind::Template, Some(parent))
                 if owner == parent && self.source.root().id() == owner =>
             {
@@ -1003,7 +1042,8 @@ impl ProjectSession {
             (
                 InitialTemplate::NestedSpreadsheet(..)
                 | InitialTemplate::External(..)
-                | InitialTemplate::OwnedResource(..),
+                | InitialTemplate::OwnedResource(..)
+                | InitialTemplate::DataProcessorHtml { .. },
                 _,
                 _,
             ) => {

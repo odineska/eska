@@ -259,6 +259,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DataProcessorHtmlTemplateApply(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
+    DataProcessorHtmlTemplateCreatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorHtmlTemplateCreateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
     ExternalHtmlTemplate(CommonHtmlTemplateArgs),
     #[command(disable_help_flag = true)]
     ExternalHtmlTemplatePreview(CommonHtmlTemplateInput),

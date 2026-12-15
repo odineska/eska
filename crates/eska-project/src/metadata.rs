@@ -468,9 +468,13 @@ fn html_resource_command(
         MetadataCommand::CommonHtmlPageAdd(_)
         | MetadataCommand::CommonHtmlPageAddPreview(_)
         | MetadataCommand::CommonHtmlPageAddApply(_) => common_html_page_add(project, command),
-        MetadataCommand::CommonHtmlTemplate(_)
-        | MetadataCommand::CommonHtmlTemplateCreatePreview(_)
+        MetadataCommand::CommonHtmlTemplateCreatePreview(_)
         | MetadataCommand::CommonHtmlTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorHtmlTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorHtmlTemplateCreateApply(_) => {
+            common_html_template_creation(project, command)
+        }
+        MetadataCommand::CommonHtmlTemplate(_)
         | MetadataCommand::CommonHtmlTemplatePreview(_)
         | MetadataCommand::CommonHtmlTemplateApply(_)
         | MetadataCommand::ExternalHtmlTemplate(_)
@@ -1099,6 +1103,68 @@ fn external_html_template_creation(
     }
 }
 
+fn common_html_template_creation(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let object_failure = crate::ide::authoring::object_failure;
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    match command {
+        MetadataCommand::CommonHtmlTemplateCreatePreview(args)
+        | MetadataCommand::DataProcessorHtmlTemplateCreatePreview(args) => {
+            let owned = matches!(
+                command,
+                MetadataCommand::DataProcessorHtmlTemplateCreatePreview(_)
+            );
+            let fields: &[&str] = if owned {
+                &["schemaVersion", "name", "languageObject", "dataProcessor"]
+            } else {
+                &["schemaVersion", "name", "languageObject"]
+            };
+            let input = read_input(&args.input, fields)?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let language = parse_id(&input["languageObject"])?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let plan = if owned {
+                project.preview_create_data_processor_html_template(
+                    &parse_id(&input["dataProcessor"])?,
+                    name,
+                    &language,
+                    &html,
+                )
+            } else {
+                project.preview_create_common_html_template(name, &language, &html)
+            }
+            .map_err(object_failure)?;
+            let mut result = crate::ide::authoring::object_plan(&plan);
+            result["languageObject"] = json!(language);
+            Ok(result)
+        }
+        MetadataCommand::CommonHtmlTemplateCreateApply(args)
+        | MetadataCommand::DataProcessorHtmlTemplateCreateApply(args) => {
+            let input = read_json(&args.input)?;
+            let prepared = template_creation_plan(&input)?;
+            let language = parse_id(&input["result"]["languageObject"])?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let result = if matches!(
+                command,
+                MetadataCommand::DataProcessorHtmlTemplateCreateApply(_)
+            ) {
+                project.apply_create_data_processor_html_template(&prepared, &language, &html)
+            } else {
+                project.apply_create_common_html_template(&prepared, &language, &html)
+            };
+            result
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
 fn common_html_template_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
@@ -1107,30 +1173,6 @@ fn common_html_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
-        MetadataCommand::CommonHtmlTemplateCreatePreview(args) => {
-            let input = read_input(&args.input, &["schemaVersion", "name", "languageObject"])?;
-            let name = input["name"]
-                .as_str()
-                .ok_or_else(|| failure("invalid_request"))?;
-            let language = parse_id(&input["languageObject"])?;
-            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            let plan = project
-                .preview_create_common_html_template(name, &language, &html)
-                .map_err(object_failure)?;
-            let mut result = crate::ide::authoring::object_plan(&plan);
-            result["languageObject"] = json!(language);
-            Ok(result)
-        }
-        MetadataCommand::CommonHtmlTemplateCreateApply(args) => {
-            let input = read_json(&args.input)?;
-            let prepared = template_creation_plan(&input)?;
-            let language = parse_id(&input["result"]["languageObject"])?;
-            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            project
-                .apply_create_common_html_template(&prepared, &language, &html)
-                .map(|result| crate::ide::authoring::object_result(&result))
-                .map_err(object_failure)
-        }
         MetadataCommand::CommonHtmlTemplate(args)
         | MetadataCommand::ExternalHtmlTemplate(args)
         | MetadataCommand::DataProcessorHtmlTemplate(args) => {

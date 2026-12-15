@@ -131,7 +131,18 @@ impl Upload {
                     return Ok(response);
                 }
                 let plan = if let Some(target) = language {
-                    project.preview_create_common_html_template(name, &target.object, data)
+                    if self.kind == Kind::DataProcessorHtml {
+                        project.preview_create_data_processor_html_template(
+                            parent
+                                .as_ref()
+                                .ok_or_else(|| (self.kind.invalid(), false))?,
+                            name,
+                            &target.object,
+                            data,
+                        )
+                    } else {
+                        project.preview_create_common_html_template(name, &target.object, data)
+                    }
                 } else if let Some(parent) = parent {
                     preview_nested_creation(self.kind, project, parent, name, data)
                 } else if self.kind == Kind::Spreadsheet {
@@ -184,7 +195,11 @@ fn apply_template_creation(
     data: &[u8],
 ) -> Result<eska_project_core::project::metadata_objects::ObjectResult, (Value, bool)> {
     let result = if let Some(target) = language {
-        project.apply_create_common_html_template(plan, &target.object, data)
+        if kind == Kind::DataProcessorHtml {
+            project.apply_create_data_processor_html_template(plan, &target.object, data)
+        } else {
+            project.apply_create_common_html_template(plan, &target.object, data)
+        }
     } else if kind == Kind::ExternalHtmlCreate {
         project.apply_create_external_html_template(plan, "ru", data)
     } else {
@@ -530,7 +545,6 @@ impl Kind {
                 | Self::ExternalText
                 | Self::ExternalBinary
                 | Self::ExternalHtml
-                | Self::DataProcessorHtml
                 | Self::HtmlPageAdd
         ) && creation)
             || (matches!(
@@ -562,6 +576,7 @@ impl Kind {
                     Self::DataProcessorSpreadsheet
                         | Self::DataProcessorText
                         | Self::DataProcessorBinary
+                        | Self::DataProcessorHtml
                 ) || !creation))
             || (matches!(
                 self,
@@ -660,6 +675,9 @@ impl Kind {
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 109 {
+        result["dataProcessorHtmlTemplateCreate"] = json!(true);
+    }
     if minor >= 107 {
         result["dataProcessorBinaryTemplateCreate"] = json!(true);
     }
@@ -970,6 +988,7 @@ impl State {
             kind,
             Kind::Text
                 | Kind::Html
+                | Kind::DataProcessorHtml
                 | Kind::Binary
                 | Kind::Spreadsheet
                 | Kind::DocumentSpreadsheet
@@ -992,7 +1011,7 @@ impl State {
             if name.is_empty() || name.len() > 512 {
                 return Err(kind.invalid());
             }
-            let language = if kind == Kind::Html {
+            let language = if matches!(kind, Kind::Html | Kind::DataProcessorHtml) {
                 let object: ObjectId = params::decode(&args["languageObject"])?;
                 let code = string(args, "language")?;
                 let entries = project
@@ -1133,9 +1152,10 @@ fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> 
     let field = match kind {
         Kind::DocumentSpreadsheet | Kind::DocumentText | Kind::DocumentBinary => "document",
         Kind::ReportSpreadsheet => "report",
-        Kind::DataProcessorSpreadsheet | Kind::DataProcessorText | Kind::DataProcessorBinary => {
-            "dataProcessor"
-        }
+        Kind::DataProcessorSpreadsheet
+        | Kind::DataProcessorText
+        | Kind::DataProcessorBinary
+        | Kind::DataProcessorHtml => "dataProcessor",
         Kind::ExternalSpreadsheetCreate
         | Kind::ExternalTextCreate
         | Kind::ExternalBinaryCreate

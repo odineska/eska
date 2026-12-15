@@ -355,6 +355,7 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         "metadata/binaryTemplateImportBegin" if args.get("name").is_some() => 75,
         "metadata/spreadsheetTemplateImportBegin" if args.get("name").is_some() => 81,
         "metadata/documentSpreadsheetTemplateImportBegin" if args.get("name").is_some() => 85,
+        "metadata/dataProcessorHtmlTemplateImportBegin" if args.get("name").is_some() => 109,
         "metadata/dataProcessorTextTemplateImportBegin" if args.get("name").is_some() => 106,
         "metadata/documentTextTemplateImportBegin"
         | "metadata/documentBinaryTemplateImportBegin"

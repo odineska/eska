@@ -50,6 +50,10 @@ fn connect(
         hello["capabilities"]["dataProcessorHtmlTemplateImport"].is_object(),
         minor >= 108 && writable
     );
+    assert_eq!(
+        hello["capabilities"]["dataProcessorHtmlTemplateCreate"].as_bool(),
+        (minor >= 109 && writable).then_some(true)
+    );
     let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
     let project = &opened["projects"][0];
     let args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":id});
@@ -357,6 +361,7 @@ fn owned_processor_html_rpc_replaces_only_a_declared_page() {
                 .collect::<Vec<_>>(),
             before[..3]
         );
+        check_owned_html_create_rpc(&root, version);
     }
 }
 
@@ -403,6 +408,65 @@ fn check_owned_html_rpc(root: &std::path::Path, files: &[std::path::PathBuf; 4])
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
         client.request(&action("Apply"), &args);
         assert_eq!(fs::read(&files[3]).unwrap(), CANDIDATE);
+        client.finish();
+    }
+}
+
+fn check_owned_html_create_rpc(root: &std::path::Path, version: &str) {
+    const BEGIN: &str = "metadata/dataProcessorHtmlTemplateImportBegin";
+    const CANDIDATE: &[u8] = b"<p>ESKA HTML canary</p>";
+    let source = root.join("src");
+    let config = source.join("Configuration.xml");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        original.replace(
+            "</ChildObjects>",
+            "<Language>Russian</Language></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    let language = source.join("Languages/Russian.xml");
+    fs::create_dir(language.parent().unwrap()).unwrap();
+    fs::write(&language, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Language uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>Russian</Name><LanguageCode>ru</LanguageCode></Properties></Language></MetaDataObject>")).unwrap();
+    let sibling = source.join("DataProcessors/Demo/Templates/Letter/Ext/Template/ru.html");
+    let sibling_before = fs::read(&sibling).unwrap();
+    let owner = source.join("DataProcessors/Demo.xml");
+    let before = fs::read(&owner).unwrap();
+    for minor in [108, 109] {
+        let (mut client, mut args) = connect(root, "data-processor:Demo", minor, true);
+        args.as_object_mut().unwrap().remove("objectId");
+        args["dataProcessor"] = json!("data-processor:Demo");
+        args["name"] = json!("Fresh");
+        args["languageObject"] = json!("language:Russian");
+        args["language"] = json!("ru");
+        args["bytes"] = json!(CANDIDATE.len());
+        args["digest"] = json!(snapshot_bytes(CANDIDATE));
+        if minor == 108 {
+            assert_eq!(client.response(BEGIN, &args)["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        let mut wrong = args.clone();
+        wrong["language"] = json!("en");
+        assert!(client.response(BEGIN, &wrong)["error"].is_object());
+        args["uploadId"] = client.request(BEGIN, &args)["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(CANDIDATE));
+        client.request("metadata/dataProcessorHtmlTemplateImportChunk", &args);
+        let plan = client.request("metadata/dataProcessorHtmlTemplateImportPreview", &args);
+        assert_eq!(plan["language"], "ru");
+        assert_eq!(plan["paths"].as_array().unwrap().len(), 4);
+        assert_eq!(fs::read(&owner).unwrap(), before);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let saved = client.request("metadata/dataProcessorHtmlTemplateImportApply", &args);
+        assert_eq!(saved["objectId"], "data-processor:Demo/template:Fresh");
+        assert_eq!(
+            fs::read(source.join("DataProcessors/Demo/Templates/Fresh/Ext/Template/ru.html"))
+                .unwrap(),
+            CANDIDATE
+        );
+        assert_eq!(fs::read(&sibling).unwrap(), sibling_before);
         client.finish();
     }
 }
