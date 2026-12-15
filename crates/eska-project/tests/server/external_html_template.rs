@@ -233,3 +233,87 @@ fn external_html_creation_requires_100_and_explicit_ru() {
         client.finish();
     }
 }
+
+#[test]
+fn common_html_page_add_negotiates_101_and_adds_to_the_selected_language_only() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("html-page-add");
+    let source = root.join("src");
+    let pages = source.join("CommonTemplates/Letter/Ext/Template");
+    let manifest = pages.with_extension("xml");
+    fs::create_dir_all(&pages).unwrap();
+    fs::create_dir_all(source.join("Languages")).unwrap();
+    fs::write(root.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
+    let config = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name><DefaultLanguage>Language.English</DefaultLanguage></Properties><ChildObjects><Language>English</Language><Language>Russian</Language><CommonTemplate>Letter</CommonTemplate></ChildObjects></Configuration></MetaDataObject>"#;
+    fs::write(source.join("Configuration.xml"), config).unwrap();
+    for (name, code) in [("English", "en"), ("Russian", "ru")] {
+        fs::write(source.join(format!("Languages/{name}.xml")), format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Language uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>{name}</Name><LanguageCode>{code}</LanguageCode></Properties></Language></MetaDataObject>"#)).unwrap();
+    }
+    fs::write(source.join("CommonTemplates/Letter.xml"),r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Letter</Name><TemplateType>HTMLDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>"#).unwrap();
+    let initial =
+        r#"<Help xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20"><Page>ru</Page></Help>"#;
+    fs::write(&manifest, initial).unwrap();
+    fs::write(pages.join("ru.html"), b"<p>Old</p>").unwrap();
+    let bytes = b"<p>New</p>";
+    for (minor, writable) in [(100, true), (101, false), (101, true)] {
+        let (mut client, mut args) = connect(&root, "common-template:Letter", minor, writable);
+        let info = client.response("metadata/htmlPageAddInfo", &args);
+        if minor < 101 {
+            assert_eq!(info["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        assert!(info["result"].is_object(), "{info}");
+        let info = &info["result"];
+        assert_eq!(info["languages"].as_array().unwrap().len(), 1);
+        assert_eq!(info["languages"][0]["object"], "language:English");
+        args["languageObject"] = json!("language:English");
+        args["language"] = json!("en");
+        args["snapshot"] = info["snapshot"].clone();
+        args["bytes"] = json!(bytes.len());
+        args["digest"] = json!(snapshot_bytes(bytes));
+        if !writable {
+            assert!(client.response("metadata/htmlPageAddBegin", &args)["error"].is_object());
+            client.finish();
+            continue;
+        }
+        let mut wrong = args.clone();
+        wrong["language"] = json!("ru");
+        assert!(client.response("metadata/htmlPageAddBegin", &wrong)["error"].is_object());
+        args["uploadId"] = client.request("metadata/htmlPageAddBegin", &args)["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(bytes));
+        assert!(client.response("metadata/htmlTemplateImportChunk", &args)["error"].is_object());
+        client.request("metadata/htmlPageAddChunk", &args);
+        let plan = client.request("metadata/htmlPageAddPreview", &args);
+        assert_eq!(plan["language"], "en");
+        assert_eq!(
+            plan["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|path| path["value"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "CommonTemplates/Letter/Ext/Template.xml",
+                "CommonTemplates/Letter/Ext/Template/en.html"
+            ]
+        );
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), initial);
+        assert!(!pages.join("en.html").exists());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/htmlPageAddApply", &args);
+        assert_eq!(result["outputSnapshot"], plan["outputSnapshot"]);
+        args["generation"] = result["generation"].clone();
+        assert_eq!(
+            fs::read_to_string(&manifest).unwrap(),
+            initial.replace("</Help>", "<Page>en</Page></Help>")
+        );
+        assert_eq!(fs::read(pages.join("ru.html")).unwrap(), b"<p>Old</p>");
+        assert_eq!(fs::read(pages.join("en.html")).unwrap(), bytes);
+        args.as_object_mut().unwrap().remove("language");
+        let listed = client.request("metadata/commonHtmlTemplate", &args);
+        assert_eq!(listed["languages"], json!(["ru", "en"]));
+        client.finish();
+    }
+}

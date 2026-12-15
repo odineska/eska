@@ -40,10 +40,11 @@ pub use cache::{CacheLimits, CacheStats};
 pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_COMMON_PNG_BYTES};
 pub use common_text_template::{
     CommonBinaryTemplateEdit, CommonBinaryTemplateState, CommonHtmlTemplateState,
-    CommonTextTemplateEdit, CommonTextTemplateState, MAX_COMMON_SPREADSHEET_BYTES,
-    MAX_COMMON_TEMPLATE_BINARY_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, RoleChange, RoleRights,
-    SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
-    SpreadsheetCellState, TemplateBinary, TemplateFinalEol, TemplateLineEndings, TemplateText,
+    CommonTextTemplateEdit, CommonTextTemplateState, HtmlPageAddEdit, HtmlPageAddState,
+    MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES,
+    RoleChange, RoleRights, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
+    SpreadsheetCellPage, SpreadsheetCellState, TemplateBinary, TemplateFinalEol,
+    TemplateLineEndings, TemplateText,
 };
 pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
 pub use editing_history::{HistoryOperation, PropertyReplay};

@@ -292,7 +292,7 @@ impl ProjectSession {
             .ok_or_else(|| invalid("languageObject", "undeclared_language"))
     }
 
-    fn html_creation_languages_with_inputs(
+    pub(in crate::project::metadata_workspace) fn html_creation_languages_with_inputs(
         &self,
         inputs: &mut Inputs,
     ) -> Result<Vec<HtmlCreationLanguage>, ObjectError> {

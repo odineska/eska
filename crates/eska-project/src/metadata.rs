@@ -329,6 +329,24 @@ fn resource_command(
         | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
             common_text_template_command(project, command)
         }
+        MetadataCommand::CommonPicture(_)
+        | MetadataCommand::CommonPicturePreview(_)
+        | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
+        MetadataCommand::WsReference(_)
+        | MetadataCommand::WsReferencePreview(_)
+        | MetadataCommand::WsReferenceApply(_) => ws_reference_command(project, command),
+        _ => return html_resource_command(project, command),
+    })
+}
+
+fn html_resource_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Option<Result<Value, Value>> {
+    Some(match command {
+        MetadataCommand::CommonHtmlPageAdd(_)
+        | MetadataCommand::CommonHtmlPageAddPreview(_)
+        | MetadataCommand::CommonHtmlPageAddApply(_) => common_html_page_add(project, command),
         MetadataCommand::CommonHtmlTemplate(_)
         | MetadataCommand::CommonHtmlTemplateCreatePreview(_)
         | MetadataCommand::CommonHtmlTemplateCreateApply(_)
@@ -343,12 +361,6 @@ fn resource_command(
         | MetadataCommand::ExternalHtmlTemplateCreateApply(_) => {
             external_html_template_creation(project, command)
         }
-        MetadataCommand::CommonPicture(_)
-        | MetadataCommand::CommonPicturePreview(_)
-        | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
-        MetadataCommand::WsReference(_)
-        | MetadataCommand::WsReferencePreview(_)
-        | MetadataCommand::WsReferenceApply(_) => ws_reference_command(project, command),
         _ => return None,
     })
 }
@@ -779,6 +791,62 @@ fn common_text_template_command(
             }
             .map(|edit| json!(edit))
             .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
+fn common_html_page_add(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id = |value: &Value| {
+        serde_json::from_value(value.clone()).map_err(|_| failure("invalid_request"))
+    };
+    let object_failure = crate::ide::authoring::object_failure;
+    match command {
+        MetadataCommand::CommonHtmlPageAdd(args) => {
+            let id = parse_id(&json!(
+                args.object
+                    .as_ref()
+                    .ok_or_else(|| failure("invalid_request"))?
+            ))?;
+            project
+                .common_html_page_add_state(&id)
+                .map(|state| json!(state))
+                .map_err(object_failure)
+        }
+        MetadataCommand::CommonHtmlPageAddPreview(args)
+        | MetadataCommand::CommonHtmlPageAddApply(args) => {
+            let input = read_input(
+                &args.input,
+                &[
+                    "schemaVersion",
+                    "objectId",
+                    "languageObject",
+                    "snapshot",
+                    "outputSnapshot",
+                ],
+            )?;
+            let id = parse_id(&input["objectId"])?;
+            let language = parse_id(&input["languageObject"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let output = if matches!(command, MetadataCommand::CommonHtmlPageAddApply(_)) {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .add_common_html_page(&id, &language, snapshot, &html, output)
+                .map(|edit| json!(edit))
+                .map_err(object_failure)
         }
         _ => Err(failure("invalid_request")),
     }

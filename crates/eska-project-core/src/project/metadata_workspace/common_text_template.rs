@@ -1,5 +1,7 @@
 //! Byte-preserving replacement of declared Designer template payloads.
 
+mod html_page_add;
+pub use html_page_add::{HtmlPageAddEdit, HtmlPageAddState};
 mod role_rights;
 pub use role_rights::{RoleChange, RoleRights};
 mod spreadsheet_cell;
@@ -38,6 +40,7 @@ pub const MAX_COMMON_TEMPLATE_BINARY_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const PAYLOAD: &str = "Ext/Template.txt";
 pub(super) const HTML_MANIFEST: &str = "Ext/Template.xml";
 pub(super) const XML_PAYLOAD: &str = "Ext/Template.xml";
+const MAX_HTML_PAGES: usize = 32;
 const HTML_PAGES: &str = "Ext/Template";
 pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 
@@ -786,8 +789,21 @@ impl ProjectSession {
         inputs: &Inputs,
         change: FileChange,
     ) -> Result<(), ObjectError> {
+        self.publish_template_files(guard, inputs, &[change])
+    }
+
+    fn publish_template_files(
+        &mut self,
+        guard: &Guard,
+        inputs: &Inputs,
+        changes: &[FileChange],
+    ) -> Result<(), ObjectError> {
         let root = self.project().source();
-        let dependencies: Vec<_> = inputs.files.keys().map(|path| root.join(path)).collect();
+        let dependencies: Vec<_> = inputs
+            .files
+            .iter()
+            .filter_map(|(path, bytes)| bytes.as_ref().map(|_| root.join(path)))
+            .collect();
         let _lease =
             SourceLease::acquire_batch(self.project().root(), &dependencies).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -800,9 +816,9 @@ impl ProjectSession {
         self.generation
             .checked_add(1)
             .ok_or(WorkspaceError::GenerationExhausted)?;
-        let path = change.path.clone();
-        guard.publish_files(root, &[change], &[])?;
-        self.changed_paths(&[path])
+        let paths: Vec<_> = changes.iter().map(|change| change.path.clone()).collect();
+        guard.publish_files(root, changes, &[])?;
+        self.changed_paths(&paths)
             .map_err(|error| ObjectError::Committed(Box::new(error)))?;
         Ok(())
     }
@@ -1288,7 +1304,7 @@ fn html_languages(bytes: &[u8]) -> Result<Vec<String>, ObjectError> {
         if !entry.has_tag_name((EXTRNPROPS, "Page"))
             || entry.attributes().len() != 0
             || entry.children().count() != 1
-            || languages.len() == 32
+            || languages.len() == MAX_HTML_PAGES
         {
             return Err(bad());
         }

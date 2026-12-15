@@ -203,6 +203,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateCreateApply(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
+    CommonHtmlPageAdd(InspectArgs),
+    #[command(disable_help_flag = true)]
+    CommonHtmlPageAddPreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    CommonHtmlPageAddApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
     CommonHtmlTemplatePreview(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateApply(CommonHtmlTemplateInput),
