@@ -333,7 +333,10 @@ fn resource_command(
         | MetadataCommand::CommonHtmlTemplateCreatePreview(_)
         | MetadataCommand::CommonHtmlTemplateCreateApply(_)
         | MetadataCommand::CommonHtmlTemplatePreview(_)
-        | MetadataCommand::CommonHtmlTemplateApply(_) => {
+        | MetadataCommand::CommonHtmlTemplateApply(_)
+        | MetadataCommand::ExternalHtmlTemplate(_)
+        | MetadataCommand::ExternalHtmlTemplatePreview(_)
+        | MetadataCommand::ExternalHtmlTemplateApply(_) => {
             common_html_template_command(project, command)
         }
         MetadataCommand::CommonPicture(_)
@@ -662,7 +665,10 @@ fn read_template_request(
 }
 
 fn read_template_creation_plan(path: &std::path::Path) -> Result<PreparedObject, Value> {
-    let input = read_json(path)?;
+    template_creation_plan(&read_json(path)?)
+}
+
+fn template_creation_plan(input: &Value) -> Result<PreparedObject, Value> {
     let plan = &input["result"];
     if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
         return Err(failure("invalid_request"));
@@ -798,25 +804,28 @@ fn common_html_template_command(
         }
         MetadataCommand::CommonHtmlTemplateCreateApply(args) => {
             let input = read_json(&args.input)?;
-            let plan = &input["result"];
-            if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
-                return Err(failure("invalid_request"));
-            }
-            let prepared: PreparedObject = serde_json::from_value(plan["prepared"].clone())
-                .map_err(|_| failure("invalid_request"))?;
-            let language = parse_id(&plan["languageObject"])?;
+            let prepared = template_creation_plan(&input)?;
+            let language = parse_id(&input["result"]["languageObject"])?;
             let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
             project
                 .apply_create_common_html_template(&prepared, &language, &html)
                 .map(|result| crate::ide::authoring::object_result(&result))
                 .map_err(object_failure)
         }
-        MetadataCommand::CommonHtmlTemplate(args) => project
-            .common_html_template(&parse_id(&json!(args.object))?, &args.language)
+        MetadataCommand::CommonHtmlTemplate(args) | MetadataCommand::ExternalHtmlTemplate(args) => {
+            let id = parse_id(&json!(args.object))?;
+            if matches!(command, MetadataCommand::ExternalHtmlTemplate(_)) {
+                project.external_html_template(&id, &args.language)
+            } else {
+                project.common_html_template(&id, &args.language)
+            }
             .map(|state| json!(state))
-            .map_err(object_failure),
+            .map_err(object_failure)
+        }
         MetadataCommand::CommonHtmlTemplatePreview(args)
-        | MetadataCommand::CommonHtmlTemplateApply(args) => {
+        | MetadataCommand::CommonHtmlTemplateApply(args)
+        | MetadataCommand::ExternalHtmlTemplatePreview(args)
+        | MetadataCommand::ExternalHtmlTemplateApply(args) => {
             let input = read_input(
                 &args.input,
                 &[
@@ -834,15 +843,38 @@ fn common_html_template_command(
                     .ok_or_else(|| failure("invalid_request"))
             };
             let language = required("language")?;
-            let output = if matches!(command, MetadataCommand::CommonHtmlTemplateApply(_)) {
+            let output = if matches!(
+                command,
+                MetadataCommand::CommonHtmlTemplateApply(_)
+                    | MetadataCommand::ExternalHtmlTemplateApply(_)
+            ) {
                 Some(required("outputSnapshot")?)
             } else {
                 None
             };
             let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            let edit = project
-                .replace_common_html_template(&id, language, required("snapshot")?, &html, output)
-                .map_err(object_failure)?;
+            let edit = if matches!(
+                command,
+                MetadataCommand::ExternalHtmlTemplatePreview(_)
+                    | MetadataCommand::ExternalHtmlTemplateApply(_)
+            ) {
+                project.replace_external_html_template(
+                    &id,
+                    language,
+                    required("snapshot")?,
+                    &html,
+                    output,
+                )
+            } else {
+                project.replace_common_html_template(
+                    &id,
+                    language,
+                    required("snapshot")?,
+                    &html,
+                    output,
+                )
+            }
+            .map_err(object_failure)?;
             let mut result = json!(edit);
             result["language"] = json!(language);
             Ok(result)

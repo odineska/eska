@@ -284,6 +284,7 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/externalBinaryTemplate"
             | "metadata/commonTextTemplate"
             | "metadata/commonHtmlTemplate"
+            | "metadata/externalHtmlTemplate"
     )
 }
 

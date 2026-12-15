@@ -293,11 +293,14 @@ fn edit_existing(
             .common_picture_png(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
-        Kind::Html => {
+        Kind::Html | Kind::ExternalHtml => {
             let language = language.ok_or_else(|| (kind.invalid(), false))?;
-            let edit = project
-                .replace_common_html_template(object, language, previous, data, output)
-                .map_err(object_failure)?;
+            let edit = if kind == Kind::ExternalHtml {
+                project.replace_external_html_template(object, language, previous, data, output)
+            } else {
+                project.replace_common_html_template(object, language, previous, data, output)
+            }
+            .map_err(object_failure)?;
             let mut value = json!(edit);
             value["language"] = json!(language);
             Ok(value)
@@ -361,6 +364,7 @@ pub(super) enum Kind {
     ExternalTextCreate,
     ExternalBinary,
     ExternalBinaryCreate,
+    ExternalHtml,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -391,6 +395,7 @@ impl Kind {
             Self::ExternalTextCreate => 96,
             Self::ExternalBinary => 97,
             Self::ExternalBinaryCreate => 98,
+            Self::ExternalHtml => 99,
         }
     }
 
@@ -398,9 +403,11 @@ impl Kind {
         match self {
             Self::Wsdl => MAX_WSDL_BYTES,
             Self::Picture => MAX_COMMON_PNG_BYTES,
-            Self::Text | Self::Html | Self::ExternalText | Self::ExternalTextCreate => {
-                MAX_COMMON_TEMPLATE_TEXT_BYTES
-            }
+            Self::Text
+            | Self::Html
+            | Self::ExternalHtml
+            | Self::ExternalText
+            | Self::ExternalTextCreate => MAX_COMMON_TEMPLATE_TEXT_BYTES,
             Self::Binary | Self::ExternalBinary | Self::ExternalBinaryCreate => {
                 MAX_COMMON_TEMPLATE_BINARY_BYTES
             }
@@ -416,7 +423,10 @@ impl Kind {
         let creation = args.get("name").is_some();
         if (matches!(
             self,
-            Self::ExternalSpreadsheet | Self::ExternalText | Self::ExternalBinary
+            Self::ExternalSpreadsheet
+                | Self::ExternalText
+                | Self::ExternalBinary
+                | Self::ExternalHtml
         ) && creation)
             || (matches!(
                 self,
@@ -461,6 +471,7 @@ impl Kind {
             Self::Picture => "picture_upload_invalid",
             Self::Text
             | Self::Html
+            | Self::ExternalHtml
             | Self::Binary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -481,6 +492,7 @@ impl Kind {
             Self::Picture => "picture_upload_stale",
             Self::Text
             | Self::Html
+            | Self::ExternalHtml
             | Self::Binary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -559,6 +571,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::ExternalTextCreate, "externalTextTemplateCreate"),
         (Kind::ExternalBinary, "externalBinaryTemplateImport"),
         (Kind::ExternalBinaryCreate, "externalBinaryTemplateCreate"),
+        (Kind::ExternalHtml, "externalHtmlTemplateImport"),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -567,11 +580,11 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 }
 
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
-    use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
+    use Action::{Apply, Begin, Chunk, Close, Info, Preview};
     use Kind::{
         Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, ExternalBinary,
         ExternalBinaryCreate, ExternalSpreadsheet, ExternalSpreadsheetCreate, ExternalText,
-        ExternalTextCreate, Html, Picture, ReportSpreadsheet, Spreadsheet, Text, Wsdl,
+        ExternalTextCreate, Picture, ReportSpreadsheet, Spreadsheet, Text, Wsdl,
     };
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
@@ -657,7 +670,21 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/textTemplateImportPreview" => (Text, Preview),
         "metadata/textTemplateImportApply" => (Text, Apply),
         "metadata/textTemplateImportClose" => (Text, Close),
+        _ => return html_method(name),
+    })
+}
+
+fn html_method(name: &str) -> Option<(Kind, Action)> {
+    use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
+    use Kind::{ExternalHtml, Html};
+    Some(match name {
         "metadata/commonHtmlTemplate" => (Html, Info),
+        "metadata/externalHtmlTemplate" => (ExternalHtml, Info),
+        "metadata/externalHtmlTemplateImportBegin" => (ExternalHtml, Begin),
+        "metadata/externalHtmlTemplateImportChunk" => (ExternalHtml, Chunk),
+        "metadata/externalHtmlTemplateImportPreview" => (ExternalHtml, Preview),
+        "metadata/externalHtmlTemplateImportApply" => (ExternalHtml, Apply),
+        "metadata/externalHtmlTemplateImportClose" => (ExternalHtml, Close),
         "metadata/htmlTemplateCreateLanguages" => (Html, Languages),
         "metadata/htmlTemplateImportBegin" => (Html, Begin),
         "metadata/htmlTemplateImportChunk" => (Html, Chunk),
@@ -774,7 +801,10 @@ impl State {
         } else {
             let object: ObjectId = params::decode(&args["objectId"])?;
             let expected = string(args, "snapshot")?;
-            let language = if kind == Kind::Html {
+            let language = if matches!(kind, Kind::Html | Kind::ExternalHtml) {
+                if kind == Kind::ExternalHtml && args.get("languageObject").is_some() {
+                    return Err(kind.invalid());
+                }
                 Some(string(args, "language")?)
             } else {
                 None
@@ -890,10 +920,13 @@ fn existing_state(
                 .map_err(super::authoring::object_failure)?;
             (owner.snapshot, owner.writable)
         }
-        Kind::Html => {
-            let owner = project
-                .common_html_template(object, language.ok_or_else(|| kind.invalid())?)
-                .map_err(super::authoring::object_failure)?;
+        Kind::Html | Kind::ExternalHtml => {
+            let owner = html_template_page(
+                kind,
+                project,
+                object,
+                language.ok_or_else(|| kind.invalid())?,
+            )?;
             (owner.page.snapshot, owner.page.writable)
         }
         Kind::Binary | Kind::ExternalBinary => {
@@ -911,6 +944,20 @@ fn existing_state(
             (owner.snapshot, owner.writable)
         }
     })
+}
+
+fn html_template_page(
+    kind: Kind,
+    project: &ProjectSession,
+    object: &ObjectId,
+    language: &str,
+) -> Result<eska_project_core::project::metadata_workspace::CommonHtmlTemplateState, Value> {
+    if kind == Kind::ExternalHtml {
+        project.external_html_template(object, language)
+    } else {
+        project.common_html_template(object, language)
+    }
+    .map_err(super::authoring::object_failure)
 }
 
 fn binary_template_state(
@@ -970,16 +1017,17 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             result["png"] = json!(owner.original_png.map(|bytes| STANDARD.encode(bytes)));
             Ok(result)
         }
-        Kind::Html => {
+        Kind::Html | Kind::ExternalHtml => {
             if args.get("language").is_none() {
-                let languages = project
-                    .common_html_template_languages(&object)
-                    .map_err(super::authoring::object_failure)?;
+                let languages = if kind == Kind::ExternalHtml {
+                    project.external_html_template_languages(&object)
+                } else {
+                    project.common_html_template_languages(&object)
+                }
+                .map_err(super::authoring::object_failure)?;
                 return Ok(json!({"languages": languages}));
             }
-            let owner = project
-                .common_html_template(&object, string(args, "language")?)
-                .map_err(super::authoring::object_failure)?;
+            let owner = html_template_page(kind, project, &object, string(args, "language")?)?;
             let mut result = json!(owner);
             result["paths"] = json!(
                 owner

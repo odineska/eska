@@ -53,6 +53,7 @@ enum Target<'a> {
     ExternalText,
     ExternalBinary,
     Html(&'a str),
+    ExternalHtml(&'a str),
 }
 
 impl Target<'_> {
@@ -65,7 +66,7 @@ impl Target<'_> {
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
             Self::Text | Self::ExternalText => "TextDocument",
             Self::Binary | Self::ExternalBinary => "BinaryData",
-            Self::Html(_) => "HTMLDocument",
+            Self::Html(_) | Self::ExternalHtml(_) => "HTMLDocument",
         }
     }
 
@@ -78,7 +79,7 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => Some(XML_PAYLOAD),
-            Self::Html(_) => None,
+            Self::Html(_) | Self::ExternalHtml(_) => None,
         }
     }
 
@@ -94,13 +95,17 @@ impl Target<'_> {
             Self::Binary => "common-binary-template",
             Self::ExternalBinary => "external-binary-template",
             Self::Html(_) => "common-html-template",
+            Self::ExternalHtml(_) => "external-html-template",
         }
     }
 
     const fn is_external(self) -> bool {
         matches!(
             self,
-            Self::ExternalSpreadsheet | Self::ExternalText | Self::ExternalBinary
+            Self::ExternalSpreadsheet
+                | Self::ExternalText
+                | Self::ExternalBinary
+                | Self::ExternalHtml(_)
         )
     }
 
@@ -122,7 +127,7 @@ impl Target<'_> {
             | Self::ExternalSpreadsheet => "spreadsheet",
             Self::Text | Self::ExternalText => "text",
             Self::Binary | Self::ExternalBinary => "payload",
-            Self::Html(_) => "html",
+            Self::Html(_) | Self::ExternalHtml(_) => "html",
         }
     }
 }
@@ -388,7 +393,27 @@ impl ProjectSession {
         id: &ObjectId,
         language: &str,
     ) -> Result<CommonHtmlTemplateState, ObjectError> {
-        let source = self.template_source(id, Target::Html(language), TemplateText::validate)?;
+        self.html_template_page(id, Target::Html(language), language)
+    }
+
+    /// Inspect a declared HTML page of a standalone external processor.
+    /// # Errors
+    /// Rejects unverified profiles, ownership and inconsistent page inventories.
+    pub fn external_html_template(
+        &self,
+        id: &ObjectId,
+        language: &str,
+    ) -> Result<CommonHtmlTemplateState, ObjectError> {
+        self.html_template_page(id, Target::ExternalHtml(language), language)
+    }
+
+    fn html_template_page(
+        &self,
+        id: &ObjectId,
+        target: Target<'_>,
+        language: &str,
+    ) -> Result<CommonHtmlTemplateState, ObjectError> {
+        let source = self.template_source(id, target, TemplateText::validate)?;
         let (manifest, languages) = source.manifest.ok_or(EditError::Conflict)?;
         Ok(CommonHtmlTemplateState {
             page: source.state,
@@ -413,6 +438,28 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::Html(language),
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Preview or apply an exact UTF-8 byte replacement for one declared page.
+    ///
+    /// # Errors
+    /// Rejects unsupported layouts, stale previews, invalid encodings and protected sources.
+    pub fn replace_external_html_template(
+        &mut self,
+        id: &ObjectId,
+        language: &str,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ExternalHtml(language),
             expected,
             bytes,
             output,
@@ -774,6 +821,19 @@ impl ProjectSession {
             .ok_or_else(|| EditError::Conflict.into())
     }
 
+    /// Discover declared pages of a standalone external processor HTML template.
+    /// # Errors
+    /// Rejects unverified profiles, ownership and inconsistent page inventories.
+    pub fn external_html_template_languages(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Vec<String>, ObjectError> {
+        self.template_layout(id, Target::ExternalHtml(""))?
+            .manifest
+            .map(|(_, languages)| languages)
+            .ok_or_else(|| EditError::Conflict.into())
+    }
+
     fn template_layout(
         &self,
         id: &ObjectId,
@@ -789,7 +849,9 @@ impl ProjectSession {
             MetadataKind::CommonTemplate
         };
         let project_type = current.project().configuration().project_type();
-        let correct_scope = if external {
+        let correct_scope = if matches!(target, Target::ExternalHtml(_)) {
+            project_type == ProjectType::Processing
+        } else if external {
             matches!(project_type, ProjectType::Processing | ProjectType::Report)
         } else {
             project_type == ProjectType::Configuration
@@ -877,7 +939,7 @@ impl ProjectSession {
             mut inputs,
             manifest,
         } = self.template_layout(id, target)?;
-        let path = if let Target::Html(language) = target {
+        let path = if let Target::Html(language) | Target::ExternalHtml(language) = target {
             if !manifest
                 .as_ref()
                 .is_some_and(|(_, languages)| languages.iter().any(|entry| entry == language))
@@ -1030,7 +1092,10 @@ fn verify_descriptor(
         | Target::DataProcessorSpreadsheet => {
             matches!(version, Some("2.20" | "2.22"))
         }
-        Target::ExternalSpreadsheet | Target::ExternalText | Target::ExternalBinary => false, // Checked against the standalone root separately.
+        Target::ExternalSpreadsheet
+        | Target::ExternalText
+        | Target::ExternalBinary
+        | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) | Target::Binary => version == Some("2.20"),
     };
     if !supported || body.attribute("version") != version {
@@ -1077,7 +1142,9 @@ fn verify_external_template(
     let root = root.root_element();
     let descriptor = descriptor.root_element();
     let tag = verify_external_template_owner(project_type, owner, root, target.field())?;
-    if descriptor.attribute("version") != root.attribute("version") {
+    if descriptor.attribute("version") != root.attribute("version")
+        || matches!(target, Target::ExternalHtml(_)) && root.attribute("version") != Some("2.20")
+    {
         return Err(invalid(target.field(), "unsupported_version"));
     }
     verify_registration(root, tag, "Template", name)?;

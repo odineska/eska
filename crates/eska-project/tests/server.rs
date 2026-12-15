@@ -326,3 +326,6 @@ fn schema_template_resource_routes_stay_unpublished_without_removing_query_editi
 }
 #[path = "server/role_rights.rs"]
 mod role_rights;
+
+#[path = "server/external_html_template.rs"]
+mod external_html_template;

@@ -207,6 +207,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateApply(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
+    ExternalHtmlTemplate(CommonHtmlTemplateArgs),
+    #[command(disable_help_flag = true)]
+    ExternalHtmlTemplatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalHtmlTemplateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
     WsReferencePreview(WsReferenceInput),
     #[command(disable_help_flag = true)]
     WsReferenceApply(WsReferenceInput),
