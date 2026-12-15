@@ -322,6 +322,9 @@ fn resource_command(
         | MetadataCommand::CommonTextTemplateCreateApply(_)
         | MetadataCommand::CommonTextTemplatePreview(_)
         | MetadataCommand::CommonTextTemplateApply(_)
+        | MetadataCommand::DocumentTextTemplate(_)
+        | MetadataCommand::DocumentTextTemplatePreview(_)
+        | MetadataCommand::DocumentTextTemplateApply(_)
         | MetadataCommand::ExternalTextTemplate(_)
         | MetadataCommand::ExternalTextTemplatePreview(_)
         | MetadataCommand::ExternalTextTemplateApply(_)
@@ -700,6 +703,82 @@ fn common_text_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
+        MetadataCommand::CommonTextTemplateCreatePreview(_)
+        | MetadataCommand::CommonTextTemplateCreateApply(_)
+        | MetadataCommand::ExternalTextTemplateCreatePreview(_)
+        | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
+            create_text_template_command(project, command)
+        }
+        MetadataCommand::CommonTextTemplate(args)
+        | MetadataCommand::DocumentTextTemplate(args)
+        | MetadataCommand::ExternalTextTemplate(args) => {
+            let id = args
+                .object
+                .as_ref()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let id = parse_id(&json!(id))?;
+            match command {
+                MetadataCommand::DocumentTextTemplate(_) => project.document_text_template(&id),
+                MetadataCommand::ExternalTextTemplate(_) => project.external_text_template(&id),
+                _ => project.common_text_template(&id),
+            }
+            .map(|state| json!(state))
+            .map_err(object_failure)
+        }
+        MetadataCommand::CommonTextTemplatePreview(args)
+        | MetadataCommand::CommonTextTemplateApply(args)
+        | MetadataCommand::DocumentTextTemplatePreview(args)
+        | MetadataCommand::DocumentTextTemplateApply(args)
+        | MetadataCommand::ExternalTextTemplatePreview(args)
+        | MetadataCommand::ExternalTextTemplateApply(args) => {
+            let input = read_input(
+                &args.input,
+                &["schemaVersion", "objectId", "snapshot", "outputSnapshot"],
+            )?;
+            let id = parse_id(&input["objectId"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let output = if matches!(
+                command,
+                MetadataCommand::CommonTextTemplateApply(_)
+                    | MetadataCommand::DocumentTextTemplateApply(_)
+                    | MetadataCommand::ExternalTextTemplateApply(_)
+            ) {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            match command {
+                MetadataCommand::DocumentTextTemplatePreview(_)
+                | MetadataCommand::DocumentTextTemplateApply(_) => {
+                    project.replace_document_text_template(&id, snapshot, &text, output)
+                }
+                MetadataCommand::ExternalTextTemplatePreview(_)
+                | MetadataCommand::ExternalTextTemplateApply(_) => {
+                    project.replace_external_text_template(&id, snapshot, &text, output)
+                }
+                _ => project.replace_common_text_template(&id, snapshot, &text, output),
+            }
+            .map(|edit| json!(edit))
+            .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
+fn create_text_template_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    match command {
         MetadataCommand::CommonTextTemplateCreatePreview(args)
         | MetadataCommand::ExternalTextTemplateCreatePreview(args) => {
             let external = matches!(
@@ -739,58 +818,6 @@ fn common_text_template_command(
             }
             .map(|result| crate::ide::authoring::object_result(&result))
             .map_err(crate::ide::authoring::object_failure)
-        }
-        MetadataCommand::CommonTextTemplate(args) | MetadataCommand::ExternalTextTemplate(args) => {
-            let id = args
-                .object
-                .as_ref()
-                .ok_or_else(|| failure("invalid_request"))?;
-            let id = parse_id(&json!(id))?;
-            if matches!(command, MetadataCommand::ExternalTextTemplate(_)) {
-                project.external_text_template(&id)
-            } else {
-                project.common_text_template(&id)
-            }
-            .map(|state| json!(state))
-            .map_err(object_failure)
-        }
-        MetadataCommand::CommonTextTemplatePreview(args)
-        | MetadataCommand::CommonTextTemplateApply(args)
-        | MetadataCommand::ExternalTextTemplatePreview(args)
-        | MetadataCommand::ExternalTextTemplateApply(args) => {
-            let input = read_input(
-                &args.input,
-                &["schemaVersion", "objectId", "snapshot", "outputSnapshot"],
-            )?;
-            let id = parse_id(&input["objectId"])?;
-            let snapshot = input["snapshot"]
-                .as_str()
-                .ok_or_else(|| failure("invalid_request"))?;
-            let output = if matches!(
-                command,
-                MetadataCommand::CommonTextTemplateApply(_)
-                    | MetadataCommand::ExternalTextTemplateApply(_)
-            ) {
-                Some(
-                    input["outputSnapshot"]
-                        .as_str()
-                        .ok_or_else(|| failure("invalid_request"))?,
-                )
-            } else {
-                None
-            };
-            let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            if matches!(
-                command,
-                MetadataCommand::ExternalTextTemplatePreview(_)
-                    | MetadataCommand::ExternalTextTemplateApply(_)
-            ) {
-                project.replace_external_text_template(&id, snapshot, &text, output)
-            } else {
-                project.replace_common_text_template(&id, snapshot, &text, output)
-            }
-            .map(|edit| json!(edit))
-            .map_err(object_failure)
         }
         _ => Err(failure("invalid_request")),
     }

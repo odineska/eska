@@ -47,6 +47,7 @@ pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Text,
+    DocumentText,
     Binary,
     Spreadsheet,
     DocumentSpreadsheet,
@@ -67,7 +68,7 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
-            Self::Text | Self::ExternalText => "TextDocument",
+            Self::Text | Self::DocumentText | Self::ExternalText => "TextDocument",
             Self::Binary | Self::ExternalBinary => "BinaryData",
             Self::Html(_) | Self::ExternalHtml(_) => "HTMLDocument",
         }
@@ -75,7 +76,7 @@ impl Target<'_> {
 
     const fn single_payload(self) -> Option<&'static str> {
         match self {
-            Self::Text | Self::ExternalText => Some(PAYLOAD),
+            Self::Text | Self::DocumentText | Self::ExternalText => Some(PAYLOAD),
             Self::Binary | Self::ExternalBinary => Some(BINARY_PAYLOAD),
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -94,6 +95,7 @@ impl Target<'_> {
             Self::DataProcessorSpreadsheet => "data-processor-spreadsheet-template",
             Self::ExternalSpreadsheet => "external-spreadsheet-template",
             Self::Text => "common-text-template",
+            Self::DocumentText => "document-text-template",
             Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
             Self::ExternalBinary => "external-binary-template",
@@ -114,7 +116,9 @@ impl Target<'_> {
 
     const fn parent(self) -> Option<(MetadataKind, &'static str)> {
         match self {
-            Self::DocumentSpreadsheet => Some((MetadataKind::Document, "Document")),
+            Self::DocumentSpreadsheet | Self::DocumentText => {
+                Some((MetadataKind::Document, "Document"))
+            }
             Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
             Self::DataProcessorSpreadsheet => Some((MetadataKind::DataProcessor, "DataProcessor")),
             _ => None,
@@ -128,7 +132,7 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "spreadsheet",
-            Self::Text | Self::ExternalText => "text",
+            Self::Text | Self::DocumentText | Self::ExternalText => "text",
             Self::Binary | Self::ExternalBinary => "payload",
             Self::Html(_) | Self::ExternalHtml(_) => "html",
         }
@@ -346,6 +350,40 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::Text,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Inspect an owned text template of a registered document in XML 2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn document_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::DocumentText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of a document's existing text payload.
+    ///
+    /// # Errors
+    /// Rejects protected or stale sources and candidates changed after review.
+    pub fn replace_document_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DocumentText,
             expected,
             bytes,
             output,
@@ -1113,6 +1151,7 @@ fn verify_descriptor(
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) => html_version.is_some(),
+        Target::DocumentText => version == Some("2.21"),
         Target::Text
         | Target::Binary
         | Target::Spreadsheet

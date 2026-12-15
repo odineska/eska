@@ -187,6 +187,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonTextTemplateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
+    DocumentTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     ExternalTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     ExternalTextTemplatePreview(CommonTextTemplateInput),

@@ -726,3 +726,92 @@ fn run(root: &Path, action: &str, request: &Value) -> Output {
         .output()
         .unwrap()
 }
+
+#[test]
+fn document_text_template_pins_owner_registration_and_only_replaces_the_text_body() {
+    let stand = TestDir::new();
+    let root = stand.0.as_path();
+    let (config, _, _, neighbor) = setup(root, "2.21");
+    let source = root.join("src");
+    let xml = fs::read_to_string(&config).unwrap().replace(
+        "</ChildObjects>",
+        "<Document>Owner</Document></ChildObjects>",
+    );
+    fs::write(&config, &xml).unwrap();
+    let owner = source.join("Documents/Owner.xml");
+    let owner_xml = format!(
+        "<MetaDataObject xmlns='{NS}' version='2.21'><Document uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>Owner</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></Document></MetaDataObject>"
+    );
+    let desc = source.join("Documents/Owner/Templates/Probe.xml");
+    let desc_xml = format!(
+        "<MetaDataObject xmlns='{NS}' version='2.21'><Template uuid='55555555-5555-4555-8555-555555555555'><Properties><Name>Probe</Name><TemplateType>TextDocument</TemplateType></Properties></Template></MetaDataObject>"
+    );
+    let relative = "Documents/Owner/Templates/Probe/Ext/Template.txt";
+    let body = source.join(relative);
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    fs::write(&owner, &owner_xml).unwrap();
+    fs::write(&desc, &desc_xml).unwrap();
+    fs::write(&body, BEFORE).unwrap();
+    let object = "document:Owner/template:Probe";
+    let info = || {
+        command(root, "ru")
+            .args(["metadata", "document-text-template", "--object", object])
+            .output()
+            .unwrap()
+    };
+    let input = root.join("new.txt");
+    let request = root.join("request.json");
+    let run = |op: &str, data: &Value| {
+        fs::write(&request, data.to_string()).unwrap();
+        command(root, "ru")
+            .args(["metadata", op])
+            .arg(&request)
+            .arg("--text")
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let initial = success(&info());
+    assert_eq!(initial["result"]["path"], relative);
+    fs::write(&input, AFTER).unwrap();
+    let mut data =
+        json!({"schemaVersion":1,"objectId":object,"snapshot":initial["result"]["snapshot"]});
+    let reviewed = success(&run("document-text-template-preview", &data));
+    assert_eq!(reviewed["result"]["paths"], json!([relative]));
+    assert_eq!(fs::read(&body).unwrap(), BEFORE);
+    data["outputSnapshot"] = reviewed["result"]["outputSnapshot"].clone();
+    for invalid_owner in [
+        owner_xml.replace("2.21", "2.20"),
+        owner_xml.replace("<Template>Probe</Template>", ""),
+        format!("{owner_xml}\n"),
+    ] {
+        fs::write(&owner, invalid_owner).unwrap();
+        assert!(!run("document-text-template-apply", &data).status.success());
+        assert_eq!(fs::read(&body).unwrap(), BEFORE);
+    }
+    fs::write(&owner, &owner_xml).unwrap();
+    for invalid_desc in [
+        desc_xml.replace("2.21", "2.22"),
+        desc_xml.replace("TextDocument", "HTMLDocument"),
+    ] {
+        fs::write(&desc, invalid_desc).unwrap();
+        assert!(!info().status.success());
+        assert!(!run("document-text-template-apply", &data).status.success());
+        assert_eq!(fs::read(&body).unwrap(), BEFORE);
+    }
+    fs::write(&desc, &desc_xml).unwrap();
+    assert!(!run("common-text-template-apply", &data).status.success());
+    let saved = success(&run("document-text-template-apply", &data));
+    assert_eq!(fs::read(&body).unwrap(), AFTER);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), owner_xml);
+    assert_eq!(fs::read_to_string(&desc).unwrap(), desc_xml);
+    assert_eq!(fs::read_to_string(&config).unwrap(), xml);
+    assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+    fs::write(&input, BEFORE).unwrap();
+    data["snapshot"] = saved["result"]["resultSnapshot"].clone();
+    data.as_object_mut().unwrap().remove("outputSnapshot");
+    let restore = success(&run("document-text-template-preview", &data));
+    data["outputSnapshot"] = restore["result"]["outputSnapshot"].clone();
+    success(&run("document-text-template-apply", &data));
+    assert_eq!(fs::read(&body).unwrap(), BEFORE);
+}
