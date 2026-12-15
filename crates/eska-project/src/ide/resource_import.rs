@@ -317,6 +317,10 @@ fn edit_existing(
             .replace_document_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
+        Kind::ExternalText => project
+            .replace_external_text_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
         Kind::Text => project
             .replace_common_text_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -337,6 +341,7 @@ pub(super) enum Kind {
     DataProcessorSpreadsheet,
     ExternalSpreadsheet,
     ExternalSpreadsheetCreate,
+    ExternalText,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -363,6 +368,7 @@ impl Kind {
             Self::DataProcessorSpreadsheet => 91,
             Self::ExternalSpreadsheet => 93,
             Self::ExternalSpreadsheetCreate => 94,
+            Self::ExternalText => 95,
         }
     }
 
@@ -370,7 +376,7 @@ impl Kind {
         match self {
             Self::Wsdl => MAX_WSDL_BYTES,
             Self::Picture => MAX_COMMON_PNG_BYTES,
-            Self::Text | Self::Html => MAX_COMMON_TEMPLATE_TEXT_BYTES,
+            Self::Text | Self::Html | Self::ExternalText => MAX_COMMON_TEMPLATE_TEXT_BYTES,
             Self::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -382,7 +388,7 @@ impl Kind {
     }
     fn validate_destination(self, args: &Value) -> Result<bool, Value> {
         let creation = args.get("name").is_some();
-        if (self == Self::ExternalSpreadsheet && creation)
+        if (matches!(self, Self::ExternalSpreadsheet | Self::ExternalText) && creation)
             || (self == Self::ExternalSpreadsheetCreate && !creation)
             || (args.get("externalObject").is_some() && self != Self::ExternalSpreadsheetCreate)
             || (args.get("document").is_some() && (self != Self::DocumentSpreadsheet || !creation))
@@ -398,6 +404,7 @@ impl Kind {
                     | Self::DataProcessorSpreadsheet
                     | Self::ExternalSpreadsheet
                     | Self::ExternalSpreadsheetCreate
+                    | Self::ExternalText
             ) && (args.get("language").is_some() || args.get("languageObject").is_some()))
         {
             return Err(self.invalid());
@@ -417,7 +424,8 @@ impl Kind {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet
-            | Self::ExternalSpreadsheetCreate => "template_upload_invalid",
+            | Self::ExternalSpreadsheetCreate
+            | Self::ExternalText => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -433,7 +441,8 @@ impl Kind {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet
-            | Self::ExternalSpreadsheetCreate => "template_upload_stale",
+            | Self::ExternalSpreadsheetCreate
+            | Self::ExternalText => "template_upload_stale",
         };
         domain(code, json!({}))
     }
@@ -497,6 +506,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
             Kind::ExternalSpreadsheetCreate,
             "externalSpreadsheetTemplateCreate",
         ),
+        (Kind::ExternalText, "externalTextTemplateImport"),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -508,7 +518,8 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
     use Kind::{
         Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, ExternalSpreadsheet,
-        ExternalSpreadsheetCreate, Html, Picture, ReportSpreadsheet, Spreadsheet, Text, Wsdl,
+        ExternalSpreadsheetCreate, ExternalText, Html, Picture, ReportSpreadsheet, Spreadsheet,
+        Text, Wsdl,
     };
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
@@ -567,6 +578,12 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/binaryTemplateImportApply" => (Binary, Apply),
         "metadata/binaryTemplateImportClose" => (Binary, Close),
         "metadata/commonTextTemplate" => (Text, Info),
+        "metadata/externalTextTemplate" => (ExternalText, Info),
+        "metadata/externalTextTemplateImportBegin" => (ExternalText, Begin),
+        "metadata/externalTextTemplateImportChunk" => (ExternalText, Chunk),
+        "metadata/externalTextTemplateImportPreview" => (ExternalText, Preview),
+        "metadata/externalTextTemplateImportApply" => (ExternalText, Apply),
+        "metadata/externalTextTemplateImportClose" => (ExternalText, Close),
         "metadata/textTemplateImportBegin" => (Text, Begin),
         "metadata/textTemplateImportChunk" => (Text, Chunk),
         "metadata/textTemplateImportPreview" => (Text, Preview),
@@ -812,6 +829,7 @@ fn existing_state(
             (owner.snapshot, owner.writable)
         }
         Kind::Text
+        | Kind::ExternalText
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet
         | Kind::ReportSpreadsheet
@@ -830,6 +848,7 @@ fn text_template_state(
 ) -> Result<CommonTextTemplateState, Value> {
     match kind {
         Kind::Text => project.common_text_template(object),
+        Kind::ExternalText => project.external_text_template(object),
         Kind::Spreadsheet => project.common_spreadsheet_template(object),
         Kind::DocumentSpreadsheet => project.document_spreadsheet_template(object),
         Kind::ReportSpreadsheet => project.report_spreadsheet_template(object),
@@ -895,6 +914,7 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             Ok(result)
         }
         Kind::Text
+        | Kind::ExternalText
         | Kind::Spreadsheet
         | Kind::DocumentSpreadsheet
         | Kind::ReportSpreadsheet

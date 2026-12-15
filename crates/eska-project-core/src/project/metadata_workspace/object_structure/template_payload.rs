@@ -4,7 +4,7 @@ use super::{ProjectSession, WorkspaceError};
 use crate::project::metadata_workspace::common_text_template::{
     BINARY_PAYLOAD, EXTRNPROPS, HTML_MANIFEST, PAYLOAD, TemplateBinary, TemplateText, XML_PAYLOAD,
     exact_property, html_path, portable_language, reject_adopted, sole_object,
-    validate_spreadsheet, verify_external_spreadsheet_owner, verify_registration,
+    validate_spreadsheet, verify_external_template_owner, verify_registration,
 };
 use crate::project::{
     metadata_model::{MetadataKind, ObjectId},
@@ -112,10 +112,11 @@ impl<'a> InitialTemplate<'a> {
                 let root =
                     inputs.required(project.project().source(), project.source.descriptor())?;
                 let xml = xml::document(text(&root)?)?;
-                verify_external_spreadsheet_owner(
+                verify_external_template_owner(
                     project.project().configuration().project_type(),
                     owner,
                     xml.root_element(),
+                    "spreadsheet",
                 )?;
                 validate_spreadsheet(bytes)?;
                 Ok(TemplatePayload::ExternalSpreadsheet(bytes))

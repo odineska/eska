@@ -280,6 +280,7 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/xdtoTypes"
             | "metadata/wsReference"
             | "metadata/commonPicture"
+            | "metadata/externalTextTemplate"
             | "metadata/commonTextTemplate"
             | "metadata/commonHtmlTemplate"
     )

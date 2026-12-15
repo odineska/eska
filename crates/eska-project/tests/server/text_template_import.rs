@@ -79,3 +79,106 @@ fn apply_once(client: &mut Client, args: &mut Value, preview: &Value) -> Value {
     assert!(client.response("metadata/textTemplateImportApply", args)["error"].is_object());
     saved
 }
+
+#[test]
+fn external_text_is_reviewed_exact_and_replacement_only() {
+    check_external_text(
+        ProjectType::Processing,
+        "ExternalDataProcessor",
+        "data-processor",
+        "2.20",
+    );
+    check_external_text(ProjectType::Report, "ExternalReport", "report", "2.21");
+    check_external_text(ProjectType::Report, "ExternalReport", "report", "2.22");
+}
+
+fn check_external_text(project_type: ProjectType, tag: &str, id_kind: &str, version: &str) {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("external-text");
+    let source = root.join("src");
+    let owner = source.join("Notice.xml");
+    let descriptor = source.join("Notice/Templates/Notes.xml");
+    let body = source.join("Notice/Templates/Notes/Ext/Template.txt");
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        format!("[project]\ntype={:?}\n", project_type.as_str()),
+    )
+    .unwrap();
+    let root_xml = format!(
+        "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><{tag} uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Notice</Name></Properties><ChildObjects><Template>Notes</Template></ChildObjects></{tag}></MetaDataObject>"
+    );
+    let desc_xml = format!(
+        "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Template uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Notes</Name><TemplateType>TextDocument</TemplateType></Properties></Template></MetaDataObject>"
+    );
+    fs::write(&owner, &root_xml).unwrap();
+    fs::write(&descriptor, &desc_xml).unwrap();
+    fs::write(&body, b"old\n").unwrap();
+    for (minor, writable) in [(94, true), (95, false), (95, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"external-text","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["externalTextTemplateImport"].is_object(),
+            minor == 95 && writable
+        );
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{id_kind}:Notice/template:Notes")});
+        let read = client.response("metadata/externalTextTemplate", &args);
+        if minor < 95 {
+            assert_eq!(read["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        let info = &read["result"];
+        assert_eq!(info["writable"], writable);
+        assert_eq!(info["paths"][0]["value"], "Notice.xml");
+        assert_eq!(
+            info["paths"][2]["value"],
+            "Notice/Templates/Notes/Ext/Template.txt"
+        );
+        args["snapshot"] = info["snapshot"].clone();
+        args["bytes"] = json!(INITIAL.len());
+        args["digest"] = json!(snapshot_bytes(INITIAL));
+        if !writable {
+            assert!(
+                client.response("metadata/externalTextTemplateImportBegin", &args)["error"]
+                    .is_object()
+            );
+            client.finish();
+            continue;
+        }
+        let mut invalid = args.clone();
+        invalid["name"] = json!("NotACreateRoute");
+        assert!(
+            client.response("metadata/externalTextTemplateImportBegin", &invalid)["error"]
+                .is_object()
+        );
+        let upload = client.request("metadata/externalTextTemplateImportBegin", &args);
+        args["uploadId"] = upload["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(INITIAL));
+        assert!(client.response("metadata/textTemplateImportChunk", &args)["error"].is_object());
+        client.request("metadata/externalTextTemplateImportChunk", &args);
+        let plan = client.request("metadata/externalTextTemplateImportPreview", &args);
+        assert_eq!(plan["after"]["bom"], true);
+        assert_eq!(plan["after"]["lineEndings"]["crLf"], 1);
+        assert_eq!(
+            plan["paths"],
+            json!(["Notice/Templates/Notes/Ext/Template.txt"])
+        );
+        assert_eq!(fs::read(&body).unwrap(), b"old\n");
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let saved = client.request("metadata/externalTextTemplateImportApply", &args);
+        assert_eq!(saved["resultSnapshot"], plan["resultSnapshot"]);
+        args["generation"] = saved["generation"].clone();
+        assert!(
+            client.response("metadata/externalTextTemplateImportApply", &args)["error"].is_object()
+        );
+        assert_eq!(fs::read(&body).unwrap(), INITIAL);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), root_xml);
+        assert_eq!(fs::read_to_string(&descriptor).unwrap(), desc_xml);
+        client.finish();
+    }
+}

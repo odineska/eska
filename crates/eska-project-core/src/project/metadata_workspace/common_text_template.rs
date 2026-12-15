@@ -50,6 +50,7 @@ enum Target<'a> {
     ReportSpreadsheet,
     DataProcessorSpreadsheet,
     ExternalSpreadsheet,
+    ExternalText,
     Html(&'a str),
 }
 
@@ -61,7 +62,7 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
-            Self::Text => "TextDocument",
+            Self::Text | Self::ExternalText => "TextDocument",
             Self::Binary => "BinaryData",
             Self::Html(_) => "HTMLDocument",
         }
@@ -69,7 +70,7 @@ impl Target<'_> {
 
     const fn single_payload(self) -> Option<&'static str> {
         match self {
-            Self::Text => Some(PAYLOAD),
+            Self::Text | Self::ExternalText => Some(PAYLOAD),
             Self::Binary => Some(BINARY_PAYLOAD),
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -88,9 +89,14 @@ impl Target<'_> {
             Self::DataProcessorSpreadsheet => "data-processor-spreadsheet-template",
             Self::ExternalSpreadsheet => "external-spreadsheet-template",
             Self::Text => "common-text-template",
+            Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
             Self::Html(_) => "common-html-template",
         }
+    }
+
+    const fn is_external(self) -> bool {
+        matches!(self, Self::ExternalSpreadsheet | Self::ExternalText)
     }
 
     const fn parent(self) -> Option<(MetadataKind, &'static str)> {
@@ -109,7 +115,7 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "spreadsheet",
-            Self::Text => "text",
+            Self::Text | Self::ExternalText => "text",
             Self::Binary => "payload",
             Self::Html(_) => "html",
         }
@@ -327,6 +333,40 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::Text,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Inspect an existing declared text template in the standalone external report or processor.
+    ///
+    /// # Errors
+    /// Rejects unknown templates and unsupported layouts, versions and encodings.
+    pub fn external_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::ExternalText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of the existing text payload.
+    ///
+    /// # Errors
+    /// Rejects invalid text, protected sources and any mismatch with the reviewed byte digests.
+    pub fn replace_external_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ExternalText,
             expected,
             bytes,
             output,
@@ -698,7 +738,7 @@ impl ProjectSession {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(id)?;
-        let external = matches!(target, Target::ExternalSpreadsheet);
+        let external = target.is_external();
         let kind = if external || target.parent().is_some() {
             MetadataKind::Template
         } else {
@@ -730,12 +770,13 @@ impl ProjectSession {
             if entry.parent.as_ref() != Some(parent) {
                 return Err(EditError::Conflict.into());
             }
-            verify_external_spreadsheet(
+            verify_external_template(
                 project_type,
                 parent,
                 &root_xml,
                 &descriptor_xml,
                 &entry.name,
+                target,
             )?;
             Some((parent.clone(), root_descriptor.clone()))
         } else if let Some((parent_kind, parent_tag)) = target.parent() {
@@ -945,7 +986,7 @@ fn verify_descriptor(
         | Target::DataProcessorSpreadsheet => {
             matches!(version, Some("2.20" | "2.22"))
         }
-        Target::ExternalSpreadsheet => false, // Checked against the standalone root separately.
+        Target::ExternalSpreadsheet | Target::ExternalText => false, // Checked against the standalone root separately.
         Target::Html(_) | Target::Binary => version == Some("2.20"),
     };
     if !supported || body.attribute("version") != version {
@@ -978,20 +1019,20 @@ fn verify_descriptor(
     verify_template_type(body, object_kind, target, name)
 }
 
-fn verify_external_spreadsheet(
+fn verify_external_template(
     project_type: ProjectType,
     owner: &ObjectId,
     root: &[u8],
     descriptor: &[u8],
     name: &str,
+    target: Target<'_>,
 ) -> Result<(), ObjectError> {
     let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
     let descriptor =
         xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
     let root = root.root_element();
     let descriptor = descriptor.root_element();
-    let tag = verify_external_spreadsheet_owner(project_type, owner, root)?;
-    let target = Target::ExternalSpreadsheet;
+    let tag = verify_external_template_owner(project_type, owner, root, target.field())?;
     if descriptor.attribute("version") != root.attribute("version") {
         return Err(invalid(target.field(), "unsupported_version"));
     }
@@ -999,10 +1040,11 @@ fn verify_external_spreadsheet(
     verify_template_type(descriptor, "Template", target, name)
 }
 
-pub(super) fn verify_external_spreadsheet_owner(
+pub(super) fn verify_external_template_owner(
     project_type: ProjectType,
     owner: &ObjectId,
     root: roxmltree::Node<'_, '_>,
+    field: &'static str,
 ) -> Result<&'static str, ObjectError> {
     let (tag, kind) = match project_type {
         ProjectType::Processing => ("ExternalDataProcessor", MetadataKind::DataProcessor),
@@ -1010,7 +1052,7 @@ pub(super) fn verify_external_spreadsheet_owner(
         _ => return Err(EditError::UnsupportedValue.into()),
     };
     if !matches!(root.attribute("version"), Some("2.20" | "2.21" | "2.22")) {
-        return Err(invalid("spreadsheet", "unsupported_version"));
+        return Err(invalid(field, "unsupported_version"));
     }
     let object = sole_object(root, tag)?;
     let owner_name = xml::properties(object)?
