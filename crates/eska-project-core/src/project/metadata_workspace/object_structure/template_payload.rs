@@ -62,8 +62,38 @@ impl ExternalTemplateKind {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum DocumentResource {
+    Text,
+    Binary,
+}
+
+impl DocumentResource {
+    const fn descriptor_type(self) -> &'static str {
+        match self {
+            Self::Text => "TextDocument",
+            Self::Binary => "BinaryData",
+        }
+    }
+
+    const fn payload(self) -> &'static str {
+        match self {
+            Self::Text => PAYLOAD,
+            Self::Binary => BINARY_PAYLOAD,
+        }
+    }
+
+    fn validate(self, bytes: &[u8]) -> Result<(), ObjectError> {
+        match self {
+            Self::Text => TemplateText::validate(bytes).map(|_| ()),
+            Self::Binary => TemplateBinary::summarize(bytes).map(|_| ()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum NestedTemplateKind {
     Spreadsheet(MetadataKind),
+    Document(DocumentResource),
     External(ExternalTemplateKind),
 }
 
@@ -76,6 +106,7 @@ impl NestedTemplateKind {
         match self {
             Self::Spreadsheet(kind) => InitialTemplate::NestedSpreadsheet(bytes, owner, kind),
             Self::External(kind) => InitialTemplate::External(bytes, owner, kind),
+            Self::Document(kind) => InitialTemplate::Document(bytes, owner, kind),
         }
     }
 }
@@ -85,6 +116,7 @@ pub(super) enum InitialTemplate<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
     NestedSpreadsheet(&'a [u8], &'a ObjectId, MetadataKind),
+    Document(&'a [u8], &'a ObjectId, DocumentResource),
     External(&'a [u8], &'a ObjectId, ExternalTemplateKind),
     Text(&'a [u8]),
     Html {
@@ -95,6 +127,7 @@ pub(super) enum InitialTemplate<'a> {
 
 pub(super) enum TemplatePayload<'a> {
     Binary(&'a [u8]),
+    Document(&'a [u8], DocumentResource),
     Spreadsheet(&'a [u8]),
     External(&'a [u8], ExternalTemplateKind),
     Text(&'a [u8]),
@@ -111,6 +144,7 @@ impl TemplatePayload<'_> {
             Self::Binary(_) => "BinaryData",
             Self::Spreadsheet(_) => "SpreadsheetDocument",
             Self::External(_, kind) => kind.descriptor_type(),
+            Self::Document(_, kind) => kind.descriptor_type(),
             Self::Text(_) => "TextDocument",
             Self::Html { .. } => "HTMLDocument",
         }
@@ -126,6 +160,7 @@ impl TemplatePayload<'_> {
             }
             .files(),
             Self::External(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
+            Self::Document(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
             Self::Spreadsheet(bytes) => {
                 vec![(PathBuf::from(XML_PAYLOAD), bytes.to_vec())]
             }
@@ -181,9 +216,32 @@ impl<'a> InitialTemplate<'a> {
                 }
             }
             Self::NestedSpreadsheet(bytes, owner, kind) => {
-                verify_spreadsheet_owner(project, inputs, owner, kind)?;
+                verify_nested_owner(
+                    project,
+                    inputs,
+                    owner,
+                    kind,
+                    &["2.20", "2.21", "2.22"],
+                    "spreadsheet",
+                )?;
                 validate_spreadsheet(bytes)?;
                 Ok(TemplatePayload::Spreadsheet(bytes))
+            }
+            Self::Document(bytes, owner, kind) => {
+                let field = match kind {
+                    DocumentResource::Text => "text",
+                    DocumentResource::Binary => "payload",
+                };
+                verify_nested_owner(
+                    project,
+                    inputs,
+                    owner,
+                    MetadataKind::Document,
+                    &["2.21"],
+                    field,
+                )?;
+                kind.validate(bytes)?;
+                Ok(TemplatePayload::Document(bytes, kind))
             }
             Self::External(bytes, owner, kind) => {
                 if project.source.root().id() != owner {
@@ -224,17 +282,19 @@ impl<'a> InitialTemplate<'a> {
     }
 }
 
-fn verify_spreadsheet_owner(
+fn verify_nested_owner(
     project: &ProjectSession,
     inputs: &mut Inputs,
     owner: &ObjectId,
     kind: MetadataKind,
+    versions: &[&str],
+    field: &'static str,
 ) -> Result<(), ObjectError> {
     let invalid_owner = || match kind {
         MetadataKind::Document => invalid("document", "undeclared_document"),
         MetadataKind::Report => invalid("report", "undeclared_report"),
         MetadataKind::DataProcessor => invalid("dataProcessor", "undeclared_data_processor"),
-        _ => invalid("spreadsheet", "unsupported_owner"),
+        _ => invalid(field, "unsupported_owner"),
     };
     let root = project.project().source();
     let configuration = inputs.required(root, project.source.descriptor())?;
@@ -248,10 +308,10 @@ fn verify_spreadsheet_owner(
     let owner_xml = xml::document(text(&owner_xml)?)?;
     let version = configuration.root_element().attribute("version");
     if project.source.root().kind() != MetadataKind::Configuration
-        || !matches!(version, Some("2.20" | "2.21" | "2.22"))
+        || !version.is_some_and(|version| versions.contains(&version))
         || owner_xml.root_element().attribute("version") != version
     {
-        return Err(invalid("spreadsheet", "unsupported_version"));
+        return Err(invalid(field, "unsupported_version"));
     }
     let object = sole_object(owner_xml.root_element(), kind.designer_tag())?;
     let name = xml::properties(object)?

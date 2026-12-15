@@ -166,6 +166,7 @@ fn object_descriptor(
     };
     let template_type = payload.map(TemplatePayload::kind);
     let external = matches!(payload, Some(TemplatePayload::External(..)));
+    let document_resource = matches!(payload, Some(TemplatePayload::Document(..)));
     let owner_document = (template_type.is_some()
         || matches!(
             kind,
@@ -187,7 +188,11 @@ fn object_descriptor(
                 owner.kind,
                 MetadataKind::Document | MetadataKind::Report | MetadataKind::DataProcessor
             ) && kind == MetadataKind::Template
-                && (external || template_type == "SpreadsheetDocument")))
+                && (external
+                    || template_type == "SpreadsheetDocument"
+                    || (document_resource
+                        && owner.kind == MetadataKind::Document
+                        && owner_version == Some("2.21")))))
             || !matches!(owner_version, Some("2.20" | "2.21" | "2.22"))
             || template_type == "HTMLDocument"
                 && if external {

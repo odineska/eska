@@ -173,6 +173,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DocumentBinaryTemplateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    DocumentBinaryTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentBinaryTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     ExternalBinaryTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     ExternalBinaryTemplatePreview(CommonTemplateFileInput),
@@ -198,6 +202,10 @@ pub enum MetadataCommand {
     DocumentTextTemplatePreview(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     DocumentTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplateCreateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     ExternalTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]

@@ -28,7 +28,9 @@ use crate::project::{
     source_lock::SourceLease,
 };
 pub use template_payload::HtmlCreationLanguage;
-use template_payload::{ExternalTemplateKind, InitialTemplate, NestedTemplateKind};
+use template_payload::{
+    DocumentResource, ExternalTemplateKind, InitialTemplate, NestedTemplateKind,
+};
 
 impl ProjectSession {
     /// Discover valid owner/kind pairs from the existing configurator schema.
@@ -393,6 +395,74 @@ impl ProjectSession {
             name,
             bytes,
             NestedTemplateKind::External(ExternalTemplateKind::HtmlRu),
+        )
+    }
+
+    /// Prepare a document text template with reviewed initial bytes in XML 2.21.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_document_text_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::Document(DocumentResource::Text),
+        )
+    }
+
+    /// Publish a reviewed document text template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_document_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Document(DocumentResource::Text),
+        )
+    }
+
+    /// Prepare a document binary template with reviewed initial bytes in XML 2.21.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_document_binary_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::Document(DocumentResource::Binary),
+        )
+    }
+
+    /// Publish a reviewed document binary template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_document_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Document(DocumentResource::Binary),
         )
     }
 
@@ -846,24 +916,39 @@ impl ProjectSession {
         {
             return Err(EditError::UnsupportedValue.into());
         }
-        match (initial, *kind, parent.as_ref()) {
+        let nested_owner = match (initial, *kind, parent.as_ref()) {
             (
                 InitialTemplate::NestedSpreadsheet(_, owner, owner_kind),
                 MetadataKind::Template,
                 Some(parent),
-            ) if owner == parent => {
-                let owner = self.reveal_declared_object(owner)?;
-                if owner.kind != owner_kind || owner.parent.is_some() {
-                    return Err(ObjectError::Unsupported(owner.kind));
-                }
+            ) if owner == parent => Some((owner, owner_kind)),
+            (InitialTemplate::Document(_, owner, _), MetadataKind::Template, Some(parent))
+                if owner == parent =>
+            {
+                Some((owner, MetadataKind::Document))
             }
             (InitialTemplate::External(_, owner, _), MetadataKind::Template, Some(parent))
-                if owner == parent && self.source.root().id() == owner => {}
-            (InitialTemplate::NestedSpreadsheet(..) | InitialTemplate::External(..), _, _) => {
+                if owner == parent && self.source.root().id() == owner =>
+            {
+                None
+            }
+            (
+                InitialTemplate::NestedSpreadsheet(..)
+                | InitialTemplate::External(..)
+                | InitialTemplate::Document(..),
+                _,
+                _,
+            ) => {
                 return Err(EditError::UnsupportedValue.into());
             }
-            (_, MetadataKind::CommonTemplate, None) => {}
+            (_, MetadataKind::CommonTemplate, None) => None,
             _ => return Err(EditError::UnsupportedValue.into()),
+        };
+        if let Some((owner, kind)) = nested_owner {
+            let owner = self.reveal_declared_object(owner)?;
+            if owner.kind != kind || owner.parent.is_some() {
+                return Err(ObjectError::Unsupported(owner.kind));
+            }
         }
         Ok(())
     }

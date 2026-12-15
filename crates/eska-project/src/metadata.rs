@@ -168,6 +168,8 @@ fn common_binary_template_command(
         MetadataCommand::CommonBinaryTemplateCreatePreview(_)
         | MetadataCommand::CommonBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplateCreateApply(_) => {
             create_binary_template_command(project, command)
         }
@@ -229,6 +231,29 @@ fn create_binary_template_command(
     let parse_id = |id: &Value| serde_json::from_value(id.clone()).map_err(|_| bad());
     let object_failure = crate::ide::authoring::object_failure;
     match command {
+        MetadataCommand::DocumentBinaryTemplateCreatePreview(args) => {
+            let input = read_input(&args.input, &["schemaVersion", "name", "document"])?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            project
+                .preview_create_document_binary_template(
+                    &parse_id(&input["document"])?,
+                    name,
+                    &bytes,
+                )
+                .map(|plan| crate::ide::authoring::object_plan(&plan))
+                .map_err(crate::ide::authoring::object_failure)
+        }
+        MetadataCommand::DocumentBinaryTemplateCreateApply(args) => {
+            let prepared = read_template_creation_plan(&args.input)?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            project
+                .apply_create_document_binary_template(&prepared, &bytes)
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(crate::ide::authoring::object_failure)
+        }
         MetadataCommand::CommonBinaryTemplateCreatePreview(args)
         | MetadataCommand::ExternalBinaryTemplateCreatePreview(args) => {
             let external = matches!(
@@ -287,6 +312,8 @@ fn resource_command(
         | MetadataCommand::DocumentBinaryTemplate(_)
         | MetadataCommand::DocumentBinaryTemplatePreview(_)
         | MetadataCommand::DocumentBinaryTemplateApply(_)
+        | MetadataCommand::DocumentBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplate(_)
         | MetadataCommand::ExternalBinaryTemplatePreview(_)
         | MetadataCommand::ExternalBinaryTemplateApply(_)
@@ -355,6 +382,8 @@ fn resource_command(
         | MetadataCommand::DocumentTextTemplate(_)
         | MetadataCommand::DocumentTextTemplatePreview(_)
         | MetadataCommand::DocumentTextTemplateApply(_)
+        | MetadataCommand::DocumentTextTemplateCreatePreview(_)
+        | MetadataCommand::DocumentTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplate(_)
         | MetadataCommand::ExternalTextTemplatePreview(_)
         | MetadataCommand::ExternalTextTemplateApply(_)
@@ -736,6 +765,8 @@ fn common_text_template_command(
         MetadataCommand::CommonTextTemplateCreatePreview(_)
         | MetadataCommand::CommonTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplateCreatePreview(_)
+        | MetadataCommand::DocumentTextTemplateCreatePreview(_)
+        | MetadataCommand::DocumentTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
             create_text_template_command(project, command)
         }
@@ -809,6 +840,25 @@ fn create_text_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
+        MetadataCommand::DocumentTextTemplateCreatePreview(args) => {
+            let input = read_input(&args.input, &["schemaVersion", "name", "document"])?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .preview_create_document_text_template(&parse_id(&input["document"])?, name, &bytes)
+                .map(|plan| crate::ide::authoring::object_plan(&plan))
+                .map_err(crate::ide::authoring::object_failure)
+        }
+        MetadataCommand::DocumentTextTemplateCreateApply(args) => {
+            let prepared = read_template_creation_plan(&args.input)?;
+            let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            project
+                .apply_create_document_text_template(&prepared, &bytes)
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(crate::ide::authoring::object_failure)
+        }
         MetadataCommand::CommonTextTemplateCreatePreview(args)
         | MetadataCommand::ExternalTextTemplateCreatePreview(args) => {
             let external = matches!(

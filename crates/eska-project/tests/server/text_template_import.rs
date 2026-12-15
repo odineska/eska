@@ -251,6 +251,7 @@ fn check_document_template_upload(binary: bool) {
             client.finish();
             continue;
         }
+        assert_document_creation_unavailable(&mut client, &args, &action("Begin"), edited);
         let info = client.request(&info, &args);
         let paths: Vec<_> = info["paths"]
             .as_array()
@@ -295,4 +296,80 @@ fn check_document_template_upload(binary: bool) {
         );
         client.finish();
     }
+    check_document_template_creation(&root, method, suffix, edited);
+}
+
+fn assert_document_creation_unavailable(
+    client: &mut Client,
+    args: &serde_json::Value,
+    method: &str,
+    bytes: &[u8],
+) {
+    let create = json!({
+        "sessionId": args["sessionId"], "projectId": args["projectId"], "generation": args["generation"],
+        "document":"document:Demo", "name":"NewProbe", "bytes":bytes.len(), "digest":snapshot_bytes(bytes)
+    });
+    assert_eq!(client.response(method, &create)["error"]["code"], -32601);
+}
+
+fn check_document_template_creation(
+    root: &std::path::Path,
+    method: &str,
+    suffix: &str,
+    bytes: &[u8],
+) {
+    let source = root.join("src");
+    let bsl = source.join("Documents/Demo/Ext/ManagerModule.bsl");
+    fs::create_dir_all(bsl.parent().unwrap()).unwrap();
+    fs::write(&bsl, b"// printing stays untouched").unwrap();
+    let mut client = Client::new(root, "ru");
+    let resource = format!("{method}Import");
+    let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":104},"client":{"name":"resource-test","version":"1"},"allowPropertyEdits":true}));
+    let create = format!("{method}Create");
+    assert_eq!(hello["capabilities"][&create], true);
+    let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &opened["projects"][0];
+    let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "document":"document:Demo","name":"NewProbe","bytes":bytes.len(),"digest":snapshot_bytes(bytes)});
+    let stage = |action| format!("metadata/{resource}{action}");
+    let target = format!("Documents/Demo/Templates/NewProbe/Ext/Template.{suffix}");
+    let owner = source.join("Documents/Demo.xml");
+    let original = fs::read(&owner).unwrap();
+    let mut wrong = args.clone();
+    wrong["name"] = json!("Probe");
+    let duplicate = client.request(&stage("Begin"), &wrong);
+    wrong["uploadId"] = duplicate["uploadId"].clone();
+    wrong["offset"] = json!(0);
+    wrong["data"] = json!(STANDARD.encode(bytes));
+    client.request(&stage("Chunk"), &wrong);
+    assert!(client.response(&stage("Preview"), &wrong)["error"].is_object());
+    args["uploadId"] = client.request(&stage("Begin"), &args)["uploadId"].clone();
+    args["offset"] = json!(0);
+    args["data"] = json!(STANDARD.encode(bytes));
+    client.request(&stage("Chunk"), &args);
+    let plan = client.request(&stage("Preview"), &args);
+    assert_eq!(plan["objectId"], "document:Demo/template:NewProbe");
+    let mut paths: Vec<_> = plan["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| path["value"].as_str().unwrap())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            "Documents/Demo.xml",
+            "Documents/Demo/Templates/NewProbe.xml",
+            target.as_str()
+        ]
+    );
+    assert_eq!(fs::read(&owner).unwrap(), original);
+    assert!(!source.join(&target).exists());
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let saved = client.request(&stage("Apply"), &args);
+    assert_eq!(saved["objectId"], plan["objectId"]);
+    assert_eq!(fs::read(source.join(target)).unwrap(), bytes);
+    assert_eq!(fs::read(bsl).unwrap(), b"// printing stays untouched");
+    client.finish();
 }

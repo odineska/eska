@@ -199,6 +199,8 @@ fn apply_template_creation(
             }
             Kind::ReportSpreadsheet => ProjectSession::apply_create_report_spreadsheet_template,
             Kind::DocumentSpreadsheet => ProjectSession::apply_create_document_spreadsheet_template,
+            Kind::DocumentText => ProjectSession::apply_create_document_text_template,
+            Kind::DocumentBinary => ProjectSession::apply_create_document_binary_template,
             Kind::Spreadsheet => ProjectSession::apply_create_common_spreadsheet_template,
             Kind::Binary => ProjectSession::apply_create_common_binary_template,
             _ => ProjectSession::apply_create_common_text_template,
@@ -253,6 +255,8 @@ fn preview_nested_creation(
         }
         Kind::ReportSpreadsheet => ProjectSession::preview_create_report_spreadsheet_template,
         Kind::DocumentSpreadsheet => ProjectSession::preview_create_document_spreadsheet_template,
+        Kind::DocumentText => ProjectSession::preview_create_document_text_template,
+        Kind::DocumentBinary => ProjectSession::preview_create_document_binary_template,
         _ => {
             return Err(
                 eska_project_core::project::metadata_edit::EditError::UnsupportedValue.into(),
@@ -301,7 +305,7 @@ fn creation_language(kind: Kind, target: Option<&HtmlTarget>) -> Option<&str> {
 
 fn creation_summary(kind: Kind, data: &[u8], digest: &str) -> Result<Value, (Value, bool)> {
     match kind {
-        Kind::Binary | Kind::ExternalBinaryCreate => {
+        Kind::Binary | Kind::DocumentBinary | Kind::ExternalBinaryCreate => {
             return Ok(json!({"byteLength":data.len(),"sha256":digest}));
         }
         Kind::Spreadsheet
@@ -496,8 +500,6 @@ impl Kind {
         if (matches!(
             self,
             Self::ExternalSpreadsheet
-                | Self::DocumentText
-                | Self::DocumentBinary
                 | Self::ExternalText
                 | Self::ExternalBinary
                 | Self::ExternalHtml
@@ -520,7 +522,11 @@ impl Kind {
                 ))
             || (self == Self::ExternalHtmlCreate
                 && (args.get("languageObject").is_some() || args["language"] != "ru"))
-            || (args.get("document").is_some() && (self != Self::DocumentSpreadsheet || !creation))
+            || (args.get("document").is_some()
+                && (!matches!(
+                    self,
+                    Self::DocumentSpreadsheet | Self::DocumentText | Self::DocumentBinary
+                ) || !creation))
             || (args.get("report").is_some() && (self != Self::ReportSpreadsheet || !creation))
             || (args.get("dataProcessor").is_some()
                 && (self != Self::DataProcessorSpreadsheet || !creation))
@@ -599,6 +605,10 @@ impl Kind {
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 104 {
+        result["documentTextTemplateCreate"] = json!(true);
+        result["documentBinaryTemplateCreate"] = json!(true);
+    }
     if minor >= 92 {
         result["externalSpreadsheetCellEditing"] = json!(true);
     }
@@ -882,6 +892,8 @@ impl State {
                 | Kind::Binary
                 | Kind::Spreadsheet
                 | Kind::DocumentSpreadsheet
+                | Kind::DocumentText
+                | Kind::DocumentBinary
                 | Kind::ReportSpreadsheet
                 | Kind::DataProcessorSpreadsheet
                 | Kind::ExternalSpreadsheetCreate
@@ -1043,7 +1055,7 @@ fn begin_html_page_add(
 
 fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> {
     let field = match kind {
-        Kind::DocumentSpreadsheet => "document",
+        Kind::DocumentSpreadsheet | Kind::DocumentText | Kind::DocumentBinary => "document",
         Kind::ReportSpreadsheet => "report",
         Kind::DataProcessorSpreadsheet => "dataProcessor",
         Kind::ExternalSpreadsheetCreate
