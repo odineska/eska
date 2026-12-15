@@ -183,6 +183,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     ExternalTextTemplateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
+    ExternalTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ExternalTextTemplateCreateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     CommonHtmlTemplate(CommonHtmlTemplateArgs),
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateCreatePreview(CommonHtmlTemplateInput),

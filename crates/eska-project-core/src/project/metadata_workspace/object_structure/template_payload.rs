@@ -17,11 +17,66 @@ use crate::project::{
 use serde::Serialize;
 
 #[derive(Clone, Copy)]
+pub(super) enum ExternalTemplateKind {
+    Spreadsheet,
+    Text,
+}
+
+impl ExternalTemplateKind {
+    const fn descriptor_type(self) -> &'static str {
+        match self {
+            Self::Spreadsheet => "SpreadsheetDocument",
+            Self::Text => "TextDocument",
+        }
+    }
+
+    const fn payload(self) -> &'static str {
+        match self {
+            Self::Spreadsheet => XML_PAYLOAD,
+            Self::Text => PAYLOAD,
+        }
+    }
+
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Spreadsheet => "spreadsheet",
+            Self::Text => "text",
+        }
+    }
+
+    fn validate(self, bytes: &[u8]) -> Result<(), ObjectError> {
+        match self {
+            Self::Spreadsheet => validate_spreadsheet(bytes).map(|_| ()),
+            Self::Text => TemplateText::validate(bytes).map(|_| ()),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum NestedTemplateKind {
+    Spreadsheet(MetadataKind),
+    External(ExternalTemplateKind),
+}
+
+impl NestedTemplateKind {
+    pub(super) const fn initial<'a>(
+        self,
+        bytes: &'a [u8],
+        owner: &'a ObjectId,
+    ) -> InitialTemplate<'a> {
+        match self {
+            Self::Spreadsheet(kind) => InitialTemplate::NestedSpreadsheet(bytes, owner, kind),
+            Self::External(kind) => InitialTemplate::External(bytes, owner, kind),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum InitialTemplate<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
     NestedSpreadsheet(&'a [u8], &'a ObjectId, MetadataKind),
-    ExternalSpreadsheet(&'a [u8], &'a ObjectId),
+    External(&'a [u8], &'a ObjectId, ExternalTemplateKind),
     Text(&'a [u8]),
     Html {
         bytes: &'a [u8],
@@ -32,7 +87,7 @@ pub(super) enum InitialTemplate<'a> {
 pub(super) enum TemplatePayload<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
-    ExternalSpreadsheet(&'a [u8]),
+    External(&'a [u8], ExternalTemplateKind),
     Text(&'a [u8]),
     Html { bytes: &'a [u8], code: String },
 }
@@ -41,7 +96,8 @@ impl TemplatePayload<'_> {
     pub(super) const fn kind(&self) -> &'static str {
         match self {
             Self::Binary(_) => "BinaryData",
-            Self::Spreadsheet(_) | Self::ExternalSpreadsheet(_) => "SpreadsheetDocument",
+            Self::Spreadsheet(_) => "SpreadsheetDocument",
+            Self::External(_, kind) => kind.descriptor_type(),
             Self::Text(_) => "TextDocument",
             Self::Html { .. } => "HTMLDocument",
         }
@@ -50,7 +106,8 @@ impl TemplatePayload<'_> {
     pub(super) fn files(&self) -> Vec<(PathBuf, Vec<u8>)> {
         match self {
             Self::Binary(bytes) => vec![(PathBuf::from(BINARY_PAYLOAD), bytes.to_vec())],
-            Self::Spreadsheet(bytes) | Self::ExternalSpreadsheet(bytes) => {
+            Self::External(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
+            Self::Spreadsheet(bytes) => {
                 vec![(PathBuf::from(XML_PAYLOAD), bytes.to_vec())]
             }
             Self::Text(bytes) => vec![(PathBuf::from(PAYLOAD), bytes.to_vec())],
@@ -105,9 +162,9 @@ impl<'a> InitialTemplate<'a> {
                 validate_spreadsheet(bytes)?;
                 Ok(TemplatePayload::Spreadsheet(bytes))
             }
-            Self::ExternalSpreadsheet(bytes, owner) => {
+            Self::External(bytes, owner, kind) => {
                 if project.source.root().id() != owner {
-                    return Err(invalid("spreadsheet", "unsupported_owner"));
+                    return Err(invalid(kind.field(), "unsupported_owner"));
                 }
                 let root =
                     inputs.required(project.project().source(), project.source.descriptor())?;
@@ -116,10 +173,10 @@ impl<'a> InitialTemplate<'a> {
                     project.project().configuration().project_type(),
                     owner,
                     xml.root_element(),
-                    "spreadsheet",
+                    kind.field(),
                 )?;
-                validate_spreadsheet(bytes)?;
-                Ok(TemplatePayload::ExternalSpreadsheet(bytes))
+                kind.validate(bytes)?;
+                Ok(TemplatePayload::External(bytes, kind))
             }
             Self::Text(bytes) => {
                 TemplateText::validate(bytes)?;

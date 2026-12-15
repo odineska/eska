@@ -28,7 +28,7 @@ use crate::project::{
     source_lock::SourceLease,
 };
 pub use template_payload::HtmlCreationLanguage;
-use template_payload::InitialTemplate;
+use template_payload::{ExternalTemplateKind, InitialTemplate, NestedTemplateKind};
 
 impl ProjectSession {
     /// Discover valid owner/kind pairs from the existing configurator schema.
@@ -278,7 +278,12 @@ impl ProjectSession {
         name: &str,
         bytes: &[u8],
     ) -> Result<ObjectPlan, ObjectError> {
-        self.preview_create_nested_spreadsheet(document, name, bytes, Some(MetadataKind::Document))
+        self.preview_create_nested_template(
+            document,
+            name,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Document),
+        )
     }
 
     /// Plan creation of a nested spreadsheet under a registered own report.
@@ -290,7 +295,12 @@ impl ProjectSession {
         name: &str,
         bytes: &[u8],
     ) -> Result<ObjectPlan, ObjectError> {
-        self.preview_create_nested_spreadsheet(report, name, bytes, Some(MetadataKind::Report))
+        self.preview_create_nested_template(
+            report,
+            name,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Report),
+        )
     }
 
     /// Plan creation of a nested spreadsheet under a registered own data processor.
@@ -302,11 +312,11 @@ impl ProjectSession {
         name: &str,
         bytes: &[u8],
     ) -> Result<ObjectPlan, ObjectError> {
-        self.preview_create_nested_spreadsheet(
+        self.preview_create_nested_template(
             processor,
             name,
             bytes,
-            Some(MetadataKind::DataProcessor),
+            NestedTemplateKind::Spreadsheet(MetadataKind::DataProcessor),
         )
     }
 
@@ -319,15 +329,37 @@ impl ProjectSession {
         name: &str,
         bytes: &[u8],
     ) -> Result<ObjectPlan, ObjectError> {
-        self.preview_create_nested_spreadsheet(owner, name, bytes, None)
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Spreadsheet),
+        )
     }
 
-    fn preview_create_nested_spreadsheet(
+    /// Plan creation of a text template in a standalone external report or processor.
+    /// # Errors
+    /// Rejects unsupported ownership, encoding, profile or occupied paths.
+    pub fn preview_create_external_text_template(
         &self,
         owner: &ObjectId,
         name: &str,
         bytes: &[u8],
-        owner_kind: Option<MetadataKind>,
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Text),
+        )
+    }
+
+    fn preview_create_nested_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+        template: NestedTemplateKind,
     ) -> Result<ObjectPlan, ObjectError> {
         self.object_plan(
             &ObjectRequest::Create {
@@ -340,11 +372,7 @@ impl ProjectSession {
                 property_types: BTreeMap::new(),
             },
             None,
-            Some(
-                owner_kind.map_or(InitialTemplate::ExternalSpreadsheet(bytes, owner), |kind| {
-                    InitialTemplate::NestedSpreadsheet(bytes, owner, kind)
-                }),
-            ),
+            Some(template.initial(bytes, owner)),
         )
     }
 
@@ -356,7 +384,11 @@ impl ProjectSession {
         prepared: &PreparedObject,
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
-        self.apply_create_nested_spreadsheet(prepared, bytes, Some(MetadataKind::Document))
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Document),
+        )
     }
 
     /// Apply a reviewed report spreadsheet creation with identical XML bytes.
@@ -367,7 +399,11 @@ impl ProjectSession {
         prepared: &PreparedObject,
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
-        self.apply_create_nested_spreadsheet(prepared, bytes, Some(MetadataKind::Report))
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::Report),
+        )
     }
 
     /// Apply a reviewed data processor spreadsheet creation with identical XML bytes.
@@ -378,7 +414,11 @@ impl ProjectSession {
         prepared: &PreparedObject,
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
-        self.apply_create_nested_spreadsheet(prepared, bytes, Some(MetadataKind::DataProcessor))
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::Spreadsheet(MetadataKind::DataProcessor),
+        )
     }
 
     /// Apply a reviewed external spreadsheet creation with identical XML bytes.
@@ -389,14 +429,33 @@ impl ProjectSession {
         prepared: &PreparedObject,
         bytes: &[u8],
     ) -> Result<ObjectResult, ObjectError> {
-        self.apply_create_nested_spreadsheet(prepared, bytes, None)
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Spreadsheet),
+        )
     }
 
-    fn apply_create_nested_spreadsheet(
+    /// Apply a reviewed external text template creation with identical bytes.
+    /// # Errors
+    /// Rejects stale plans, changed bytes, and unsupported or protected owners.
+    pub fn apply_create_external_text_template(
         &mut self,
         prepared: &PreparedObject,
         bytes: &[u8],
-        owner_kind: Option<MetadataKind>,
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::External(ExternalTemplateKind::Text),
+        )
+    }
+
+    fn apply_create_nested_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+        template: NestedTemplateKind,
     ) -> Result<ObjectResult, ObjectError> {
         let ObjectRequest::Create {
             parent: Some(owner),
@@ -405,14 +464,7 @@ impl ProjectSession {
         else {
             return Err(EditError::UnsupportedValue.into());
         };
-        self.publish_object_plan(
-            prepared,
-            Some(
-                owner_kind.map_or(InitialTemplate::ExternalSpreadsheet(bytes, owner), |kind| {
-                    InitialTemplate::NestedSpreadsheet(bytes, owner, kind)
-                }),
-            ),
-        )
+        self.publish_object_plan(prepared, Some(template.initial(bytes, owner)))
     }
 
     fn preview_create_template(
@@ -725,16 +777,9 @@ impl ProjectSession {
                     return Err(ObjectError::Unsupported(owner.kind));
                 }
             }
-            (
-                InitialTemplate::ExternalSpreadsheet(_, owner),
-                MetadataKind::Template,
-                Some(parent),
-            ) if owner == parent && self.source.root().id() == owner => {}
-            (
-                InitialTemplate::NestedSpreadsheet(..) | InitialTemplate::ExternalSpreadsheet(..),
-                _,
-                _,
-            ) => {
+            (InitialTemplate::External(_, owner, _), MetadataKind::Template, Some(parent))
+                if owner == parent && self.source.root().id() == owner => {}
+            (InitialTemplate::NestedSpreadsheet(..) | InitialTemplate::External(..), _, _) => {
                 return Err(EditError::UnsupportedValue.into());
             }
             (_, MetadataKind::CommonTemplate, None) => {}

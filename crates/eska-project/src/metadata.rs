@@ -283,7 +283,9 @@ fn resource_command(
         | MetadataCommand::CommonTextTemplateApply(_)
         | MetadataCommand::ExternalTextTemplate(_)
         | MetadataCommand::ExternalTextTemplatePreview(_)
-        | MetadataCommand::ExternalTextTemplateApply(_) => {
+        | MetadataCommand::ExternalTextTemplateApply(_)
+        | MetadataCommand::ExternalTextTemplateCreatePreview(_)
+        | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
             common_text_template_command(project, command)
         }
         MetadataCommand::CommonHtmlTemplate(_)
@@ -472,13 +474,7 @@ fn nested_spreadsheet_creation(
         | MetadataCommand::ReportSpreadsheetTemplateCreateApply(args)
         | MetadataCommand::DataProcessorSpreadsheetTemplateCreateApply(args)
         | MetadataCommand::ExternalSpreadsheetTemplateCreateApply(args) => {
-            let input = read_json(&args.input)?;
-            let plan = &input["result"];
-            if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
-                return Err(failure("invalid_request"));
-            }
-            let prepared: PreparedObject = serde_json::from_value(plan["prepared"].clone())
-                .map_err(|_| failure("invalid_request"))?;
+            let prepared = read_template_creation_plan(&args.input)?;
             let bytes = local_resource_bytes(&args.file, MAX_COMMON_SPREADSHEET_BYTES)?;
             if matches!(
                 command,
@@ -624,6 +620,15 @@ fn read_template_request(
     Ok((id, expected, output))
 }
 
+fn read_template_creation_plan(path: &std::path::Path) -> Result<PreparedObject, Value> {
+    let input = read_json(path)?;
+    let plan = &input["result"];
+    if input["schema_version"] != 1 || plan["schemaVersion"] != 1 || plan["valid"] != true {
+        return Err(failure("invalid_request"));
+    }
+    serde_json::from_value(plan["prepared"].clone()).map_err(|_| failure("invalid_request"))
+}
+
 fn common_text_template_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
@@ -632,33 +637,45 @@ fn common_text_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
-        MetadataCommand::CommonTextTemplateCreatePreview(args) => {
-            let input = read_input(&args.input, &["schemaVersion", "name"])?;
+        MetadataCommand::CommonTextTemplateCreatePreview(args)
+        | MetadataCommand::ExternalTextTemplateCreatePreview(args) => {
+            let external = matches!(
+                command,
+                MetadataCommand::ExternalTextTemplateCreatePreview(_)
+            );
+            let fields: &[&str] = if external {
+                &["schemaVersion", "name", "externalObject"]
+            } else {
+                &["schemaVersion", "name"]
+            };
+            let input = read_input(&args.input, fields)?;
             let name = input["name"]
                 .as_str()
                 .ok_or_else(|| failure("invalid_request"))?;
             let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            project
-                .preview_create_common_text_template(name, &text)
-                .map(|plan| crate::ide::authoring::object_plan(&plan))
-                .map_err(crate::ide::authoring::object_failure)
-        }
-        MetadataCommand::CommonTextTemplateCreateApply(args) => {
-            let input = read_json(&args.input)?;
-            if input["schema_version"] != 1
-                || input["result"]["schemaVersion"] != 1
-                || input["result"]["valid"] != true
-            {
-                return Err(failure("invalid_request"));
+            if external {
+                project.preview_create_external_text_template(
+                    &parse_id(&input["externalObject"])?,
+                    name,
+                    &text,
+                )
+            } else {
+                project.preview_create_common_text_template(name, &text)
             }
-            let prepared: PreparedObject =
-                serde_json::from_value(input["result"]["prepared"].clone())
-                    .map_err(|_| failure("invalid_request"))?;
+            .map(|plan| crate::ide::authoring::object_plan(&plan))
+            .map_err(crate::ide::authoring::object_failure)
+        }
+        MetadataCommand::CommonTextTemplateCreateApply(args)
+        | MetadataCommand::ExternalTextTemplateCreateApply(args) => {
+            let prepared = read_template_creation_plan(&args.input)?;
             let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            project
-                .apply_create_common_text_template(&prepared, &text)
-                .map(|result| crate::ide::authoring::object_result(&result))
-                .map_err(crate::ide::authoring::object_failure)
+            if matches!(command, MetadataCommand::ExternalTextTemplateCreateApply(_)) {
+                project.apply_create_external_text_template(&prepared, &text)
+            } else {
+                project.apply_create_common_text_template(&prepared, &text)
+            }
+            .map(|result| crate::ide::authoring::object_result(&result))
+            .map_err(crate::ide::authoring::object_failure)
         }
         MetadataCommand::CommonTextTemplate(args) | MetadataCommand::ExternalTextTemplate(args) => {
             let id = args

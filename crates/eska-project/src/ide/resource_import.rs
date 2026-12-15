@@ -114,6 +114,9 @@ impl Upload {
                         project.apply_create_common_html_template(plan, &target.object, data)
                     } else {
                         let apply = match self.kind {
+                            Kind::ExternalTextCreate => {
+                                ProjectSession::apply_create_external_text_template
+                            }
                             Kind::ExternalSpreadsheetCreate => {
                                 ProjectSession::apply_create_external_spreadsheet_template
                             }
@@ -195,6 +198,7 @@ fn preview_nested_creation(
     data: &[u8],
 ) -> Result<ObjectPlan, ObjectError> {
     let preview = match kind {
+        Kind::ExternalTextCreate => ProjectSession::preview_create_external_text_template,
         Kind::ExternalSpreadsheetCreate => {
             ProjectSession::preview_create_external_spreadsheet_template
         }
@@ -304,7 +308,7 @@ fn edit_existing(
             .replace_data_processor_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
-        Kind::ExternalSpreadsheetCreate => Err((kind.invalid(), false)),
+        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate => Err((kind.invalid(), false)),
         Kind::ExternalSpreadsheet => project
             .replace_external_spreadsheet_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -342,6 +346,7 @@ pub(super) enum Kind {
     ExternalSpreadsheet,
     ExternalSpreadsheetCreate,
     ExternalText,
+    ExternalTextCreate,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -369,6 +374,7 @@ impl Kind {
             Self::ExternalSpreadsheet => 93,
             Self::ExternalSpreadsheetCreate => 94,
             Self::ExternalText => 95,
+            Self::ExternalTextCreate => 96,
         }
     }
 
@@ -376,7 +382,9 @@ impl Kind {
         match self {
             Self::Wsdl => MAX_WSDL_BYTES,
             Self::Picture => MAX_COMMON_PNG_BYTES,
-            Self::Text | Self::Html | Self::ExternalText => MAX_COMMON_TEMPLATE_TEXT_BYTES,
+            Self::Text | Self::Html | Self::ExternalText | Self::ExternalTextCreate => {
+                MAX_COMMON_TEMPLATE_TEXT_BYTES
+            }
             Self::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -389,8 +397,15 @@ impl Kind {
     fn validate_destination(self, args: &Value) -> Result<bool, Value> {
         let creation = args.get("name").is_some();
         if (matches!(self, Self::ExternalSpreadsheet | Self::ExternalText) && creation)
-            || (self == Self::ExternalSpreadsheetCreate && !creation)
-            || (args.get("externalObject").is_some() && self != Self::ExternalSpreadsheetCreate)
+            || (matches!(
+                self,
+                Self::ExternalSpreadsheetCreate | Self::ExternalTextCreate
+            ) && !creation)
+            || (args.get("externalObject").is_some()
+                && !matches!(
+                    self,
+                    Self::ExternalSpreadsheetCreate | Self::ExternalTextCreate
+                ))
             || (args.get("document").is_some() && (self != Self::DocumentSpreadsheet || !creation))
             || (args.get("report").is_some() && (self != Self::ReportSpreadsheet || !creation))
             || (args.get("dataProcessor").is_some()
@@ -405,6 +420,7 @@ impl Kind {
                     | Self::ExternalSpreadsheet
                     | Self::ExternalSpreadsheetCreate
                     | Self::ExternalText
+                    | Self::ExternalTextCreate
             ) && (args.get("language").is_some() || args.get("languageObject").is_some()))
         {
             return Err(self.invalid());
@@ -425,7 +441,8 @@ impl Kind {
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet
             | Self::ExternalSpreadsheetCreate
-            | Self::ExternalText => "template_upload_invalid",
+            | Self::ExternalText
+            | Self::ExternalTextCreate => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -442,7 +459,8 @@ impl Kind {
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet
             | Self::ExternalSpreadsheetCreate
-            | Self::ExternalText => "template_upload_stale",
+            | Self::ExternalText
+            | Self::ExternalTextCreate => "template_upload_stale",
         };
         domain(code, json!({}))
     }
@@ -507,6 +525,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
             "externalSpreadsheetTemplateCreate",
         ),
         (Kind::ExternalText, "externalTextTemplateImport"),
+        (Kind::ExternalTextCreate, "externalTextTemplateCreate"),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -518,8 +537,8 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
     use Kind::{
         Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, ExternalSpreadsheet,
-        ExternalSpreadsheetCreate, ExternalText, Html, Picture, ReportSpreadsheet, Spreadsheet,
-        Text, Wsdl,
+        ExternalSpreadsheetCreate, ExternalText, ExternalTextCreate, Html, Picture,
+        ReportSpreadsheet, Spreadsheet, Text, Wsdl,
     };
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
@@ -584,6 +603,11 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/externalTextTemplateImportPreview" => (ExternalText, Preview),
         "metadata/externalTextTemplateImportApply" => (ExternalText, Apply),
         "metadata/externalTextTemplateImportClose" => (ExternalText, Close),
+        "metadata/externalTextTemplateCreateBegin" => (ExternalTextCreate, Begin),
+        "metadata/externalTextTemplateCreateChunk" => (ExternalTextCreate, Chunk),
+        "metadata/externalTextTemplateCreatePreview" => (ExternalTextCreate, Preview),
+        "metadata/externalTextTemplateCreateApply" => (ExternalTextCreate, Apply),
+        "metadata/externalTextTemplateCreateClose" => (ExternalTextCreate, Close),
         "metadata/textTemplateImportBegin" => (Text, Begin),
         "metadata/textTemplateImportChunk" => (Text, Chunk),
         "metadata/textTemplateImportPreview" => (Text, Preview),
@@ -667,6 +691,7 @@ impl State {
                 | Kind::ReportSpreadsheet
                 | Kind::DataProcessorSpreadsheet
                 | Kind::ExternalSpreadsheetCreate
+                | Kind::ExternalTextCreate
         ) && creation
         {
             if args.get("objectId").is_some() || args.get("snapshot").is_some() {
@@ -792,7 +817,7 @@ fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> 
         Kind::DocumentSpreadsheet => "document",
         Kind::ReportSpreadsheet => "report",
         Kind::DataProcessorSpreadsheet => "dataProcessor",
-        Kind::ExternalSpreadsheetCreate => "externalObject",
+        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate => "externalObject",
         _ => return Ok(None),
     };
     params::decode(&args[field]).map(Some)
@@ -805,7 +830,7 @@ fn existing_state(
     language: Option<&str>,
 ) -> Result<(String, bool), Value> {
     Ok(match kind {
-        Kind::ExternalSpreadsheetCreate => return Err(kind.invalid()),
+        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate => return Err(kind.invalid()),
         Kind::Wsdl => {
             let owner = project.ws_reference(object).map_err(failure)?;
             (owner.snapshot, owner.writable)
@@ -867,7 +892,7 @@ fn object_failure(error: ObjectError) -> (Value, bool) {
 fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Value> {
     let object = params::decode(&args["objectId"])?;
     match kind {
-        Kind::ExternalSpreadsheetCreate => Err(kind.invalid()),
+        Kind::ExternalSpreadsheetCreate | Kind::ExternalTextCreate => Err(kind.invalid()),
         Kind::Wsdl => {
             let owner = project.ws_reference(&object).map_err(failure)?;
             let mut result = json!(owner);
