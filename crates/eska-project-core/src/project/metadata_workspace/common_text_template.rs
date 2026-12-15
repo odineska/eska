@@ -60,6 +60,7 @@ enum Target<'a> {
     ExternalText,
     ExternalBinary,
     Html(&'a str),
+    DataProcessorHtml(&'a str),
     ExternalHtml(&'a str),
 }
 
@@ -78,7 +79,7 @@ impl Target<'_> {
             | Self::DocumentBinary
             | Self::DataProcessorBinary
             | Self::ExternalBinary => "BinaryData",
-            Self::Html(_) | Self::ExternalHtml(_) => "HTMLDocument",
+            Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => "HTMLDocument",
         }
     }
 
@@ -96,7 +97,7 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => Some(XML_PAYLOAD),
-            Self::Html(_) | Self::ExternalHtml(_) => None,
+            Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => None,
         }
     }
 
@@ -116,6 +117,7 @@ impl Target<'_> {
             Self::DataProcessorBinary => "data-processor-binary-template",
             Self::ExternalBinary => "external-binary-template",
             Self::Html(_) => "common-html-template",
+            Self::DataProcessorHtml(_) => "data-processor-html-template",
             Self::ExternalHtml(_) => "external-html-template",
         }
     }
@@ -138,7 +140,8 @@ impl Target<'_> {
             Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
             Self::DataProcessorSpreadsheet
             | Self::DataProcessorText
-            | Self::DataProcessorBinary => Some((MetadataKind::DataProcessor, "DataProcessor")),
+            | Self::DataProcessorBinary
+            | Self::DataProcessorHtml(_) => Some((MetadataKind::DataProcessor, "DataProcessor")),
             _ => None,
         }
     }
@@ -157,7 +160,7 @@ impl Target<'_> {
             | Self::DocumentBinary
             | Self::DataProcessorBinary
             | Self::ExternalBinary => "payload",
-            Self::Html(_) | Self::ExternalHtml(_) => "html",
+            Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => "html",
         }
     }
 }
@@ -496,6 +499,18 @@ impl ProjectSession {
         self.html_template_page(id, Target::Html(language), language)
     }
 
+    /// Inspect one existing language page declared by an owned data processor HTML template.
+    ///
+    /// # Errors
+    /// Rejects missing or ambiguous languages and unsupported descriptor or manifest layout.
+    pub fn data_processor_html_template(
+        &self,
+        id: &ObjectId,
+        language: &str,
+    ) -> Result<CommonHtmlTemplateState, ObjectError> {
+        self.html_template_page(id, Target::DataProcessorHtml(language), language)
+    }
+
     /// Inspect a declared HTML page of a standalone external processor.
     /// # Errors
     /// Rejects unverified profiles, ownership and inconsistent page inventories.
@@ -560,6 +575,28 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::ExternalHtml(language),
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Preview or apply an exact UTF-8 byte replacement for one declared page.
+    ///
+    /// # Errors
+    /// Rejects unsupported layouts, stale previews, invalid encodings and protected sources.
+    pub fn replace_data_processor_html_template(
+        &mut self,
+        id: &ObjectId,
+        language: &str,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DataProcessorHtml(language),
             expected,
             bytes,
             output,
@@ -999,6 +1036,20 @@ impl ProjectSession {
             .ok_or_else(|| EditError::Conflict.into())
     }
 
+    /// Discover language codes from the existing verified manifest without loading a page.
+    ///
+    /// # Errors
+    /// Rejects unsupported versions, template types, manifests and inventories.
+    pub fn data_processor_html_template_languages(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Vec<String>, ObjectError> {
+        self.template_layout(id, Target::DataProcessorHtml(""))?
+            .manifest
+            .map(|(_, languages)| languages)
+            .ok_or_else(|| EditError::Conflict.into())
+    }
+
     /// Discover declared pages of a standalone external processor HTML template.
     /// # Errors
     /// Rejects unverified profiles, ownership and inconsistent page inventories.
@@ -1079,14 +1130,14 @@ impl ProjectSession {
                 .ok_or(EditError::Conflict)?
                 .path;
             let parent_xml = inputs.required(&root, &path)?;
-            verify_descriptor(
+            let version = verify_descriptor(
                 &root_xml,
                 &descriptor_xml,
                 &entry.name,
                 target,
                 Some((parent_tag, &record.name, &parent_xml)),
             )?;
-            (Some((parent.clone(), path)), None)
+            (Some((parent.clone(), path)), version)
         } else {
             let version = verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
             (None, version)
@@ -1120,7 +1171,10 @@ impl ProjectSession {
             mut inputs,
             manifest,
         } = self.template_layout(id, target)?;
-        let path = if let Target::Html(language) | Target::ExternalHtml(language) = target {
+        let path = if let Target::Html(language)
+        | Target::DataProcessorHtml(language)
+        | Target::ExternalHtml(language) = target
+        {
             if !manifest
                 .as_ref()
                 .is_some_and(|(_, languages)| languages.iter().any(|entry| entry == language))
@@ -1269,7 +1323,7 @@ fn verify_descriptor(
         xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
-    let html_version = matches!(target, Target::Html(_))
+    let html_version = matches!(target, Target::Html(_) | Target::DataProcessorHtml(_))
         .then(|| common_html_version(version))
         .flatten();
     let supported = match target {
@@ -1277,7 +1331,7 @@ fn verify_descriptor(
         | Target::ExternalText
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
-        Target::Html(_) => html_version.is_some(),
+        Target::Html(_) | Target::DataProcessorHtml(_) => html_version.is_some(),
         Target::DocumentText => version.is_some_and(|v| DOCUMENT_TEXT_VERSIONS.contains(&v)),
         Target::DataProcessorText => {
             version.is_some_and(|v| DATA_PROCESSOR_TEXT_VERSIONS.contains(&v))

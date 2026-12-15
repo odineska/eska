@@ -474,6 +474,9 @@ fn html_resource_command(
         | MetadataCommand::CommonHtmlTemplatePreview(_)
         | MetadataCommand::CommonHtmlTemplateApply(_)
         | MetadataCommand::ExternalHtmlTemplate(_)
+        | MetadataCommand::DataProcessorHtmlTemplate(_)
+        | MetadataCommand::DataProcessorHtmlTemplatePreview(_)
+        | MetadataCommand::DataProcessorHtmlTemplateApply(_)
         | MetadataCommand::ExternalHtmlTemplatePreview(_)
         | MetadataCommand::ExternalHtmlTemplateApply(_) => {
             common_html_template_command(project, command)
@@ -1128,10 +1131,14 @@ fn common_html_template_command(
                 .map(|result| crate::ide::authoring::object_result(&result))
                 .map_err(object_failure)
         }
-        MetadataCommand::CommonHtmlTemplate(args) | MetadataCommand::ExternalHtmlTemplate(args) => {
+        MetadataCommand::CommonHtmlTemplate(args)
+        | MetadataCommand::ExternalHtmlTemplate(args)
+        | MetadataCommand::DataProcessorHtmlTemplate(args) => {
             let id = parse_id(&json!(args.object))?;
             if matches!(command, MetadataCommand::ExternalHtmlTemplate(_)) {
                 project.external_html_template(&id, &args.language)
+            } else if matches!(command, MetadataCommand::DataProcessorHtmlTemplate(_)) {
+                project.data_processor_html_template(&id, &args.language)
             } else {
                 project.common_html_template(&id, &args.language)
             }
@@ -1140,6 +1147,8 @@ fn common_html_template_command(
         }
         MetadataCommand::CommonHtmlTemplatePreview(args)
         | MetadataCommand::CommonHtmlTemplateApply(args)
+        | MetadataCommand::DataProcessorHtmlTemplatePreview(args)
+        | MetadataCommand::DataProcessorHtmlTemplateApply(args)
         | MetadataCommand::ExternalHtmlTemplatePreview(args)
         | MetadataCommand::ExternalHtmlTemplateApply(args) => {
             let input = read_input(
@@ -1162,6 +1171,7 @@ fn common_html_template_command(
             let output = if matches!(
                 command,
                 MetadataCommand::CommonHtmlTemplateApply(_)
+                    | MetadataCommand::DataProcessorHtmlTemplateApply(_)
                     | MetadataCommand::ExternalHtmlTemplateApply(_)
             ) {
                 Some(required("outputSnapshot")?)
@@ -1169,28 +1179,19 @@ fn common_html_template_command(
                 None
             };
             let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            let edit = if matches!(
-                command,
+            let replace = match command {
                 MetadataCommand::ExternalHtmlTemplatePreview(_)
-                    | MetadataCommand::ExternalHtmlTemplateApply(_)
-            ) {
-                project.replace_external_html_template(
-                    &id,
-                    language,
-                    required("snapshot")?,
-                    &html,
-                    output,
-                )
-            } else {
-                project.replace_common_html_template(
-                    &id,
-                    language,
-                    required("snapshot")?,
-                    &html,
-                    output,
-                )
-            }
-            .map_err(object_failure)?;
+                | MetadataCommand::ExternalHtmlTemplateApply(_) => {
+                    ProjectSession::replace_external_html_template
+                }
+                MetadataCommand::DataProcessorHtmlTemplatePreview(_)
+                | MetadataCommand::DataProcessorHtmlTemplateApply(_) => {
+                    ProjectSession::replace_data_processor_html_template
+                }
+                _ => ProjectSession::replace_common_html_template,
+            };
+            let edit = replace(project, &id, language, required("snapshot")?, &html, output)
+                .map_err(object_failure)?;
             let mut result = json!(edit);
             result["language"] = json!(language);
             Ok(result)

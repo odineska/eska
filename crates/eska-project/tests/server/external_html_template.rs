@@ -46,6 +46,10 @@ fn connect(
         hello["capabilities"]["externalHtmlTemplateCreate"].is_object(),
         minor >= 100 && writable
     );
+    assert_eq!(
+        hello["capabilities"]["dataProcessorHtmlTemplateImport"].is_object(),
+        minor >= 108 && writable
+    );
     let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
     let project = &opened["projects"][0];
     let args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":id});
@@ -325,6 +329,80 @@ fn common_html_page_add_profile(version: &str) {
         args.as_object_mut().unwrap().remove("language");
         let listed = client.request("metadata/commonHtmlTemplate", &args);
         assert_eq!(listed["languages"], json!(["ru", "en"]));
+        client.finish();
+    }
+}
+
+#[test]
+fn owned_processor_html_rpc_replaces_only_a_declared_page() {
+    for version in ["2.20", "2.21"] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("owned-processor-html");
+        let files = fixture(&root, "DataProcessor", "configuration", version);
+        let source = root.join("src");
+        let processors = source.join("DataProcessors");
+        fs::create_dir(&processors).unwrap();
+        fs::rename(source.join("Demo.xml"), processors.join("Demo.xml")).unwrap();
+        fs::rename(source.join("Demo"), processors.join("Demo")).unwrap();
+        let files = files.map(|file| processors.join(file.strip_prefix(&source).unwrap()));
+        let config = source.join("Configuration.xml");
+        fs::write(&config, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Configuration uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Test</Name></Properties><ChildObjects><DataProcessor>Demo</DataProcessor></ChildObjects></Configuration></MetaDataObject>")).unwrap();
+        fs::write(&files[2], format!("<Help xmlns='http://v8.1c.ru/8.3/xcf/extrnprops' version='{version}'><Page>ru</Page></Help>")).unwrap();
+        let before = files.each_ref().map(|p| fs::read(p).unwrap());
+        check_owned_html_rpc(&root, &files);
+        assert_eq!(
+            files[..3]
+                .iter()
+                .map(|p| fs::read(p).unwrap())
+                .collect::<Vec<_>>(),
+            before[..3]
+        );
+    }
+}
+
+fn check_owned_html_rpc(root: &std::path::Path, files: &[std::path::PathBuf; 4]) {
+    const METHOD: &str = "metadata/dataProcessorHtmlTemplate";
+    const CANDIDATE: &[u8] = b"<p>Changed [%1]</p>";
+    let id = "data-processor:Demo/template:Letter";
+    let action = |step| format!("{METHOD}Import{step}");
+    let (mut client, args) = connect(root, id, 107, true);
+    assert_eq!(client.response(METHOD, &args)["error"]["code"], -32601);
+    client.finish();
+    for writable in [false, true] {
+        let (mut client, mut args) = connect(root, id, 108, writable);
+        assert_eq!(client.request(METHOD, &args)["languages"], json!(["ru"]));
+        args["language"] = json!("en");
+        assert!(client.response(METHOD, &args)["error"].is_object());
+        args["language"] = json!("ru");
+        assert!(client.response("metadata/externalHtmlTemplate", &args)["error"].is_object());
+        let info = client.request(METHOD, &args);
+        assert_eq!(info["writable"], writable);
+        assert_eq!(info["paths"].as_array().unwrap().len(), 5);
+        assert_eq!(info["paths"][4]["value"], "DataProcessors/Demo.xml");
+        args["snapshot"] = info["snapshot"].clone();
+        args["bytes"] = json!(CANDIDATE.len());
+        args["digest"] = json!(snapshot_bytes(CANDIDATE));
+        if !writable {
+            assert!(client.response(&action("Begin"), &args)["error"].is_object());
+            client.finish();
+            continue;
+        }
+        let mut invalid = args.clone();
+        invalid["name"] = json!("Another");
+        assert!(client.response(&action("Begin"), &invalid)["error"].is_object());
+        args["uploadId"] = client.request(&action("Begin"), &args)["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(CANDIDATE));
+        client.request(&action("Chunk"), &args);
+        let plan = client.request(&action("Preview"), &args);
+        assert_eq!(
+            plan["paths"],
+            json!(["DataProcessors/Demo/Templates/Letter/Ext/Template/ru.html"])
+        );
+        assert_eq!(fs::read(&files[3]).unwrap(), b"<!DOCTYPE html><p>Old</p>\n");
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        client.request(&action("Apply"), &args);
+        assert_eq!(fs::read(&files[3]).unwrap(), CANDIDATE);
         client.finish();
     }
 }

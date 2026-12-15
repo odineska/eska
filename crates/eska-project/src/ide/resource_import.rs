@@ -356,14 +356,15 @@ fn edit_existing(
             .common_picture_png(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
-        Kind::Html | Kind::ExternalHtml => {
+        Kind::Html | Kind::ExternalHtml | Kind::DataProcessorHtml => {
             let language = language.ok_or_else(|| (kind.invalid(), false))?;
-            let edit = if kind == Kind::ExternalHtml {
-                project.replace_external_html_template(object, language, previous, data, output)
-            } else {
-                project.replace_common_html_template(object, language, previous, data, output)
-            }
-            .map_err(object_failure)?;
+            let replace = match kind {
+                Kind::ExternalHtml => ProjectSession::replace_external_html_template,
+                Kind::DataProcessorHtml => ProjectSession::replace_data_processor_html_template,
+                _ => ProjectSession::replace_common_html_template,
+            };
+            let edit = replace(project, object, language, previous, data, output)
+                .map_err(object_failure)?;
             let mut value = json!(edit);
             value["language"] = json!(language);
             Ok(value)
@@ -450,6 +451,7 @@ pub(super) enum Kind {
     ExternalBinary,
     ExternalBinaryCreate,
     ExternalHtml,
+    DataProcessorHtml,
     ExternalHtmlCreate,
     HtmlPageAdd,
 }
@@ -483,6 +485,7 @@ impl Kind {
             Self::ExternalBinary => 97,
             Self::ExternalBinaryCreate => 98,
             Self::ExternalHtml => 99,
+            Self::DataProcessorHtml => 108,
             Self::ExternalHtmlCreate => 100,
             Self::HtmlPageAdd => 101,
             Self::DocumentText => 102,
@@ -501,6 +504,7 @@ impl Kind {
             | Self::DataProcessorText
             | Self::Html
             | Self::ExternalHtml
+            | Self::DataProcessorHtml
             | Self::ExternalHtmlCreate
             | Self::HtmlPageAdd
             | Self::ExternalText
@@ -526,6 +530,7 @@ impl Kind {
                 | Self::ExternalText
                 | Self::ExternalBinary
                 | Self::ExternalHtml
+                | Self::DataProcessorHtml
                 | Self::HtmlPageAdd
         ) && creation)
             || (matches!(
@@ -582,6 +587,20 @@ impl Kind {
         Ok(creation)
     }
 
+    fn replacement_language(self, args: &Value) -> Result<Option<&str>, Value> {
+        match self {
+            Self::ExternalHtml | Self::DataProcessorHtml
+                if args.get("languageObject").is_some() =>
+            {
+                Err(self.invalid())
+            }
+            Self::Html | Self::ExternalHtml | Self::DataProcessorHtml => {
+                string(args, "language").map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn invalid(self) -> Value {
         let code = match self {
             Self::Wsdl => "wsdl_upload_invalid",
@@ -591,6 +610,7 @@ impl Kind {
             | Self::DataProcessorText
             | Self::Html
             | Self::ExternalHtml
+            | Self::DataProcessorHtml
             | Self::ExternalHtmlCreate
             | Self::HtmlPageAdd
             | Self::Binary
@@ -618,6 +638,7 @@ impl Kind {
             | Self::DataProcessorText
             | Self::Html
             | Self::ExternalHtml
+            | Self::DataProcessorHtml
             | Self::ExternalHtmlCreate
             | Self::HtmlPageAdd
             | Self::Binary
@@ -718,6 +739,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::ExternalBinary, "externalBinaryTemplateImport"),
         (Kind::ExternalBinaryCreate, "externalBinaryTemplateCreate"),
         (Kind::ExternalHtml, "externalHtmlTemplateImport"),
+        (Kind::DataProcessorHtml, "dataProcessorHtmlTemplateImport"),
         (Kind::ExternalHtmlCreate, "externalHtmlTemplateCreate"),
         (Kind::HtmlPageAdd, "htmlPageAdd"),
     ] {
@@ -849,10 +871,11 @@ fn nested_template_method(name: &str) -> Option<(Kind, Action)> {
 
 fn html_method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
-    use Kind::{ExternalHtml, ExternalHtmlCreate, Html, HtmlPageAdd};
+    use Kind::{DataProcessorHtml, ExternalHtml, ExternalHtmlCreate, Html, HtmlPageAdd};
     Some(match name {
         "metadata/commonHtmlTemplate" => (Html, Info),
         "metadata/externalHtmlTemplate" => (ExternalHtml, Info),
+        "metadata/dataProcessorHtmlTemplate" => (DataProcessorHtml, Info),
         "metadata/htmlPageAddInfo" => (HtmlPageAdd, Info),
         "metadata/htmlPageAddBegin" => (HtmlPageAdd, Begin),
         "metadata/htmlPageAddChunk" => (HtmlPageAdd, Chunk),
@@ -865,10 +888,15 @@ fn html_method(name: &str) -> Option<(Kind, Action)> {
         "metadata/externalHtmlTemplateCreateApply" => (ExternalHtmlCreate, Apply),
         "metadata/externalHtmlTemplateCreateClose" => (ExternalHtmlCreate, Close),
         "metadata/externalHtmlTemplateImportBegin" => (ExternalHtml, Begin),
+        "metadata/dataProcessorHtmlTemplateImportBegin" => (DataProcessorHtml, Begin),
         "metadata/externalHtmlTemplateImportChunk" => (ExternalHtml, Chunk),
+        "metadata/dataProcessorHtmlTemplateImportChunk" => (DataProcessorHtml, Chunk),
         "metadata/externalHtmlTemplateImportPreview" => (ExternalHtml, Preview),
+        "metadata/dataProcessorHtmlTemplateImportPreview" => (DataProcessorHtml, Preview),
         "metadata/externalHtmlTemplateImportApply" => (ExternalHtml, Apply),
+        "metadata/dataProcessorHtmlTemplateImportApply" => (DataProcessorHtml, Apply),
         "metadata/externalHtmlTemplateImportClose" => (ExternalHtml, Close),
+        "metadata/dataProcessorHtmlTemplateImportClose" => (DataProcessorHtml, Close),
         "metadata/htmlTemplateCreateLanguages" => (Html, Languages),
         "metadata/htmlTemplateImportBegin" => (Html, Begin),
         "metadata/htmlTemplateImportChunk" => (Html, Chunk),
@@ -992,14 +1020,7 @@ impl State {
         } else {
             let object: ObjectId = params::decode(&args["objectId"])?;
             let expected = string(args, "snapshot")?;
-            let language = if matches!(kind, Kind::Html | Kind::ExternalHtml) {
-                if kind == Kind::ExternalHtml && args.get("languageObject").is_some() {
-                    return Err(kind.invalid());
-                }
-                Some(string(args, "language")?)
-            } else {
-                None
-            };
+            let language = kind.replacement_language(args)?;
             let (snapshot, writable) = existing_state(kind, project, &object, language)?;
             if !writable {
                 return Err(domain("property_read_only", json!({})));
@@ -1148,7 +1169,7 @@ fn existing_state(
                 .map_err(super::authoring::object_failure)?;
             (owner.snapshot, owner.writable)
         }
-        Kind::Html | Kind::ExternalHtml => {
+        Kind::Html | Kind::ExternalHtml | Kind::DataProcessorHtml => {
             let owner = html_template_page(
                 kind,
                 project,
@@ -1182,10 +1203,10 @@ fn html_template_page(
     object: &ObjectId,
     language: &str,
 ) -> Result<eska_project_core::project::metadata_workspace::CommonHtmlTemplateState, Value> {
-    if kind == Kind::ExternalHtml {
-        project.external_html_template(object, language)
-    } else {
-        project.common_html_template(object, language)
+    match kind {
+        Kind::ExternalHtml => project.external_html_template(object, language),
+        Kind::DataProcessorHtml => project.data_processor_html_template(object, language),
+        _ => project.common_html_template(object, language),
     }
     .map_err(super::authoring::object_failure)
 }
@@ -1255,12 +1276,14 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             result["png"] = json!(owner.original_png.map(|bytes| STANDARD.encode(bytes)));
             Ok(result)
         }
-        Kind::Html | Kind::ExternalHtml => {
+        Kind::Html | Kind::ExternalHtml | Kind::DataProcessorHtml => {
             if args.get("language").is_none() {
-                let languages = if kind == Kind::ExternalHtml {
-                    project.external_html_template_languages(&object)
-                } else {
-                    project.common_html_template_languages(&object)
+                let languages = match kind {
+                    Kind::ExternalHtml => project.external_html_template_languages(&object),
+                    Kind::DataProcessorHtml => {
+                        project.data_processor_html_template_languages(&object)
+                    }
+                    _ => project.common_html_template_languages(&object),
                 }
                 .map_err(super::authoring::object_failure)?;
                 return Ok(json!({"languages": languages}));
@@ -1273,6 +1296,7 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
                     .source_paths
                     .iter()
                     .chain(std::iter::once(&owner.manifest))
+                    .chain(owner.page.parent_descriptor.iter())
                     .map(|path| dto::path(path))
                     .collect::<Vec<_>>()
             );
