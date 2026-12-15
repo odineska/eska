@@ -49,6 +49,7 @@ enum Target<'a> {
     Text,
     DocumentText,
     Binary,
+    DocumentBinary,
     Spreadsheet,
     DocumentSpreadsheet,
     ReportSpreadsheet,
@@ -69,7 +70,7 @@ impl Target<'_> {
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
             Self::Text | Self::DocumentText | Self::ExternalText => "TextDocument",
-            Self::Binary | Self::ExternalBinary => "BinaryData",
+            Self::Binary | Self::DocumentBinary | Self::ExternalBinary => "BinaryData",
             Self::Html(_) | Self::ExternalHtml(_) => "HTMLDocument",
         }
     }
@@ -77,7 +78,7 @@ impl Target<'_> {
     const fn single_payload(self) -> Option<&'static str> {
         match self {
             Self::Text | Self::DocumentText | Self::ExternalText => Some(PAYLOAD),
-            Self::Binary | Self::ExternalBinary => Some(BINARY_PAYLOAD),
+            Self::Binary | Self::DocumentBinary | Self::ExternalBinary => Some(BINARY_PAYLOAD),
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -98,6 +99,7 @@ impl Target<'_> {
             Self::DocumentText => "document-text-template",
             Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
+            Self::DocumentBinary => "document-binary-template",
             Self::ExternalBinary => "external-binary-template",
             Self::Html(_) => "common-html-template",
             Self::ExternalHtml(_) => "external-html-template",
@@ -116,7 +118,7 @@ impl Target<'_> {
 
     const fn parent(self) -> Option<(MetadataKind, &'static str)> {
         match self {
-            Self::DocumentSpreadsheet | Self::DocumentText => {
+            Self::DocumentSpreadsheet | Self::DocumentText | Self::DocumentBinary => {
                 Some((MetadataKind::Document, "Document"))
             }
             Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
@@ -133,7 +135,7 @@ impl Target<'_> {
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "spreadsheet",
             Self::Text | Self::DocumentText | Self::ExternalText => "text",
-            Self::Binary | Self::ExternalBinary => "payload",
+            Self::Binary | Self::DocumentBinary | Self::ExternalBinary => "payload",
             Self::Html(_) | Self::ExternalHtml(_) => "html",
         }
     }
@@ -290,6 +292,8 @@ pub struct CommonBinaryTemplateState {
     pub path: PathBuf,
     #[serde(skip)]
     pub source_paths: [PathBuf; 3],
+    #[serde(skip)]
+    pub parent_descriptor: Option<PathBuf>,
 }
 
 pub type CommonBinaryTemplateEdit = CommonTemplateEdit<TemplateBinary>;
@@ -519,6 +523,38 @@ impl ProjectSession {
         self.binary_template_state(id, Target::Binary)
     }
 
+    /// Inspect an existing `BinaryData` template of an owned document in XML 2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn document_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::DocumentBinary)
+    }
+
+    /// Preview or apply an exact opaque payload replacement in a document template.
+    ///
+    /// # Errors
+    /// Rejects stale snapshots, protected files and candidates changed after review.
+    pub fn replace_document_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DocumentBinary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
+    }
+
     /// Inspect a registered external `BinaryData` template without opening its payload.
     /// # Errors
     /// Rejects unsupported ownership, XML profiles, type, layout and size.
@@ -543,6 +579,7 @@ impl ProjectSession {
             payload: state.text,
             path: state.path,
             source_paths: state.source_paths,
+            parent_descriptor: state.parent_descriptor,
         })
     }
 
@@ -1012,7 +1049,9 @@ impl ProjectSession {
                 &root,
                 &path,
                 match target {
-                    Target::Binary | Target::ExternalBinary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
+                    Target::Binary | Target::DocumentBinary | Target::ExternalBinary => {
+                        MAX_COMMON_TEMPLATE_BINARY_BYTES
+                    }
                     Target::Spreadsheet
                     | Target::DocumentSpreadsheet
                     | Target::ReportSpreadsheet
@@ -1151,7 +1190,7 @@ fn verify_descriptor(
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) => html_version.is_some(),
-        Target::DocumentText => version == Some("2.21"),
+        Target::DocumentText | Target::DocumentBinary => version == Some("2.21"),
         Target::Text
         | Target::Binary
         | Target::Spreadsheet

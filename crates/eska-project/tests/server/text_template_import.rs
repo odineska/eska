@@ -193,7 +193,34 @@ fn check_external_text(project_type: ProjectType, tag: &str, id_kind: &str, vers
 }
 
 #[test]
-fn document_text_template_negotiates_102_and_writes_only_the_reviewed_payload() {
+fn document_template_uploads_negotiate_their_minors_and_only_write_the_reviewed_payload() {
+    check_document_template_upload(false);
+    check_document_template_upload(true);
+}
+
+fn check_document_template_upload(binary: bool) {
+    let (kind, suffix, method, version, original, edited): (_, _, _, _, &[u8], &[u8]) = if binary {
+        (
+            "BinaryData",
+            "bin",
+            "documentBinaryTemplate",
+            103,
+            b"\0\xffold",
+            b"\xff\0new",
+        )
+    } else {
+        (
+            "TextDocument",
+            "txt",
+            "documentTextTemplate",
+            102,
+            INITIAL,
+            "Изменено\r\n".as_bytes(),
+        )
+    };
+    let capability = format!("{method}Import");
+    let action = |step| format!("metadata/{capability}{step}");
+    let info = format!("metadata/{method}");
     let dir = support::TestDir::new();
     let root = dir.0.join("doc-text");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -201,33 +228,30 @@ fn document_text_template_negotiates_102_and_writes_only_the_reviewed_payload() 
     let config = src.join("Configuration.xml");
     let owner = src.join("Documents/Demo.xml");
     let desc = src.join("Documents/Demo/Templates/Probe.xml");
-    let body_path = "Documents/Demo/Templates/Probe/Ext/Template.txt";
-    let body = src.join(body_path);
+    let body_path = format!("Documents/Demo/Templates/Probe/Ext/Template.{suffix}");
+    let body = src.join(&body_path);
     fs::create_dir_all(body.parent().unwrap()).unwrap();
     fs::write(&config, "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.21'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Demo</Document></ChildObjects></Configuration></MetaDataObject>").unwrap();
     fs::write(&owner, "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.21'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Demo</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></Document></MetaDataObject>").unwrap();
-    fs::write(&desc, "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.21'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Probe</Name><TemplateType>TextDocument</TemplateType></Properties></Template></MetaDataObject>").unwrap();
-    fs::write(&body, INITIAL).unwrap();
+    fs::write(&desc, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.21'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType></Properties></Template></MetaDataObject>")).unwrap();
+    fs::write(&body, original).unwrap();
     let originals = [&config, &owner, &desc].map(|p| fs::read(p).unwrap());
-    for (minor, writable) in [(101, true), (102, false), (102, true)] {
+    for (minor, writable) in [(version - 1, true), (version, false), (version, true)] {
         let mut client = Client::new(&root, "ru");
         let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"text-test","version":"1"},"allowPropertyEdits":writable}));
         assert_eq!(
-            hello["capabilities"]["documentTextTemplateImport"].is_object(),
-            minor == 102 && writable
+            hello["capabilities"][&capability].is_object(),
+            minor == version && writable
         );
         let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &opened["projects"][0];
         let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Demo/template:Probe"});
-        if minor < 102 {
-            assert_eq!(
-                client.response("metadata/documentTextTemplate", &args)["error"]["code"],
-                -32601
-            );
+        if minor < version {
+            assert_eq!(client.response(&info, &args)["error"]["code"], -32601);
             client.finish();
             continue;
         }
-        let info = client.request("metadata/documentTextTemplate", &args);
+        let info = client.request(&info, &args);
         let paths: Vec<_> = info["paths"]
             .as_array()
             .unwrap()
@@ -239,39 +263,31 @@ fn document_text_template_negotiates_102_and_writes_only_the_reviewed_payload() 
             [
                 "Configuration.xml",
                 "Documents/Demo/Templates/Probe.xml",
-                body_path,
+                body_path.as_str(),
                 "Documents/Demo.xml"
             ]
         );
-        let edited = "Изменено\r\n".as_bytes();
         args["snapshot"] = info["snapshot"].clone();
         args["bytes"] = json!(edited.len());
         args["digest"] = json!(snapshot_bytes(edited));
         if !writable {
-            assert!(
-                client.response("metadata/documentTextTemplateImportBegin", &args)["error"]
-                    .is_object()
-            );
+            assert!(client.response(&action("Begin"), &args)["error"].is_object());
             client.finish();
             continue;
         }
         let mut invalid = args.clone();
         invalid["language"] = json!("ru");
-        assert!(
-            client.response("metadata/documentTextTemplateImportBegin", &invalid)["error"]
-                .is_object()
-        );
-        args["uploadId"] =
-            client.request("metadata/documentTextTemplateImportBegin", &args)["uploadId"].clone();
+        assert!(client.response(&action("Begin"), &invalid)["error"].is_object());
+        args["uploadId"] = client.request(&action("Begin"), &args)["uploadId"].clone();
         args["offset"] = json!(0);
         args["data"] = json!(STANDARD.encode(edited));
         assert!(client.response("metadata/textTemplateImportChunk", &args)["error"].is_object());
-        client.request("metadata/documentTextTemplateImportChunk", &args);
-        let plan = client.request("metadata/documentTextTemplateImportPreview", &args);
+        client.request(&action("Chunk"), &args);
+        let plan = client.request(&action("Preview"), &args);
         assert_eq!(plan["paths"], json!([body_path]));
-        assert_eq!(fs::read(&body).unwrap(), INITIAL);
+        assert_eq!(fs::read(&body).unwrap(), original);
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
-        client.request("metadata/documentTextTemplateImportApply", &args);
+        client.request(&action("Apply"), &args);
         assert_eq!(fs::read(&body).unwrap(), edited);
         assert_eq!(
             [&config, &owner, &desc].map(|p| fs::read(p).unwrap()),

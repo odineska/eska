@@ -167,6 +167,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonBinaryTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    DocumentBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DocumentBinaryTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentBinaryTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     ExternalBinaryTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     ExternalBinaryTemplatePreview(CommonTemplateFileInput),

@@ -165,6 +165,70 @@ fn common_binary_template_command(
     let parse_id = |id: &Value| serde_json::from_value(id.clone()).map_err(|_| bad());
     let object_failure = crate::ide::authoring::object_failure;
     match command {
+        MetadataCommand::CommonBinaryTemplateCreatePreview(_)
+        | MetadataCommand::CommonBinaryTemplateCreateApply(_)
+        | MetadataCommand::ExternalBinaryTemplateCreatePreview(_)
+        | MetadataCommand::ExternalBinaryTemplateCreateApply(_) => {
+            create_binary_template_command(project, command)
+        }
+        MetadataCommand::CommonBinaryTemplate(args)
+        | MetadataCommand::DocumentBinaryTemplate(args)
+        | MetadataCommand::ExternalBinaryTemplate(args) => {
+            let id = args.object.as_ref().ok_or_else(bad)?;
+            let id = parse_id(&json!(id))?;
+            match command {
+                MetadataCommand::DocumentBinaryTemplate(_) => project.document_binary_template(&id),
+                MetadataCommand::ExternalBinaryTemplate(_) => project.external_binary_template(&id),
+                _ => project.common_binary_template(&id),
+            }
+            .map(|state| json!(state))
+            .map_err(object_failure)
+        }
+        MetadataCommand::CommonBinaryTemplatePreview(args)
+        | MetadataCommand::CommonBinaryTemplateApply(args)
+        | MetadataCommand::DocumentBinaryTemplatePreview(args)
+        | MetadataCommand::DocumentBinaryTemplateApply(args)
+        | MetadataCommand::ExternalBinaryTemplatePreview(args)
+        | MetadataCommand::ExternalBinaryTemplateApply(args) => {
+            let (id, expected, output) = read_template_request(
+                &args.input,
+                matches!(
+                    command,
+                    MetadataCommand::CommonBinaryTemplateApply(_)
+                        | MetadataCommand::DocumentBinaryTemplateApply(_)
+                        | MetadataCommand::ExternalBinaryTemplateApply(_)
+                ),
+            )?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            match command {
+                MetadataCommand::DocumentBinaryTemplatePreview(_)
+                | MetadataCommand::DocumentBinaryTemplateApply(_) => project
+                    .replace_document_binary_template(&id, &expected, &bytes, output.as_deref()),
+                MetadataCommand::ExternalBinaryTemplatePreview(_)
+                | MetadataCommand::ExternalBinaryTemplateApply(_) => project
+                    .replace_external_binary_template(&id, &expected, &bytes, output.as_deref()),
+                _ => project.replace_common_binary_template(
+                    &id,
+                    &expected,
+                    &bytes,
+                    output.as_deref(),
+                ),
+            }
+            .map(|edit| json!(edit))
+            .map_err(object_failure)
+        }
+        _ => Err(bad()),
+    }
+}
+
+fn create_binary_template_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let bad = || failure("invalid_request");
+    let parse_id = |id: &Value| serde_json::from_value(id.clone()).map_err(|_| bad());
+    let object_failure = crate::ide::authoring::object_failure;
+    match command {
         MetadataCommand::CommonBinaryTemplateCreatePreview(args)
         | MetadataCommand::ExternalBinaryTemplateCreatePreview(args) => {
             let external = matches!(
@@ -206,43 +270,6 @@ fn common_binary_template_command(
             .map(|result| crate::ide::authoring::object_result(&result))
             .map_err(object_failure)
         }
-        MetadataCommand::CommonBinaryTemplate(args)
-        | MetadataCommand::ExternalBinaryTemplate(args) => {
-            let id = args.object.as_ref().ok_or_else(bad)?;
-            let id = parse_id(&json!(id))?;
-            if matches!(command, MetadataCommand::ExternalBinaryTemplate(_)) {
-                project.external_binary_template(&id)
-            } else {
-                project.common_binary_template(&id)
-            }
-            .map(|state| json!(state))
-            .map_err(object_failure)
-        }
-        MetadataCommand::CommonBinaryTemplatePreview(args)
-        | MetadataCommand::CommonBinaryTemplateApply(args)
-        | MetadataCommand::ExternalBinaryTemplatePreview(args)
-        | MetadataCommand::ExternalBinaryTemplateApply(args) => {
-            let (id, expected, output) = read_template_request(
-                &args.input,
-                matches!(
-                    command,
-                    MetadataCommand::CommonBinaryTemplateApply(_)
-                        | MetadataCommand::ExternalBinaryTemplateApply(_)
-                ),
-            )?;
-            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
-            if matches!(
-                command,
-                MetadataCommand::ExternalBinaryTemplatePreview(_)
-                    | MetadataCommand::ExternalBinaryTemplateApply(_)
-            ) {
-                project.replace_external_binary_template(&id, &expected, &bytes, output.as_deref())
-            } else {
-                project.replace_common_binary_template(&id, &expected, &bytes, output.as_deref())
-            }
-            .map(|edit| json!(edit))
-            .map_err(object_failure)
-        }
         _ => Err(bad()),
     }
 }
@@ -257,6 +284,9 @@ fn resource_command(
         | MetadataCommand::CommonBinaryTemplateApply(_)
         | MetadataCommand::CommonBinaryTemplateCreatePreview(_)
         | MetadataCommand::CommonBinaryTemplateCreateApply(_)
+        | MetadataCommand::DocumentBinaryTemplate(_)
+        | MetadataCommand::DocumentBinaryTemplatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateApply(_)
         | MetadataCommand::ExternalBinaryTemplate(_)
         | MetadataCommand::ExternalBinaryTemplatePreview(_)
         | MetadataCommand::ExternalBinaryTemplateApply(_)

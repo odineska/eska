@@ -359,6 +359,10 @@ fn edit_existing(
             .replace_external_binary_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
+        Kind::DocumentBinary => project
+            .replace_document_binary_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
         Kind::Binary => project
             .replace_common_binary_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -411,6 +415,7 @@ pub(super) enum Kind {
     DocumentText,
     Html,
     Binary,
+    DocumentBinary,
     Spreadsheet,
     DocumentSpreadsheet,
     ReportSpreadsheet,
@@ -458,6 +463,7 @@ impl Kind {
             Self::ExternalHtmlCreate => 100,
             Self::HtmlPageAdd => 101,
             Self::DocumentText => 102,
+            Self::DocumentBinary => 103,
         }
     }
 
@@ -473,9 +479,10 @@ impl Kind {
             | Self::HtmlPageAdd
             | Self::ExternalText
             | Self::ExternalTextCreate => MAX_COMMON_TEMPLATE_TEXT_BYTES,
-            Self::Binary | Self::ExternalBinary | Self::ExternalBinaryCreate => {
-                MAX_COMMON_TEMPLATE_BINARY_BYTES
-            }
+            Self::Binary
+            | Self::DocumentBinary
+            | Self::ExternalBinary
+            | Self::ExternalBinaryCreate => MAX_COMMON_TEMPLATE_BINARY_BYTES,
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -490,6 +497,7 @@ impl Kind {
             self,
             Self::ExternalSpreadsheet
                 | Self::DocumentText
+                | Self::DocumentBinary
                 | Self::ExternalText
                 | Self::ExternalBinary
                 | Self::ExternalHtml
@@ -519,6 +527,7 @@ impl Kind {
             || (matches!(
                 self,
                 Self::Binary
+                    | Self::DocumentBinary
                     | Self::Spreadsheet
                     | Self::DocumentSpreadsheet
                     | Self::ReportSpreadsheet
@@ -548,6 +557,7 @@ impl Kind {
             | Self::ExternalHtmlCreate
             | Self::HtmlPageAdd
             | Self::Binary
+            | Self::DocumentBinary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -572,6 +582,7 @@ impl Kind {
             | Self::ExternalHtmlCreate
             | Self::HtmlPageAdd
             | Self::Binary
+            | Self::DocumentBinary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -628,6 +639,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::DocumentText, "documentTextTemplateImport"),
         (Kind::Html, "htmlTemplateImport"),
         (Kind::Binary, "binaryTemplateImport"),
+        (Kind::DocumentBinary, "documentBinaryTemplateImport"),
         (Kind::Spreadsheet, "spreadsheetTemplateImport"),
         (
             Kind::DocumentSpreadsheet,
@@ -663,9 +675,9 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Preview};
     use Kind::{
-        Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, ExternalBinary,
-        ExternalBinaryCreate, ExternalSpreadsheet, ExternalSpreadsheetCreate, ExternalText,
-        ExternalTextCreate, Picture, ReportSpreadsheet, Spreadsheet, Text, Wsdl,
+        Binary, DataProcessorSpreadsheet, ExternalBinary, ExternalBinaryCreate,
+        ExternalSpreadsheet, ExternalSpreadsheetCreate, ExternalText, ExternalTextCreate, Picture,
+        ReportSpreadsheet, Spreadsheet, Text, Wsdl,
     };
     Some(match name {
         "metadata/wsReference" => (Wsdl, Info),
@@ -680,18 +692,6 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/pictureImportPreview" => (Picture, Preview),
         "metadata/pictureImportApply" => (Picture, Apply),
         "metadata/pictureImportClose" => (Picture, Close),
-        "metadata/documentTextTemplate" => (Kind::DocumentText, Info),
-        "metadata/documentTextTemplateImportBegin" => (Kind::DocumentText, Begin),
-        "metadata/documentTextTemplateImportChunk" => (Kind::DocumentText, Chunk),
-        "metadata/documentTextTemplateImportPreview" => (Kind::DocumentText, Preview),
-        "metadata/documentTextTemplateImportApply" => (Kind::DocumentText, Apply),
-        "metadata/documentTextTemplateImportClose" => (Kind::DocumentText, Close),
-        "metadata/documentSpreadsheetTemplate" => (DocumentSpreadsheet, Info),
-        "metadata/documentSpreadsheetTemplateImportBegin" => (DocumentSpreadsheet, Begin),
-        "metadata/documentSpreadsheetTemplateImportChunk" => (DocumentSpreadsheet, Chunk),
-        "metadata/documentSpreadsheetTemplateImportPreview" => (DocumentSpreadsheet, Preview),
-        "metadata/documentSpreadsheetTemplateImportApply" => (DocumentSpreadsheet, Apply),
-        "metadata/documentSpreadsheetTemplateImportClose" => (DocumentSpreadsheet, Close),
         "metadata/reportSpreadsheetTemplate" => (ReportSpreadsheet, Info),
         "metadata/reportSpreadsheetTemplateImportBegin" => (ReportSpreadsheet, Begin),
         "metadata/reportSpreadsheetTemplateImportChunk" => (ReportSpreadsheet, Chunk),
@@ -757,8 +757,31 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/textTemplateImportPreview" => (Text, Preview),
         "metadata/textTemplateImportApply" => (Text, Apply),
         "metadata/textTemplateImportClose" => (Text, Close),
-        _ => return html_method(name),
+        _ => return document_template_method(name).or_else(|| html_method(name)),
     })
+}
+
+fn document_template_method(name: &str) -> Option<(Kind, Action)> {
+    let (kind, suffix) = [
+        ("metadata/documentBinaryTemplate", Kind::DocumentBinary),
+        ("metadata/documentTextTemplate", Kind::DocumentText),
+        (
+            "metadata/documentSpreadsheetTemplate",
+            Kind::DocumentSpreadsheet,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kind)| name.strip_prefix(prefix).map(|suffix| (kind, suffix)))?;
+    let action = match suffix {
+        "" => Action::Info,
+        "ImportBegin" => Action::Begin,
+        "ImportChunk" => Action::Chunk,
+        "ImportPreview" => Action::Preview,
+        "ImportApply" => Action::Apply,
+        "ImportClose" => Action::Close,
+        _ => return None,
+    };
+    Some((kind, action))
 }
 
 fn html_method(name: &str) -> Option<(Kind, Action)> {
@@ -1065,7 +1088,7 @@ fn existing_state(
             )?;
             (owner.page.snapshot, owner.page.writable)
         }
-        Kind::Binary | Kind::ExternalBinary => {
+        Kind::Binary | Kind::DocumentBinary | Kind::ExternalBinary => {
             let owner = binary_template_state(kind, project, object)?;
             (owner.snapshot, owner.writable)
         }
@@ -1102,10 +1125,10 @@ fn binary_template_state(
     project: &ProjectSession,
     object: &ObjectId,
 ) -> Result<eska_project_core::project::metadata_workspace::CommonBinaryTemplateState, Value> {
-    if kind == Kind::ExternalBinary {
-        project.external_binary_template(object)
-    } else {
-        project.common_binary_template(object)
+    match kind {
+        Kind::DocumentBinary => project.document_binary_template(object),
+        Kind::ExternalBinary => project.external_binary_template(object),
+        _ => project.common_binary_template(object),
     }
     .map_err(super::authoring::object_failure)
 }
@@ -1183,10 +1206,16 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             );
             Ok(result)
         }
-        Kind::Binary | Kind::ExternalBinary => {
+        Kind::Binary | Kind::DocumentBinary | Kind::ExternalBinary => {
             let owner = binary_template_state(kind, project, &object)?;
             let mut result = json!(owner);
-            result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
+            let paths: Vec<_> = owner
+                .source_paths
+                .iter()
+                .chain(owner.parent_descriptor.iter())
+                .map(|path| dto::path(path))
+                .collect();
+            result["paths"] = json!(paths);
             Ok(result)
         }
         Kind::Text
