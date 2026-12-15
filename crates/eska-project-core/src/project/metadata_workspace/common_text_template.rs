@@ -523,7 +523,7 @@ impl ProjectSession {
         self.binary_template_state(id, Target::Binary)
     }
 
-    /// Inspect an existing `BinaryData` template of an owned document in XML 2.20 or 2.21.
+    /// Inspect an existing `BinaryData` template of an owned document in XML 2.20–2.22.
     ///
     /// # Errors
     /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
@@ -1190,9 +1190,8 @@ fn verify_descriptor(
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) => html_version.is_some(),
-        Target::DocumentText | Target::DocumentBinary => {
-            version.is_some_and(|version| DOCUMENT_RESOURCE_VERSIONS.contains(&version))
-        }
+        Target::DocumentText => version.is_some_and(|v| DOCUMENT_TEXT_VERSIONS.contains(&v)),
+        Target::DocumentBinary => version.is_some_and(|v| DOCUMENT_BINARY_VERSIONS.contains(&v)),
         Target::Text
         | Target::Binary
         | Target::Spreadsheet
@@ -1379,7 +1378,8 @@ pub(super) fn html_path(language: &str) -> PathBuf {
     Path::new(HTML_PAGES).join(format!("{language}.html"))
 }
 
-pub(super) const DOCUMENT_RESOURCE_VERSIONS: &[&str] = &["2.20", "2.21"];
+pub(super) const DOCUMENT_TEXT_VERSIONS: &[&str] = &["2.20", "2.21"];
+pub(super) const DOCUMENT_BINARY_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
 
 pub(super) fn common_html_version(version: Option<&str>) -> Option<&'static str> {
     match version {

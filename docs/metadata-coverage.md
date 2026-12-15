@@ -947,7 +947,7 @@ XML 2.20 с исходным одностраничным макетом БСП.
 ### Замена двоичного макета документа
 
 Для зарегистрированного `BinaryData` документа основной конфигурации XML
-2.20 или 2.21: `metadata document-binary-template --object document:Имя/template:Макет`.
+2.20, 2.21 или 2.22: `metadata document-binary-template --object document:Имя/template:Макет`.
 Команды `document-binary-template-preview запрос.json --file файл.bin` и
 `document-binary-template-apply утверждённый-запрос.json --file файл.bin`
 меняют только `Ext/Template.bin`; содержимое не распаковывается и не
@@ -956,13 +956,16 @@ XML 2.20 с исходным одностраничным макетом БСП.
 
 В Explorer с API 1.103 (`documentBinaryTemplateImport`) команда «Содержимое
 макета → Заменить двоичное содержимое» показывает размеры и хеши до и после.
-Замена и точный возврат проверены на исходном макете БСП. Нативный импорт и
+Замена и точный возврат проверены на исходном макете БСП и на
+[выгрузке Orders/Blob XML 2.22 из 1С 8.5.4.2028](https://github.com/IngvarConsulting/unica/tree/545f365d/tests/fixtures/formats/platform_xml/2.22/document_copy).
+Нативный импорт изменений ESKA и
 работа изменённого двоичного макета в 1С не проверены.
 
 
 ### Создание текстового или двоичного макета документа
 
-В основной конфигурации XML 2.20 или 2.21 команды
+В основной конфигурации XML 2.20–2.22 для BinaryData и XML 2.20–2.21
+для TextDocument команды
 `document-text-template-create-preview запрос.json --text файл.txt` и
 `document-binary-template-create-preview запрос.json --file файл.bin`
 принимают `schemaVersion: 1`, `name` и `document` (например, `document:Счёт`).

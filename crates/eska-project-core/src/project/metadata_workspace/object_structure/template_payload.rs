@@ -68,6 +68,16 @@ pub(super) enum DocumentResource {
 }
 
 impl DocumentResource {
+    pub(super) const fn versions(self) -> &'static [&'static str] {
+        use super::super::common_text_template::{
+            DOCUMENT_BINARY_VERSIONS, DOCUMENT_TEXT_VERSIONS,
+        };
+        match self {
+            Self::Text => DOCUMENT_TEXT_VERSIONS,
+            Self::Binary => DOCUMENT_BINARY_VERSIONS,
+        }
+    }
+
     const fn descriptor_type(self) -> &'static str {
         match self {
             Self::Text => "TextDocument",
@@ -237,7 +247,7 @@ impl<'a> InitialTemplate<'a> {
                     inputs,
                     owner,
                     MetadataKind::Document,
-                    super::super::common_text_template::DOCUMENT_RESOURCE_VERSIONS,
+                    kind.versions(),
                     field,
                 )?;
                 kind.validate(bytes)?;

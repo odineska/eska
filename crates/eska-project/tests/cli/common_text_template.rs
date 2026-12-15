@@ -758,10 +758,9 @@ fn check_document_template_replacement(
     before: &[u8],
     after: &[u8],
 ) {
-    for version in ["2.20", "2.21"] {
+    for version in document_test_versions(resource) {
         let inspect = format!("document-{resource}-template");
-        let preview = format!("{inspect}-preview");
-        let apply = format!("{inspect}-apply");
+        let [preview, apply] = ["preview", "apply"].map(|op| format!("{inspect}-{op}"));
         let common_apply = format!("common-{resource}-template-apply");
         let stand = TestDir::new();
         let root = stand.0.as_path();
@@ -825,7 +824,7 @@ fn check_document_template_replacement(
         }
         fs::write(&owner, &owner_xml).unwrap();
         for invalid_desc in [
-            desc_xml.replace(version, "2.22"),
+            desc_xml.replace(version, "2.23"),
             desc_xml.replace(kind, forbidden),
         ] {
             fs::write(&desc, invalid_desc).unwrap();
@@ -891,4 +890,10 @@ fn check_document_template_creation(
     assert!(created_xml.contains(&format!("<TemplateType>{kind}</TemplateType>")));
     assert_eq!(fs::read(&created_payload).unwrap(), payload);
     assert!(!run(&create_preview, &creation).status.success());
+}
+
+fn document_test_versions(resource: &str) -> impl Iterator<Item = &'static str> {
+    ["2.20", "2.21", "2.22"]
+        .into_iter()
+        .take(if resource == "binary" { 3 } else { 2 })
 }
