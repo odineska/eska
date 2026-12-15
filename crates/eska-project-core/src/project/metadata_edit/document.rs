@@ -131,8 +131,7 @@ impl EditingDocument<'_> {
                 });
                 continue;
             }
-            let kind = schema::field_type(&class, node, true, self.profile);
-            self.visit(node, kind, &mut vec![step.clone()], &mut fields);
+            self.visit_property(&class, properties, node, &step, &mut fields);
             if fields.len() == count {
                 read_only_properties.push(ReadOnlyProperty {
                     key: step.key,
@@ -464,6 +463,53 @@ impl EditingDocument<'_> {
         result.map_err(|_| EditError::InvalidXml)
     }
 
+    fn visit_property(
+        &self,
+        class: &str,
+        properties: Node<'_, '_>,
+        node: Node<'_, '_>,
+        step: &FieldStep,
+        fields: &mut Vec<EditableField>,
+    ) {
+        if node.has_tag_name((schema::MD, "Type")) && queue_qualifier_profile(class).is_some() {
+            self.visit_queue_type(class, properties, node, step, fields);
+        } else {
+            let kind = schema::field_type(class, node, true, self.profile);
+            self.visit(node, kind, &mut vec![step.clone()], fields);
+        }
+    }
+
+    fn visit_queue_type(
+        &self,
+        class: &str,
+        properties: Node<'_, '_>,
+        node: Node<'_, '_>,
+        step: &FieldStep,
+        fields: &mut Vec<EditableField>,
+    ) {
+        let Some((group, editable)) = queue_qualifiers(class, properties, node) else {
+            return;
+        };
+        let Some((_, group_step)) = children(node)
+            .into_iter()
+            .find(|(candidate, _)| *candidate == group)
+        else {
+            return;
+        };
+        for (leaf, leaf_step) in children(group) {
+            if leaf.tag_name().namespace() == Some(schema::CORE)
+                && editable.contains(&leaf.tag_name().name())
+            {
+                self.visit(
+                    leaf,
+                    Some("EInt"),
+                    &mut vec![step.clone(), group_step.clone(), leaf_step],
+                    fields,
+                );
+            }
+        }
+    }
+
     /// Traverse only known writer contexts; an unknown record is not a generic XML editor.
     fn visit(
         &self,
@@ -568,6 +614,69 @@ impl EditingDocument<'_> {
             path.pop();
         }
     }
+}
+
+/// The native queue export only establishes these two type/qualifier shapes.
+type QueueQualifierProfile = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+fn queue_qualifier_profile(class: &str) -> Option<QueueQualifierProfile> {
+    match class {
+        "QueueDimension" => Some((
+            "string",
+            "StringQualifiers",
+            "AllowedLength",
+            "Variable",
+            &["Length"],
+        )),
+        "QueueAttribute" => Some((
+            "decimal",
+            "NumberQualifiers",
+            "AllowedSign",
+            "Any",
+            &["Digits", "FractionDigits"],
+        )),
+        _ => None,
+    }
+}
+
+fn queue_qualifiers<'a, 'i>(
+    class: &str,
+    properties: Node<'a, 'i>,
+    node: Node<'a, 'i>,
+) -> Option<(Node<'a, 'i>, &'static [&'static str])> {
+    let (type_name, qualifier, mode, value, editable) = queue_qualifier_profile(class)?;
+    let elements = |node: Node<'a, 'i>| node.children().filter(Node::is_element);
+    let mut type_nodes =
+        elements(properties).filter(|child| child.has_tag_name((schema::MD, "Type")));
+    if node.document().root_element().attribute("version") != Some("2.22")
+        || type_nodes.next() != Some(node)
+        || type_nodes.next().is_some()
+        || node.attributes().len() != 0
+        || node
+            .descendants()
+            .any(|child| child.is_comment() || child.is_pi())
+        || node.children().any(|child| {
+            child.is_text() && child.text().is_some_and(|text| !text.trim().is_empty())
+        })
+        || elements(node).count() != 2
+    {
+        return None;
+    }
+    super::types::validate_members(node, |key, set| {
+        !set && key.namespace.as_deref() == Some(schema::XS) && key.name == type_name
+    })
+    .ok()?;
+    elements(node).find(|child| child.has_tag_name((schema::CORE, "Type")))?;
+    let group = elements(node).find(|child| child.has_tag_name((schema::CORE, qualifier)))?;
+    elements(group)
+        .any(|child| child.has_tag_name((schema::CORE, mode)) && child.text() == Some(value))
+        .then_some((group, editable))
 }
 
 fn append_external_root_field(

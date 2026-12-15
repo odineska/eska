@@ -3760,3 +3760,86 @@ fn assert_queue_flags(project: &mut ProjectSession, queue: &ObjectId, path: &Pat
     project.undo_property(queue, &snapshot, None, true).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
+
+/// Verified queue field shapes use the normal scalar editor, not a generic type switch.
+#[test]
+fn queue_numeric_qualifiers_edit_only_the_declared_leaf() {
+    use crate::project::metadata_edit::PropertyChange;
+    use MetadataKind::{Attribute, Dimension, Queue};
+    let stand = queue_stand("2.22", "8.5.4.2072", "DontUse");
+    let mut workspace = stand.workspace();
+    let scope = workspace.projects()[0].scope().clone();
+    let project = workspace.project_mut(&scope).unwrap();
+    let queue = id(Queue, "Почта", None);
+    let plan = project
+        .preview_object(&create_request(Queue, "Почта", None))
+        .unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    for (kind, name) in [(Dimension, "Поток"), (Attribute, "Сообщение")] {
+        let plan = project
+            .preview_object(&create_request(kind, name, Some(queue.clone())))
+            .unwrap();
+        project.apply_object(&plan.prepared).unwrap();
+    }
+    let path = stand.source().join("Queues/Почта.xml");
+    let input = fs::read_to_string(&path).unwrap();
+    let (left, right) = input.split_once("<Attribute ").unwrap();
+    let decimal = "<v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers>";
+    let start = right.find("<v8:Type>").unwrap();
+    let end = right.find("</v8:StringQualifiers>").unwrap() + "</v8:StringQualifiers>".len();
+    let initial = format!(
+        "{left}<Attribute {}{decimal}{}",
+        &right[..start],
+        &right[end..]
+    );
+    fs::write(&path, &initial).unwrap();
+    // Open a fresh session to mirror importing the native field shape from disk.
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&scope).unwrap();
+    let dimension = id(Dimension, "Поток", Some(&queue));
+    let attribute = id(Attribute, "Сообщение", Some(&queue));
+    for (owner, key, good, bad) in [
+        (&dimension, "Length", "12", "-1"),
+        (&attribute, "Digits", "11", "1"),
+        (&attribute, "FractionDigits", "3", "11"),
+    ] {
+        let state = project.property_editing(owner).unwrap();
+        assert!(state.writable);
+        let fields: Vec<_> = state
+            .properties
+            .fields
+            .iter()
+            .filter(|field| field.path[0].key.name == "Type")
+            .collect();
+        assert_eq!(fields.len(), if owner == &dimension { 1 } else { 2 });
+        let field = fields
+            .iter()
+            .find(|f| f.path.last().unwrap().key.name == key)
+            .unwrap();
+        let change = |value: &str| PropertyChange::Text {
+            value: value.to_owned(),
+        };
+        let snapshot = &state.properties.snapshot;
+        assert!(
+            project
+                .preview_property(owner, snapshot, None, &field.path, &change(bad))
+                .is_err()
+        );
+        project
+            .preview_property(owner, snapshot, None, &field.path, &change(good))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+        project
+            .update_property(owner, snapshot, None, &field.path, &change(good))
+            .unwrap();
+        let expected = initial.replace(
+            &format!("<v8:{key}>{}</v8:{key}>", field.value),
+            &format!("<v8:{key}>{good}</v8:{key}>"),
+        );
+        assert_ne!(expected, initial);
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        let snapshot = project.property_editing(owner).unwrap().properties.snapshot;
+        project.undo_property(owner, &snapshot, None, true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+    }
+}
