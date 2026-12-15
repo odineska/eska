@@ -53,6 +53,7 @@ enum Target<'a> {
     Binary,
     DocumentBinary,
     DataProcessorBinary,
+    ReportBinary,
     Spreadsheet,
     DocumentSpreadsheet,
     ReportSpreadsheet,
@@ -80,6 +81,7 @@ impl Target<'_> {
             | Self::ExternalText => "TextDocument",
             Self::Binary
             | Self::DocumentBinary
+            | Self::ReportBinary
             | Self::DataProcessorBinary
             | Self::ExternalBinary => "BinaryData",
             Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => "HTMLDocument",
@@ -95,6 +97,7 @@ impl Target<'_> {
             | Self::ExternalText => Some(PAYLOAD),
             Self::Binary
             | Self::DocumentBinary
+            | Self::ReportBinary
             | Self::DataProcessorBinary
             | Self::ExternalBinary => Some(BINARY_PAYLOAD),
             Self::Spreadsheet
@@ -121,6 +124,7 @@ impl Target<'_> {
             Self::Binary => "common-binary-template",
             Self::DocumentBinary => "document-binary-template",
             Self::DataProcessorBinary => "data-processor-binary-template",
+            Self::ReportBinary => "report-binary-template",
             Self::ExternalBinary => "external-binary-template",
             Self::Html(_) => "common-html-template",
             Self::DataProcessorHtml(_) => "data-processor-html-template",
@@ -143,7 +147,9 @@ impl Target<'_> {
             Self::DocumentSpreadsheet | Self::DocumentText | Self::DocumentBinary => {
                 Some((MetadataKind::Document, "Document"))
             }
-            Self::ReportSpreadsheet | Self::ReportText => Some((MetadataKind::Report, "Report")),
+            Self::ReportSpreadsheet | Self::ReportText | Self::ReportBinary => {
+                Some((MetadataKind::Report, "Report"))
+            }
             Self::DataProcessorSpreadsheet
             | Self::DataProcessorText
             | Self::DataProcessorBinary
@@ -166,6 +172,7 @@ impl Target<'_> {
             | Self::ExternalText => "text",
             Self::Binary
             | Self::DocumentBinary
+            | Self::ReportBinary
             | Self::DataProcessorBinary
             | Self::ExternalBinary => "payload",
             Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => "html",
@@ -721,6 +728,38 @@ impl ProjectSession {
         )
     }
 
+    /// Inspect an existing `BinaryData` template of an owned report in XML 2.20–2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn report_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::ReportBinary)
+    }
+
+    /// Preview or apply an exact opaque payload replacement in a report template.
+    ///
+    /// # Errors
+    /// Rejects stale snapshots, protected files and candidates changed after review.
+    pub fn replace_report_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ReportBinary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
+    }
+
     /// Inspect a registered external `BinaryData` template without opening its payload.
     /// # Errors
     /// Rejects unsupported ownership, XML profiles, type, layout and size.
@@ -1234,6 +1273,7 @@ impl ProjectSession {
                 match target {
                     Target::Binary
                     | Target::DocumentBinary
+                    | Target::ReportBinary
                     | Target::DataProcessorBinary
                     | Target::ExternalBinary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
                     Target::Spreadsheet
@@ -1383,6 +1423,7 @@ fn verify_descriptor(
         Target::DataProcessorBinary => {
             version.is_some_and(|v| DATA_PROCESSOR_BINARY_VERSIONS.contains(&v))
         }
+        Target::ReportBinary => version.is_some_and(|v| REPORT_BINARY_VERSIONS.contains(&v)),
         Target::Text
         | Target::Binary
         | Target::Spreadsheet
@@ -1569,6 +1610,7 @@ pub(super) fn html_path(language: &str) -> PathBuf {
     Path::new(HTML_PAGES).join(format!("{language}.html"))
 }
 
+pub(super) const REPORT_BINARY_VERSIONS: &[&str] = &["2.20", "2.21"];
 pub(super) const DATA_PROCESSOR_BINARY_VERSIONS: &[&str] = &["2.20", "2.21"];
 pub(super) const DATA_PROCESSOR_TEXT_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
 pub(super) const REPORT_TEXT_VERSIONS: &[&str] = &["2.20", "2.21"];

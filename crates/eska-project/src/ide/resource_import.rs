@@ -218,6 +218,7 @@ fn apply_template_creation(
             Kind::DataProcessorText => ProjectSession::apply_create_data_processor_text_template,
             Kind::ReportText => ProjectSession::apply_create_report_text_template,
             Kind::DocumentBinary => ProjectSession::apply_create_document_binary_template,
+            Kind::ReportBinary => ProjectSession::apply_create_report_binary_template,
             Kind::DataProcessorBinary => {
                 ProjectSession::apply_create_data_processor_binary_template
             }
@@ -280,6 +281,7 @@ fn preview_nested_creation(
         Kind::ReportText => ProjectSession::preview_create_report_text_template,
         Kind::DocumentBinary => ProjectSession::preview_create_document_binary_template,
         Kind::DataProcessorBinary => ProjectSession::preview_create_data_processor_binary_template,
+        Kind::ReportBinary => ProjectSession::preview_create_report_binary_template,
         _ => {
             return Err(
                 eska_project_core::project::metadata_edit::EditError::UnsupportedValue.into(),
@@ -331,6 +333,7 @@ fn creation_summary(kind: Kind, data: &[u8], digest: &str) -> Result<Value, (Val
         Kind::Binary
         | Kind::DocumentBinary
         | Kind::DataProcessorBinary
+        | Kind::ReportBinary
         | Kind::ExternalBinaryCreate => {
             return Ok(json!({"byteLength":data.len(),"sha256":digest}));
         }
@@ -398,6 +401,10 @@ fn edit_existing(
             .replace_data_processor_binary_template(object, previous, data, output)
             .map(|value| json!(value))
             .map_err(object_failure),
+        Kind::ReportBinary => project
+            .replace_report_binary_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
         Kind::Binary => project
             .replace_common_binary_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -458,6 +465,7 @@ pub(super) enum Kind {
     DocumentText,
     DataProcessorText,
     ReportText,
+    ReportBinary,
     Html,
     Binary,
     DocumentBinary,
@@ -513,6 +521,7 @@ impl Kind {
             Self::DocumentText => 102,
             Self::DataProcessorText => 105,
             Self::ReportText => 110,
+            Self::ReportBinary => 111,
             Self::DocumentBinary => 103,
             Self::DataProcessorBinary => 107,
         }
@@ -536,6 +545,7 @@ impl Kind {
             Self::Binary
             | Self::DocumentBinary
             | Self::DataProcessorBinary
+            | Self::ReportBinary
             | Self::ExternalBinary
             | Self::ExternalBinaryCreate => MAX_COMMON_TEMPLATE_BINARY_BYTES,
             Self::Spreadsheet
@@ -579,7 +589,10 @@ impl Kind {
                     Self::DocumentSpreadsheet | Self::DocumentText | Self::DocumentBinary
                 ) || !creation))
             || (args.get("report").is_some()
-                && (!matches!(self, Self::ReportSpreadsheet | Self::ReportText) || !creation))
+                && (!matches!(
+                    self,
+                    Self::ReportSpreadsheet | Self::ReportText | Self::ReportBinary
+                ) || !creation))
             || (args.get("dataProcessor").is_some()
                 && (!matches!(
                     self,
@@ -593,6 +606,7 @@ impl Kind {
                 Self::Binary
                     | Self::DocumentBinary
                     | Self::DataProcessorBinary
+                    | Self::ReportBinary
                     | Self::Spreadsheet
                     | Self::DocumentSpreadsheet
                     | Self::ReportSpreadsheet
@@ -643,6 +657,7 @@ impl Kind {
             | Self::Binary
             | Self::DocumentBinary
             | Self::DataProcessorBinary
+            | Self::ReportBinary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -672,6 +687,7 @@ impl Kind {
             | Self::Binary
             | Self::DocumentBinary
             | Self::DataProcessorBinary
+            | Self::ReportBinary
             | Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -688,6 +704,9 @@ impl Kind {
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 111 {
+        result["reportBinaryTemplateCreate"] = json!(true);
+    }
     if minor >= 110 {
         result["reportTextTemplateCreate"] = json!(true);
     }
@@ -744,6 +763,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         (Kind::DocumentText, "documentTextTemplateImport"),
         (Kind::DataProcessorText, "dataProcessorTextTemplateImport"),
         (Kind::ReportText, "reportTextTemplateImport"),
+        (Kind::ReportBinary, "reportBinaryTemplateImport"),
         (Kind::Html, "htmlTemplateImport"),
         (Kind::Binary, "binaryTemplateImport"),
         (Kind::DocumentBinary, "documentBinaryTemplateImport"),
@@ -882,6 +902,7 @@ fn nested_template_method(name: &str) -> Option<(Kind, Action)> {
         ),
         ("metadata/documentTextTemplate", Kind::DocumentText),
         ("metadata/reportTextTemplate", Kind::ReportText),
+        ("metadata/reportBinaryTemplate", Kind::ReportBinary),
         (
             "metadata/dataProcessorTextTemplate",
             Kind::DataProcessorText,
@@ -1013,6 +1034,7 @@ impl State {
                 | Kind::DocumentText
                 | Kind::DocumentBinary
                 | Kind::DataProcessorBinary
+                | Kind::ReportBinary
                 | Kind::ReportSpreadsheet
                 | Kind::DataProcessorSpreadsheet
                 | Kind::DataProcessorText
@@ -1170,7 +1192,7 @@ fn begin_html_page_add(
 fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> {
     let field = match kind {
         Kind::DocumentSpreadsheet | Kind::DocumentText | Kind::DocumentBinary => "document",
-        Kind::ReportSpreadsheet | Kind::ReportText => "report",
+        Kind::ReportSpreadsheet | Kind::ReportText | Kind::ReportBinary => "report",
         Kind::DataProcessorSpreadsheet
         | Kind::DataProcessorText
         | Kind::DataProcessorBinary
@@ -1217,7 +1239,11 @@ fn existing_state(
             )?;
             (owner.page.snapshot, owner.page.writable)
         }
-        Kind::Binary | Kind::DocumentBinary | Kind::DataProcessorBinary | Kind::ExternalBinary => {
+        Kind::Binary
+        | Kind::DocumentBinary
+        | Kind::DataProcessorBinary
+        | Kind::ReportBinary
+        | Kind::ExternalBinary => {
             let owner = binary_template_state(kind, project, object)?;
             (owner.snapshot, owner.writable)
         }
@@ -1259,6 +1285,7 @@ fn binary_template_state(
     match kind {
         Kind::DocumentBinary => project.document_binary_template(object),
         Kind::DataProcessorBinary => project.data_processor_binary_template(object),
+        Kind::ReportBinary => project.report_binary_template(object),
         Kind::ExternalBinary => project.external_binary_template(object),
         _ => project.common_binary_template(object),
     }
@@ -1343,7 +1370,11 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             );
             Ok(result)
         }
-        Kind::Binary | Kind::DocumentBinary | Kind::DataProcessorBinary | Kind::ExternalBinary => {
+        Kind::Binary
+        | Kind::DocumentBinary
+        | Kind::DataProcessorBinary
+        | Kind::ReportBinary
+        | Kind::ExternalBinary => {
             let owner = binary_template_state(kind, project, &object)?;
             let mut result = json!(owner);
             let paths: Vec<_> = owner

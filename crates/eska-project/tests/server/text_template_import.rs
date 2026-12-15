@@ -193,9 +193,10 @@ fn check_external_text(project_type: ProjectType, tag: &str, id_kind: &str, vers
 }
 
 #[test]
-fn report_text_template_uploads_negotiate_minor_and_preserve_unrelated_files() {
+fn report_resource_uploads_negotiate_minor_and_preserve_unrelated_files() {
     for version in ["2.20", "2.21"] {
         check_nested_template_upload(false, NestedOwner::Report, version);
+        check_nested_template_upload(true, NestedOwner::Report, version);
     }
 }
 
@@ -234,17 +235,20 @@ struct NestedTemplateCase {
 }
 
 const fn nested_template_case(binary: bool, owner: NestedOwner) -> NestedTemplateCase {
-    let processor = matches!(owner, NestedOwner::DataProcessor);
     if binary {
         return NestedTemplateCase {
             kind: "BinaryData",
             suffix: "bin",
-            method: if processor {
-                "dataProcessorBinaryTemplate"
-            } else {
-                "documentBinaryTemplate"
+            method: match owner {
+                NestedOwner::Document => "documentBinaryTemplate",
+                NestedOwner::DataProcessor => "dataProcessorBinaryTemplate",
+                NestedOwner::Report => "reportBinaryTemplate",
             },
-            version: if processor { 107 } else { 103 },
+            version: match owner {
+                NestedOwner::Document => 103,
+                NestedOwner::DataProcessor => 107,
+                NestedOwner::Report => 111,
+            },
             original: b"\0\xffold",
             edited: b"\xff\0new",
         };
@@ -309,9 +313,11 @@ fn check_nested_template_upload(binary: bool, object_owner: NestedOwner, xml_ver
     for (minor, writable) in [(version - 1, true), (version, false), (version, true)] {
         let mut client = Client::new(&root, "ru");
         let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"text-test","version":"1"},"allowPropertyEdits":writable}));
-        assert_eq!(
-            hello["capabilities"][&capability].is_object(),
-            minor == version && writable
+        assert_nested_template_capabilities(
+            &hello,
+            method,
+            minor == version && writable,
+            object_owner,
         );
         let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &opened["projects"][0];
@@ -375,6 +381,25 @@ fn check_nested_template_upload(binary: bool, object_owner: NestedOwner, xml_ver
     check_nested_template_creation(&root, method, suffix, edited, object_owner);
 }
 
+fn assert_nested_template_capabilities(
+    hello: &serde_json::Value,
+    method: &str,
+    writable: bool,
+    object_owner: NestedOwner,
+) {
+    let capabilities = &hello["capabilities"];
+    assert_eq!(
+        capabilities[format!("{method}Import")].is_object(),
+        writable
+    );
+    if object_owner == NestedOwner::Report {
+        assert_eq!(
+            capabilities[format!("{method}Create")].as_bool(),
+            writable.then_some(true)
+        );
+    }
+}
+
 fn assert_nested_template_bad_options(
     client: &mut Client,
     method: &str,
@@ -421,7 +446,12 @@ fn check_nested_template_creation(
 ) {
     let source = root.join("src");
     let (parent, directory, field, minor) = if object_owner == NestedOwner::Report {
-        ("report:Demo", "Reports", "report", 110)
+        (
+            "report:Demo",
+            "Reports",
+            "report",
+            if suffix == "bin" { 111 } else { 110 },
+        )
     } else if object_owner == NestedOwner::DataProcessor {
         (
             "data-processor:Demo",
@@ -446,6 +476,17 @@ fn check_nested_template_creation(
         "name":"NewProbe","bytes":bytes.len(),"digest":snapshot_bytes(bytes)});
     args[field] = json!(parent);
     let stage = |action| format!("metadata/{resource}{action}");
+    if object_owner == NestedOwner::Report {
+        for (field, value) in [
+            ("language", json!("ru")),
+            ("dataProcessor", json!("data-processor:Demo")),
+            ("document", json!("document:Demo")),
+        ] {
+            let mut invalid = args.clone();
+            invalid[field] = value;
+            assert!(client.response(&stage("Begin"), &invalid)["error"].is_object());
+        }
+    }
     let target = format!("{directory}/Demo/Templates/NewProbe/Ext/Template.{suffix}");
     let owner = source.join(format!("{directory}/Demo.xml"));
     let original = fs::read(&owner).unwrap();

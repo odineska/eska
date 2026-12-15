@@ -179,13 +179,23 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DataProcessorBinaryTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
+    ReportBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
     DataProcessorBinaryTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportBinaryTemplatePreview(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
     DataProcessorBinaryTemplateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    ReportBinaryTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     DataProcessorBinaryTemplateCreatePreview(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    ReportBinaryTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     DataProcessorBinaryTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportBinaryTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
     ExternalBinaryTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
