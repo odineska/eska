@@ -203,6 +203,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     DocumentTextTemplateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
+    DataProcessorTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
     DocumentTextTemplateCreatePreview(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     DocumentTextTemplateCreateApply(CommonTextTemplateInput),

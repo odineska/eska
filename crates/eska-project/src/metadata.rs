@@ -380,8 +380,11 @@ fn resource_command(
         | MetadataCommand::CommonTextTemplatePreview(_)
         | MetadataCommand::CommonTextTemplateApply(_)
         | MetadataCommand::DocumentTextTemplate(_)
+        | MetadataCommand::DataProcessorTextTemplate(_)
         | MetadataCommand::DocumentTextTemplatePreview(_)
+        | MetadataCommand::DataProcessorTextTemplatePreview(_)
         | MetadataCommand::DocumentTextTemplateApply(_)
+        | MetadataCommand::DataProcessorTextTemplateApply(_)
         | MetadataCommand::DocumentTextTemplateCreatePreview(_)
         | MetadataCommand::DocumentTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplate(_)
@@ -772,6 +775,7 @@ fn common_text_template_command(
         }
         MetadataCommand::CommonTextTemplate(args)
         | MetadataCommand::DocumentTextTemplate(args)
+        | MetadataCommand::DataProcessorTextTemplate(args)
         | MetadataCommand::ExternalTextTemplate(args) => {
             let id = args
                 .object
@@ -780,6 +784,9 @@ fn common_text_template_command(
             let id = parse_id(&json!(id))?;
             match command {
                 MetadataCommand::DocumentTextTemplate(_) => project.document_text_template(&id),
+                MetadataCommand::DataProcessorTextTemplate(_) => {
+                    project.data_processor_text_template(&id)
+                }
                 MetadataCommand::ExternalTextTemplate(_) => project.external_text_template(&id),
                 _ => project.common_text_template(&id),
             }
@@ -789,7 +796,9 @@ fn common_text_template_command(
         MetadataCommand::CommonTextTemplatePreview(args)
         | MetadataCommand::CommonTextTemplateApply(args)
         | MetadataCommand::DocumentTextTemplatePreview(args)
+        | MetadataCommand::DataProcessorTextTemplatePreview(args)
         | MetadataCommand::DocumentTextTemplateApply(args)
+        | MetadataCommand::DataProcessorTextTemplateApply(args)
         | MetadataCommand::ExternalTextTemplatePreview(args)
         | MetadataCommand::ExternalTextTemplateApply(args) => {
             let input = read_input(
@@ -804,6 +813,7 @@ fn common_text_template_command(
                 command,
                 MetadataCommand::CommonTextTemplateApply(_)
                     | MetadataCommand::DocumentTextTemplateApply(_)
+                    | MetadataCommand::DataProcessorTextTemplateApply(_)
                     | MetadataCommand::ExternalTextTemplateApply(_)
             ) {
                 Some(
@@ -819,6 +829,10 @@ fn common_text_template_command(
                 MetadataCommand::DocumentTextTemplatePreview(_)
                 | MetadataCommand::DocumentTextTemplateApply(_) => {
                     project.replace_document_text_template(&id, snapshot, &text, output)
+                }
+                MetadataCommand::DataProcessorTextTemplatePreview(_)
+                | MetadataCommand::DataProcessorTextTemplateApply(_) => {
+                    project.replace_data_processor_text_template(&id, snapshot, &text, output)
                 }
                 MetadataCommand::ExternalTextTemplatePreview(_)
                 | MetadataCommand::ExternalTextTemplateApply(_) => {

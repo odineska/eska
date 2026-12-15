@@ -194,30 +194,58 @@ fn check_external_text(project_type: ProjectType, tag: &str, id_kind: &str, vers
 
 #[test]
 fn document_template_uploads_negotiate_their_minors_and_only_write_the_reviewed_payload() {
-    check_document_template_upload(false);
-    check_document_template_upload(true);
+    check_nested_template_upload(false, false);
+    check_nested_template_upload(true, false);
 }
 
-fn check_document_template_upload(binary: bool) {
-    let (kind, suffix, method, version, original, edited): (_, _, _, _, &[u8], &[u8]) = if binary {
-        (
-            "BinaryData",
-            "bin",
-            "documentBinaryTemplate",
-            103,
-            b"\0\xffold",
-            b"\xff\0new",
-        )
-    } else {
-        (
-            "TextDocument",
-            "txt",
-            "documentTextTemplate",
-            102,
-            INITIAL,
-            "Изменено\r\n".as_bytes(),
-        )
-    };
+#[test]
+fn processor_text_template_rpc_105_is_replacement_only_and_checks_write_permission() {
+    check_nested_template_upload(false, true);
+}
+
+struct NestedTemplateCase {
+    kind: &'static str,
+    suffix: &'static str,
+    method: &'static str,
+    version: u32,
+    original: &'static [u8],
+    edited: &'static [u8],
+}
+
+const fn nested_template_case(binary: bool, processor: bool) -> NestedTemplateCase {
+    if binary {
+        return NestedTemplateCase {
+            kind: "BinaryData",
+            suffix: "bin",
+            method: "documentBinaryTemplate",
+            version: 103,
+            original: b"\0\xffold",
+            edited: b"\xff\0new",
+        };
+    }
+    NestedTemplateCase {
+        kind: "TextDocument",
+        suffix: "txt",
+        method: if processor {
+            "dataProcessorTextTemplate"
+        } else {
+            "documentTextTemplate"
+        },
+        version: if processor { 105 } else { 102 },
+        original: INITIAL,
+        edited: "Изменено\r\n".as_bytes(),
+    }
+}
+
+fn check_nested_template_upload(binary: bool, processor: bool) {
+    let NestedTemplateCase {
+        kind,
+        suffix,
+        method,
+        version,
+        original,
+        edited,
+    } = nested_template_case(binary, processor);
     let capability = format!("{method}Import");
     let action = |step| format!("metadata/{capability}{step}");
     let info = format!("metadata/{method}");
@@ -226,14 +254,21 @@ fn check_document_template_upload(binary: bool) {
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
     let config = src.join("Configuration.xml");
-    let owner = src.join("Documents/Demo.xml");
-    let desc = src.join("Documents/Demo/Templates/Probe.xml");
-    let body_path = format!("Documents/Demo/Templates/Probe/Ext/Template.{suffix}");
+    let (dir_name, owner_tag, owner_kind, xml_version) = if processor {
+        ("DataProcessors", "DataProcessor", "data-processor", "2.22")
+    } else {
+        ("Documents", "Document", "document", "2.21")
+    };
+    let owner_path = format!("{dir_name}/Demo.xml");
+    let desc_path = format!("{dir_name}/Demo/Templates/Probe.xml");
+    let owner = src.join(&owner_path);
+    let desc = src.join(&desc_path);
+    let body_path = format!("{dir_name}/Demo/Templates/Probe/Ext/Template.{suffix}");
     let body = src.join(&body_path);
     fs::create_dir_all(body.parent().unwrap()).unwrap();
-    fs::write(&config, "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.21'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Document>Demo</Document></ChildObjects></Configuration></MetaDataObject>").unwrap();
-    fs::write(&owner, "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.21'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Demo</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></Document></MetaDataObject>").unwrap();
-    fs::write(&desc, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.21'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType></Properties></Template></MetaDataObject>")).unwrap();
+    fs::write(&config, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{xml_version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><{owner_tag}>Demo</{owner_tag}></ChildObjects></Configuration></MetaDataObject>")).unwrap();
+    fs::write(&owner, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{xml_version}'><{owner_tag} uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Demo</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></{owner_tag}></MetaDataObject>")).unwrap();
+    fs::write(&desc, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{xml_version}'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType></Properties></Template></MetaDataObject>")).unwrap();
     fs::write(&body, original).unwrap();
     let originals = [&config, &owner, &desc].map(|p| fs::read(p).unwrap());
     for (minor, writable) in [(version - 1, true), (version, false), (version, true)] {
@@ -245,13 +280,15 @@ fn check_document_template_upload(binary: bool) {
         );
         let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &opened["projects"][0];
-        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Demo/template:Probe"});
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":format!("{owner_kind}:Demo/template:Probe")});
         if minor < version {
             assert_eq!(client.response(&info, &args)["error"]["code"], -32601);
             client.finish();
             continue;
         }
-        assert_document_creation_unavailable(&mut client, &args, &action("Begin"), edited);
+        if !processor {
+            assert_document_creation_unavailable(&mut client, &args, &action("Begin"), edited);
+        }
         let info = client.request(&info, &args);
         let paths: Vec<_> = info["paths"]
             .as_array()
@@ -263,9 +300,9 @@ fn check_document_template_upload(binary: bool) {
             paths,
             [
                 "Configuration.xml",
-                "Documents/Demo/Templates/Probe.xml",
+                desc_path.as_str(),
                 body_path.as_str(),
-                "Documents/Demo.xml"
+                owner_path.as_str()
             ]
         );
         args["snapshot"] = info["snapshot"].clone();
@@ -276,9 +313,7 @@ fn check_document_template_upload(binary: bool) {
             client.finish();
             continue;
         }
-        let mut invalid = args.clone();
-        invalid["language"] = json!("ru");
-        assert!(client.response(&action("Begin"), &invalid)["error"].is_object());
+        assert_nested_template_bad_options(&mut client, &action("Begin"), &args, processor);
         args["uploadId"] = client.request(&action("Begin"), &args)["uploadId"].clone();
         args["offset"] = json!(0);
         args["data"] = json!(STANDARD.encode(edited));
@@ -296,7 +331,27 @@ fn check_document_template_upload(binary: bool) {
         );
         client.finish();
     }
-    check_document_template_creation(&root, method, suffix, edited);
+    if !processor {
+        check_document_template_creation(&root, method, suffix, edited);
+    }
+}
+
+fn assert_nested_template_bad_options(
+    client: &mut Client,
+    method: &str,
+    args: &serde_json::Value,
+    replacement_only: bool,
+) {
+    let extra_fields: &[_] = if replacement_only {
+        &[("language", "ru"), ("name", "Another")]
+    } else {
+        &[("language", "ru")]
+    };
+    for &(key, value) in extra_fields {
+        let mut invalid = args.clone();
+        invalid[key] = json!(value);
+        assert!(client.response(method, &invalid)["error"].is_object());
+    }
 }
 
 fn assert_document_creation_unavailable(

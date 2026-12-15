@@ -48,6 +48,7 @@ pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 enum Target<'a> {
     Text,
     DocumentText,
+    DataProcessorText,
     Binary,
     DocumentBinary,
     Spreadsheet,
@@ -69,7 +70,9 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
-            Self::Text | Self::DocumentText | Self::ExternalText => "TextDocument",
+            Self::Text | Self::DocumentText | Self::DataProcessorText | Self::ExternalText => {
+                "TextDocument"
+            }
             Self::Binary | Self::DocumentBinary | Self::ExternalBinary => "BinaryData",
             Self::Html(_) | Self::ExternalHtml(_) => "HTMLDocument",
         }
@@ -77,7 +80,9 @@ impl Target<'_> {
 
     const fn single_payload(self) -> Option<&'static str> {
         match self {
-            Self::Text | Self::DocumentText | Self::ExternalText => Some(PAYLOAD),
+            Self::Text | Self::DocumentText | Self::DataProcessorText | Self::ExternalText => {
+                Some(PAYLOAD)
+            }
             Self::Binary | Self::DocumentBinary | Self::ExternalBinary => Some(BINARY_PAYLOAD),
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
@@ -97,6 +102,7 @@ impl Target<'_> {
             Self::ExternalSpreadsheet => "external-spreadsheet-template",
             Self::Text => "common-text-template",
             Self::DocumentText => "document-text-template",
+            Self::DataProcessorText => "data-processor-text-template",
             Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
             Self::DocumentBinary => "document-binary-template",
@@ -122,7 +128,9 @@ impl Target<'_> {
                 Some((MetadataKind::Document, "Document"))
             }
             Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
-            Self::DataProcessorSpreadsheet => Some((MetadataKind::DataProcessor, "DataProcessor")),
+            Self::DataProcessorSpreadsheet | Self::DataProcessorText => {
+                Some((MetadataKind::DataProcessor, "DataProcessor"))
+            }
             _ => None,
         }
     }
@@ -134,7 +142,9 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "spreadsheet",
-            Self::Text | Self::DocumentText | Self::ExternalText => "text",
+            Self::Text | Self::DocumentText | Self::DataProcessorText | Self::ExternalText => {
+                "text"
+            }
             Self::Binary | Self::DocumentBinary | Self::ExternalBinary => "payload",
             Self::Html(_) | Self::ExternalHtml(_) => "html",
         }
@@ -388,6 +398,40 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::DocumentText,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Inspect an owned text template of a registered data processor in XML 2.22.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn data_processor_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::DataProcessorText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of a data processor's existing text payload.
+    ///
+    /// # Errors
+    /// Rejects protected or stale sources and candidates changed after review.
+    pub fn replace_data_processor_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DataProcessorText,
             expected,
             bytes,
             output,
@@ -1191,6 +1235,7 @@ fn verify_descriptor(
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
         Target::Html(_) => html_version.is_some(),
         Target::DocumentText => version.is_some_and(|v| DOCUMENT_TEXT_VERSIONS.contains(&v)),
+        Target::DataProcessorText => version == Some("2.22"),
         Target::DocumentBinary => version.is_some_and(|v| DOCUMENT_BINARY_VERSIONS.contains(&v)),
         Target::Text
         | Target::Binary
