@@ -202,7 +202,7 @@ fn append_page(
     result.extend_from_slice(&previous[..end]);
     result.extend_from_slice(addition.as_bytes());
     result.extend_from_slice(&previous[end..]);
-    let parsed = html_languages(&result)?;
+    let parsed = html_languages(&result, document.root_element().attribute("version"))?;
     if parsed
         .split_last()
         .is_none_or(|(last, prior)| last != language || prior != existing)

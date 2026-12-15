@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, path::PathBuf};
 use super::{ProjectSession, WorkspaceError};
 use crate::project::metadata_workspace::common_text_template::{
     BINARY_PAYLOAD, EXTRNPROPS, HTML_MANIFEST, PAYLOAD, TemplateBinary, TemplateText, XML_PAYLOAD,
-    exact_property, html_path, portable_language, reject_adopted, sole_object,
+    common_html_version, exact_property, html_path, portable_language, reject_adopted, sole_object,
     validate_spreadsheet, verify_external_template_owner, verify_registration,
 };
 use crate::project::{
@@ -98,7 +98,11 @@ pub(super) enum TemplatePayload<'a> {
     Spreadsheet(&'a [u8]),
     External(&'a [u8], ExternalTemplateKind),
     Text(&'a [u8]),
-    Html { bytes: &'a [u8], code: String },
+    Html {
+        bytes: &'a [u8],
+        code: String,
+        version: &'static str,
+    },
 }
 
 impl TemplatePayload<'_> {
@@ -118,6 +122,7 @@ impl TemplatePayload<'_> {
             Self::External(bytes, ExternalTemplateKind::HtmlRu) => Self::Html {
                 bytes,
                 code: "ru".into(),
+                version: "2.20",
             }
             .files(),
             Self::External(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
@@ -125,9 +130,13 @@ impl TemplatePayload<'_> {
                 vec![(PathBuf::from(XML_PAYLOAD), bytes.to_vec())]
             }
             Self::Text(bytes) => vec![(PathBuf::from(PAYLOAD), bytes.to_vec())],
-            Self::Html { bytes, code } => {
+            Self::Html {
+                bytes,
+                code,
+                version,
+            } => {
                 let manifest = format!(
-                    "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Help xmlns=\"{EXTRNPROPS}\" version=\"2.20\">\n\t<Page>{code}</Page>\n</Help>\n"
+                    "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Help xmlns=\"{EXTRNPROPS}\" version=\"{version}\">\n\t<Page>{code}</Page>\n</Help>\n"
                 );
                 vec![
                     (PathBuf::from(HTML_MANIFEST), manifest.into_bytes()),
@@ -204,8 +213,12 @@ impl<'a> InitialTemplate<'a> {
             }
             Self::Html { bytes, language } => {
                 TemplateText::validate(bytes)?;
-                let code = project.html_creation_code(language, inputs)?;
-                Ok(TemplatePayload::Html { bytes, code })
+                let (code, version) = project.html_creation_code(language, inputs)?;
+                Ok(TemplatePayload::Html {
+                    bytes,
+                    code,
+                    version,
+                })
             }
         }
     }
@@ -284,11 +297,12 @@ impl ProjectSession {
         &self,
         language: &ObjectId,
         inputs: &mut Inputs,
-    ) -> Result<String, ObjectError> {
-        self.html_creation_languages_with_inputs(inputs)?
+    ) -> Result<(String, &'static str), ObjectError> {
+        let (version, languages) = self.html_creation_context(inputs)?;
+        languages
             .into_iter()
             .find(|entry| &entry.object == language)
-            .map(|entry| entry.code)
+            .map(|entry| (entry.code, version))
             .ok_or_else(|| invalid("languageObject", "undeclared_language"))
     }
 
@@ -296,15 +310,21 @@ impl ProjectSession {
         &self,
         inputs: &mut Inputs,
     ) -> Result<Vec<HtmlCreationLanguage>, ObjectError> {
+        self.html_creation_context(inputs)
+            .map(|(_, languages)| languages)
+    }
+
+    fn html_creation_context(
+        &self,
+        inputs: &mut Inputs,
+    ) -> Result<(&'static str, Vec<HtmlCreationLanguage>), ObjectError> {
         let root = self.project().source();
         let configuration = inputs.required(root, self.source.descriptor())?;
         let document = xml::document(text(&configuration)?)?;
         let node = document.root_element();
-        if self.source.root().kind() != MetadataKind::Configuration
-            || node.attribute("version") != Some("2.20")
-        {
-            return Err(invalid("html", "unsupported_version"));
-        }
+        let version = common_html_version(node.attribute("version"))
+            .filter(|_| self.source.root().kind() == MetadataKind::Configuration)
+            .ok_or_else(|| invalid("html", "unsupported_version"))?;
         let mut registrations = node
             .children()
             .filter(|n| n.has_tag_name((xml::MD, "Configuration")))
@@ -336,7 +356,7 @@ impl ProjectSession {
                 .map_err(WorkspaceError::Source)?
                 .ok_or_else(bad)?;
             let raw = inputs.required(root, &descriptor.path)?;
-            let code = read_language_code(&raw, name)?;
+            let code = read_language_code(&raw, name, version)?;
             if !codes.insert(code.to_ascii_lowercase()) {
                 return Err(invalid("languageObject", "ambiguous_language"));
             }
@@ -348,11 +368,15 @@ impl ProjectSession {
                 });
             }
         }
-        Ok(languages)
+        Ok((version, languages))
     }
 }
 
-fn read_language_code(raw: &[u8], expected_name: &str) -> Result<String, ObjectError> {
+fn read_language_code(
+    raw: &[u8],
+    expected_name: &str,
+    version: &str,
+) -> Result<String, ObjectError> {
     let bad = || invalid("languageObject", "invalid_language_descriptor");
     let document = xml::document(text(raw)?)?;
     let root = document.root_element();
@@ -361,7 +385,7 @@ fn read_language_code(raw: &[u8], expected_name: &str) -> Result<String, ObjectE
         .next()
         .filter(|n| n.has_tag_name((xml::MD, "Language")))
         .ok_or_else(bad)?;
-    if root.attribute("version") != Some("2.20") || objects.next().is_some() {
+    if root.attribute("version") != Some(version) || objects.next().is_some() {
         return Err(bad());
     }
     let mut properties = lang

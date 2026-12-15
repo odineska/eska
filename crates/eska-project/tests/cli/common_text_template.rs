@@ -368,7 +368,12 @@ fn html_fixture(root: &Path, version: &str) -> (std::path::PathBuf, std::path::P
     let manifest = ext.join("Template.xml");
     let pages = ext.join("Template");
     fs::create_dir(&pages).unwrap();
-    fs::write(&manifest, html_manifest("<Page>ru</Page><Page>en</Page>")).unwrap();
+    fs::write(
+        &manifest,
+        html_manifest("<Page>ru</Page><Page>en</Page>")
+            .replace("version='2.20'", &format!("version='{version}'")),
+    )
+    .unwrap();
     fs::write(pages.join("ru.html"), "\u{feff}<p>Соседняя страница</p>").unwrap();
     fs::write(pages.join("en.html"), "<p>Before</p>\r\n").unwrap();
     (manifest, pages)
@@ -432,10 +437,16 @@ fn append_languages(
 
 #[test]
 fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
+    for version in ["2.20", "2.21"] {
+        html_creation_binds_language_descriptors_and_publishes_one_complete_plan_for(version);
+    }
+}
+
+fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan_for(version: &str) {
     let stand = TestDir::new();
     let root = stand.0.as_path();
-    let (config, _, _, neighbor) = setup(root, "2.20");
-    let (english, russian) = append_languages(root, &config, "2.20");
+    let (config, _, _, neighbor) = setup(root, version);
+    let (english, russian) = append_languages(root, &config, version);
     let registration = fs::read_to_string(&config).unwrap();
     let en = fs::read_to_string(&english).unwrap();
     let ru = fs::read_to_string(&russian).unwrap();
@@ -499,7 +510,7 @@ fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
     );
     let owner = fs::read_to_string(&descriptor).unwrap();
     assert!(
-        owner.contains("version=\"2.20\"")
+        owner.contains(&format!("version=\"{version}\""))
             && owner.contains("<TemplateType>HTMLDocument</TemplateType>")
     );
     assert!(
@@ -512,7 +523,7 @@ fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
     assert!(
         fs::read_to_string(&manifest)
             .unwrap()
-            .contains("<Page>en</Page>")
+            .contains(&format!("version=\"{version}\">\n\t<Page>en</Page>"))
     );
     assert_eq!(fs::read(&page).unwrap(), html);
     assert!(!page.with_file_name("ru.html").exists());
@@ -524,7 +535,7 @@ fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
 
 #[test]
 fn html_creation_rejects_unregistered_and_ambiguous_languages() {
-    for version in ["2.20", "2.22"] {
+    for version in ["2.20", "2.21", "2.22"] {
         let stand = TestDir::new();
         let root = stand.0.as_path();
         let (config, _, _, _) = setup(root, version);
@@ -551,16 +562,22 @@ fn html_creation_rejects_unregistered_and_ambiguous_languages() {
         fs::write(&russian, russian_source).unwrap();
         assert_eq!(
             html_edit(root, "create-preview", &request).status.success(),
-            version == "2.20"
+            version != "2.22"
         );
     }
 }
 
 #[test]
 fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes() {
+    for version in ["2.20", "2.21"] {
+        html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes_for(version);
+    }
+}
+
+fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes_for(version: &str) {
     let stand = TestDir::new();
     let root = stand.0.as_path();
-    let (manifest, pages) = html_fixture(root, "2.20");
+    let (manifest, pages) = html_fixture(root, version);
     let manifest_bytes = fs::read(&manifest).unwrap();
     let english = pages.join("en.html");
     let russian = pages.join("ru.html");
@@ -604,6 +621,20 @@ fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes()
     fs::write(&manifest, &edited_manifest).unwrap();
     assert!(!html_edit(root, "apply", &request).status.success());
     assert_eq!(fs::read(&manifest).unwrap(), edited_manifest);
+    fs::write(&manifest, &manifest_bytes).unwrap();
+
+    let other = if version == "2.21" { "2.20" } else { "2.21" };
+    fs::write(
+        &manifest,
+        String::from_utf8_lossy(&manifest_bytes).replace(
+            &format!("version='{version}'"),
+            &format!("version='{other}'"),
+        ),
+    )
+    .unwrap();
+    assert!(!html_inspect(root, "en").status.success());
+    assert!(!html_edit(root, "apply", &request).status.success());
+    assert_eq!(fs::read(&english).unwrap(), original);
     fs::write(&manifest, &manifest_bytes).unwrap();
 
     let extra = pages.join("de.html");

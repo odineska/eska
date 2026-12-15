@@ -887,7 +887,7 @@ impl ProjectSession {
         let mut inputs = Inputs::default();
         let root_xml = inputs.required(&root, &root_descriptor)?;
         let descriptor_xml = inputs.required(&root, &descriptor)?;
-        let parent_descriptor = if external {
+        let (parent_descriptor, html_version) = if external {
             let parent = current.source.root().id();
             if entry.parent.as_ref() != Some(parent) {
                 return Err(EditError::Conflict.into());
@@ -900,7 +900,10 @@ impl ProjectSession {
                 &entry.name,
                 target,
             )?;
-            Some((parent.clone(), root_descriptor.clone()))
+            (
+                Some((parent.clone(), root_descriptor.clone())),
+                Some("2.20"),
+            )
         } else if let Some((parent_kind, parent_tag)) = target.parent() {
             let parent = entry.parent.as_ref().ok_or(EditError::Conflict)?;
             let record = current.reveal_declared_object(parent)?;
@@ -921,12 +924,12 @@ impl ProjectSession {
                 target,
                 Some((parent_tag, &record.name, &parent_xml)),
             )?;
-            Some((parent.clone(), path))
+            (Some((parent.clone(), path)), None)
         } else {
-            verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
-            None
+            let version = verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
+            (None, version)
         };
-        let manifest = template_payload_layout(&root, &owner, target, &mut inputs)?;
+        let manifest = template_payload_layout(&root, &owner, target, html_version, &mut inputs)?;
         Ok(TemplateLayout {
             current,
             root,
@@ -1051,6 +1054,7 @@ fn template_payload_layout(
     root: &Path,
     owner: &Path,
     target: Target<'_>,
+    html_version: Option<&str>,
     inputs: &mut Inputs,
 ) -> Result<Option<(PathBuf, Vec<String>)>, ObjectError> {
     if !inputs.directory(root, owner)? {
@@ -1070,7 +1074,7 @@ fn template_payload_layout(
         let bytes = inputs
             .read_with_limit(root, &manifest, 64 * 1024)?
             .ok_or_else(|| invalid("html", "unsupported_layout"))?;
-        let languages = html_languages(&bytes)?;
+        let languages = html_languages(&bytes, html_version)?;
         let mut expected = Vec::with_capacity(languages.len() + 1);
         expected.push(PathBuf::from(HTML_MANIFEST));
         expected.extend(languages.iter().map(|lang| html_path(lang)));
@@ -1094,18 +1098,21 @@ fn verify_descriptor(
     name: &str,
     target: Target<'_>,
     parent: Option<(&str, &str, &[u8])>,
-) -> Result<(), ObjectError> {
+) -> Result<Option<&'static str>, ObjectError> {
     let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
     let descriptor =
         xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
+    let html_version = matches!(target, Target::Html(_))
+        .then(|| common_html_version(version))
+        .flatten();
     let supported = match target {
         Target::ExternalSpreadsheet
         | Target::ExternalText
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
-        Target::Html(_) => version == Some("2.20"),
+        Target::Html(_) => html_version.is_some(),
         Target::Text
         | Target::Binary
         | Target::Spreadsheet
@@ -1142,7 +1149,8 @@ fn verify_descriptor(
         verify_registration(root.root_element(), "Configuration", "CommonTemplate", name)?;
         "CommonTemplate"
     };
-    verify_template_type(body, object_kind, target, name)
+    verify_template_type(body, object_kind, target, name)?;
+    Ok(html_version)
 }
 
 fn verify_external_template(
@@ -1291,13 +1299,22 @@ pub(super) fn html_path(language: &str) -> PathBuf {
     Path::new(HTML_PAGES).join(format!("{language}.html"))
 }
 
-fn html_languages(bytes: &[u8]) -> Result<Vec<String>, ObjectError> {
+pub(super) fn common_html_version(version: Option<&str>) -> Option<&'static str> {
+    match version {
+        Some("2.20") => Some("2.20"),
+        Some("2.21") => Some("2.21"),
+        _ => None,
+    }
+}
+
+fn html_languages(bytes: &[u8], version: Option<&str>) -> Result<Vec<String>, ObjectError> {
     let bad = || invalid("html", "unsupported_layout");
     let source = std::str::from_utf8(bytes).map_err(|_| bad())?;
     let document = xml::document(source).map_err(|_| bad())?;
     let root = document.root_element();
     if !root.has_tag_name((EXTRNPROPS, "Help"))
-        || root.attribute("version") != Some("2.20")
+        || version.is_none()
+        || root.attribute("version") != version
         || root.attributes().len() != 1
     {
         return Err(bad());

@@ -189,7 +189,12 @@ fn object_descriptor(
             ) && kind == MetadataKind::Template
                 && (external || template_type == "SpreadsheetDocument")))
             || !matches!(owner_version, Some("2.20" | "2.21" | "2.22"))
-            || template_type == "HTMLDocument" && owner_version != Some("2.20"))
+            || template_type == "HTMLDocument"
+                && if external {
+                    owner_version != Some("2.20")
+                } else {
+                    super::super::common_text_template::common_html_version(owner_version).is_none()
+                })
     {
         return Err(crate::project::metadata_objects::invalid(
             "text",
