@@ -74,6 +74,7 @@ fn report_spreadsheet_cell_rpc_requires_minor_88() {
 #[test]
 fn data_processor_spreadsheet_cell_rpc_requires_minor_90() {
     check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.20");
+    check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.21");
     check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.22");
 }
 
@@ -438,8 +439,9 @@ fn report_spreadsheet_creation_is_opt_in_and_does_not_assign_a_main_schema() {
 }
 
 #[test]
-fn data_processor_spreadsheet_creation_is_opt_in_for_both_supported_xml_profiles() {
+fn data_processor_spreadsheet_creation_is_opt_in_for_supported_xml_profiles() {
     check_nested_creation("2.20", "DataProcessor", 91);
+    check_nested_creation("2.21", "DataProcessor", 91);
     check_nested_creation("2.22", "DataProcessor", 91);
 }
 

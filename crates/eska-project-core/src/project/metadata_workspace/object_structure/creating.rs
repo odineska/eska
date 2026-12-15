@@ -187,8 +187,10 @@ fn object_descriptor(
             payload,
             Some(TemplatePayload::Text(_) | TemplatePayload::Binary(_))
         );
-    let report_spreadsheet = owner.kind == MetadataKind::Report
-        && kind == MetadataKind::Template
+    let report_or_processor_spreadsheet = matches!(
+        owner.kind,
+        MetadataKind::Report | MetadataKind::DataProcessor
+    ) && kind == MetadataKind::Template
         && matches!(payload, Some(TemplatePayload::Spreadsheet(_)));
     if let Some(template_type) = template_type
         && (!(owner.kind == MetadataKind::Configuration
@@ -198,7 +200,7 @@ fn object_descriptor(
             ) && kind == MetadataKind::Template
                 && (external || template_type == "SpreadsheetDocument")))
             || !(matches!(owner_version, Some("2.20" | "2.22"))
-                || (external || common_text_or_binary || report_spreadsheet)
+                || (external || common_text_or_binary || report_or_processor_spreadsheet)
                     && owner_version == Some("2.21"))
             || template_type == "HTMLDocument" && owner_version != Some("2.20"))
     {
