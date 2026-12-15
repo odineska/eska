@@ -286,9 +286,7 @@ fn check_nested_template_upload(binary: bool, processor: bool) {
             client.finish();
             continue;
         }
-        if !processor {
-            assert_document_creation_unavailable(&mut client, &args, &action("Begin"), edited);
-        }
+        assert_nested_creation_unavailable(&mut client, &args, &action("Begin"), edited, processor);
         let info = client.request(&info, &args);
         let paths: Vec<_> = info["paths"]
             .as_array()
@@ -331,9 +329,7 @@ fn check_nested_template_upload(binary: bool, processor: bool) {
         );
         client.finish();
     }
-    if !processor {
-        check_document_template_creation(&root, method, suffix, edited);
-    }
+    check_nested_template_creation(&root, method, suffix, edited, processor);
 }
 
 fn assert_nested_template_bad_options(
@@ -354,41 +350,59 @@ fn assert_nested_template_bad_options(
     }
 }
 
-fn assert_document_creation_unavailable(
+fn assert_nested_creation_unavailable(
     client: &mut Client,
     args: &serde_json::Value,
     method: &str,
     bytes: &[u8],
+    processor: bool,
 ) {
-    let create = json!({
+    let mut create = json!({
         "sessionId": args["sessionId"], "projectId": args["projectId"], "generation": args["generation"],
-        "document":"document:Demo", "name":"NewProbe", "bytes":bytes.len(), "digest":snapshot_bytes(bytes)
+        "name":"NewProbe", "bytes":bytes.len(), "digest":snapshot_bytes(bytes)
     });
+    if processor {
+        create["dataProcessor"] = json!("data-processor:Demo");
+    } else {
+        create["document"] = json!("document:Demo");
+    }
     assert_eq!(client.response(method, &create)["error"]["code"], -32601);
 }
 
-fn check_document_template_creation(
+fn check_nested_template_creation(
     root: &std::path::Path,
     method: &str,
     suffix: &str,
     bytes: &[u8],
+    processor: bool,
 ) {
     let source = root.join("src");
-    let bsl = source.join("Documents/Demo/Ext/ManagerModule.bsl");
+    let (parent, directory, field, minor) = if processor {
+        (
+            "data-processor:Demo",
+            "DataProcessors",
+            "dataProcessor",
+            106,
+        )
+    } else {
+        ("document:Demo", "Documents", "document", 104)
+    };
+    let bsl = source.join(format!("{directory}/Demo/Ext/ManagerModule.bsl"));
     fs::create_dir_all(bsl.parent().unwrap()).unwrap();
     fs::write(&bsl, b"// printing stays untouched").unwrap();
     let mut client = Client::new(root, "ru");
     let resource = format!("{method}Import");
-    let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":104},"client":{"name":"resource-test","version":"1"},"allowPropertyEdits":true}));
+    let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"resource-test","version":"1"},"allowPropertyEdits":true}));
     let create = format!("{method}Create");
     assert_eq!(hello["capabilities"][&create], true);
     let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
     let project = &opened["projects"][0];
     let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "document":"document:Demo","name":"NewProbe","bytes":bytes.len(),"digest":snapshot_bytes(bytes)});
+        "name":"NewProbe","bytes":bytes.len(),"digest":snapshot_bytes(bytes)});
+    args[field] = json!(parent);
     let stage = |action| format!("metadata/{resource}{action}");
-    let target = format!("Documents/Demo/Templates/NewProbe/Ext/Template.{suffix}");
-    let owner = source.join("Documents/Demo.xml");
+    let target = format!("{directory}/Demo/Templates/NewProbe/Ext/Template.{suffix}");
+    let owner = source.join(format!("{directory}/Demo.xml"));
     let original = fs::read(&owner).unwrap();
     let mut wrong = args.clone();
     wrong["name"] = json!("Probe");
@@ -403,7 +417,7 @@ fn check_document_template_creation(
     args["data"] = json!(STANDARD.encode(bytes));
     client.request(&stage("Chunk"), &args);
     let plan = client.request(&stage("Preview"), &args);
-    assert_eq!(plan["objectId"], "document:Demo/template:NewProbe");
+    assert_eq!(plan["objectId"], format!("{parent}/template:NewProbe"));
     let mut paths: Vec<_> = plan["paths"]
         .as_array()
         .unwrap()
@@ -414,8 +428,8 @@ fn check_document_template_creation(
     assert_eq!(
         paths,
         [
-            "Documents/Demo.xml",
-            "Documents/Demo/Templates/NewProbe.xml",
+            format!("{directory}/Demo.xml").as_str(),
+            format!("{directory}/Demo/Templates/NewProbe.xml").as_str(),
             target.as_str()
         ]
     );

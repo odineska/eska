@@ -374,6 +374,21 @@ fn resource_command(
         | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
             spreadsheet_template_command(project, command)
         }
+        MetadataCommand::CommonPicture(_)
+        | MetadataCommand::CommonPicturePreview(_)
+        | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
+        MetadataCommand::WsReference(_)
+        | MetadataCommand::WsReferencePreview(_)
+        | MetadataCommand::WsReferenceApply(_) => ws_reference_command(project, command),
+        _ => return text_resource_command(project, command),
+    })
+}
+
+fn text_resource_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Option<Result<Value, Value>> {
+    Some(match command {
         MetadataCommand::CommonTextTemplate(_)
         | MetadataCommand::CommonTextTemplateCreatePreview(_)
         | MetadataCommand::CommonTextTemplateCreateApply(_)
@@ -387,6 +402,8 @@ fn resource_command(
         | MetadataCommand::DataProcessorTextTemplateApply(_)
         | MetadataCommand::DocumentTextTemplateCreatePreview(_)
         | MetadataCommand::DocumentTextTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplate(_)
         | MetadataCommand::ExternalTextTemplatePreview(_)
         | MetadataCommand::ExternalTextTemplateApply(_)
@@ -394,12 +411,6 @@ fn resource_command(
         | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
             common_text_template_command(project, command)
         }
-        MetadataCommand::CommonPicture(_)
-        | MetadataCommand::CommonPicturePreview(_)
-        | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
-        MetadataCommand::WsReference(_)
-        | MetadataCommand::WsReferencePreview(_)
-        | MetadataCommand::WsReferenceApply(_) => ws_reference_command(project, command),
         _ => return html_resource_command(project, command),
     })
 }
@@ -770,6 +781,8 @@ fn common_text_template_command(
         | MetadataCommand::ExternalTextTemplateCreatePreview(_)
         | MetadataCommand::DocumentTextTemplateCreatePreview(_)
         | MetadataCommand::DocumentTextTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
             create_text_template_command(project, command)
         }
@@ -854,24 +867,45 @@ fn create_text_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
-        MetadataCommand::DocumentTextTemplateCreatePreview(args) => {
-            let input = read_input(&args.input, &["schemaVersion", "name", "document"])?;
+        MetadataCommand::DocumentTextTemplateCreatePreview(args)
+        | MetadataCommand::DataProcessorTextTemplateCreatePreview(args) => {
+            let processor = matches!(
+                command,
+                MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
+            );
+            let field = if processor {
+                "dataProcessor"
+            } else {
+                "document"
+            };
+            let input = read_input(&args.input, &["schemaVersion", "name", field])?;
             let name = input["name"]
                 .as_str()
                 .ok_or_else(|| failure("invalid_request"))?;
             let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            project
-                .preview_create_document_text_template(&parse_id(&input["document"])?, name, &bytes)
-                .map(|plan| crate::ide::authoring::object_plan(&plan))
-                .map_err(crate::ide::authoring::object_failure)
+            let parent = parse_id(&input[field])?;
+            if processor {
+                project.preview_create_data_processor_text_template(&parent, name, &bytes)
+            } else {
+                project.preview_create_document_text_template(&parent, name, &bytes)
+            }
+            .map(|plan| crate::ide::authoring::object_plan(&plan))
+            .map_err(crate::ide::authoring::object_failure)
         }
-        MetadataCommand::DocumentTextTemplateCreateApply(args) => {
+        MetadataCommand::DocumentTextTemplateCreateApply(args)
+        | MetadataCommand::DataProcessorTextTemplateCreateApply(args) => {
             let prepared = read_template_creation_plan(&args.input)?;
             let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            project
-                .apply_create_document_text_template(&prepared, &bytes)
-                .map(|result| crate::ide::authoring::object_result(&result))
-                .map_err(crate::ide::authoring::object_failure)
+            if matches!(
+                command,
+                MetadataCommand::DataProcessorTextTemplateCreateApply(_)
+            ) {
+                project.apply_create_data_processor_text_template(&prepared, &bytes)
+            } else {
+                project.apply_create_document_text_template(&prepared, &bytes)
+            }
+            .map(|result| crate::ide::authoring::object_result(&result))
+            .map_err(crate::ide::authoring::object_failure)
         }
         MetadataCommand::CommonTextTemplateCreatePreview(args)
         | MetadataCommand::ExternalTextTemplateCreatePreview(args) => {

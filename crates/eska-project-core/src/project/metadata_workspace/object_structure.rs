@@ -29,7 +29,7 @@ use crate::project::{
 };
 pub use template_payload::HtmlCreationLanguage;
 use template_payload::{
-    DocumentResource, ExternalTemplateKind, InitialTemplate, NestedTemplateKind,
+    ExternalTemplateKind, InitialTemplate, NestedTemplateKind, OwnedTemplateResource,
 };
 
 impl ProjectSession {
@@ -412,7 +412,7 @@ impl ProjectSession {
             owner,
             name,
             bytes,
-            NestedTemplateKind::Document(DocumentResource::Text),
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentText),
         )
     }
 
@@ -428,7 +428,41 @@ impl ProjectSession {
         self.apply_create_nested_template(
             prepared,
             bytes,
-            NestedTemplateKind::Document(DocumentResource::Text),
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentText),
+        )
+    }
+
+    /// Prepare a data processor text template with reviewed initial bytes in XML 2.22.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_data_processor_text_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorText),
+        )
+    }
+
+    /// Publish a reviewed data processor text template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_data_processor_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorText),
         )
     }
 
@@ -446,7 +480,7 @@ impl ProjectSession {
             owner,
             name,
             bytes,
-            NestedTemplateKind::Document(DocumentResource::Binary),
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentBinary),
         )
     }
 
@@ -462,7 +496,7 @@ impl ProjectSession {
         self.apply_create_nested_template(
             prepared,
             bytes,
-            NestedTemplateKind::Document(DocumentResource::Binary),
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentBinary),
         )
     }
 
@@ -922,11 +956,11 @@ impl ProjectSession {
                 MetadataKind::Template,
                 Some(parent),
             ) if owner == parent => Some((owner, owner_kind)),
-            (InitialTemplate::Document(_, owner, _), MetadataKind::Template, Some(parent))
-                if owner == parent =>
-            {
-                Some((owner, MetadataKind::Document))
-            }
+            (
+                InitialTemplate::OwnedResource(_, owner, resource),
+                MetadataKind::Template,
+                Some(parent),
+            ) if owner == parent => Some((owner, resource.owner())),
             (InitialTemplate::External(_, owner, _), MetadataKind::Template, Some(parent))
                 if owner == parent && self.source.root().id() == owner =>
             {
@@ -935,7 +969,7 @@ impl ProjectSession {
             (
                 InitialTemplate::NestedSpreadsheet(..)
                 | InitialTemplate::External(..)
-                | InitialTemplate::Document(..),
+                | InitialTemplate::OwnedResource(..),
                 _,
                 _,
             ) => {

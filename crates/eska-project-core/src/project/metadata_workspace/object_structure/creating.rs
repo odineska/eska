@@ -189,9 +189,9 @@ fn object_descriptor(
             ) && kind == MetadataKind::Template
                 && (external
                     || template_type == "SpreadsheetDocument"
-                    || (owner.kind == MetadataKind::Document
-                        && matches!(payload, Some(TemplatePayload::Document(_, resource))
-                            if owner_version.is_some_and(|version| resource.versions().contains(&version)))))))
+                    || matches!(payload, Some(TemplatePayload::OwnedResource(_, resource))
+                        if owner.kind == resource.owner()
+                            && owner_version.is_some_and(|version| resource.versions().contains(&version))))))
             || !matches!(owner_version, Some("2.20" | "2.21" | "2.22"))
             || template_type == "HTMLDocument"
                 && if external {

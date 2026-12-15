@@ -62,40 +62,51 @@ impl ExternalTemplateKind {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum DocumentResource {
-    Text,
-    Binary,
+pub(super) enum OwnedTemplateResource {
+    DocumentText,
+    DataProcessorText,
+    DocumentBinary,
 }
 
-impl DocumentResource {
+impl OwnedTemplateResource {
     pub(super) const fn versions(self) -> &'static [&'static str] {
         use super::super::common_text_template::{
-            DOCUMENT_BINARY_VERSIONS, DOCUMENT_TEXT_VERSIONS,
+            DATA_PROCESSOR_TEXT_VERSIONS, DOCUMENT_BINARY_VERSIONS, DOCUMENT_TEXT_VERSIONS,
         };
         match self {
-            Self::Text => DOCUMENT_TEXT_VERSIONS,
-            Self::Binary => DOCUMENT_BINARY_VERSIONS,
+            Self::DocumentText => DOCUMENT_TEXT_VERSIONS,
+            Self::DataProcessorText => DATA_PROCESSOR_TEXT_VERSIONS,
+            Self::DocumentBinary => DOCUMENT_BINARY_VERSIONS,
+        }
+    }
+
+    pub(super) const fn owner(self) -> MetadataKind {
+        match self {
+            Self::DocumentText | Self::DocumentBinary => MetadataKind::Document,
+            Self::DataProcessorText => MetadataKind::DataProcessor,
         }
     }
 
     const fn descriptor_type(self) -> &'static str {
         match self {
-            Self::Text => "TextDocument",
-            Self::Binary => "BinaryData",
+            Self::DocumentText | Self::DataProcessorText => "TextDocument",
+            Self::DocumentBinary => "BinaryData",
         }
     }
 
     const fn payload(self) -> &'static str {
         match self {
-            Self::Text => PAYLOAD,
-            Self::Binary => BINARY_PAYLOAD,
+            Self::DocumentText | Self::DataProcessorText => PAYLOAD,
+            Self::DocumentBinary => BINARY_PAYLOAD,
         }
     }
 
     fn validate(self, bytes: &[u8]) -> Result<(), ObjectError> {
         match self {
-            Self::Text => TemplateText::validate(bytes).map(|_| ()),
-            Self::Binary => TemplateBinary::summarize(bytes).map(|_| ()),
+            Self::DocumentText | Self::DataProcessorText => {
+                TemplateText::validate(bytes).map(|_| ())
+            }
+            Self::DocumentBinary => TemplateBinary::summarize(bytes).map(|_| ()),
         }
     }
 }
@@ -103,7 +114,7 @@ impl DocumentResource {
 #[derive(Clone, Copy)]
 pub(super) enum NestedTemplateKind {
     Spreadsheet(MetadataKind),
-    Document(DocumentResource),
+    OwnedResource(OwnedTemplateResource),
     External(ExternalTemplateKind),
 }
 
@@ -116,7 +127,7 @@ impl NestedTemplateKind {
         match self {
             Self::Spreadsheet(kind) => InitialTemplate::NestedSpreadsheet(bytes, owner, kind),
             Self::External(kind) => InitialTemplate::External(bytes, owner, kind),
-            Self::Document(kind) => InitialTemplate::Document(bytes, owner, kind),
+            Self::OwnedResource(kind) => InitialTemplate::OwnedResource(bytes, owner, kind),
         }
     }
 }
@@ -126,7 +137,7 @@ pub(super) enum InitialTemplate<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
     NestedSpreadsheet(&'a [u8], &'a ObjectId, MetadataKind),
-    Document(&'a [u8], &'a ObjectId, DocumentResource),
+    OwnedResource(&'a [u8], &'a ObjectId, OwnedTemplateResource),
     External(&'a [u8], &'a ObjectId, ExternalTemplateKind),
     Text(&'a [u8]),
     Html {
@@ -137,7 +148,7 @@ pub(super) enum InitialTemplate<'a> {
 
 pub(super) enum TemplatePayload<'a> {
     Binary(&'a [u8]),
-    Document(&'a [u8], DocumentResource),
+    OwnedResource(&'a [u8], OwnedTemplateResource),
     Spreadsheet(&'a [u8]),
     External(&'a [u8], ExternalTemplateKind),
     Text(&'a [u8]),
@@ -154,7 +165,7 @@ impl TemplatePayload<'_> {
             Self::Binary(_) => "BinaryData",
             Self::Spreadsheet(_) => "SpreadsheetDocument",
             Self::External(_, kind) => kind.descriptor_type(),
-            Self::Document(_, kind) => kind.descriptor_type(),
+            Self::OwnedResource(_, kind) => kind.descriptor_type(),
             Self::Text(_) => "TextDocument",
             Self::Html { .. } => "HTMLDocument",
         }
@@ -170,7 +181,9 @@ impl TemplatePayload<'_> {
             }
             .files(),
             Self::External(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
-            Self::Document(bytes, kind) => vec![(PathBuf::from(kind.payload()), bytes.to_vec())],
+            Self::OwnedResource(bytes, kind) => {
+                vec![(PathBuf::from(kind.payload()), bytes.to_vec())]
+            }
             Self::Spreadsheet(bytes) => {
                 vec![(PathBuf::from(XML_PAYLOAD), bytes.to_vec())]
             }
@@ -237,21 +250,15 @@ impl<'a> InitialTemplate<'a> {
                 validate_spreadsheet(bytes)?;
                 Ok(TemplatePayload::Spreadsheet(bytes))
             }
-            Self::Document(bytes, owner, kind) => {
+            Self::OwnedResource(bytes, owner, kind) => {
                 let field = match kind {
-                    DocumentResource::Text => "text",
-                    DocumentResource::Binary => "payload",
+                    OwnedTemplateResource::DocumentText
+                    | OwnedTemplateResource::DataProcessorText => "text",
+                    OwnedTemplateResource::DocumentBinary => "payload",
                 };
-                verify_nested_owner(
-                    project,
-                    inputs,
-                    owner,
-                    MetadataKind::Document,
-                    kind.versions(),
-                    field,
-                )?;
+                verify_nested_owner(project, inputs, owner, kind.owner(), kind.versions(), field)?;
                 kind.validate(bytes)?;
-                Ok(TemplatePayload::Document(bytes, kind))
+                Ok(TemplatePayload::OwnedResource(bytes, kind))
             }
             Self::External(bytes, owner, kind) => {
                 if project.source.root().id() != owner {

@@ -200,6 +200,7 @@ fn apply_template_creation(
             Kind::ReportSpreadsheet => ProjectSession::apply_create_report_spreadsheet_template,
             Kind::DocumentSpreadsheet => ProjectSession::apply_create_document_spreadsheet_template,
             Kind::DocumentText => ProjectSession::apply_create_document_text_template,
+            Kind::DataProcessorText => ProjectSession::apply_create_data_processor_text_template,
             Kind::DocumentBinary => ProjectSession::apply_create_document_binary_template,
             Kind::Spreadsheet => ProjectSession::apply_create_common_spreadsheet_template,
             Kind::Binary => ProjectSession::apply_create_common_binary_template,
@@ -256,6 +257,7 @@ fn preview_nested_creation(
         Kind::ReportSpreadsheet => ProjectSession::preview_create_report_spreadsheet_template,
         Kind::DocumentSpreadsheet => ProjectSession::preview_create_document_spreadsheet_template,
         Kind::DocumentText => ProjectSession::preview_create_document_text_template,
+        Kind::DataProcessorText => ProjectSession::preview_create_data_processor_text_template,
         Kind::DocumentBinary => ProjectSession::preview_create_document_binary_template,
         _ => {
             return Err(
@@ -507,7 +509,6 @@ impl Kind {
         if (matches!(
             self,
             Self::ExternalSpreadsheet
-                | Self::DataProcessorText
                 | Self::ExternalText
                 | Self::ExternalBinary
                 | Self::ExternalHtml
@@ -537,7 +538,10 @@ impl Kind {
                 ) || !creation))
             || (args.get("report").is_some() && (self != Self::ReportSpreadsheet || !creation))
             || (args.get("dataProcessor").is_some()
-                && (self != Self::DataProcessorSpreadsheet || !creation))
+                && (!matches!(
+                    self,
+                    Self::DataProcessorSpreadsheet | Self::DataProcessorText
+                ) || !creation))
             || (matches!(
                 self,
                 Self::Binary
@@ -616,6 +620,9 @@ impl Kind {
 }
 
 pub(super) fn advertise(minor: u32, result: &mut Value) {
+    if minor >= 106 {
+        result["dataProcessorTextTemplateCreate"] = json!(true);
+    }
     if minor >= 104 {
         result["documentTextTemplateCreate"] = json!(true);
         result["documentBinaryTemplateCreate"] = json!(true);
@@ -912,6 +919,7 @@ impl State {
                 | Kind::DocumentBinary
                 | Kind::ReportSpreadsheet
                 | Kind::DataProcessorSpreadsheet
+                | Kind::DataProcessorText
                 | Kind::ExternalSpreadsheetCreate
                 | Kind::ExternalTextCreate
                 | Kind::ExternalBinaryCreate
@@ -1073,7 +1081,7 @@ fn creation_parent(kind: Kind, args: &Value) -> Result<Option<ObjectId>, Value> 
     let field = match kind {
         Kind::DocumentSpreadsheet | Kind::DocumentText | Kind::DocumentBinary => "document",
         Kind::ReportSpreadsheet => "report",
-        Kind::DataProcessorSpreadsheet => "dataProcessor",
+        Kind::DataProcessorSpreadsheet | Kind::DataProcessorText => "dataProcessor",
         Kind::ExternalSpreadsheetCreate
         | Kind::ExternalTextCreate
         | Kind::ExternalBinaryCreate
