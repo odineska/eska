@@ -296,6 +296,10 @@ fn edit_existing(
             value["language"] = json!(language);
             Ok(value)
         }
+        Kind::ExternalBinary => project
+            .replace_external_binary_template(object, previous, data, output)
+            .map(|value| json!(value))
+            .map_err(object_failure),
         Kind::Binary => project
             .replace_common_binary_template(object, previous, data, output)
             .map(|value| json!(value))
@@ -347,6 +351,7 @@ pub(super) enum Kind {
     ExternalSpreadsheetCreate,
     ExternalText,
     ExternalTextCreate,
+    ExternalBinary,
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Action {
@@ -375,6 +380,7 @@ impl Kind {
             Self::ExternalSpreadsheetCreate => 94,
             Self::ExternalText => 95,
             Self::ExternalTextCreate => 96,
+            Self::ExternalBinary => 97,
         }
     }
 
@@ -385,7 +391,7 @@ impl Kind {
             Self::Text | Self::Html | Self::ExternalText | Self::ExternalTextCreate => {
                 MAX_COMMON_TEMPLATE_TEXT_BYTES
             }
-            Self::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
+            Self::Binary | Self::ExternalBinary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -396,7 +402,10 @@ impl Kind {
     }
     fn validate_destination(self, args: &Value) -> Result<bool, Value> {
         let creation = args.get("name").is_some();
-        if (matches!(self, Self::ExternalSpreadsheet | Self::ExternalText) && creation)
+        if (matches!(
+            self,
+            Self::ExternalSpreadsheet | Self::ExternalText | Self::ExternalBinary
+        ) && creation)
             || (matches!(
                 self,
                 Self::ExternalSpreadsheetCreate | Self::ExternalTextCreate
@@ -421,6 +430,7 @@ impl Kind {
                     | Self::ExternalSpreadsheetCreate
                     | Self::ExternalText
                     | Self::ExternalTextCreate
+                    | Self::ExternalBinary
             ) && (args.get("language").is_some() || args.get("languageObject").is_some()))
         {
             return Err(self.invalid());
@@ -442,7 +452,8 @@ impl Kind {
             | Self::ExternalSpreadsheet
             | Self::ExternalSpreadsheetCreate
             | Self::ExternalText
-            | Self::ExternalTextCreate => "template_upload_invalid",
+            | Self::ExternalTextCreate
+            | Self::ExternalBinary => "template_upload_invalid",
         };
         domain(code, json!({}))
     }
@@ -460,7 +471,8 @@ impl Kind {
             | Self::ExternalSpreadsheet
             | Self::ExternalSpreadsheetCreate
             | Self::ExternalText
-            | Self::ExternalTextCreate => "template_upload_stale",
+            | Self::ExternalTextCreate
+            | Self::ExternalBinary => "template_upload_stale",
         };
         domain(code, json!({}))
     }
@@ -526,6 +538,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
         ),
         (Kind::ExternalText, "externalTextTemplateImport"),
         (Kind::ExternalTextCreate, "externalTextTemplateCreate"),
+        (Kind::ExternalBinary, "externalBinaryTemplateImport"),
     ] {
         if minor >= kind.api_minor() {
             result[key] = json!({"maxBytes":kind.max_bytes(),"chunkBytes":CHUNK_BYTES});
@@ -536,7 +549,7 @@ pub(super) fn advertise(minor: u32, result: &mut Value) {
 pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
     use Action::{Apply, Begin, Chunk, Close, Info, Languages, Preview};
     use Kind::{
-        Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, ExternalSpreadsheet,
+        Binary, DataProcessorSpreadsheet, DocumentSpreadsheet, ExternalBinary, ExternalSpreadsheet,
         ExternalSpreadsheetCreate, ExternalText, ExternalTextCreate, Html, Picture,
         ReportSpreadsheet, Spreadsheet, Text, Wsdl,
     };
@@ -591,6 +604,12 @@ pub(super) fn method(name: &str) -> Option<(Kind, Action)> {
         "metadata/spreadsheetTemplateImportApply" => (Spreadsheet, Apply),
         "metadata/spreadsheetTemplateImportClose" => (Spreadsheet, Close),
         "metadata/commonBinaryTemplate" => (Binary, Info),
+        "metadata/externalBinaryTemplate" => (ExternalBinary, Info),
+        "metadata/externalBinaryTemplateImportBegin" => (ExternalBinary, Begin),
+        "metadata/externalBinaryTemplateImportChunk" => (ExternalBinary, Chunk),
+        "metadata/externalBinaryTemplateImportPreview" => (ExternalBinary, Preview),
+        "metadata/externalBinaryTemplateImportApply" => (ExternalBinary, Apply),
+        "metadata/externalBinaryTemplateImportClose" => (ExternalBinary, Close),
         "metadata/binaryTemplateImportBegin" => (Binary, Begin),
         "metadata/binaryTemplateImportChunk" => (Binary, Chunk),
         "metadata/binaryTemplateImportPreview" => (Binary, Preview),
@@ -847,10 +866,8 @@ fn existing_state(
                 .map_err(super::authoring::object_failure)?;
             (owner.page.snapshot, owner.page.writable)
         }
-        Kind::Binary => {
-            let owner = project
-                .common_binary_template(object)
-                .map_err(super::authoring::object_failure)?;
+        Kind::Binary | Kind::ExternalBinary => {
+            let owner = binary_template_state(kind, project, object)?;
             (owner.snapshot, owner.writable)
         }
         Kind::Text
@@ -864,6 +881,19 @@ fn existing_state(
             (owner.snapshot, owner.writable)
         }
     })
+}
+
+fn binary_template_state(
+    kind: Kind,
+    project: &ProjectSession,
+    object: &ObjectId,
+) -> Result<eska_project_core::project::metadata_workspace::CommonBinaryTemplateState, Value> {
+    if kind == Kind::ExternalBinary {
+        project.external_binary_template(object)
+    } else {
+        project.common_binary_template(object)
+    }
+    .map_err(super::authoring::object_failure)
 }
 
 fn text_template_state(
@@ -930,10 +960,8 @@ fn info(kind: Kind, project: &ProjectSession, args: &Value) -> Result<Value, Val
             );
             Ok(result)
         }
-        Kind::Binary => {
-            let owner = project
-                .common_binary_template(&object)
-                .map_err(super::authoring::object_failure)?;
+        Kind::Binary | Kind::ExternalBinary => {
+            let owner = binary_template_state(kind, project, &object)?;
             let mut result = json!(owner);
             result["paths"] = json!(owner.source_paths.each_ref().map(|path| dto::path(path)));
             Ok(result)

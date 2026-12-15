@@ -51,6 +51,7 @@ enum Target<'a> {
     DataProcessorSpreadsheet,
     ExternalSpreadsheet,
     ExternalText,
+    ExternalBinary,
     Html(&'a str),
 }
 
@@ -63,7 +64,7 @@ impl Target<'_> {
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
             Self::Text | Self::ExternalText => "TextDocument",
-            Self::Binary => "BinaryData",
+            Self::Binary | Self::ExternalBinary => "BinaryData",
             Self::Html(_) => "HTMLDocument",
         }
     }
@@ -71,7 +72,7 @@ impl Target<'_> {
     const fn single_payload(self) -> Option<&'static str> {
         match self {
             Self::Text | Self::ExternalText => Some(PAYLOAD),
-            Self::Binary => Some(BINARY_PAYLOAD),
+            Self::Binary | Self::ExternalBinary => Some(BINARY_PAYLOAD),
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
@@ -91,12 +92,16 @@ impl Target<'_> {
             Self::Text => "common-text-template",
             Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
+            Self::ExternalBinary => "external-binary-template",
             Self::Html(_) => "common-html-template",
         }
     }
 
     const fn is_external(self) -> bool {
-        matches!(self, Self::ExternalSpreadsheet | Self::ExternalText)
+        matches!(
+            self,
+            Self::ExternalSpreadsheet | Self::ExternalText | Self::ExternalBinary
+        )
     }
 
     const fn parent(self) -> Option<(MetadataKind, &'static str)> {
@@ -116,7 +121,7 @@ impl Target<'_> {
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "spreadsheet",
             Self::Text | Self::ExternalText => "text",
-            Self::Binary => "payload",
+            Self::Binary | Self::ExternalBinary => "payload",
             Self::Html(_) => "html",
         }
     }
@@ -423,8 +428,26 @@ impl ProjectSession {
         &self,
         id: &ObjectId,
     ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::Binary)
+    }
+
+    /// Inspect a registered external `BinaryData` template without opening its payload.
+    /// # Errors
+    /// Rejects unsupported ownership, XML profiles, type, layout and size.
+    pub fn external_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::ExternalBinary)
+    }
+
+    fn binary_template_state(
+        &self,
+        id: &ObjectId,
+        target: Target<'_>,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
         let state = self
-            .template_source(id, Target::Binary, TemplateBinary::summarize)?
+            .template_source(id, target, TemplateBinary::summarize)?
             .state;
         Ok(CommonBinaryTemplateState {
             snapshot: state.snapshot,
@@ -449,6 +472,27 @@ impl ProjectSession {
         self.replace_template_page(
             id,
             Target::Binary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
+    }
+
+    /// Preview or apply an exact replacement after verifying the source and reviewed bytes.
+    ///
+    /// # Errors
+    /// Rejects unreviewed output, stale plans, protected files and unsupported layouts.
+    pub fn replace_external_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ExternalBinary,
             expected,
             bytes,
             output,
@@ -849,7 +893,7 @@ impl ProjectSession {
                 &root,
                 &path,
                 match target {
-                    Target::Binary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
+                    Target::Binary | Target::ExternalBinary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
                     Target::Spreadsheet
                     | Target::DocumentSpreadsheet
                     | Target::ReportSpreadsheet
@@ -986,7 +1030,7 @@ fn verify_descriptor(
         | Target::DataProcessorSpreadsheet => {
             matches!(version, Some("2.20" | "2.22"))
         }
-        Target::ExternalSpreadsheet | Target::ExternalText => false, // Checked against the standalone root separately.
+        Target::ExternalSpreadsheet | Target::ExternalText | Target::ExternalBinary => false, // Checked against the standalone root separately.
         Target::Html(_) | Target::Binary => version == Some("2.20"),
     };
     if !supported || body.attribute("version") != version {

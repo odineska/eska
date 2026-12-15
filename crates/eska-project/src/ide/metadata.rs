@@ -281,6 +281,7 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/wsReference"
             | "metadata/commonPicture"
             | "metadata/externalTextTemplate"
+            | "metadata/externalBinaryTemplate"
             | "metadata/commonTextTemplate"
             | "metadata/commonHtmlTemplate"
     )
