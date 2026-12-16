@@ -795,12 +795,39 @@ fn configuration_rights_do_not_share_the_object_profile() {
 
 #[test]
 fn role_rights_distinguish_information_register_profile_from_object_grants() {
+    const DAY: &str = "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>";
+    const NONPERIODICAL: &str =
+        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>";
     for (mode, period, default_on, build, supported) in [
-        ("Independent", "Day", false, "8.3.27.2342", true),
-        ("Independent", "Day", true, "8.3.27.2342", false),
-        ("Independent", "Month", false, "8.3.27.2342", false),
-        ("RecorderSubordinate", "Day", false, "8.3.27.2342", false),
-        ("Independent", "Day", false, "8.5.4.2072", false),
+        ("Independent", DAY, false, "8.3.27.2342", true),
+        ("Independent", NONPERIODICAL, false, "8.3.27.2342", true),
+        ("Independent", NONPERIODICAL, true, "8.3.27.2342", false),
+        ("Independent", "", false, "8.3.27.2342", false),
+        (
+            "Independent",
+            concat!(
+                "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>",
+                "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>"
+            ),
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "Independent",
+            "<InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "RecorderSubordinate",
+            NONPERIODICAL,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        ("Independent", NONPERIODICAL, false, "8.5.4.2072", false),
     ] {
         let dir = support::TestDir::new();
         let root = dir.0.join("rights");
@@ -826,7 +853,7 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
         fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
         let descriptor_path = src.join("InformationRegisters/Daily.xml");
         let descriptor = xml(&format!(
-            r#"<InformationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Daily</Name><WriteMode>{mode}</WriteMode><InformationRegisterPeriodicity>{period}</InformationRegisterPeriodicity></Properties></InformationRegister>"#
+            r#"<InformationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Daily</Name><WriteMode>{mode}</WriteMode>{period}</Properties></InformationRegister>"#
         ));
         fs::write(&descriptor_path, &descriptor).unwrap();
         let old = format!(
@@ -876,7 +903,8 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
                 json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
             let preview = client.request("metadata/roleRightsPreview", &args);
             args["outputSnapshot"] = preview["outputSnapshot"].clone();
-            fs::write(&descriptor_path, descriptor.replace(">Day<", ">Month<")).unwrap();
+            let switched = if period == DAY { NONPERIODICAL } else { DAY };
+            fs::write(&descriptor_path, descriptor.replace(period, switched)).unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
             fs::write(&descriptor_path, &descriptor).unwrap();
