@@ -150,7 +150,8 @@ impl Server {
             )
         } else if role_method(method) {
             check_pair_edit_access(self.property_editing, method == "metadata/roleRights")?;
-            role_request(project, state, &session.id, method, args, events)
+            let context = (&self.labels, session.id.as_str());
+            role_request(context, project, state, (method, args), events)
         } else if let Some(action) = super::resource_import::method(method) {
             let access = check_resource_access(
                 self.property_editing,
@@ -910,11 +911,10 @@ fn style_color_request(
 }
 
 fn role_request(
+    (labels, session): (&dto::Labels, &str),
     project: &mut ProjectSession,
     state: &mut ProjectState,
-    session: &str,
-    method: &str,
-    args: &Value,
+    (method, args): (&str, &Value),
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
@@ -927,7 +927,7 @@ fn role_request(
         let read = project
             .role_rights(ids.0.as_ref(), ids.1.as_ref())
             .map_err(fail)?;
-        let mut result = json!(read);
+        let mut result = super::authoring::role_rights_result(labels, &read);
         result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
         return Ok(result);
     }

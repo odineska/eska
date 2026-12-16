@@ -336,3 +336,188 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
         client.finish();
     }
 }
+
+#[test]
+fn configuration_rights_do_not_share_the_object_profile() {
+    for (version, build, defaults, supported) in [
+        ("2.20", "8.3.27.2342", false, true),
+        ("2.20", "8.3.27.2342", true, false),
+        ("2.22", "8.3.27.2342", false, false),
+        ("2.20", "8.5.4.2072", false, false),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("global");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        fs::write(
+            root.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+        )
+        .unwrap();
+        let src = root.join("src");
+        let body = src.join("Roles/Operator/Ext/Rights.xml");
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::create_dir_all(src.join("Catalogs")).unwrap();
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
+            )
+        };
+        let config = xml(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration>"#,
+        );
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        fs::write(src.join("Catalogs/People.xml"), xml(r#"<Catalog uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>People</Name></Properties></Catalog>"#)).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        let right =
+            |name, enabled| format!("<right><name>{name}</name><value>{enabled}</value></right>");
+        let old = format!(
+            "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>{defaults}</setForNewObjects><object><name>Configuration.Test</name>{}{}{}{}<right><name>Output</name><value>true</value><restriction><condition>Secret</condition></restriction></right></object>\r\n<object><name>Catalog.People</name>{}</object>\r\n</Rights>",
+            right("Administration", false),
+            right("DataAdministration", false),
+            right("AllFunctionsMode", false),
+            right("VendorGlobal", false),
+            right("Read", true),
+        );
+        fs::write(&body, &old).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"roleId":"role:Operator"});
+        let configuration = project["root"]["objectId"].clone();
+        assert!(configuration.as_str().is_some());
+        let choices = client.request("metadata/roleRights", &args);
+        assert!(
+            choices["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["id"] == configuration && entry["scope"] == "configuration")
+        );
+        args["objectId"] = configuration;
+        let globals = client.request("metadata/roleRights", &args);
+        let rows = globals["rights"].as_array().unwrap();
+        assert_eq!(globals["paths"].as_array().unwrap().len(), 3);
+        assert_eq!(globals["scope"], "configuration");
+        assert_eq!(globals["writable"], supported);
+        assert!(rows.iter().any(|row| row["name"] == "Administration"
+            && row["category"] == "administration"
+            && row["caption"]["ru-RU"] == "Администрирование"));
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row["name"] == "TechnicalSpecialistMode")
+        );
+        assert_eq!(rows.len(), if supported { 25 } else { 5 });
+        assert!(!rows.iter().any(|row| row["name"] == "Read"));
+        assert!(rows.iter().any(|row| row["name"] == "Output"
+            && row["restricted"] == true
+            && row["editable"] == false));
+        assert!(
+            rows.iter()
+                .any(|row| row["name"] == "Administration" && row["editable"] == supported)
+        );
+        assert!(rows.iter().any(|row| row["name"] == "VendorGlobal"
+            && row["declared"] == true
+            && row["editable"] == false));
+        assert!(
+            rows.iter()
+                .any(|row| row["name"] == "AllFunctionsMode" && row["editable"] == false)
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row["name"] == "TechnicalSpecialistMode" && row["editable"] == true)
+        );
+        if supported {
+            let both = old.replace(
+                &right("AllFunctionsMode", false),
+                &(right("AllFunctionsMode", false) + &right("TechnicalSpecialistMode", true)),
+            );
+            fs::write(&body, &both).unwrap();
+            let observed = client.request("metadata/roleRights", &args);
+            let observed = observed["rights"].as_array().unwrap();
+            assert!(!observed.iter().any(|row| row["name"] == "AllFunctionsMode"));
+            assert!(
+                observed
+                    .iter()
+                    .any(|row| row["name"] == "TechnicalSpecialistMode"
+                        && row["declared"] == true
+                        && row["enabled"] == true
+                        && row["editable"] == false)
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), both);
+            fs::write(&body, &old).unwrap();
+        }
+        args["snapshot"] = globals["snapshot"].clone();
+        for name in [
+            "Read",
+            "VendorGlobal",
+            "AllFunctionsMode",
+            "TechnicalSpecialistMode",
+        ] {
+            args["changes"] = json!([{"name":name,"enabled":true}]);
+            assert!(
+                client.response("metadata/roleRightsPreview", &args)["error"].is_object(),
+                "{name}"
+            );
+        }
+        args["changes"] = json!([{"name":"Output","enabled":false}]);
+        assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+        args["changes"] = json!([{"name":"Administration","enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert!(blocked["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        if !supported {
+            client.finish();
+            continue;
+        }
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!(["DataAdministration"])
+        );
+        args["changes"] = json!([{"name":"ThinClient","enabled":true}]);
+        let client_preview = client.request("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            client_preview["changes"],
+            json!([{"name":"ThinClient","before":null,"after":true}])
+        );
+        args["changes"] = json!([{"name":"Administration","enabled":true},{"name":"DataAdministration","enabled":true}]);
+        args["outputSnapshot"] =
+            client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+        let mut wrong = args.clone();
+        wrong["objectId"] = json!("catalog:People");
+        wrong["snapshot"] = client.request("metadata/roleRights", &wrong)["snapshot"].clone();
+        assert!(client.response("metadata/roleRightsApply", &wrong)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        let applied = client.request("metadata/roleRightsApply", &args);
+        let updated = old
+            .replace(
+                &right("Administration", false),
+                &right("Administration", true),
+            )
+            .replace(
+                &right("DataAdministration", false),
+                &right("DataAdministration", true),
+            );
+        assert_eq!(fs::read_to_string(&body).unwrap(), updated);
+        args["generation"] = applied["generation"].clone();
+        args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+        args["changes"] = json!([{"name":"DataAdministration","enabled":false}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["right"],
+            "Administration"
+        );
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!(["DataAdministration"])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), updated);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
+}

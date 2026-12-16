@@ -3,6 +3,7 @@ use super::{
     ProjectType, WorkspaceError, exact_property, invalid, reject_adopted, snapshot_bytes,
     sole_object, verify_registration, xml,
 };
+use crate::project::metadata_model::NodeId;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
@@ -24,13 +25,87 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
 ];
+// A separately verified Configuration scope; these names are not valid object grants.
+const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
+    ("ActiveUsers", &[]),
+    ("AnalyticsSystemClient", &[]),
+    ("Administration", &["DataAdministration"]),
+    ("Automation", &[]),
+    ("ConfigurationExtensionsAdministration", &[]),
+    ("DataAdministration", &[]),
+    ("EventLog", &[]),
+    ("ExclusiveMode", &[]),
+    ("ExternalConnection", &[]),
+    ("InteractiveOpenExtDataProcessors", &[]),
+    ("InteractiveOpenExtReports", &[]),
+    ("MainWindowModeEmbeddedWorkplace", &[]),
+    ("MainWindowModeFullscreenWorkplace", &[]),
+    ("MainWindowModeKiosk", &[]),
+    ("MainWindowModeNormal", &[]),
+    ("MainWindowModeWorkplace", &[]),
+    ("MobileClient", &[]),
+    ("Output", &[]),
+    ("SaveUserData", &[]),
+    ("TechnicalSpecialistMode", &[]),
+    ("ThickClient", &[]),
+    ("ThinClient", &[]),
+    ("UpdateDataBaseConfiguration", &[]),
+    ("WebClient", &[]),
+];
+#[derive(Clone, Copy)]
+enum Scope {
+    Object,
+    Deletion,
+    Configuration,
+    VerifiedConfiguration,
+}
+impl Scope {
+    const fn new(configuration: bool, verified: bool) -> Self {
+        match (configuration, verified) {
+            (true, true) => Self::VerifiedConfiguration,
+            (true, false) => Self::Configuration,
+            (false, true) => Self::Deletion,
+            (false, false) => Self::Object,
+        }
+    }
+
+    const fn explicit_defaults(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (Self::Deletion, false) => Self::Object,
+            (Self::VerifiedConfiguration, false) => Self::Configuration,
+            _ => self,
+        }
+    }
+
+    const fn is_configuration(self) -> bool {
+        matches!(self, Self::Configuration | Self::VerifiedConfiguration)
+    }
+}
+type Rule = (&'static str, &'static [&'static str]);
 const LIMIT: u64 = 8 * 1024 * 1024;
 type Pair<'a> = (&'a ObjectId, &'a ObjectId);
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TargetScope {
+    Object,
+    Configuration,
+}
+impl TargetScope {
+    const fn from_kind(kind: MetadataKind) -> Self {
+        match kind {
+            MetadataKind::Configuration => Self::Configuration,
+            _ => Self::Object,
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct Choice {
     id: ObjectId,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<TargetScope>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +117,8 @@ pub struct Right {
     declaration: Declaration,
     restricted: bool,
     editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<&'static str>,
 }
 #[derive(Serialize)]
 struct Declaration {
@@ -57,6 +134,8 @@ pub struct RoleRights {
     objects: Vec<Choice>,
     roles: Vec<Choice>,
     rights: Vec<Right>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<TargetScope>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -89,13 +168,14 @@ struct Source {
     version: String,
     writable: bool,
     explicit_only: bool,
-    delete_profile: bool,
+    scope: Scope,
 }
 const fn bad() -> ObjectError {
     invalid("rights", "unsupported_role_rights")
 }
 const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
     match kind {
+        MetadataKind::Configuration => Some("Configuration"),
         MetadataKind::Catalog => Some("Catalog"),
         MetadataKind::Document => Some("Document"),
         _ => None,
@@ -137,7 +217,7 @@ struct Parsed<'a, 'i> {
     object: Option<Node<'a, 'i>>,
     facts: BTreeMap<&'a str, Fact<'a, 'i>>,
     explicit_defaults: bool,
-    delete_profile: bool,
+    scope: Scope,
 }
 fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, ObjectError> {
     if !root.has_tag_name((NS, "Rights"))
@@ -182,21 +262,50 @@ fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, 
         object,
         facts,
         explicit_defaults,
-        delete_profile: source.delete_profile && explicit_defaults,
+        scope: source.scope.explicit_defaults(explicit_defaults),
     })
 }
 fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
-    ALLOWED
-        .iter()
-        .chain(DELETE_RIGHTS.iter().filter(|_| p.delete_profile))
-        .copied()
+    let sections: [&[Rule]; 2] = match p.scope {
+        Scope::Object => [ALLOWED, &[]],
+        Scope::Deletion => [ALLOWED, DELETE_RIGHTS],
+        Scope::Configuration => [&[], &[]],
+        Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[]],
+    };
+    sections.into_iter().flatten().copied()
 }
 
 fn editable(name: &str, p: &Parsed<'_, '_>) -> bool {
     rules(p).any(|(right, _)| right == name)
+        // Do not write a second representation alongside the legacy alias.
+        && !(p.scope.is_configuration() && name == "TechnicalSpecialistMode" && p.facts.contains_key("AllFunctionsMode"))
         && p.facts
             .get(name)
             .map_or(p.explicit_defaults, |f| !f.restricted)
+}
+fn configuration_category(name: &str) -> Option<&'static str> {
+    if !CONFIGURATION_RIGHTS.iter().any(|(right, _)| *right == name) {
+        return None;
+    }
+    Some(match name {
+        "AnalyticsSystemClient"
+        | "Automation"
+        | "ExternalConnection"
+        | "MobileClient"
+        | "ThickClient"
+        | "ThinClient"
+        | "WebClient" => "clients",
+        "InteractiveOpenExtDataProcessors"
+        | "InteractiveOpenExtReports"
+        | "MainWindowModeEmbeddedWorkplace"
+        | "MainWindowModeFullscreenWorkplace"
+        | "MainWindowModeKiosk"
+        | "MainWindowModeNormal"
+        | "MainWindowModeWorkplace"
+        | "Output"
+        | "SaveUserData" => "interaction",
+        _ => "administration",
+    })
 }
 fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
     let names: std::collections::BTreeSet<_> = p
@@ -211,6 +320,17 @@ fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
         .collect();
     names
         .into_iter()
+        .filter(|name| {
+            !p.scope.is_configuration()
+                || match *name {
+                    "AllFunctionsMode" => !p.facts.contains_key("TechnicalSpecialistMode"),
+                    "TechnicalSpecialistMode" => {
+                        !p.facts.contains_key("AllFunctionsMode")
+                            || p.facts.contains_key("TechnicalSpecialistMode")
+                    }
+                    _ => true,
+                }
+        })
         .map(|name| Right {
             object_id: object.clone(),
             role_id: role.clone(),
@@ -221,6 +341,11 @@ fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
             },
             restricted: p.facts.get(name).is_some_and(|f| f.restricted),
             editable: editable(name, p),
+            category: p
+                .scope
+                .is_configuration()
+                .then(|| configuration_category(name))
+                .flatten(),
         })
         .collect()
 }
@@ -239,11 +364,12 @@ fn validate_dependencies(
         if !enabled(name) {
             continue;
         }
-        let deletion = DELETE_RIGHTS.iter().any(|(right, _)| *right == name);
-        if !deletion && deps.iter().any(|dep| !enabled(dep)) {
+        let verified =
+            p.scope.is_configuration() || DELETE_RIGHTS.iter().any(|(right, _)| *right == name);
+        if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
         }
-        if deletion
+        if verified
             && (overrides.contains_key(name) || deps.iter().any(|dep| overrides.contains_key(dep)))
         {
             let granting =
@@ -264,14 +390,15 @@ fn validate_dependencies(
         }
     }
     // Do not remove base grants while native dependencies outside our known set are enabled.
-    if ["Read", "Update", "Insert", "View", "Delete", "Edit"]
-        .into_iter()
-        .any(|name| {
-            overrides.get(name) == Some(&false) && p.facts.get(name).is_some_and(|f| f.enabled)
-        })
-        && p.facts
-            .iter()
-            .any(|(name, f)| f.enabled && !rules(p).any(|(known, _)| known == *name))
+    if overrides.iter().any(|(name, enabled)| {
+        !enabled
+            && p.facts.get(name).is_some_and(|fact| fact.enabled)
+            && (p.scope.is_configuration()
+                || ["Read", "Update", "Insert", "View", "Delete", "Edit"].contains(name))
+    }) && p
+        .facts
+        .iter()
+        .any(|(name, f)| f.enabled && !rules(p).any(|(known, _)| known == *name))
     {
         return Err(invalid("rights", "role_right_dependencies_unknown"));
     }
@@ -399,6 +526,7 @@ impl ProjectSession {
         let choice = |entry: &super::super::ObjectSummary| Choice {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            scope: (entry.kind != MetadataKind::Role).then(|| TargetScope::from_kind(entry.kind)),
         };
         let objects = self
             .objects
@@ -406,6 +534,8 @@ impl ProjectSession {
             .filter(|o| {
                 o.parent.is_none()
                     && kind_tag(o.kind).is_some()
+                    && (o.kind != MetadataKind::Configuration
+                        || self.root() == &NodeId::Object(o.id.clone()))
                     && (prefix.is_none() || o.kind == MetadataKind::Catalog)
                     && matching_prefix(o)
                     && object.is_none_or(|id| id == &o.id)
@@ -430,14 +560,21 @@ impl ProjectSession {
             objects,
             roles,
             rights: Vec::new(),
+            scope: None,
         };
         if let (Some(object), Some(role)) = (object, role) {
             let source = self.role_source((object, role))?;
             let text = std::str::from_utf8(&source.bytes).map_err(|_| bad())?;
             let doc = xml::document(text)?;
-            state.rights = display(&parse(doc.root_element(), &source)?, (object, role));
+            let parsed = parse(doc.root_element(), &source)?;
+            state.rights = display(&parsed, (object, role));
+            state.scope = Some(if source.scope.is_configuration() {
+                TargetScope::Configuration
+            } else {
+                TargetScope::Object
+            });
             state.snapshot = source.snapshot;
-            state.writable = source.writable;
+            state.writable = source.writable && rules(&parsed).next().is_some();
             state.paths = source.paths;
         }
         Ok(state)
@@ -470,7 +607,11 @@ impl ProjectSession {
         let text = std::str::from_utf8(&source.bytes).map_err(|_| bad())?;
         let doc = xml::document(text)?;
         let root = doc.root_element();
-        let (next, delta) = update(text, root, &parse(root, &source)?, &source, requested)?;
+        let parsed = parse(root, &source)?;
+        if rules(&parsed).next().is_none() {
+            return Err(EditError::ReadOnly.into());
+        }
+        let (next, delta) = update(text, root, &parsed, &source, requested)?;
         let out = snapshot_bytes(
             &serde_json::to_vec(&(
                 "role-rights",
@@ -492,7 +633,7 @@ impl ProjectSession {
                 &guard,
                 &source.inputs,
                 FileChange {
-                    path: source.paths[3].clone(),
+                    path: source.paths.last().ok_or_else(bad)?.clone(),
                     before: Some(source.bytes),
                     after: Some(next.into_bytes()),
                 },
@@ -504,7 +645,7 @@ impl ProjectSession {
             changed,
             changes: delta,
             paths: if changed {
-                vec![source.paths[3].clone()]
+                vec![source.paths.last().ok_or_else(bad)?.clone()]
             } else {
                 Vec::new()
             },
@@ -522,10 +663,19 @@ impl ProjectSession {
         ) {
             return Err(bad());
         }
-        let object_entry = current.reveal_declared_object(object)?;
+        let configuration = current.root() == &NodeId::Object(object.clone());
+        if extension && configuration {
+            return Err(EditError::ReadOnly.into());
+        }
+        let object_entry = if configuration {
+            current.object(object)?.clone()
+        } else {
+            current.reveal_declared_object(object)?
+        };
         let role_entry = current.reveal_declared_object(role)?;
         let tag = kind_tag(object_entry.kind).ok_or_else(bad)?;
-        if role_entry.kind != MetadataKind::Role
+        if configuration != (object_entry.kind == MetadataKind::Configuration)
+            || role_entry.kind != MetadataKind::Role
             || role_entry.parent.is_some()
             || object_entry.parent.is_some()
         {
@@ -566,24 +716,16 @@ impl ProjectSession {
             .attribute("version")
             .filter(|version| matches!(*version, "2.20" | "2.22"))
             .ok_or_else(bad)?;
-        for (desc, tag, name) in [
-            (&role_desc, "Role", &role_entry.name),
+        verify_targets(
+            &mut inputs,
+            root,
+            root_node,
+            version,
+            (&role_desc, &role_entry.name),
             (&object_desc, tag, &object_entry.name),
-        ] {
-            verify_registration(root_node, "Configuration", tag, name)?;
-            let bytes = inputs.required(root, desc)?;
-            let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
-            if doc.root_element().attribute("version") != Some(version) {
-                return Err(bad());
-            }
-            let node = sole_object(doc.root_element(), tag)?;
-            if !exact_property(node, "Name", name)? {
-                return Err(EditError::Conflict.into());
-            }
-            reject_adopted(node)?;
-        }
-        let delete_profile =
-            !extension && version == "2.20" && verified_delete_profile(&current, root_node)?;
+        )?;
+        let verified = !extension && version == "2.20" && verified_platform(&current, root_node)?;
+        let scope = Scope::new(configuration, verified);
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
@@ -596,22 +738,66 @@ impl ProjectSession {
         let snapshot = inputs.snapshot(&("role-rights", object, role))?;
         Ok(Source {
             inputs,
-            paths: vec![root_desc, object_desc, role_desc, path],
+            paths: if configuration {
+                vec![root_desc, role_desc, path]
+            } else {
+                vec![root_desc, object_desc, role_desc, path]
+            },
             bytes,
             snapshot,
             object_name: format!("{tag}.{}", object_entry.name),
             version: version.to_owned(),
             writable,
             explicit_only: extension,
-            delete_profile,
+            scope,
         })
     }
 }
 
-fn verified_delete_profile(
-    project: &ProjectSession,
-    root: Node<'_, '_>,
-) -> Result<bool, ObjectError> {
+fn verify_targets(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    root_node: Node<'_, '_>,
+    version: &str,
+    (role, role_name): (&std::path::Path, &str),
+    (object, tag, name): (&std::path::Path, &str, &str),
+) -> Result<(), ObjectError> {
+    verify_registration(root_node, "Configuration", "Role", role_name)?;
+    verify_descriptor(inputs, root, role, "Role", role_name, version)?;
+    if tag == "Configuration" {
+        let node = sole_object(root_node, "Configuration")?;
+        if !exact_property(node, "Name", name)? {
+            return Err(EditError::Conflict.into());
+        }
+        reject_adopted(node)
+    } else {
+        verify_registration(root_node, "Configuration", tag, name)?;
+        verify_descriptor(inputs, root, object, tag, name, version)
+    }
+}
+
+fn verify_descriptor(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    path: &std::path::Path,
+    tag: &str,
+    name: &str,
+    version: &str,
+) -> Result<(), ObjectError> {
+    let bytes = inputs.required(root, path)?;
+    let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
+    if doc.root_element().attribute("version") != Some(version) {
+        return Err(bad());
+    }
+    let node = sole_object(doc.root_element(), tag)?;
+    if !exact_property(node, "Name", name)? {
+        return Err(EditError::Conflict.into());
+    }
+    reject_adopted(node)?;
+    Ok(())
+}
+
+fn verified_platform(project: &ProjectSession, root: Node<'_, '_>) -> Result<bool, ObjectError> {
     Ok(project
         .project()
         .configuration()

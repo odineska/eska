@@ -1367,9 +1367,10 @@ fn role_rights_command(
                 .as_ref()
                 .map(|value| parse_id(&json!(value)))
                 .transpose()?;
+            let labels = crate::ide::dto::Labels::new().map_err(|_| failure("localization"))?;
             project
                 .role_rights(object.as_ref(), role.as_ref())
-                .map(|state| json!(state))
+                .map(|state| crate::ide::authoring::role_rights_result(&labels, &state))
                 .map_err(object_failure)
         }
         MetadataCommand::RoleRightsPreview(args) | MetadataCommand::RoleRightsApply(args) => {

@@ -7,7 +7,7 @@ use eska_project_core::project::{
     metadata_edit::snapshot_bytes,
     metadata_form_edit::{FormEditError, FormEditPlan, FormEditResult, FormEditSchema},
     metadata_objects::{ObjectError, ObjectPlan, ObjectRequest, ObjectResult, ObjectSchema},
-    metadata_workspace::PropertyEditError,
+    metadata_workspace::{PropertyEditError, RoleRights},
 };
 use serde_json::{Value, json};
 
@@ -164,6 +164,21 @@ pub const fn object_operation(request: &ObjectRequest) -> &'static str {
         ObjectRequest::Delete { .. } => "delete",
         ObjectRequest::CreateDocumentForm { .. } => "create-document-form",
     }
+}
+
+/// Attach project-independent captions only to known configuration permissions.
+pub fn role_rights_result(labels: &Labels, value: &RoleRights) -> Value {
+    let mut result = json!(value);
+    if let Some(rows) = result["rights"].as_array_mut() {
+        for row in rows {
+            if row["category"].is_string()
+                && let Some(name) = row["name"].as_str()
+            {
+                row["caption"] = labels.caption(&format!("role-configuration-right-{name}"));
+            }
+        }
+    }
+    result
 }
 
 pub fn object_failure(error: ObjectError) -> Value {
