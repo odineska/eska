@@ -1199,3 +1199,17 @@ CFE, запуск BSL или обновление заполненной баз�
 табличных частей. Не вычисляется эффективный доступ. В проверенном экспорте
 Onyx меняется только выбранное значение в `Ext/Rights.xml`. Импорт
 изменённого CFE и фактические права пользователя в 1С не проверены.
+
+Те же проверки доступны без редактора через JSON-команды:
+
+```bash
+eska metadata role-rights --role role:Расш_Оператор --object catalog:Расш_Товары
+eska metadata role-rights-preview request.json
+eska metadata role-rights-apply reviewed.json
+```
+
+В `request.json` передайте `schemaVersion: 1`, `roleId`, `objectId`,
+свежий `snapshot` из чтения и `changes` (массив `{name, enabled}`).
+В `reviewed.json` к тому же запросу добавьте `outputSnapshot` из
+предпросмотра. Без него запись отклоняется. Отсутствующий `Rights.xml`
+не создаётся автоматически и не означает отсутствие эффективных прав.

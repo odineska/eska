@@ -61,6 +61,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     WsReference(InspectArgs),
     #[command(disable_help_flag = true)]
+    RoleRights(RoleRightsArgs),
+    #[command(disable_help_flag = true)]
+    RoleRightsPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    RoleRightsApply(InputArgs),
+    #[command(disable_help_flag = true)]
     CommonPicture(InspectArgs),
     #[command(disable_help_flag = true)]
     CommonPicturePreview(CommonPictureInput),
@@ -331,6 +337,16 @@ pub struct InspectArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RoleRightsArgs {
+    #[arg(long)]
+    pub object: Option<String>,
+    #[arg(long)]
+    pub role: Option<String>,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
 pub struct InputArgs {
     pub input: PathBuf,
     #[arg(short, long, action = clap::ArgAction::Help)]
@@ -409,6 +425,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "xdto-types",
         "ws-reference",
         "common-picture",
+        "role-rights",
+        "role-rights-preview",
+        "role-rights-apply",
         "common-picture-preview",
         "common-picture-apply",
         "common-binary-template",
@@ -480,6 +499,14 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
         command.mut_arg("object", |arg| {
             arg.help(locale.text("metadata-object-help"))
         })
+    } else if name == "role-rights" {
+        command
+            .mut_arg("object", |arg| {
+                arg.help(locale.text("metadata-role-object-help"))
+            })
+            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")))
+    } else if matches!(name, "role-rights-preview" | "role-rights-apply") {
+        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
     } else if name == "common-html-template" {
         command
             .mut_arg("object", |arg| {

@@ -427,6 +427,9 @@ fn resource_command(
         | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
             spreadsheet_template_command(project, command)
         }
+        MetadataCommand::RoleRights(_)
+        | MetadataCommand::RoleRightsPreview(_)
+        | MetadataCommand::RoleRightsApply(_) => role_rights_command(project, command),
         MetadataCommand::CommonPicture(_)
         | MetadataCommand::CommonPicturePreview(_)
         | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
@@ -1285,6 +1288,68 @@ fn local_resource_bytes(path: &Path, limit: usize) -> Result<Vec<u8>, Value> {
         return Err(failure("input_too_large"));
     }
     Ok(bytes)
+}
+
+fn role_rights_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    let object_failure = crate::ide::authoring::object_failure;
+    match command {
+        MetadataCommand::RoleRights(args) => {
+            let object = args
+                .object
+                .as_ref()
+                .map(|value| parse_id(&json!(value)))
+                .transpose()?;
+            let role = args
+                .role
+                .as_ref()
+                .map(|value| parse_id(&json!(value)))
+                .transpose()?;
+            project
+                .role_rights(object.as_ref(), role.as_ref())
+                .map(|state| json!(state))
+                .map_err(object_failure)
+        }
+        MetadataCommand::RoleRightsPreview(args) | MetadataCommand::RoleRightsApply(args) => {
+            let input = read_input(
+                &args.input,
+                &[
+                    "schemaVersion",
+                    "objectId",
+                    "roleId",
+                    "snapshot",
+                    "changes",
+                    "outputSnapshot",
+                ],
+            )?;
+            let object = parse_id(&input["objectId"])?;
+            let role = parse_id(&input["roleId"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let changes: Vec<eska_project_core::project::metadata_workspace::RoleChange> =
+                serde_json::from_value(input["changes"].clone())
+                    .map_err(|_| failure("invalid_request"))?;
+            let output = if matches!(command, MetadataCommand::RoleRightsApply(_)) {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            project
+                .edit_role_rights(&object, &role, snapshot, &changes, output)
+                .map(|result| json!(result))
+                .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
 }
 
 fn common_picture_command(
