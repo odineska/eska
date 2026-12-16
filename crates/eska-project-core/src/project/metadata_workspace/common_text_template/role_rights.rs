@@ -992,10 +992,7 @@ impl DescriptorProfile {
                 (path.is_some(), path)
             }
             Self::JournalMembers(members) => (
-                verified_platform
-                    && members.iter().all(|member| {
-                        verify_registration(root_node, "Configuration", "Document", member).is_ok()
-                    }),
+                verified_platform && journal_registration(root_node, &members).is_ok(),
                 None,
             ),
             Self::ExchangeContent if verified_platform => {
@@ -1037,6 +1034,36 @@ fn empty_profile_fields(node: Node<'_, '_>, keys: &[&str]) -> bool {
 
 fn ignorable_profile_node(node: Node<'_, '_>) -> bool {
     node.is_comment() || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+}
+
+// Match only requested declarations in one pass over the already captured root.
+fn journal_registration(root: Node<'_, '_>, members: &BTreeSet<String>) -> Result<(), ObjectError> {
+    let owner = sole_object(root, "Configuration")?;
+    let mut collections = owner
+        .children()
+        .filter(|node| node.has_tag_name((MD, "ChildObjects")));
+    let collection = collections.next().ok_or(EditError::Conflict)?;
+    if collections.next().is_some() {
+        return Err(EditError::Conflict.into());
+    }
+    let mut confirmed = BTreeSet::new();
+    for declaration in collection
+        .children()
+        .filter(|node| node.has_tag_name((MD, "Document")))
+    {
+        if let Some(name) = declaration
+            .text()
+            .map(str::trim)
+            .filter(|name| members.contains(*name))
+            && (!super::is_scalar_xml(declaration) || !confirmed.insert(name))
+        {
+            return Err(EditError::Conflict.into());
+        }
+    }
+    if confirmed.len() != members.len() {
+        return Err(EditError::Conflict.into());
+    }
+    Ok(())
 }
 
 // Native cases cover journals with one and two registered documents.
@@ -1269,4 +1296,47 @@ fn verified_platform(project: &ProjectSession, root: Node<'_, '_>) -> Result<boo
 
 fn own_name(name: &str, prefix: &str) -> bool {
     name.starts_with(prefix) && name != prefix
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_registration_rechecks_exact_requested_declarations_without_early_exit() {
+        let members = ["First".to_owned(), "Second".to_owned()]
+            .into_iter()
+            .collect();
+        for (collections, valid) in [
+            (
+                "<ChildObjects><Document>Second</Document><Document>First</Document><Document>Other</Document><Document>Other</Document></ChildObjects>",
+                true,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document>First</Document><Document>First</Document></ChildObjects>",
+                false,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document xmlns='urn:other'>First</Document></ChildObjects>",
+                false,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document>First<Unexpected/></Document></ChildObjects>",
+                false,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document>First</Document></ChildObjects><ChildObjects/>",
+                false,
+            ),
+        ] {
+            let text = format!(
+                "<MetaDataObject xmlns='{MD}'><Configuration>{collections}</Configuration></MetaDataObject>"
+            );
+            let doc = xml::document(&text).unwrap();
+            assert_eq!(
+                journal_registration(doc.root_element(), &members).is_ok(),
+                valid
+            );
+        }
+    }
 }
