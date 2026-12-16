@@ -750,3 +750,36 @@ fn metadata_help_does_not_publish_unreleased_schema_template_commands() {
     assert!(help.contains("common-spreadsheet-cell"));
     assert!(help.contains("document-spreadsheet-template"));
 }
+
+#[test]
+fn style_color_help_localizes_every_new_entry_point() {
+    let stand = TestDir::new();
+    for (locale, title, preview, apply) in [
+        (
+            "ru",
+            "существующее переопределение цвета",
+            "изменение цвета без записи",
+            "Применить проверенное изменение цвета",
+        ),
+        (
+            "en",
+            "existing color override",
+            "color change without writing",
+            "Apply the reviewed color change",
+        ),
+    ] {
+        for (command_name, label) in [
+            ("style-color-override", title),
+            ("style-color-override-preview", preview),
+            ("style-color-override-apply", apply),
+        ] {
+            let output = command(&stand.0, locale)
+                .args(["metadata", command_name, "--help"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let text = std::str::from_utf8(&output.stdout).unwrap();
+            assert!(text.contains(label), "{locale}: {command_name}: {text}");
+        }
+    }
+}
