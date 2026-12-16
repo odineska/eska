@@ -29,7 +29,7 @@ impl Target<'_> {
             id: self.id,
             parent: self.parent.clone(),
             predefined: false,
-            style_rgb: false,
+            own_style_scalars: false,
             profile: self.profile,
         }
     }

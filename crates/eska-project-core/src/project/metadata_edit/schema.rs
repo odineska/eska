@@ -23,6 +23,7 @@ pub enum TextDomain {
     ExternalFunctionExpression,
     PaletteRgb,
     StyleRgb,
+    StyleFontHeight,
 }
 
 /// Broad parameter values fetch project-specific reference types only when a selector is opened.
@@ -111,6 +112,9 @@ impl ScalarSchema {
             Self::Text {
                 domain: Some(TextDomain::PaletteRgb | TextDomain::StyleRgb),
             } => valid_rgb(value),
+            Self::Text {
+                domain: Some(TextDomain::StyleFontHeight),
+            } => super::style_font_height::canonical(value).is_some(),
             Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
             Self::Integer { min, max } => value
                 .parse::<i64>()

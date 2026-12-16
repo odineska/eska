@@ -1,25 +1,30 @@
 use super::*;
 
-#[test]
-fn existing_own_style_color_has_a_reviewed_rpc_edit() {
-    fn copy_tree(input: &Path, output: &Path) {
-        fs::create_dir_all(output).unwrap();
-        for entry in fs::read_dir(input).unwrap().map(Result::unwrap) {
-            let from = entry.path();
-            let to = output.join(entry.file_name());
-            if from.is_dir() {
-                copy_tree(&from, &to);
-            } else {
-                fs::copy(from, to).unwrap();
-            }
+fn copy_tree(input: &Path, output: &Path) {
+    fs::create_dir_all(output).unwrap();
+    for entry in fs::read_dir(input).unwrap().map(Result::unwrap) {
+        let from = entry.path();
+        let to = output.join(entry.file_name());
+        if from.is_dir() {
+            copy_tree(&from, &to);
+        } else {
+            fs::copy(from, to).unwrap();
         }
     }
+}
 
+fn style_stand() -> support::TestDir {
     let stand = support::TestDir::new();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/forms/native-style-composition/first");
     copy_tree(&fixture, &stand.0.join("src"));
     fs::write(stand.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    stand
+}
+
+#[test]
+fn existing_own_style_color_has_a_reviewed_rpc_edit() {
+    let stand = style_stand();
     let body = stand.0.join("src/Styles/F_ReportStyle/Ext/Style.xml");
     let item = stand.0.join("src/StyleItems/F_ProbeColor.xml");
     let original = fs::read_to_string(&body).unwrap();
@@ -140,5 +145,85 @@ fn check_style_rows(
         listing_args["styleId"] = "style:ProbeStyleValues".into();
         let borrowed = client.request("metadata/styleColorOverrides", &listing_args);
         assert_eq!(borrowed["items"], json!([]));
+    }
+}
+
+#[test]
+fn own_font_height_is_a_reviewed_scalar_with_exact_undo() {
+    let stand = style_stand();
+    let source = stand.0.join("src/StyleItems/F_ProbeFont.xml");
+    let payload = stand.0.join("src/Styles/F_ReportStyle/Ext/Style.xml");
+    let original = fs::read_to_string(&source).unwrap();
+    let unchanged = fs::read(&payload).unwrap();
+    for writable in [false, true] {
+        let mut client = Client::new(&stand.0, "ru");
+        let hello = client.request("initialize", &json!({
+            "apiVersion":{"major":1,"minor":116},"client":{"name":"style","version":"1"},"allowPropertyEdits":writable
+        }));
+        assert_eq!(hello["capabilities"]["propertyEditing"], writable);
+        let session = client.request("workspace/open", &json!({
+            "start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+        }));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":"style-item:F_ProbeFont"});
+        let read = client.request("metadata/propertyEditing", &args);
+        let schema = |document: &Value| {
+            document["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|field| field["schema"]["domain"] == "styleFontHeight")
+                .cloned()
+        };
+        let height = schema(&read).unwrap();
+        assert_eq!(height["value"], "16");
+        assert_eq!(height["schema"]["kind"], "text");
+        assert_eq!(read["writable"], true);
+        args["objectId"] = "style-item:ProbeFont".into();
+        let adopted = client.request("metadata/propertyEditing", &args);
+        assert!(schema(&adopted).is_none());
+        args["objectId"] = "style-item:F_ProbeFont".into();
+        args["snapshot"] = read["snapshot"].clone();
+        args["path"] = height["path"].clone();
+        args["change"] = json!({"kind":"text","value":"18,5"});
+        if !writable {
+            assert_eq!(
+                client.response("metadata/updateProperty", &args)["error"]["data"]["kind"],
+                "property_read_only"
+            );
+            client.finish();
+            continue;
+        }
+        let preview = client.request("metadata/previewProperty", &args);
+        assert_eq!(preview["valid"], true);
+        assert_eq!(preview["changed"], true);
+        assert_eq!(fs::read_to_string(&source).unwrap(), original);
+        let mut invalid = args.clone();
+        for rejected in ["0", "18.", "18.55", "72.1"] {
+            invalid["change"]["value"] = rejected.into();
+            assert!(client.response("metadata/updateProperty", &invalid)["error"].is_object());
+        }
+        assert_eq!(fs::read_to_string(&source).unwrap(), original);
+        fs::write(&source, format!("{original}<!-- external edit -->")).unwrap();
+        assert!(client.response("metadata/updateProperty", &args)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&source).unwrap(),
+            format!("{original}<!-- external edit -->")
+        );
+        fs::write(&source, &original).unwrap();
+        let change = client.request("metadata/updateProperty", &args);
+        assert_eq!(schema(&change["editing"]).unwrap()["value"], "18.5");
+        assert_eq!(
+            fs::read_to_string(&source).unwrap(),
+            original.replace("height=\"16\"", "height=\"18.5\"")
+        );
+        assert_eq!(fs::read(&payload).unwrap(), unchanged);
+        let undo = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":change["generation"],
+            "objectId":"style-item:F_ProbeFont","snapshot":change["editing"]["snapshot"],"direction":"undo"});
+        let reverted = client.request("metadata/undoProperty", &undo);
+        assert_eq!(schema(&reverted["editing"]).unwrap()["value"], "16");
+        assert_eq!(fs::read_to_string(&source).unwrap(), original);
+        client.finish();
     }
 }

@@ -277,7 +277,7 @@ impl ProjectSession {
             id: owner,
             parent: owner.parent(),
             predefined: false,
-            style_rgb: false,
+            own_style_scalars: false,
             profile: EditingProfile::for_platform(
                 self.project()
                     .configuration()

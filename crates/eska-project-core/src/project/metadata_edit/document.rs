@@ -73,8 +73,8 @@ pub struct EditingDocument<'a> {
     pub id: &'a ObjectId,
     pub parent: Option<ObjectId>,
     pub predefined: bool,
-    /// The workspace verifies registration, ownership and configuration before opening this field.
-    pub style_rgb: bool,
+    /// Registration and extension ownership gate typed style scalars (RGB and font height).
+    pub own_style_scalars: bool,
     pub profile: EditingProfile,
 }
 
@@ -338,6 +338,16 @@ impl EditingDocument<'_> {
                 super::reference_lists::replace(self.input, node, domain, values)?
             }
             PropertyChange::Text { value }
+                if matches!(
+                    field.schema,
+                    ScalarSchema::Text {
+                        domain: Some(super::TextDomain::StyleFontHeight)
+                    }
+                ) =>
+            {
+                super::style_font_height::replace(self.input, node, value)?
+            }
+            PropertyChange::Text { value }
                 if matches!(field.schema, ScalarSchema::Decimal { nullable: true }) =>
             {
                 super::values::replace_bound(self.input, node, value)?
@@ -475,11 +485,23 @@ impl EditingDocument<'_> {
         step: &FieldStep,
         fields: &mut Vec<EditableField>,
     ) {
-        if self.style_rgb && node.has_tag_name((schema::MD, "Value")) {
-            if let Some(schema) = schema::style_rgb_schema(node) {
+        if self.own_style_scalars && node.has_tag_name((schema::MD, "Value")) {
+            let style_field = schema::style_rgb_schema(node)
+                .map(|schema| (schema, node.text().unwrap_or_default()))
+                .or_else(|| {
+                    super::style_font_height::height(self.input, node).map(|height| {
+                        (
+                            ScalarSchema::Text {
+                                domain: Some(super::TextDomain::StyleFontHeight),
+                            },
+                            height.value(),
+                        )
+                    })
+                });
+            if let Some((schema, value)) = style_field {
                 fields.push(EditableField {
                     path: vec![step.clone()],
-                    value: node.text().unwrap_or_default().to_owned(),
+                    value: value.to_owned(),
                     schema,
                     language: None,
                 });

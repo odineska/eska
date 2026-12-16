@@ -24,6 +24,7 @@ pub(crate) mod references;
 mod schema;
 pub(in crate::project) use schema::style_rgb_schema;
 mod standard;
+mod style_font_height;
 pub(crate) mod type_links;
 pub(crate) mod type_sets;
 pub(crate) mod types;
@@ -152,19 +153,21 @@ impl EditPlan {
         &self.original
     }
 
-    /// History replay must enforce the same extension policy as the initial color edit.
-    pub(crate) fn changes_style_rgb(&self) -> bool {
-        fn rgb(input: &str) -> Option<String> {
+    /// History replay must enforce the same extension policy as initial style scalar edits.
+    pub(crate) fn changes_style_scalar(&self) -> bool {
+        fn style_value(input: &str) -> Option<String> {
             let document = roxmltree::Document::parse(input).ok()?;
             document
                 .descendants()
-                .find(|node| {
-                    node.has_tag_name((schema::MD, "Value"))
-                        && schema::style_rgb_schema(*node).is_some()
+                .filter(|node| node.has_tag_name((schema::MD, "Value")))
+                .find_map(|node| {
+                    if schema::style_rgb_schema(node).is_some() {
+                        return node.text().map(str::to_owned);
+                    }
+                    style_font_height::height(input, node).map(|height| height.value().to_owned())
                 })
-                .and_then(|node| node.text().map(str::to_owned))
         }
-        rgb(&self.original) != rgb(&self.updated)
+        style_value(&self.original) != style_value(&self.updated)
     }
 
     /// Inspect the validated output without publishing it.

@@ -672,12 +672,12 @@ impl ProjectSession {
                 owner.parent()
             },
             predefined,
-            style_rgb: self.style_item_color_writes_supported(id),
+            own_style_scalars: self.style_item_scalar_writes_supported(id),
             profile,
         })
     }
 
-    fn style_item_color_writes_supported(&mut self, id: &ObjectId) -> bool {
+    fn style_item_scalar_writes_supported(&mut self, id: &ObjectId) -> bool {
         id.as_str().starts_with("style-item:")
             && self.project().configuration().project_type()
                 == crate::project::ProjectType::Extension
@@ -777,8 +777,8 @@ impl ProjectSession {
     ) -> Result<RefreshReport, PropertyEditError> {
         if !self.can_edit(id, &location.path)?
             || (id.as_str().starts_with("style-item:")
-                && plan.changes_style_rgb()
-                && !self.style_item_color_writes_supported(id))
+                && plan.changes_style_scalar()
+                && !self.style_item_scalar_writes_supported(id))
         {
             return Err(EditError::ReadOnly.into());
         }
