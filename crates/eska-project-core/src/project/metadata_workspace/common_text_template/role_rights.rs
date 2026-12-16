@@ -94,6 +94,14 @@ const CHART_RIGHTS: &[Rule] = &[
     ),
 ];
 const JOURNAL_RIGHTS: &[Rule] = &[("Read", &[]), ("View", &["Read"])];
+const EXCHANGE_PLAN_RIGHTS: &[Rule] = &[
+    ("Read", &[]),
+    ("View", &["Read"]),
+    ("Update", &["Read"]),
+    ("Insert", &["Read"]),
+    ("Delete", &["Read"]),
+    ("Edit", &["Read", "Update", "View"]),
+];
 // A separately verified Configuration scope; these names are not valid object grants.
 const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
     ("ActiveUsers", &[]),
@@ -136,6 +144,8 @@ enum Scope {
     VerifiedChart,
     Journal,
     VerifiedJournal,
+    ExchangePlan,
+    VerifiedExchangePlan,
     Configuration,
     VerifiedConfiguration,
 }
@@ -168,6 +178,8 @@ impl Scope {
             ("ChartOfAccounts" | "ChartOfCalculationTypes", _, _) => Self::Chart,
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
+            ("ExchangePlan", true, true) => Self::VerifiedExchangePlan,
+            ("ExchangePlan", _, _) => Self::ExchangePlan,
             ("Document", true, true) => Self::PostingDocument,
             (_, true, _) => Self::Deletion,
             (_, false, _) => Self::Object,
@@ -182,6 +194,7 @@ impl Scope {
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
             (Self::VerifiedChart, false) => Self::Chart,
             (Self::VerifiedJournal, false) => Self::Journal,
+            (Self::VerifiedExchangePlan, false) => Self::ExchangePlan,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -291,6 +304,7 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Catalog => Some("Catalog"),
         MetadataKind::Document => Some("Document"),
         MetadataKind::DocumentJournal => Some("DocumentJournal"),
+        MetadataKind::ExchangePlan => Some("ExchangePlan"),
         MetadataKind::InformationRegister => Some("InformationRegister"),
         MetadataKind::AccumulationRegister => Some("AccumulationRegister"),
         MetadataKind::AccountingRegister => Some("AccountingRegister"),
@@ -397,10 +411,12 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         | Scope::UseObject
         | Scope::Subsystem
         | Scope::Chart
-        | Scope::Journal => [&[], &[], &[]],
+        | Scope::Journal
+        | Scope::ExchangePlan => [&[], &[], &[]],
         Scope::VerifiedSubsystem => [SUBSYSTEM_RIGHTS, &[], &[]],
         Scope::VerifiedChart => [CHART_RIGHTS, DELETE_RIGHTS, &[]],
         Scope::VerifiedJournal => [JOURNAL_RIGHTS, &[], &[]],
+        Scope::VerifiedExchangePlan => [EXCHANGE_PLAN_RIGHTS, &[], &[]],
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
@@ -504,6 +520,7 @@ fn validate_dependencies(
                 | Scope::VerifiedSubsystem
                 | Scope::VerifiedChart
                 | Scope::VerifiedJournal
+                | Scope::VerifiedExchangePlan
         ) || !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
@@ -824,16 +841,8 @@ impl ProjectSession {
         {
             return Err(bad());
         }
-        let descriptor = |id: &ObjectId| {
-            current
-                .source
-                .object_descriptor(id)
-                .map_err(WorkspaceError::Source)?
-                .map(|s| s.path)
-                .ok_or_else(bad)
-        };
-        let object_desc = descriptor(object)?;
-        let role_desc = descriptor(role)?;
+        let object_desc = declared_descriptor(&current, object)?;
+        let role_desc = declared_descriptor(&current, role)?;
         let root_desc = current.source.descriptor().to_owned();
         let path = role_desc.with_extension("").join("Ext/Rights.xml");
         let root_path = current.project().source().to_owned();
@@ -868,8 +877,13 @@ impl ProjectSession {
             (&object_desc, tag, &object_entry.name),
         )?;
         let verified = !extension && version == "2.20" && verified_platform(&current, root_node)?;
-        let (descriptor_profile, chart_path) =
-            evidence.check(verified, root_node, &current, &mut inputs, (root, version));
+        let (descriptor_profile, profile_path) = evidence.check(
+            verified,
+            root_node,
+            &current,
+            &mut inputs,
+            (root, version, &object_desc),
+        );
         let scope = Scope::new(tag, verified, descriptor_profile);
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
@@ -882,7 +896,7 @@ impl ProjectSession {
                 root_desc,
                 (!configuration).then_some(object_desc),
                 role_desc,
-                chart_path,
+                profile_path,
                 path,
             ),
             bytes,
@@ -894,6 +908,15 @@ impl ProjectSession {
             scope,
         })
     }
+}
+
+fn declared_descriptor(current: &ProjectSession, id: &ObjectId) -> Result<PathBuf, ObjectError> {
+    current
+        .source
+        .object_descriptor(id)
+        .map_err(WorkspaceError::Source)?
+        .map(|location| location.path)
+        .ok_or_else(bad)
 }
 
 fn rights_writable(
@@ -914,10 +937,10 @@ fn source_paths(
     root: PathBuf,
     object: Option<PathBuf>,
     role: PathBuf,
-    chart: Option<PathBuf>,
+    profile: Option<PathBuf>,
     rights: PathBuf,
 ) -> Vec<PathBuf> {
-    [Some(root), object, Some(role), chart, Some(rights)]
+    [Some(root), object, Some(role), profile, Some(rights)]
         .into_iter()
         .flatten()
         .collect()
@@ -950,6 +973,7 @@ enum DescriptorProfile {
     Simple(bool),
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
+    ExchangeContent,
 }
 
 impl DescriptorProfile {
@@ -959,7 +983,7 @@ impl DescriptorProfile {
         root_node: Node<'_, '_>,
         current: &ProjectSession,
         inputs: &mut Inputs,
-        (root, version): (&std::path::Path, &str),
+        (root, version, object_desc): (&std::path::Path, &str, &std::path::Path),
     ) -> (bool, Option<PathBuf>) {
         match self {
             Self::Simple(profile) => (profile, None),
@@ -974,7 +998,11 @@ impl DescriptorProfile {
                     }),
                 None,
             ),
-            Self::Chart(_) => (false, None),
+            Self::ExchangeContent if verified_platform => {
+                let path = verified_exchange_content(root_node, inputs, root, object_desc, version);
+                (path.is_some(), path)
+            }
+            Self::Chart(_) | Self::ExchangeContent => (false, None),
         }
     }
 }
@@ -1040,6 +1068,55 @@ fn journal_member(item: Node<'_, '_>) -> Option<String> {
     let value = text.next().filter(Node::is_text)?.text()?.trim();
     let name = value.strip_prefix("Document.")?;
     (text.next().is_none() && !name.is_empty() && !name.contains('.')).then(|| name.to_owned())
+}
+
+fn verified_exchange_content(
+    configuration: Node<'_, '_>,
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    descriptor: &std::path::Path,
+    version: &str,
+) -> Option<PathBuf> {
+    const EXT: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
+    let path = descriptor.with_extension("").join("Ext/Content.xml");
+    let bytes = inputs.read_with_limit(root, &path, 64 * 1024).ok()??;
+    let doc = xml::document(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let content = doc.root_element();
+    if !content.has_tag_name((EXT, "ExchangePlanContent"))
+        || content.attributes().len() != 1
+        || content.attribute("version") != Some(version)
+    {
+        return None;
+    }
+    let mut items = content
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    let item = items.next()?;
+    if items.next().is_some() || !item.has_tag_name((EXT, "Item")) || item.attributes().len() != 0 {
+        return None;
+    }
+    let mut fields = item
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    let member = exchange_field(fields.next()?, (EXT, "Metadata"))?.strip_prefix("Document.")?;
+    if member.is_empty()
+        || member.contains('.')
+        || exchange_field(fields.next()?, (EXT, "AutoRecord"))? != "Deny"
+        || fields.next().is_some()
+    {
+        return None;
+    }
+    verify_registration(configuration, "Configuration", "Document", member).ok()?;
+    Some(path)
+}
+
+fn exchange_field<'a>(node: Node<'a, '_>, tag: (&str, &str)) -> Option<&'a str> {
+    if !node.has_tag_name(tag) || node.attributes().len() != 0 {
+        return None;
+    }
+    let mut text = node.children().filter(|child| !child.is_comment());
+    let value = text.next().filter(Node::is_text)?.text()?.trim();
+    text.next().is_none().then_some(value)
 }
 
 fn chart_reference(
@@ -1116,6 +1193,13 @@ fn verify_descriptor(
         && let Some(members) = journal_members(node)
     {
         return Ok(DescriptorProfile::JournalMembers(members));
+    }
+    if tag == "ExchangePlan"
+        && exact_profile_property(node, "DistributedInfoBase", "false")?
+        && exact_profile_property(node, "IncludeConfigurationExtensions", "false")?
+        && exact_profile_property(node, "UseStandardCommands", "false")?
+    {
+        return Ok(DescriptorProfile::ExchangeContent);
     }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {

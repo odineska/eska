@@ -323,6 +323,11 @@ fn cli_role_rights_create_the_registry_selected_object_scope() {
         r#"<UseStandardCommands>true</UseStandardCommands><RegisteredDocuments xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item></RegisteredDocuments>"#,
         "Read", 2,
     );
+    check_object_scope(
+        "ExchangePlan", "exchange-plan",
+        "<DistributedInfoBase>false</DistributedInfoBase><IncludeConfigurationExtensions>false</IncludeConfigurationExtensions><UseStandardCommands>false</UseStandardCommands>",
+        "Read", 6,
+    );
     check_object_scope("Subsystem", "subsystem", "", "View", 1);
     check_object_scope("Report", "report", "", "Use", 2);
     check_object_scope("DataProcessor", "data-processor", "", "Use", 2);
@@ -361,7 +366,7 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
         fs::write(folder.join("Plan.xml"),xml(&format!(r#"<{tag} uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Plan</Name></Properties></{tag}>"#))).unwrap();
         format!("<{tag}>Plan</{tag}>")
     });
-    let registered_member = if kind == "DocumentJournal" {
+    let registered_member = if matches!(kind, "DocumentJournal" | "ExchangePlan") {
         fs::create_dir_all(src.join("Documents")).unwrap();
         fs::write(src.join("Documents/Member.xml"),xml(r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#)).unwrap();
         "<Document>Member</Document>"
@@ -372,6 +377,11 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
     fs::write(src.join(format!("{folder}/TestSubject.xml")), xml(&format!(r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>TestSubject</Name>{profile}</Properties></{kind}>"#))).unwrap();
+    if kind == "ExchangePlan" {
+        let extent = src.join("ExchangePlans/TestSubject/Ext");
+        fs::create_dir_all(&extent).unwrap();
+        fs::write(extent.join("Content.xml"), r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20"><Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item></ExchangePlanContent>"#).unwrap();
+    }
     let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
     fs::write(&rights, initial).unwrap();
     let read = |object: Option<&str>| {

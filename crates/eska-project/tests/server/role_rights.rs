@@ -1923,3 +1923,177 @@ fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
         client.finish();
     }
 }
+
+#[test]
+fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants() {
+    const MEMBER: &str =
+        "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item>";
+    for (profile, content, defaults, build, supported) in [
+        ("false", MEMBER, false, "8.3.27.2342", true),
+        ("true", MEMBER, false, "8.3.27.2342", false),
+        ("false", MEMBER, true, "8.3.27.2342", false),
+        ("false", MEMBER, false, "8.5.4.2072", false),
+        ("false", "", false, "8.3.27.2342", false),
+        (
+            "false",
+            "<Item><Metadata>Document.Unknown</Metadata><AutoRecord>Deny</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            "<Item><Metadata>Document.Member</Metadata><AutoRecord>Allow</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            "<Item><Metadata>Document.Member</Metadata><AutoRecord xmlns='urn:foreign'>Deny</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord><AutoRecord>Deny</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            concat!(
+                "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item>",
+                "<Item><Metadata>Document.Second</Metadata><AutoRecord>Deny</AutoRecord></Item>"
+            ),
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("rights");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        fs::write(
+            root.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+        )
+        .unwrap();
+        let src = root.join("src");
+        let body = src.join("Roles/Operator/Ext/Rights.xml");
+        for folder in [
+            body.parent().unwrap().to_owned(),
+            src.join("ExchangePlans/Distribution/Ext"),
+            src.join("Documents"),
+        ] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+            )
+        };
+        let config = xml(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExchangePlan>Distribution</ExchangePlan><Document>Member</Document><Document>Second</Document></ChildObjects></Configuration>"#,
+        );
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        let plan_path = src.join("ExchangePlans/Distribution.xml");
+        let plan = xml(&format!(
+            r#"<ExchangePlan uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Distribution</Name><DistributedInfoBase>{profile}</DistributedInfoBase><IncludeConfigurationExtensions>false</IncludeConfigurationExtensions><UseStandardCommands>false</UseStandardCommands></Properties></ExchangePlan>"#
+        ));
+        fs::write(&plan_path, &plan).unwrap();
+        let content_path = src.join("ExchangePlans/Distribution/Ext/Content.xml");
+        let plan_content = format!(
+            r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">{content}</ExchangePlanContent>"#
+        );
+        fs::write(&content_path, &plan_content).unwrap();
+        let member_path = src.join("Documents/Member.xml");
+        let member = xml(
+            r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#,
+        );
+        fs::write(&member_path, &member).unwrap();
+        fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
+        let old = format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
+        );
+        fs::write(&body, &old).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":"exchange-plan:Distribution","roleId":"role:Operator"});
+        let read = client.request("metadata/roleRights", &args);
+        assert_eq!(read["writable"], supported);
+        assert_eq!(read["scope"], "object");
+        assert_eq!(read["objects"][0]["kind"], "ExchangePlan");
+        args["snapshot"] = read["snapshot"].clone();
+        for name in [
+            "Use",
+            "InteractiveInsert",
+            "InteractiveDelete",
+            "ExternalConnection",
+        ] {
+            args["changes"] = json!([{"name":name,"enabled":true}]);
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+        }
+        for (name, needs) in [
+            ("View", json!(["Read"])),
+            ("Insert", json!(["Read"])),
+            ("Update", json!(["Read"])),
+            ("Delete", json!(["Read"])),
+            ("Edit", json!(["Read", "Update", "View"])),
+        ] {
+            args["changes"] = json!([{"name":name,"enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert!(blocked["error"].is_object());
+            if supported {
+                assert_eq!(blocked["error"]["data"]["details"]["missing"], needs);
+            }
+        }
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        if supported {
+            assert_eq!(read["paths"].as_array().unwrap().len(), 5);
+            args["changes"] = json!([{"name":"View","enabled":false}]);
+            let noop = client.request("metadata/roleRightsPreview", &args);
+            assert_eq!(noop["changes"], json!([]));
+            assert_eq!(noop["changed"], false);
+            args["changes"] =
+                json!([{"name":"Read","enabled":true},{"name":"View","enabled":true}]);
+            let preview = client.request("metadata/roleRightsPreview", &args);
+            args["outputSnapshot"] = preview["outputSnapshot"].clone();
+            fs::write(
+                &content_path,
+                plan_content.replace("Document.Member", "Document.Second"),
+            )
+            .unwrap();
+            assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            fs::write(&content_path, &plan_content).unwrap();
+            client.request("metadata/roleRightsApply", &args);
+            let edited = old
+                .replacen(
+                    "</object>",
+                    "<right><name>View</name><value>true</value></right></object>",
+                    1,
+                )
+                .replacen(
+                    "<name>Read</name><value>false</value>",
+                    "<name>Read</name><value>true</value>",
+                    1,
+                );
+            assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+        }
+        assert_eq!(fs::read_to_string(&plan_path).unwrap(), plan);
+        assert_eq!(fs::read_to_string(&content_path).unwrap(), plan_content);
+        assert_eq!(fs::read_to_string(&member_path).unwrap(), member);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
+}
