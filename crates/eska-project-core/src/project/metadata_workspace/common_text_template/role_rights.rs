@@ -3,7 +3,7 @@ use super::{
     ProjectType, WorkspaceError, exact_property, invalid, reject_adopted, snapshot_bytes,
     sole_object, verify_registration, xml,
 };
-use crate::project::metadata_model::NodeId;
+use crate::project::metadata_model::{NodeId, ProjectScope};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -759,7 +759,7 @@ impl ProjectSession {
         }
         let source = self.role_source((object, role))?;
         if snapshot != source.snapshot {
-            return Err(EditError::Conflict.into());
+            return Err(ObjectError::RoleRightsReviewRequired);
         }
         if !source.writable {
             return Err(EditError::ReadOnly.into());
@@ -774,7 +774,7 @@ impl ProjectSession {
         let (next, delta) = update(text, root, &parsed, &source, requested)?;
         let out = snapshot_bytes(
             &serde_json::to_vec(&(
-                "role-rights",
+                "role-rights:review:v2",
                 object,
                 role,
                 snapshot,
@@ -783,7 +783,7 @@ impl ProjectSession {
             .map_err(|_| EditError::InvalidValue)?,
         );
         if output.is_some_and(|output| output != out) {
-            return Err(EditError::Conflict.into());
+            return Err(ObjectError::RoleRightsReviewRequired);
         }
         let changed = next != text;
         if let Some(guard) = guard
@@ -889,7 +889,7 @@ impl ProjectSession {
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
         let writable = rights_writable(&mut current, root, role, (&role_desc, &path))?;
-        let snapshot = inputs.snapshot(&("role-rights", object, role))?;
+        let snapshot = role_revision(&current, &inputs, (object, role))?;
         Ok(Source {
             inputs,
             paths: source_paths(
@@ -908,6 +908,32 @@ impl ProjectSession {
             scope,
         })
     }
+}
+
+// This local proof is intentionally checkout-bound but shared by CLI and RPC.
+fn role_revision(
+    current: &ProjectSession,
+    inputs: &Inputs,
+    (object, role): Pair<'_>,
+) -> Result<String, ObjectError> {
+    let identity = |path| {
+        std::fs::canonicalize(path)
+            .map_err(|_| invalid("snapshot", "role_rights_project_identity_unavailable"))
+    };
+    let root = identity(current.project().root())?;
+    let source = identity(current.project().source())?;
+    let member = match current.scope() {
+        ProjectScope::Standalone => None,
+        ProjectScope::Member(name) => Some(name.as_str()),
+    };
+    inputs.snapshot(&(
+        "role-rights:revision:v2",
+        root.as_os_str().as_encoded_bytes(),
+        source.as_os_str().as_encoded_bytes(),
+        member,
+        object,
+        role,
+    ))
 }
 
 fn declared_descriptor(current: &ProjectSession, id: &ObjectId) -> Result<PathBuf, ObjectError> {

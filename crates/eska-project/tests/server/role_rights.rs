@@ -2135,3 +2135,218 @@ fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants()
         client.finish();
     }
 }
+
+const ROLE_PROOF_BODY: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object></Rights>"#;
+
+fn role_proof_fixture(root: &Path, name: Option<&str>) {
+    let extra = name.map_or_else(String::new, |name| format!("name='{name}'\n"));
+    fs::create_dir_all(root.join("src/Catalogs")).unwrap();
+    fs::create_dir_all(root.join("src/Roles/Operator/Ext")).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        format!(
+            "[project]\ntype='configuration'\n{extra}[build]\nplatform_version='8.3.27.2342'\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("src/Configuration.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration></MetaDataObject>"#).unwrap();
+    fs::write(root.join("src/Roles/Operator.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#).unwrap();
+    fs::write(root.join("src/Catalogs/People.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>People</Name></Properties></Catalog></MetaDataObject>"#).unwrap();
+    fs::write(
+        root.join("src/Roles/Operator/Ext/Rights.xml"),
+        ROLE_PROOF_BODY,
+    )
+    .unwrap();
+}
+
+fn role_proof_open(start: &Path, selection: Value) -> (Client, Value) {
+    let mut client = Client::new(start, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":start,"encoding":"utf-8"},"selection":selection,"diskCache":false}));
+    (client, open)
+}
+
+fn role_proof_args(open: &Value, ordinal: usize) -> Value {
+    json!({"sessionId":open["sessionId"],"projectId":open["projects"][ordinal]["projectId"],"generation":open["projects"][ordinal]["generation"],
+        "objectId":"catalog:People","roleId":"role:Operator","changes":[{"name":"Read","enabled":true}]})
+}
+
+fn role_proof_cli(root: &Path, subcommand: &str, path: Option<&Path>) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_eska-project"));
+    cmd.current_dir(root)
+        .args(["metadata", subcommand, "--project-dir"])
+        .arg(root);
+    if let Some(path) = path {
+        cmd.arg(path);
+    } else {
+        cmd.args(["--role", "role:Operator", "--object", "catalog:People"]);
+    }
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+}
+
+#[test]
+fn role_rights_proof_interoperates_with_cli_and_rejects_copied_moved_or_legacy_context() {
+    let dir = support::TestDir::new();
+    let first = dir.0.join("original");
+    let copy = dir.0.join("copy");
+    role_proof_fixture(&first, None);
+    role_proof_fixture(&copy, None);
+    let role_file = "src/Roles/Operator/Ext/Rights.xml";
+    let (mut client, open) = role_proof_open(&first, json!({"kind":"current"}));
+    let mut args = role_proof_args(&open, 0);
+    let cli = role_proof_cli(&first, "role-rights", None);
+    let rpc = client.request("metadata/roleRights", &args);
+    assert_eq!(cli["snapshot"], rpc["snapshot"]);
+    assert!(
+        !cli["snapshot"]
+            .to_string()
+            .contains(&*first.to_string_lossy())
+    );
+    #[cfg(unix)]
+    {
+        let alias = dir.0.join("alias");
+        std::os::unix::fs::symlink(&first, &alias).unwrap();
+        assert_eq!(
+            role_proof_cli(&alias, "role-rights", None)["snapshot"],
+            cli["snapshot"]
+        );
+    }
+    #[cfg(windows)]
+    {
+        // canonicalize normalizes ordinary dot-segment aliases without requiring symlink privileges.
+        let alias = first.join(".").join("src").join("..");
+        assert_eq!(
+            role_proof_cli(&alias, "role-rights", None)["snapshot"],
+            cli["snapshot"]
+        );
+    }
+    args["snapshot"] = cli["snapshot"].clone();
+    let plan_path = dir.0.join("preview.json");
+    let mut cli_args = json!({"schemaVersion":1,"objectId":args["objectId"],"roleId":args["roleId"],"changes":args["changes"],"snapshot":args["snapshot"]});
+    fs::write(&plan_path, cli_args.to_string()).unwrap();
+    let cli_plan = role_proof_cli(&first, "role-rights-preview", Some(&plan_path));
+    let rpc_plan = client.request("metadata/roleRightsPreview", &args);
+    assert_eq!(cli_plan["outputSnapshot"], rpc_plan["outputSnapshot"]);
+    assert_eq!(rpc_plan["changed"], false);
+    args["outputSnapshot"] = cli_plan["outputSnapshot"].clone();
+    let no_write = client.request("metadata/roleRightsApply", &args);
+    assert_eq!(no_write["paths"], json!([]));
+    cli_args["outputSnapshot"] = rpc_plan["outputSnapshot"].clone();
+    fs::write(&plan_path, cli_args.to_string()).unwrap();
+    assert_eq!(
+        role_proof_cli(&first, "role-rights-apply", Some(&plan_path))["paths"],
+        json!([])
+    );
+    // Golden for this exact fixture from the old checkout-independent proof (native path separators).
+    let (legacy_token, legacy_review) = if cfg!(windows) {
+        (
+            "cc1507c0cefc01964aa728d13ca1ae3329ee9fd1c5d7b693b85be454f9fdc246",
+            "039175394a94fc8a92b2c62e21ad85d46613d63d001ecbbf74121f8dd2994aaa",
+        )
+    } else {
+        (
+            "dc082a61b9b7be2d57620ebaa9c8cef19e2067b745616325c197bf422d821b51",
+            "1e2773e2a08624ae0fc946868eb62b50dd78f18f9aacbb9cb12160c24ae80aa1",
+        )
+    };
+    for revision in [legacy_token, args["snapshot"].as_str().unwrap()] {
+        let mut old = args.clone();
+        old["snapshot"] = json!(revision);
+        old["outputSnapshot"] = json!(legacy_review);
+        let failed = client.response("metadata/roleRightsApply", &old);
+        assert_eq!(
+            failed["error"]["data"]["details"]["reason"],
+            "role_rights_review_required"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(first.join(role_file)).unwrap(),
+        ROLE_PROOF_BODY
+    );
+    client.finish();
+
+    let moved = dir.0.join("moved");
+    fs::rename(&first, &moved).unwrap();
+    for target in [copy, moved] {
+        let (mut client, open) = role_proof_open(&target, json!({"kind":"current"}));
+        let mut current = role_proof_args(&open, 0);
+        let state = client.request("metadata/roleRights", &current);
+        assert_ne!(state["snapshot"], cli["snapshot"]);
+        current["snapshot"] = args["snapshot"].clone();
+        current["outputSnapshot"] = args["outputSnapshot"].clone();
+        let stale = client.response("metadata/roleRightsApply", &current);
+        assert_eq!(stale["error"]["data"]["kind"], "property_conflict");
+        assert_eq!(
+            stale["error"]["data"]["details"]["reason"],
+            "role_rights_review_required"
+        );
+        assert!(!stale.to_string().contains(&*target.to_string_lossy()));
+        assert_eq!(
+            fs::read_to_string(target.join(role_file)).unwrap(),
+            ROLE_PROOF_BODY
+        );
+        client.finish();
+    }
+}
+
+#[test]
+fn role_rights_proof_tracks_workspace_member_identity_without_session_tokens() {
+    let dir = support::TestDir::new();
+    let left = dir.0.join("left");
+    let right = dir.0.join("right");
+    role_proof_fixture(&left, Some("left"));
+    role_proof_fixture(&right, Some("right"));
+    let workspace_manifest = dir.0.join("eska.toml");
+    fs::write(&workspace_manifest,"[workspace]\n[workspace.members.left]\nconfiguration='left'\n[workspace.members.right]\nconfiguration='right'\n").unwrap();
+    let (mut client, open) = role_proof_open(&dir.0, json!({"kind":"all"}));
+    assert_eq!(open["projects"].as_array().unwrap().len(), 2);
+    let left_proof = role_proof_cli(&left, "role-rights", None)["snapshot"].clone();
+    let right_proof = role_proof_cli(&right, "role-rights", None)["snapshot"].clone();
+    assert_ne!(left_proof, right_proof);
+    let mut snapshots = Vec::new();
+    for ordinal in 0..2 {
+        let args = role_proof_args(&open, ordinal);
+        snapshots.push(client.request("metadata/roleRights", &args)["snapshot"].clone());
+    }
+    assert!(snapshots.contains(&left_proof) && snapshots.contains(&right_proof));
+    let left_index = usize::from(snapshots[0] != left_proof);
+    let mut origin = role_proof_args(&open, left_index);
+    origin["snapshot"] = left_proof.clone();
+    let preview = client.request("metadata/roleRightsPreview", &origin);
+    let mut sibling = role_proof_args(&open, 1 - left_index);
+    sibling["snapshot"] = left_proof.clone();
+    sibling["outputSnapshot"] = preview["outputSnapshot"].clone();
+    let stale = client.response("metadata/roleRightsApply", &sibling);
+    assert_eq!(
+        stale["error"]["data"]["details"]["reason"],
+        "role_rights_review_required"
+    );
+    assert_eq!(
+        fs::read_to_string(right.join("src/Roles/Operator/Ext/Rights.xml")).unwrap(),
+        ROLE_PROOF_BODY
+    );
+
+    client.finish();
+
+    // Only the name of the logical member changes; both canonical paths and XML bytes stay fixed.
+    let config_file = left.join("eska.toml");
+    let edited = fs::read_to_string(&config_file)
+        .unwrap()
+        .replace("name='left'", "name='renamed'");
+    fs::write(&config_file, edited).unwrap();
+    fs::write(&workspace_manifest,"[workspace]\n[workspace.members.renamed]\nconfiguration='left'\n[workspace.members.right]\nconfiguration='right'\n").unwrap();
+    assert_ne!(
+        role_proof_cli(&left, "role-rights", None)["snapshot"],
+        left_proof
+    );
+    assert_eq!(
+        role_proof_cli(&right, "role-rights", None)["snapshot"],
+        right_proof
+    );
+}

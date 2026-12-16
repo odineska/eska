@@ -233,6 +233,7 @@ pub enum ObjectError {
         field: &'static str,
         reason: &'static str,
     },
+    RoleRightsReviewRequired,
     RoleRightDependencies {
         right: &'static str,
         missing: Vec<&'static str>,
