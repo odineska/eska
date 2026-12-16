@@ -1880,7 +1880,7 @@ fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     let schema = project.object_schema(None).unwrap();
-    assert_eq!(schema.kinds.len(), 10);
+    assert_eq!(schema.kinds.len(), 12);
     assert_eq!(schema.operations, ["create"]);
     assert!(
         project
@@ -1947,6 +1947,53 @@ fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
             .is_err()
     );
     assert_eq!(fs::read(adopted_path).unwrap(), adopted);
+}
+
+#[test]
+fn extension_own_common_module_adds_only_owned_empty_bsl() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let module = create_with_properties(
+        project,
+        MetadataKind::CommonModule,
+        "F_Utilities",
+        None,
+        &[],
+    );
+    let own = "CommonModules/F_Utilities.xml";
+    let before = fs::read(stand.source().join(own)).unwrap();
+    assert_eq!(
+        project.object_schema(Some(&module)).unwrap().module_roles,
+        [ModuleRole::Module]
+    );
+    let request = ObjectRequest::CreateModule {
+        owner: module.clone(),
+        role: ModuleRole::Module,
+    };
+    let plan = project.preview_object(&request).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    let code = stand
+        .source()
+        .join("CommonModules/F_Utilities/Ext/Module.bsl");
+    assert!(!code.exists());
+    // A name matching the extension prefix must not override explicit base ownership.
+    let descriptor = stand.source().join(own);
+    let adopted = String::from_utf8(before.clone()).unwrap().replace(
+        "<Properties>",
+        "<Properties><ExtendedConfigurationObject>11111111-1111-4111-8111-111111111111</ExtendedConfigurationObject>",
+    );
+    fs::write(&descriptor, &adopted).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    assert!(project.preview_object(&request).is_err());
+    assert_eq!(fs::read_to_string(&descriptor).unwrap(), adopted);
+    assert!(!code.exists());
+    fs::write(&descriptor, &before).unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read(&code).unwrap(), b"");
+    assert!(project.preview_object(&request).is_err());
+    assert_eq!(fs::read(stand.source().join(own)).unwrap(), before);
 }
 
 #[test]
@@ -2120,8 +2167,8 @@ fn extension_stand(version: &str) -> Stand {
 fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
     for (compatibility, expected) in [
         ("Version8_3_10", 0),
-        ("Version8_3_11", 4),
-        ("Version8_3_27", 10),
+        ("Version8_3_11", 6),
+        ("Version8_3_27", 12),
     ] {
         let stand = extension_stand(compatibility);
         let mut workspace = stand.workspace();
@@ -3759,4 +3806,363 @@ fn assert_queue_flags(project: &mut ProjectSession, queue: &ObjectId, path: &Pat
     let snapshot = project.property_editing(queue).unwrap().properties.snapshot;
     project.undo_property(queue, &snapshot, None, true).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), before);
+}
+
+/// Verified queue field shapes use the normal scalar editor, not a generic type switch.
+#[test]
+fn queue_numeric_qualifiers_edit_only_the_declared_leaf() {
+    use crate::project::metadata_edit::PropertyChange;
+    use MetadataKind::{Attribute, Dimension, Queue};
+    let stand = queue_stand("2.22", "8.5.4.2072", "DontUse");
+    let mut workspace = stand.workspace();
+    let scope = workspace.projects()[0].scope().clone();
+    let project = workspace.project_mut(&scope).unwrap();
+    let queue = id(Queue, "Почта", None);
+    let plan = project
+        .preview_object(&create_request(Queue, "Почта", None))
+        .unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    for (kind, name) in [(Dimension, "Поток"), (Attribute, "Сообщение")] {
+        let plan = project
+            .preview_object(&create_request(kind, name, Some(queue.clone())))
+            .unwrap();
+        project.apply_object(&plan.prepared).unwrap();
+    }
+    let path = stand.source().join("Queues/Почта.xml");
+    let input = fs::read_to_string(&path).unwrap();
+    let (left, right) = input.split_once("<Attribute ").unwrap();
+    let decimal = "<v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers>";
+    let start = right.find("<v8:Type>").unwrap();
+    let end = right.find("</v8:StringQualifiers>").unwrap() + "</v8:StringQualifiers>".len();
+    let initial = format!(
+        "{left}<Attribute {}{decimal}{}",
+        &right[..start],
+        &right[end..]
+    );
+    fs::write(&path, &initial).unwrap();
+    // Open a fresh session to mirror importing the native field shape from disk.
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&scope).unwrap();
+    let dimension = id(Dimension, "Поток", Some(&queue));
+    let attribute = id(Attribute, "Сообщение", Some(&queue));
+    for (owner, key, good, bad) in [
+        (&dimension, "Length", "12", "-1"),
+        (&attribute, "Digits", "11", "1"),
+        (&attribute, "FractionDigits", "3", "11"),
+    ] {
+        let state = project.property_editing(owner).unwrap();
+        assert!(state.writable);
+        let fields: Vec<_> = state
+            .properties
+            .fields
+            .iter()
+            .filter(|field| field.path[0].key.name == "Type")
+            .collect();
+        assert_eq!(fields.len(), if owner == &dimension { 1 } else { 2 });
+        let field = fields
+            .iter()
+            .find(|f| f.path.last().unwrap().key.name == key)
+            .unwrap();
+        let change = |value: &str| PropertyChange::Text {
+            value: value.to_owned(),
+        };
+        let snapshot = &state.properties.snapshot;
+        assert!(
+            project
+                .preview_property(owner, snapshot, None, &field.path, &change(bad))
+                .is_err()
+        );
+        project
+            .preview_property(owner, snapshot, None, &field.path, &change(good))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+        project
+            .update_property(owner, snapshot, None, &field.path, &change(good))
+            .unwrap();
+        let expected = initial.replace(
+            &format!("<v8:{key}>{}</v8:{key}>", field.value),
+            &format!("<v8:{key}>{good}</v8:{key}>"),
+        );
+        assert_ne!(expected, initial);
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        let snapshot = project.property_editing(owner).unwrap().properties.snapshot;
+        project.undo_property(owner, &snapshot, None, true).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+    }
+}
+#[test]
+fn extension_own_catalog_form_module_keeps_exact_layout_and_checks_ancestors() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-owner-composition/first");
+    for (catalog, form) in [
+        ("F_OwnCatalog", "F_OwnObject"),
+        ("ProbeOwner", "F_OwnForm"),
+        ("ProbeOwner", "ProbeObject"),
+    ] {
+        for relative in [
+            format!("Catalogs/{catalog}/Forms/{form}.xml"),
+            format!("Catalogs/{catalog}/Forms/{form}/Ext/Form.xml"),
+        ] {
+            stand.write(
+                &relative,
+                &fs::read_to_string(fixture.join(&relative)).unwrap(),
+            );
+        }
+    }
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let form = |catalog, name| {
+        id(
+            MetadataKind::Form,
+            name,
+            Some(&id(MetadataKind::Catalog, catalog, None)),
+        )
+    };
+    for name in ["F_OwnForm", "ProbeObject"] {
+        let owner = form("ProbeOwner", name);
+        assert_eq!(
+            project.object_schema(Some(&owner)).unwrap().module_roles,
+            [] as [ModuleRole; 0]
+        );
+        assert!(
+            project
+                .preview_object(&ObjectRequest::CreateModule {
+                    owner,
+                    role: ModuleRole::Module
+                })
+                .is_err()
+        );
+    }
+    let owner = form("F_OwnCatalog", "F_OwnObject");
+    let request = ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role: ModuleRole::Module,
+    };
+    let schema = project.object_schema(Some(&owner)).unwrap();
+    assert_eq!(schema.operations, ["create"]);
+    assert_eq!(schema.module_roles, [ModuleRole::Module]);
+    let plan = project.preview_object(&request).unwrap();
+    let base = stand
+        .source()
+        .join("Catalogs/F_OwnCatalog/Forms/F_OwnObject");
+    let body = base.join("Ext/Form.xml");
+    let code = base.join("Ext/Form/Module.bsl");
+    let initial = fs::read(&body).unwrap();
+    let mut changed = initial.clone();
+    changed.push(b'\n');
+    fs::write(&body, &changed).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    assert!(!code.exists());
+    fs::write(&body, &initial).unwrap();
+    let plan = project.preview_object(&request).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read(&body).unwrap(), initial);
+    assert_eq!(fs::read(&code).unwrap(), b"");
+    assert!(project.preview_object(&request).is_err());
+}
+
+#[test]
+fn extension_own_catalog_creates_object_and_manager_modules_only() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let own = id(MetadataKind::Catalog, "F_OwnCatalog", None);
+    let borrowed = id(MetadataKind::Catalog, "ProbeOwner", None);
+    assert_eq!(
+        project.object_schema(Some(&borrowed)).unwrap().module_roles,
+        [] as [ModuleRole; 0]
+    );
+    let request = |owner: &ObjectId, role| ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role,
+    };
+    for role in [ModuleRole::Object, ModuleRole::Manager] {
+        assert!(project.preview_object(&request(&borrowed, role)).is_err());
+    }
+    assert!(
+        project
+            .preview_object(&request(&own, ModuleRole::Module))
+            .is_err()
+    );
+    let initial_roles = project.object_schema(Some(&own)).unwrap().module_roles;
+    assert_eq!(initial_roles.len(), 2);
+    assert!(initial_roles.contains(&ModuleRole::Object));
+    assert!(initial_roles.contains(&ModuleRole::Manager));
+    let descriptor = stand.source().join("Catalogs/F_OwnCatalog.xml");
+    let before = fs::read_to_string(&descriptor).unwrap();
+    for invalid_descriptor in [
+        before.replace(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+        ),
+        before.replacen("version=\"2.20\"", "version=\"2.21\"", 1),
+    ] {
+        assert_ne!(before, invalid_descriptor);
+        fs::write(&descriptor, &invalid_descriptor).unwrap();
+        assert_eq!(
+            project.object_schema(Some(&own)).unwrap().module_roles,
+            [] as [ModuleRole; 0]
+        );
+        assert!(
+            project
+                .preview_object(&request(&own, ModuleRole::Object))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&descriptor).unwrap(), invalid_descriptor);
+    }
+    fs::write(&descriptor, &before).unwrap();
+    for (role, filename) in [
+        (ModuleRole::Object, "ObjectModule.bsl"),
+        (ModuleRole::Manager, "ManagerModule.bsl"),
+    ] {
+        let request = request(&own, role);
+        let plan = project.preview_object(&request).unwrap();
+        let relative = format!("Catalogs/F_OwnCatalog/Ext/{filename}");
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].path, Path::new(&relative));
+        let target = stand.source().join(&relative);
+        assert!(!target.exists());
+        project.apply_object(&plan.prepared).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"");
+        assert_eq!(fs::read_to_string(&descriptor).unwrap(), before);
+        assert!(project.preview_object(&request).is_err());
+    }
+    assert_eq!(
+        project.object_schema(Some(&own)).unwrap().module_roles,
+        [] as [ModuleRole; 0]
+    );
+}
+
+#[test]
+fn extension_own_common_form_module_checks_payload_and_ownership() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-picture-composition/first");
+    for relative in [
+        "Configuration.xml",
+        "CommonForms/F_PictureOwn.xml",
+        "CommonForms/F_PictureOwn/Ext/Form.xml",
+    ] {
+        stand.write(
+            relative,
+            &fs::read_to_string(fixture.join(relative)).unwrap(),
+        );
+    }
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::CommonForm, "F_PictureOwn", None);
+    let request = ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role: ModuleRole::Module,
+    };
+    let schema =
+        |project: &mut ProjectSession| project.object_schema(Some(&owner)).unwrap().module_roles;
+    let relative = "CommonForms/F_PictureOwn/Ext/Form";
+    let payload = stand.source().join(format!("{relative}.xml"));
+    let code = stand.source().join(relative).join("Module.bsl");
+    let initial = fs::read_to_string(&payload).unwrap();
+    let invalid = initial.replacen("version=\"2.20\"", "version=\"2.21\"", 1);
+    assert_ne!(initial, invalid);
+    assert_eq!(schema(project), [ModuleRole::Module]);
+    let plan = project.preview_object(&request).unwrap();
+    fs::write(&payload, &invalid).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    assert_eq!(schema(project), [] as [ModuleRole; 0]);
+    assert!(!code.exists());
+    fs::write(&payload, &initial).unwrap();
+    let descriptor = stand.source().join("CommonForms/F_PictureOwn.xml");
+    let original = fs::read_to_string(&descriptor).unwrap();
+    for invalid in [
+        original.replace(
+            "<FormType>Managed</FormType>",
+            "<FormType>Ordinary</FormType>",
+        ),
+        original.replace(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+        ),
+    ] {
+        assert_ne!(original, invalid);
+        fs::write(&descriptor, &invalid).unwrap();
+        assert_eq!(schema(project), [] as [ModuleRole; 0]);
+        assert!(project.preview_object(&request).is_err());
+        assert!(!code.exists());
+    }
+    fs::write(&descriptor, &original).unwrap();
+    let plan = project.preview_object(&request).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read(code).unwrap(), b"");
+    assert_eq!(fs::read_to_string(payload).unwrap(), initial);
+    assert_eq!(fs::read_to_string(descriptor).unwrap(), original);
+    assert_eq!(schema(project), [] as [ModuleRole; 0]);
+}
+
+#[test]
+fn extension_own_common_picture_creates_descriptor_without_payload() {
+    let stand = extension_stand("Version8_3_27");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-picture-composition/first");
+    for relative in [
+        "Configuration.xml",
+        "CommonPictures/F_OwnIcon.xml",
+        "CommonPictures/F_OwnIcon/Ext/Picture.xml",
+        "CommonPictures/F_OwnIcon/Ext/Picture/Picture.svg",
+        "CommonPictures/ProbeIcon.xml",
+        "CommonPictures/ProbeIcon/Ext/Picture.xml",
+        "CommonPictures/ProbeIcon/Ext/Picture/Picture.svg",
+    ] {
+        stand.write(
+            relative,
+            &fs::read_to_string(fixture.join(relative)).unwrap(),
+        );
+    }
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let root = stand.source();
+    let neighbor = root.join("CommonPictures/ProbeIcon.xml");
+    let neighbor_xml = fs::read(&neighbor).unwrap();
+    let empty = root.join("CommonPictures/F_EmptyIcon");
+    assert!(
+        project
+            .object_schema(None)
+            .unwrap()
+            .kinds
+            .contains(&MetadataKind::CommonPicture)
+    );
+    assert!(
+        project
+            .preview_object(&create_request(
+                MetadataKind::CommonPicture,
+                "UnprefixedIcon",
+                None
+            ))
+            .is_err()
+    );
+    let created = create_with_properties(
+        project,
+        MetadataKind::CommonPicture,
+        "F_EmptyIcon",
+        None,
+        &[],
+    );
+    assert_eq!(created.as_str(), "common-picture:F_EmptyIcon");
+    assert!(!empty.exists());
+    let xml = fs::read_to_string(empty.with_extension("xml")).unwrap();
+    assert!(xml.contains("version=\"2.20\""));
+    assert!(xml.contains("<AvailabilityForChoice>false</AvailabilityForChoice>"));
+    assert!(xml.contains("<AvailabilityForAppearance>false</AvailabilityForAppearance>"));
+    assert_eq!(fs::read(neighbor).unwrap(), neighbor_xml);
+    assert!(
+        project
+            .common_picture_state(&created)
+            .unwrap()
+            .image
+            .is_none()
+    );
 }

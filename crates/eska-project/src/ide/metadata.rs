@@ -276,6 +276,9 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/documentSpreadsheetTemplate"
             | "metadata/reportSpreadsheetTemplate"
             | "metadata/dataProcessorSpreadsheetTemplate"
+            | "metadata/dataProcessorTextTemplate"
+            | "metadata/reportTextTemplate"
+            | "metadata/reportBinaryTemplate"
             | "metadata/externalSpreadsheetTemplate"
             | "metadata/xdtoTypes"
             | "metadata/wsReference"
@@ -285,6 +288,7 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/commonTextTemplate"
             | "metadata/commonHtmlTemplate"
             | "metadata/externalHtmlTemplate"
+            | "metadata/dataProcessorHtmlTemplate"
     )
 }
 
@@ -353,6 +357,14 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         "metadata/binaryTemplateImportBegin" if args.get("name").is_some() => 75,
         "metadata/spreadsheetTemplateImportBegin" if args.get("name").is_some() => 81,
         "metadata/documentSpreadsheetTemplateImportBegin" if args.get("name").is_some() => 85,
+        "metadata/dataProcessorHtmlTemplateImportBegin" if args.get("name").is_some() => 109,
+        "metadata/dataProcessorTextTemplateImportBegin" if args.get("name").is_some() => 106,
+        "metadata/documentTextTemplateImportBegin"
+        | "metadata/documentBinaryTemplateImportBegin"
+            if args.get("name").is_some() =>
+        {
+            104
+        }
         _ => super::resource_import::method(method).map_or(0, |(kind, _)| kind.api_minor()),
     }
 }

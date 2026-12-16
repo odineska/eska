@@ -28,7 +28,9 @@ use crate::project::{
     source_lock::SourceLease,
 };
 pub use template_payload::HtmlCreationLanguage;
-use template_payload::{ExternalTemplateKind, InitialTemplate, NestedTemplateKind};
+use template_payload::{
+    ExternalTemplateKind, InitialTemplate, NestedTemplateKind, OwnedTemplateResource,
+};
 
 impl ProjectSession {
     /// Discover valid owner/kind pairs from the existing configurator schema.
@@ -46,7 +48,7 @@ impl ProjectSession {
             .clone();
         let extension = self.structural_extension();
         let module_roles = if extension {
-            Vec::new()
+            self.extension_module_roles(&module_owner)?
         } else {
             self.missing_module_roles(&module_owner)?
         };
@@ -64,7 +66,7 @@ impl ProjectSession {
             None
         };
         let operations = if extension {
-            if kinds.is_empty() {
+            if kinds.is_empty() && module_roles.is_empty() {
                 Vec::new()
             } else {
                 vec!["create"]
@@ -396,12 +398,250 @@ impl ProjectSession {
         )
     }
 
+    /// Prepare a document text template with reviewed initial bytes in XML 2.20 or 2.21.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_document_text_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentText),
+        )
+    }
+
+    /// Publish a reviewed document text template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_document_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentText),
+        )
+    }
+
+    /// Prepare a data processor text template with reviewed initial bytes in XML 2.20–2.22.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_data_processor_text_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorText),
+        )
+    }
+
+    /// Publish a reviewed data processor text template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_data_processor_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorText),
+        )
+    }
+
+    /// Prepare a report text template with reviewed initial bytes in XML 2.20–2.21.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_report_text_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::ReportText),
+        )
+    }
+
+    /// Publish a reviewed report text template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_report_text_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::ReportText),
+        )
+    }
+
+    /// Prepare a document binary template with reviewed initial bytes in XML 2.20–2.22.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_document_binary_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentBinary),
+        )
+    }
+
+    /// Publish a reviewed document binary template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_document_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DocumentBinary),
+        )
+    }
+
+    /// Prepare a data processor binary template with reviewed initial bytes in XML 2.20–2.21.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_data_processor_binary_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorBinary),
+        )
+    }
+
+    /// Publish a reviewed document binary template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_data_processor_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::DataProcessorBinary),
+        )
+    }
+
+    /// Prepare a report binary template with reviewed initial bytes in XML 2.20–2.21.
+    ///
+    /// # Errors
+    /// Rejects unsupported ownership and profiles, occupied names and invalid contents.
+    pub fn preview_create_report_binary_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::ReportBinary),
+        )
+    }
+
+    /// Publish a reviewed document binary template without changing other resources.
+    ///
+    /// # Errors
+    /// Rejects stale plans, protected destinations and changed payload bytes.
+    pub fn apply_create_report_binary_template(
+        &mut self,
+        prepared: &PreparedObject,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::OwnedResource(OwnedTemplateResource::ReportBinary),
+        )
+    }
+
+    /// Plan an owned data processor HTML template with one registered language.
+    /// # Errors
+    /// Rejects unsupported ownership, XML profiles, language, name or input bytes.
+    pub fn preview_create_data_processor_html_template(
+        &self,
+        owner: &ObjectId,
+        name: &str,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectPlan, ObjectError> {
+        self.preview_create_nested_template(
+            owner,
+            name,
+            bytes,
+            NestedTemplateKind::DataProcessorHtml(language),
+        )
+    }
+
+    /// Apply a reviewed one-page HTML template creation.
+    /// # Errors
+    /// Rejects stale snapshots, protected destinations and modified input bytes.
+    pub fn apply_create_data_processor_html_template(
+        &mut self,
+        prepared: &PreparedObject,
+        language: &ObjectId,
+        bytes: &[u8],
+    ) -> Result<ObjectResult, ObjectError> {
+        self.apply_create_nested_template(
+            prepared,
+            bytes,
+            NestedTemplateKind::DataProcessorHtml(language),
+        )
+    }
+
     fn preview_create_nested_template(
         &self,
         owner: &ObjectId,
         name: &str,
         bytes: &[u8],
-        template: NestedTemplateKind,
+        template: NestedTemplateKind<'_>,
     ) -> Result<ObjectPlan, ObjectError> {
         self.object_plan(
             &ObjectRequest::Create {
@@ -535,7 +775,7 @@ impl ProjectSession {
         &mut self,
         prepared: &PreparedObject,
         bytes: &[u8],
-        template: NestedTemplateKind,
+        template: NestedTemplateKind<'_>,
     ) -> Result<ObjectResult, ObjectError> {
         let ObjectRequest::Create {
             parent: Some(owner),
@@ -846,24 +1086,45 @@ impl ProjectSession {
         {
             return Err(EditError::UnsupportedValue.into());
         }
-        match (initial, *kind, parent.as_ref()) {
+        let nested_owner = match (initial, *kind, parent.as_ref()) {
             (
                 InitialTemplate::NestedSpreadsheet(_, owner, owner_kind),
                 MetadataKind::Template,
                 Some(parent),
-            ) if owner == parent => {
-                let owner = self.reveal_declared_object(owner)?;
-                if owner.kind != owner_kind || owner.parent.is_some() {
-                    return Err(ObjectError::Unsupported(owner.kind));
-                }
-            }
+            ) if owner == parent => Some((owner, owner_kind)),
+            (
+                InitialTemplate::OwnedResource(_, owner, resource),
+                MetadataKind::Template,
+                Some(parent),
+            ) if owner == parent => Some((owner, resource.owner())),
+            (
+                InitialTemplate::DataProcessorHtml { owner, .. },
+                MetadataKind::Template,
+                Some(parent),
+            ) if owner == parent => Some((owner, MetadataKind::DataProcessor)),
             (InitialTemplate::External(_, owner, _), MetadataKind::Template, Some(parent))
-                if owner == parent && self.source.root().id() == owner => {}
-            (InitialTemplate::NestedSpreadsheet(..) | InitialTemplate::External(..), _, _) => {
+                if owner == parent && self.source.root().id() == owner =>
+            {
+                None
+            }
+            (
+                InitialTemplate::NestedSpreadsheet(..)
+                | InitialTemplate::External(..)
+                | InitialTemplate::OwnedResource(..)
+                | InitialTemplate::DataProcessorHtml { .. },
+                _,
+                _,
+            ) => {
                 return Err(EditError::UnsupportedValue.into());
             }
-            (_, MetadataKind::CommonTemplate, None) => {}
+            (_, MetadataKind::CommonTemplate, None) => None,
             _ => return Err(EditError::UnsupportedValue.into()),
+        };
+        if let Some((owner, kind)) = nested_owner {
+            let owner = self.reveal_declared_object(owner)?;
+            if owner.kind != kind || owner.parent.is_some() {
+                return Err(ObjectError::Unsupported(owner.kind));
+            }
         }
         Ok(())
     }
@@ -874,17 +1135,22 @@ impl ProjectSession {
         inputs: &mut Inputs,
     ) -> Result<(), ObjectError> {
         if self.structural_extension() {
-            let ObjectRequest::Create {
-                kind,
-                name,
-                parent,
-                template: None,
-                ..
-            } = request
-            else {
-                return Err(EditError::ReadOnly.into());
-            };
-            self.validate_extension_create(*kind, name, parent.as_ref(), inputs)?;
+            match request {
+                ObjectRequest::Create {
+                    kind,
+                    name,
+                    parent,
+                    template: None,
+                    ..
+                } => {
+                    self.validate_extension_create(*kind, name, parent.as_ref(), inputs)?;
+                }
+                ObjectRequest::CreateModule { owner, role }
+                    if self
+                        .allowed_extension_module_roles(owner, inputs)?
+                        .contains(role) => {}
+                _ => return Err(EditError::ReadOnly.into()),
+            }
         }
         Ok(())
     }

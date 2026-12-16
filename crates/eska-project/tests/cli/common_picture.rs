@@ -120,3 +120,64 @@ fn run(root: &Path, subcommand: &str, request: &Value) -> std::process::Output {
         .output()
         .unwrap()
 }
+
+#[test]
+fn extension_own_picture_replaces_only_png_and_rejects_mixed_wrapper() {
+    let stand = TestDir::new();
+    let source = stand.0.join("src");
+    let dir = source.join("CommonPictures/F_OwnIcon/Ext/Picture");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(stand.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-picture-composition/first");
+    let root = fs::read(fixture.join("Configuration.xml")).unwrap();
+    fs::write(source.join("Configuration.xml"), &root).unwrap();
+    let object = "common-picture:F_OwnIcon";
+    let desc = fs::read(fixture.join("CommonPictures/F_OwnIcon.xml")).unwrap();
+    let desc_path = source.join("CommonPictures/F_OwnIcon.xml");
+    fs::write(&desc_path, &desc).unwrap();
+    let wrapper = dir.with_extension("xml");
+    let good = fs::read_to_string(fixture.join("CommonPictures/F_OwnIcon/Ext/Picture.xml"))
+        .unwrap()
+        .replace("Picture.svg", "Picture.png");
+    let image = dir.join("Picture.png");
+    let before = STANDARD.decode(PNG_A).unwrap();
+    let after = STANDARD.decode(PNG_B).unwrap();
+    fs::write(&image, &before).unwrap();
+    fs::write(&wrapper, &good).unwrap();
+    fs::write(stand.0.join("chosen.png"), &after).unwrap();
+    let state = || {
+        command(&stand.0, "en")
+            .args([
+                "metadata",
+                "common-picture",
+                "--object",
+                object,
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap()
+    };
+    let initial = success(&state());
+    assert_eq!(initial["result"]["writable"], true);
+    let mut req =
+        json!({"schemaVersion":1,"objectId":object,"snapshot":initial["result"]["snapshot"]});
+    let preview = success(&run(&stand.0, "common-picture-preview", &req));
+    req["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
+    assert_eq!(preview["result"]["paths"].as_array().unwrap().len(), 1);
+    fs::write(
+        &wrapper,
+        good.replace("version=\"2.20\"", "version=\"2.21\""),
+    )
+    .unwrap();
+    assert!(!state().status.success());
+    assert!(!run(&stand.0, "common-picture-apply", &req).status.success());
+    assert_eq!(fs::read(&image).unwrap(), before);
+    fs::write(&wrapper, &good).unwrap();
+    success(&run(&stand.0, "common-picture-apply", &req));
+    assert_eq!(fs::read(&image).unwrap(), after);
+    assert_eq!(fs::read_to_string(&wrapper).unwrap(), good);
+    assert_eq!(fs::read(desc_path).unwrap(), desc);
+    assert_eq!(fs::read(source.join("Configuration.xml")).unwrap(), root);
+}

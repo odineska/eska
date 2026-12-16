@@ -61,6 +61,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     WsReference(InspectArgs),
     #[command(disable_help_flag = true)]
+    RoleRights(RoleRightsArgs),
+    #[command(disable_help_flag = true)]
+    RoleRightsPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    RoleRightsApply(InputArgs),
+    #[command(disable_help_flag = true)]
     CommonPicture(InspectArgs),
     #[command(disable_help_flag = true)]
     CommonPicturePreview(CommonPictureInput),
@@ -167,6 +173,36 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CommonBinaryTemplateCreateApply(CommonTemplateFileInput),
     #[command(disable_help_flag = true)]
+    DocumentBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DocumentBinaryTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentBinaryTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentBinaryTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DocumentBinaryTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    ReportBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorBinaryTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportBinaryTemplatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorBinaryTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportBinaryTemplateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorBinaryTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportBinaryTemplateCreatePreview(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorBinaryTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
+    ReportBinaryTemplateCreateApply(CommonTemplateFileInput),
+    #[command(disable_help_flag = true)]
     ExternalBinaryTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
     ExternalBinaryTemplatePreview(CommonTemplateFileInput),
@@ -186,6 +222,36 @@ pub enum MetadataCommand {
     CommonTextTemplatePreview(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     CommonTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    ReportTextTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ReportTextTemplatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ReportTextTemplateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DocumentTextTemplateCreateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ReportTextTemplateCreatePreview(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorTextTemplateCreateApply(CommonTextTemplateInput),
+    #[command(disable_help_flag = true)]
+    ReportTextTemplateCreateApply(CommonTextTemplateInput),
     #[command(disable_help_flag = true)]
     ExternalTextTemplate(InspectArgs),
     #[command(disable_help_flag = true)]
@@ -212,6 +278,16 @@ pub enum MetadataCommand {
     CommonHtmlTemplatePreview(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
     CommonHtmlTemplateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorHtmlTemplate(CommonHtmlTemplateArgs),
+    #[command(disable_help_flag = true)]
+    DataProcessorHtmlTemplatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorHtmlTemplateApply(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorHtmlTemplateCreatePreview(CommonHtmlTemplateInput),
+    #[command(disable_help_flag = true)]
+    DataProcessorHtmlTemplateCreateApply(CommonHtmlTemplateInput),
     #[command(disable_help_flag = true)]
     ExternalHtmlTemplate(CommonHtmlTemplateArgs),
     #[command(disable_help_flag = true)]
@@ -256,6 +332,16 @@ pub enum MetadataCommand {
 pub struct InspectArgs {
     #[arg(long)]
     pub object: Option<String>,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
+pub struct RoleRightsArgs {
+    #[arg(long)]
+    pub object: Option<String>,
+    #[arg(long)]
+    pub role: Option<String>,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
 }
@@ -339,6 +425,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "xdto-types",
         "ws-reference",
         "common-picture",
+        "role-rights",
+        "role-rights-preview",
+        "role-rights-apply",
         "common-picture-preview",
         "common-picture-apply",
         "common-binary-template",
@@ -410,6 +499,14 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
         command.mut_arg("object", |arg| {
             arg.help(locale.text("metadata-object-help"))
         })
+    } else if name == "role-rights" {
+        command
+            .mut_arg("object", |arg| {
+                arg.help(locale.text("metadata-role-object-help"))
+            })
+            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")))
+    } else if matches!(name, "role-rights-preview" | "role-rights-apply") {
+        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
     } else if name == "common-html-template" {
         command
             .mut_arg("object", |arg| {

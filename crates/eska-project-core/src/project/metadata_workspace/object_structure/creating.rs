@@ -187,10 +187,20 @@ fn object_descriptor(
                 owner.kind,
                 MetadataKind::Document | MetadataKind::Report | MetadataKind::DataProcessor
             ) && kind == MetadataKind::Template
-                && (external || template_type == "SpreadsheetDocument")))
-            || !(matches!(owner_version, Some("2.20" | "2.22"))
-                || external && owner_version == Some("2.21"))
-            || template_type == "HTMLDocument" && owner_version != Some("2.20"))
+                && (external
+                    || template_type == "SpreadsheetDocument"
+                    || (owner.kind == MetadataKind::DataProcessor
+                        && matches!(payload, Some(TemplatePayload::Html { owned: true, .. })))
+                    || matches!(payload, Some(TemplatePayload::OwnedResource(_, resource))
+                        if owner.kind == resource.owner()
+                            && owner_version.is_some_and(|version| resource.versions().contains(&version))))))
+            || !matches!(owner_version, Some("2.20" | "2.21" | "2.22"))
+            || template_type == "HTMLDocument"
+                && if external {
+                    owner_version != Some("2.20")
+                } else {
+                    super::super::common_text_template::common_html_version(owner_version).is_none()
+                })
     {
         return Err(crate::project::metadata_objects::invalid(
             "text",

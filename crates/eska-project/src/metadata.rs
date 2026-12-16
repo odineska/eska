@@ -165,6 +165,138 @@ fn common_binary_template_command(
     let parse_id = |id: &Value| serde_json::from_value(id.clone()).map_err(|_| bad());
     let object_failure = crate::ide::authoring::object_failure;
     match command {
+        MetadataCommand::CommonBinaryTemplateCreatePreview(_)
+        | MetadataCommand::CommonBinaryTemplateCreateApply(_)
+        | MetadataCommand::ExternalBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreatePreview(_)
+        | MetadataCommand::ReportBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreateApply(_)
+        | MetadataCommand::ReportBinaryTemplateCreateApply(_)
+        | MetadataCommand::ExternalBinaryTemplateCreateApply(_) => {
+            create_binary_template_command(project, command)
+        }
+        MetadataCommand::CommonBinaryTemplate(args)
+        | MetadataCommand::DocumentBinaryTemplate(args)
+        | MetadataCommand::DataProcessorBinaryTemplate(args)
+        | MetadataCommand::ReportBinaryTemplate(args)
+        | MetadataCommand::ExternalBinaryTemplate(args) => {
+            let id = args.object.as_ref().ok_or_else(bad)?;
+            let id = parse_id(&json!(id))?;
+            match command {
+                MetadataCommand::DataProcessorBinaryTemplate(_) => {
+                    project.data_processor_binary_template(&id)
+                }
+                MetadataCommand::ReportBinaryTemplate(_) => project.report_binary_template(&id),
+                MetadataCommand::DocumentBinaryTemplate(_) => project.document_binary_template(&id),
+                MetadataCommand::ExternalBinaryTemplate(_) => project.external_binary_template(&id),
+                _ => project.common_binary_template(&id),
+            }
+            .map(|state| json!(state))
+            .map_err(object_failure)
+        }
+        MetadataCommand::CommonBinaryTemplatePreview(args)
+        | MetadataCommand::CommonBinaryTemplateApply(args)
+        | MetadataCommand::DocumentBinaryTemplatePreview(args)
+        | MetadataCommand::DataProcessorBinaryTemplatePreview(args)
+        | MetadataCommand::ReportBinaryTemplatePreview(args)
+        | MetadataCommand::DocumentBinaryTemplateApply(args)
+        | MetadataCommand::DataProcessorBinaryTemplateApply(args)
+        | MetadataCommand::ReportBinaryTemplateApply(args)
+        | MetadataCommand::ExternalBinaryTemplatePreview(args)
+        | MetadataCommand::ExternalBinaryTemplateApply(args) => {
+            let (id, expected, output) = read_template_request(
+                &args.input,
+                matches!(
+                    command,
+                    MetadataCommand::CommonBinaryTemplateApply(_)
+                        | MetadataCommand::DocumentBinaryTemplateApply(_)
+                        | MetadataCommand::DataProcessorBinaryTemplateApply(_)
+                        | MetadataCommand::ReportBinaryTemplateApply(_)
+                        | MetadataCommand::ExternalBinaryTemplateApply(_)
+                ),
+            )?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            match command {
+                MetadataCommand::DataProcessorBinaryTemplatePreview(_)
+                | MetadataCommand::DataProcessorBinaryTemplateApply(_) => project
+                    .replace_data_processor_binary_template(
+                        &id,
+                        &expected,
+                        &bytes,
+                        output.as_deref(),
+                    ),
+                MetadataCommand::ReportBinaryTemplatePreview(_)
+                | MetadataCommand::ReportBinaryTemplateApply(_) => project
+                    .replace_report_binary_template(&id, &expected, &bytes, output.as_deref()),
+                MetadataCommand::DocumentBinaryTemplatePreview(_)
+                | MetadataCommand::DocumentBinaryTemplateApply(_) => project
+                    .replace_document_binary_template(&id, &expected, &bytes, output.as_deref()),
+                MetadataCommand::ExternalBinaryTemplatePreview(_)
+                | MetadataCommand::ExternalBinaryTemplateApply(_) => project
+                    .replace_external_binary_template(&id, &expected, &bytes, output.as_deref()),
+                _ => project.replace_common_binary_template(
+                    &id,
+                    &expected,
+                    &bytes,
+                    output.as_deref(),
+                ),
+            }
+            .map(|edit| json!(edit))
+            .map_err(object_failure)
+        }
+        _ => Err(bad()),
+    }
+}
+
+fn create_binary_template_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let bad = || failure("invalid_request");
+    let parse_id = |id: &Value| serde_json::from_value(id.clone()).map_err(|_| bad());
+    let object_failure = crate::ide::authoring::object_failure;
+    match command {
+        MetadataCommand::DocumentBinaryTemplateCreatePreview(args)
+        | MetadataCommand::DataProcessorBinaryTemplateCreatePreview(args)
+        | MetadataCommand::ReportBinaryTemplateCreatePreview(args) => {
+            let field = match command {
+                MetadataCommand::ReportBinaryTemplateCreatePreview(_) => "report",
+                MetadataCommand::DataProcessorBinaryTemplateCreatePreview(_) => "dataProcessor",
+                _ => "document",
+            };
+            let input = read_input(&args.input, &["schemaVersion", "name", field])?;
+            let parent = parse_id(&input[field])?;
+            let name = input["name"].as_str().ok_or_else(bad)?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            match field {
+                "report" => project.preview_create_report_binary_template(&parent, name, &bytes),
+                "dataProcessor" => {
+                    project.preview_create_data_processor_binary_template(&parent, name, &bytes)
+                }
+                _ => project.preview_create_document_binary_template(&parent, name, &bytes),
+            }
+            .map(|plan| crate::ide::authoring::object_plan(&plan))
+            .map_err(object_failure)
+        }
+        MetadataCommand::DocumentBinaryTemplateCreateApply(args)
+        | MetadataCommand::DataProcessorBinaryTemplateCreateApply(args)
+        | MetadataCommand::ReportBinaryTemplateCreateApply(args) => {
+            let prepared = read_template_creation_plan(&args.input)?;
+            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
+            match command {
+                MetadataCommand::ReportBinaryTemplateCreateApply(_) => {
+                    project.apply_create_report_binary_template(&prepared, &bytes)
+                }
+                MetadataCommand::DataProcessorBinaryTemplateCreateApply(_) => {
+                    project.apply_create_data_processor_binary_template(&prepared, &bytes)
+                }
+                _ => project.apply_create_document_binary_template(&prepared, &bytes),
+            }
+            .map(|result| crate::ide::authoring::object_result(&result))
+            .map_err(object_failure)
+        }
         MetadataCommand::CommonBinaryTemplateCreatePreview(args)
         | MetadataCommand::ExternalBinaryTemplateCreatePreview(args) => {
             let external = matches!(
@@ -206,43 +338,6 @@ fn common_binary_template_command(
             .map(|result| crate::ide::authoring::object_result(&result))
             .map_err(object_failure)
         }
-        MetadataCommand::CommonBinaryTemplate(args)
-        | MetadataCommand::ExternalBinaryTemplate(args) => {
-            let id = args.object.as_ref().ok_or_else(bad)?;
-            let id = parse_id(&json!(id))?;
-            if matches!(command, MetadataCommand::ExternalBinaryTemplate(_)) {
-                project.external_binary_template(&id)
-            } else {
-                project.common_binary_template(&id)
-            }
-            .map(|state| json!(state))
-            .map_err(object_failure)
-        }
-        MetadataCommand::CommonBinaryTemplatePreview(args)
-        | MetadataCommand::CommonBinaryTemplateApply(args)
-        | MetadataCommand::ExternalBinaryTemplatePreview(args)
-        | MetadataCommand::ExternalBinaryTemplateApply(args) => {
-            let (id, expected, output) = read_template_request(
-                &args.input,
-                matches!(
-                    command,
-                    MetadataCommand::CommonBinaryTemplateApply(_)
-                        | MetadataCommand::ExternalBinaryTemplateApply(_)
-                ),
-            )?;
-            let bytes = local_resource_bytes(&args.file, MAX_COMMON_TEMPLATE_BINARY_BYTES)?;
-            if matches!(
-                command,
-                MetadataCommand::ExternalBinaryTemplatePreview(_)
-                    | MetadataCommand::ExternalBinaryTemplateApply(_)
-            ) {
-                project.replace_external_binary_template(&id, &expected, &bytes, output.as_deref())
-            } else {
-                project.replace_common_binary_template(&id, &expected, &bytes, output.as_deref())
-            }
-            .map(|edit| json!(edit))
-            .map_err(object_failure)
-        }
         _ => Err(bad()),
     }
 }
@@ -257,6 +352,21 @@ fn resource_command(
         | MetadataCommand::CommonBinaryTemplateApply(_)
         | MetadataCommand::CommonBinaryTemplateCreatePreview(_)
         | MetadataCommand::CommonBinaryTemplateCreateApply(_)
+        | MetadataCommand::DocumentBinaryTemplate(_)
+        | MetadataCommand::DataProcessorBinaryTemplate(_)
+        | MetadataCommand::ReportBinaryTemplate(_)
+        | MetadataCommand::DocumentBinaryTemplatePreview(_)
+        | MetadataCommand::DataProcessorBinaryTemplatePreview(_)
+        | MetadataCommand::ReportBinaryTemplatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateApply(_)
+        | MetadataCommand::DataProcessorBinaryTemplateApply(_)
+        | MetadataCommand::ReportBinaryTemplateApply(_)
+        | MetadataCommand::DocumentBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreatePreview(_)
+        | MetadataCommand::ReportBinaryTemplateCreatePreview(_)
+        | MetadataCommand::DocumentBinaryTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorBinaryTemplateCreateApply(_)
+        | MetadataCommand::ReportBinaryTemplateCreateApply(_)
         | MetadataCommand::ExternalBinaryTemplate(_)
         | MetadataCommand::ExternalBinaryTemplatePreview(_)
         | MetadataCommand::ExternalBinaryTemplateApply(_)
@@ -317,11 +427,44 @@ fn resource_command(
         | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
             spreadsheet_template_command(project, command)
         }
+        MetadataCommand::RoleRights(_)
+        | MetadataCommand::RoleRightsPreview(_)
+        | MetadataCommand::RoleRightsApply(_) => role_rights_command(project, command),
+        MetadataCommand::CommonPicture(_)
+        | MetadataCommand::CommonPicturePreview(_)
+        | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
+        MetadataCommand::WsReference(_)
+        | MetadataCommand::WsReferencePreview(_)
+        | MetadataCommand::WsReferenceApply(_) => ws_reference_command(project, command),
+        _ => return text_resource_command(project, command),
+    })
+}
+
+fn text_resource_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Option<Result<Value, Value>> {
+    Some(match command {
         MetadataCommand::CommonTextTemplate(_)
         | MetadataCommand::CommonTextTemplateCreatePreview(_)
         | MetadataCommand::CommonTextTemplateCreateApply(_)
         | MetadataCommand::CommonTextTemplatePreview(_)
         | MetadataCommand::CommonTextTemplateApply(_)
+        | MetadataCommand::DocumentTextTemplate(_)
+        | MetadataCommand::DataProcessorTextTemplate(_)
+        | MetadataCommand::ReportTextTemplate(_)
+        | MetadataCommand::DocumentTextTemplatePreview(_)
+        | MetadataCommand::DataProcessorTextTemplatePreview(_)
+        | MetadataCommand::ReportTextTemplatePreview(_)
+        | MetadataCommand::DocumentTextTemplateApply(_)
+        | MetadataCommand::DataProcessorTextTemplateApply(_)
+        | MetadataCommand::ReportTextTemplateApply(_)
+        | MetadataCommand::DocumentTextTemplateCreatePreview(_)
+        | MetadataCommand::DocumentTextTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
+        | MetadataCommand::ReportTextTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorTextTemplateCreateApply(_)
+        | MetadataCommand::ReportTextTemplateCreateApply(_)
         | MetadataCommand::ExternalTextTemplate(_)
         | MetadataCommand::ExternalTextTemplatePreview(_)
         | MetadataCommand::ExternalTextTemplateApply(_)
@@ -329,12 +472,6 @@ fn resource_command(
         | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
             common_text_template_command(project, command)
         }
-        MetadataCommand::CommonPicture(_)
-        | MetadataCommand::CommonPicturePreview(_)
-        | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
-        MetadataCommand::WsReference(_)
-        | MetadataCommand::WsReferencePreview(_)
-        | MetadataCommand::WsReferenceApply(_) => ws_reference_command(project, command),
         _ => return html_resource_command(project, command),
     })
 }
@@ -347,12 +484,19 @@ fn html_resource_command(
         MetadataCommand::CommonHtmlPageAdd(_)
         | MetadataCommand::CommonHtmlPageAddPreview(_)
         | MetadataCommand::CommonHtmlPageAddApply(_) => common_html_page_add(project, command),
-        MetadataCommand::CommonHtmlTemplate(_)
-        | MetadataCommand::CommonHtmlTemplateCreatePreview(_)
+        MetadataCommand::CommonHtmlTemplateCreatePreview(_)
         | MetadataCommand::CommonHtmlTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorHtmlTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorHtmlTemplateCreateApply(_) => {
+            common_html_template_creation(project, command)
+        }
+        MetadataCommand::CommonHtmlTemplate(_)
         | MetadataCommand::CommonHtmlTemplatePreview(_)
         | MetadataCommand::CommonHtmlTemplateApply(_)
         | MetadataCommand::ExternalHtmlTemplate(_)
+        | MetadataCommand::DataProcessorHtmlTemplate(_)
+        | MetadataCommand::DataProcessorHtmlTemplatePreview(_)
+        | MetadataCommand::DataProcessorHtmlTemplateApply(_)
         | MetadataCommand::ExternalHtmlTemplatePreview(_)
         | MetadataCommand::ExternalHtmlTemplateApply(_) => {
             common_html_template_command(project, command)
@@ -700,6 +844,149 @@ fn common_text_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
+        MetadataCommand::CommonTextTemplateCreatePreview(_)
+        | MetadataCommand::CommonTextTemplateCreateApply(_)
+        | MetadataCommand::ExternalTextTemplateCreatePreview(_)
+        | MetadataCommand::DocumentTextTemplateCreatePreview(_)
+        | MetadataCommand::DocumentTextTemplateCreateApply(_)
+        | MetadataCommand::DataProcessorTextTemplateCreatePreview(_)
+        | MetadataCommand::ReportTextTemplateCreatePreview(_)
+        | MetadataCommand::DataProcessorTextTemplateCreateApply(_)
+        | MetadataCommand::ReportTextTemplateCreateApply(_)
+        | MetadataCommand::ExternalTextTemplateCreateApply(_) => {
+            create_text_template_command(project, command)
+        }
+        MetadataCommand::CommonTextTemplate(args)
+        | MetadataCommand::DocumentTextTemplate(args)
+        | MetadataCommand::DataProcessorTextTemplate(args)
+        | MetadataCommand::ReportTextTemplate(args)
+        | MetadataCommand::ExternalTextTemplate(args) => {
+            let id = args
+                .object
+                .as_ref()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let id = parse_id(&json!(id))?;
+            match command {
+                MetadataCommand::DocumentTextTemplate(_) => project.document_text_template(&id),
+                MetadataCommand::DataProcessorTextTemplate(_) => {
+                    project.data_processor_text_template(&id)
+                }
+                MetadataCommand::ReportTextTemplate(_) => project.report_text_template(&id),
+                MetadataCommand::ExternalTextTemplate(_) => project.external_text_template(&id),
+                _ => project.common_text_template(&id),
+            }
+            .map(|state| json!(state))
+            .map_err(object_failure)
+        }
+        MetadataCommand::CommonTextTemplatePreview(args)
+        | MetadataCommand::CommonTextTemplateApply(args)
+        | MetadataCommand::DocumentTextTemplatePreview(args)
+        | MetadataCommand::DataProcessorTextTemplatePreview(args)
+        | MetadataCommand::ReportTextTemplatePreview(args)
+        | MetadataCommand::DocumentTextTemplateApply(args)
+        | MetadataCommand::DataProcessorTextTemplateApply(args)
+        | MetadataCommand::ReportTextTemplateApply(args)
+        | MetadataCommand::ExternalTextTemplatePreview(args)
+        | MetadataCommand::ExternalTextTemplateApply(args) => {
+            let input = read_input(
+                &args.input,
+                &["schemaVersion", "objectId", "snapshot", "outputSnapshot"],
+            )?;
+            let id = parse_id(&input["objectId"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let output = if matches!(
+                command,
+                MetadataCommand::CommonTextTemplateApply(_)
+                    | MetadataCommand::DocumentTextTemplateApply(_)
+                    | MetadataCommand::DataProcessorTextTemplateApply(_)
+                    | MetadataCommand::ReportTextTemplateApply(_)
+                    | MetadataCommand::ExternalTextTemplateApply(_)
+            ) {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            match command {
+                MetadataCommand::DocumentTextTemplatePreview(_)
+                | MetadataCommand::DocumentTextTemplateApply(_) => {
+                    project.replace_document_text_template(&id, snapshot, &text, output)
+                }
+                MetadataCommand::DataProcessorTextTemplatePreview(_)
+                | MetadataCommand::DataProcessorTextTemplateApply(_) => {
+                    project.replace_data_processor_text_template(&id, snapshot, &text, output)
+                }
+                MetadataCommand::ReportTextTemplatePreview(_)
+                | MetadataCommand::ReportTextTemplateApply(_) => {
+                    project.replace_report_text_template(&id, snapshot, &text, output)
+                }
+                MetadataCommand::ExternalTextTemplatePreview(_)
+                | MetadataCommand::ExternalTextTemplateApply(_) => {
+                    project.replace_external_text_template(&id, snapshot, &text, output)
+                }
+                _ => project.replace_common_text_template(&id, snapshot, &text, output),
+            }
+            .map(|edit| json!(edit))
+            .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
+fn create_text_template_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    match command {
+        MetadataCommand::DocumentTextTemplateCreatePreview(args)
+        | MetadataCommand::DataProcessorTextTemplateCreatePreview(args)
+        | MetadataCommand::ReportTextTemplateCreatePreview(args) => {
+            let field = match command {
+                MetadataCommand::ReportTextTemplateCreatePreview(_) => "report",
+                MetadataCommand::DataProcessorTextTemplateCreatePreview(_) => "dataProcessor",
+                _ => "document",
+            };
+            let input = read_input(&args.input, &["schemaVersion", "name", field])?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let parent = parse_id(&input[field])?;
+            match field {
+                "report" => project.preview_create_report_text_template(&parent, name, &bytes),
+                "dataProcessor" => {
+                    project.preview_create_data_processor_text_template(&parent, name, &bytes)
+                }
+                _ => project.preview_create_document_text_template(&parent, name, &bytes),
+            }
+            .map(|plan| crate::ide::authoring::object_plan(&plan))
+            .map_err(crate::ide::authoring::object_failure)
+        }
+        MetadataCommand::DocumentTextTemplateCreateApply(args)
+        | MetadataCommand::DataProcessorTextTemplateCreateApply(args)
+        | MetadataCommand::ReportTextTemplateCreateApply(args) => {
+            let prepared = read_template_creation_plan(&args.input)?;
+            let bytes = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            match command {
+                MetadataCommand::ReportTextTemplateCreateApply(_) => {
+                    project.apply_create_report_text_template(&prepared, &bytes)
+                }
+                MetadataCommand::DataProcessorTextTemplateCreateApply(_) => {
+                    project.apply_create_data_processor_text_template(&prepared, &bytes)
+                }
+                _ => project.apply_create_document_text_template(&prepared, &bytes),
+            }
+            .map(|result| crate::ide::authoring::object_result(&result))
+            .map_err(crate::ide::authoring::object_failure)
+        }
         MetadataCommand::CommonTextTemplateCreatePreview(args)
         | MetadataCommand::ExternalTextTemplateCreatePreview(args) => {
             let external = matches!(
@@ -739,58 +1026,6 @@ fn common_text_template_command(
             }
             .map(|result| crate::ide::authoring::object_result(&result))
             .map_err(crate::ide::authoring::object_failure)
-        }
-        MetadataCommand::CommonTextTemplate(args) | MetadataCommand::ExternalTextTemplate(args) => {
-            let id = args
-                .object
-                .as_ref()
-                .ok_or_else(|| failure("invalid_request"))?;
-            let id = parse_id(&json!(id))?;
-            if matches!(command, MetadataCommand::ExternalTextTemplate(_)) {
-                project.external_text_template(&id)
-            } else {
-                project.common_text_template(&id)
-            }
-            .map(|state| json!(state))
-            .map_err(object_failure)
-        }
-        MetadataCommand::CommonTextTemplatePreview(args)
-        | MetadataCommand::CommonTextTemplateApply(args)
-        | MetadataCommand::ExternalTextTemplatePreview(args)
-        | MetadataCommand::ExternalTextTemplateApply(args) => {
-            let input = read_input(
-                &args.input,
-                &["schemaVersion", "objectId", "snapshot", "outputSnapshot"],
-            )?;
-            let id = parse_id(&input["objectId"])?;
-            let snapshot = input["snapshot"]
-                .as_str()
-                .ok_or_else(|| failure("invalid_request"))?;
-            let output = if matches!(
-                command,
-                MetadataCommand::CommonTextTemplateApply(_)
-                    | MetadataCommand::ExternalTextTemplateApply(_)
-            ) {
-                Some(
-                    input["outputSnapshot"]
-                        .as_str()
-                        .ok_or_else(|| failure("invalid_request"))?,
-                )
-            } else {
-                None
-            };
-            let text = local_resource_bytes(&args.text, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            if matches!(
-                command,
-                MetadataCommand::ExternalTextTemplatePreview(_)
-                    | MetadataCommand::ExternalTextTemplateApply(_)
-            ) {
-                project.replace_external_text_template(&id, snapshot, &text, output)
-            } else {
-                project.replace_common_text_template(&id, snapshot, &text, output)
-            }
-            .map(|edit| json!(edit))
-            .map_err(object_failure)
         }
         _ => Err(failure("invalid_request")),
     }
@@ -896,6 +1131,68 @@ fn external_html_template_creation(
     }
 }
 
+fn common_html_template_creation(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let object_failure = crate::ide::authoring::object_failure;
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    match command {
+        MetadataCommand::CommonHtmlTemplateCreatePreview(args)
+        | MetadataCommand::DataProcessorHtmlTemplateCreatePreview(args) => {
+            let owned = matches!(
+                command,
+                MetadataCommand::DataProcessorHtmlTemplateCreatePreview(_)
+            );
+            let fields: &[&str] = if owned {
+                &["schemaVersion", "name", "languageObject", "dataProcessor"]
+            } else {
+                &["schemaVersion", "name", "languageObject"]
+            };
+            let input = read_input(&args.input, fields)?;
+            let name = input["name"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let language = parse_id(&input["languageObject"])?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let plan = if owned {
+                project.preview_create_data_processor_html_template(
+                    &parse_id(&input["dataProcessor"])?,
+                    name,
+                    &language,
+                    &html,
+                )
+            } else {
+                project.preview_create_common_html_template(name, &language, &html)
+            }
+            .map_err(object_failure)?;
+            let mut result = crate::ide::authoring::object_plan(&plan);
+            result["languageObject"] = json!(language);
+            Ok(result)
+        }
+        MetadataCommand::CommonHtmlTemplateCreateApply(args)
+        | MetadataCommand::DataProcessorHtmlTemplateCreateApply(args) => {
+            let input = read_json(&args.input)?;
+            let prepared = template_creation_plan(&input)?;
+            let language = parse_id(&input["result"]["languageObject"])?;
+            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
+            let result = if matches!(
+                command,
+                MetadataCommand::DataProcessorHtmlTemplateCreateApply(_)
+            ) {
+                project.apply_create_data_processor_html_template(&prepared, &language, &html)
+            } else {
+                project.apply_create_common_html_template(&prepared, &language, &html)
+            };
+            result
+                .map(|result| crate::ide::authoring::object_result(&result))
+                .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
+}
+
 fn common_html_template_command(
     project: &mut ProjectSession,
     command: &MetadataCommand,
@@ -904,34 +1201,14 @@ fn common_html_template_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     match command {
-        MetadataCommand::CommonHtmlTemplateCreatePreview(args) => {
-            let input = read_input(&args.input, &["schemaVersion", "name", "languageObject"])?;
-            let name = input["name"]
-                .as_str()
-                .ok_or_else(|| failure("invalid_request"))?;
-            let language = parse_id(&input["languageObject"])?;
-            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            let plan = project
-                .preview_create_common_html_template(name, &language, &html)
-                .map_err(object_failure)?;
-            let mut result = crate::ide::authoring::object_plan(&plan);
-            result["languageObject"] = json!(language);
-            Ok(result)
-        }
-        MetadataCommand::CommonHtmlTemplateCreateApply(args) => {
-            let input = read_json(&args.input)?;
-            let prepared = template_creation_plan(&input)?;
-            let language = parse_id(&input["result"]["languageObject"])?;
-            let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            project
-                .apply_create_common_html_template(&prepared, &language, &html)
-                .map(|result| crate::ide::authoring::object_result(&result))
-                .map_err(object_failure)
-        }
-        MetadataCommand::CommonHtmlTemplate(args) | MetadataCommand::ExternalHtmlTemplate(args) => {
+        MetadataCommand::CommonHtmlTemplate(args)
+        | MetadataCommand::ExternalHtmlTemplate(args)
+        | MetadataCommand::DataProcessorHtmlTemplate(args) => {
             let id = parse_id(&json!(args.object))?;
             if matches!(command, MetadataCommand::ExternalHtmlTemplate(_)) {
                 project.external_html_template(&id, &args.language)
+            } else if matches!(command, MetadataCommand::DataProcessorHtmlTemplate(_)) {
+                project.data_processor_html_template(&id, &args.language)
             } else {
                 project.common_html_template(&id, &args.language)
             }
@@ -940,6 +1217,8 @@ fn common_html_template_command(
         }
         MetadataCommand::CommonHtmlTemplatePreview(args)
         | MetadataCommand::CommonHtmlTemplateApply(args)
+        | MetadataCommand::DataProcessorHtmlTemplatePreview(args)
+        | MetadataCommand::DataProcessorHtmlTemplateApply(args)
         | MetadataCommand::ExternalHtmlTemplatePreview(args)
         | MetadataCommand::ExternalHtmlTemplateApply(args) => {
             let input = read_input(
@@ -962,6 +1241,7 @@ fn common_html_template_command(
             let output = if matches!(
                 command,
                 MetadataCommand::CommonHtmlTemplateApply(_)
+                    | MetadataCommand::DataProcessorHtmlTemplateApply(_)
                     | MetadataCommand::ExternalHtmlTemplateApply(_)
             ) {
                 Some(required("outputSnapshot")?)
@@ -969,28 +1249,19 @@ fn common_html_template_command(
                 None
             };
             let html = local_resource_bytes(&args.html, MAX_COMMON_TEMPLATE_TEXT_BYTES)?;
-            let edit = if matches!(
-                command,
+            let replace = match command {
                 MetadataCommand::ExternalHtmlTemplatePreview(_)
-                    | MetadataCommand::ExternalHtmlTemplateApply(_)
-            ) {
-                project.replace_external_html_template(
-                    &id,
-                    language,
-                    required("snapshot")?,
-                    &html,
-                    output,
-                )
-            } else {
-                project.replace_common_html_template(
-                    &id,
-                    language,
-                    required("snapshot")?,
-                    &html,
-                    output,
-                )
-            }
-            .map_err(object_failure)?;
+                | MetadataCommand::ExternalHtmlTemplateApply(_) => {
+                    ProjectSession::replace_external_html_template
+                }
+                MetadataCommand::DataProcessorHtmlTemplatePreview(_)
+                | MetadataCommand::DataProcessorHtmlTemplateApply(_) => {
+                    ProjectSession::replace_data_processor_html_template
+                }
+                _ => ProjectSession::replace_common_html_template,
+            };
+            let edit = replace(project, &id, language, required("snapshot")?, &html, output)
+                .map_err(object_failure)?;
             let mut result = json!(edit);
             result["language"] = json!(language);
             Ok(result)
@@ -1017,6 +1288,68 @@ fn local_resource_bytes(path: &Path, limit: usize) -> Result<Vec<u8>, Value> {
         return Err(failure("input_too_large"));
     }
     Ok(bytes)
+}
+
+fn role_rights_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    let object_failure = crate::ide::authoring::object_failure;
+    match command {
+        MetadataCommand::RoleRights(args) => {
+            let object = args
+                .object
+                .as_ref()
+                .map(|value| parse_id(&json!(value)))
+                .transpose()?;
+            let role = args
+                .role
+                .as_ref()
+                .map(|value| parse_id(&json!(value)))
+                .transpose()?;
+            project
+                .role_rights(object.as_ref(), role.as_ref())
+                .map(|state| json!(state))
+                .map_err(object_failure)
+        }
+        MetadataCommand::RoleRightsPreview(args) | MetadataCommand::RoleRightsApply(args) => {
+            let input = read_input(
+                &args.input,
+                &[
+                    "schemaVersion",
+                    "objectId",
+                    "roleId",
+                    "snapshot",
+                    "changes",
+                    "outputSnapshot",
+                ],
+            )?;
+            let object = parse_id(&input["objectId"])?;
+            let role = parse_id(&input["roleId"])?;
+            let snapshot = input["snapshot"]
+                .as_str()
+                .ok_or_else(|| failure("invalid_request"))?;
+            let changes: Vec<eska_project_core::project::metadata_workspace::RoleChange> =
+                serde_json::from_value(input["changes"].clone())
+                    .map_err(|_| failure("invalid_request"))?;
+            let output = if matches!(command, MetadataCommand::RoleRightsApply(_)) {
+                Some(
+                    input["outputSnapshot"]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid_request"))?,
+                )
+            } else {
+                None
+            };
+            project
+                .edit_role_rights(&object, &role, snapshot, &changes, output)
+                .map(|result| json!(result))
+                .map_err(object_failure)
+        }
+        _ => Err(failure("invalid_request")),
+    }
 }
 
 fn common_picture_command(

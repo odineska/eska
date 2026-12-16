@@ -28,6 +28,8 @@ mod libraries;
 mod metadata_creation;
 #[path = "cli/metadata_inventory.rs"]
 mod metadata_inventory;
+#[path = "cli/role_rights.rs"]
+mod role_rights;
 #[path = "cli/ws_reference.rs"]
 mod ws_reference;
 #[path = "cli/xdto.rs"]

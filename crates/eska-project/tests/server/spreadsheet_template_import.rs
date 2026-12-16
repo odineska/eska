@@ -57,22 +57,26 @@ fn spreadsheet_creation_negotiates_81_and_publishes_only_the_reviewed_exact_payl
 #[test]
 fn spreadsheet_cell_rpc_checks_version_permission_generation_and_review() {
     check_spreadsheet_cell_rpc(None, "2.20");
+    check_spreadsheet_cell_rpc(None, "2.21");
 }
 
 #[test]
 fn document_spreadsheet_cell_rpc_binds_owner_and_requires_minor_87() {
     check_spreadsheet_cell_rpc(Some("Document"), "2.20");
+    check_spreadsheet_cell_rpc(Some("Document"), "2.21");
 }
 
 #[test]
 fn report_spreadsheet_cell_rpc_requires_minor_88() {
     check_spreadsheet_cell_rpc(Some("Report"), "2.20");
+    check_spreadsheet_cell_rpc(Some("Report"), "2.21");
     check_spreadsheet_cell_rpc(Some("Report"), "2.22");
 }
 
 #[test]
 fn data_processor_spreadsheet_cell_rpc_requires_minor_90() {
     check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.20");
+    check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.21");
     check_spreadsheet_cell_rpc(Some("DataProcessor"), "2.22");
 }
 
@@ -426,18 +430,21 @@ fn check_nested_spreadsheet_import(kind: &str, required: u32) {
 #[test]
 fn document_spreadsheet_creation_is_opt_in_and_does_not_change_module() {
     check_nested_creation("2.20", "Document", 85);
+    check_nested_creation("2.21", "Document", 85);
     check_nested_creation("2.22", "Document", 85);
 }
 
 #[test]
 fn report_spreadsheet_creation_is_opt_in_and_does_not_assign_a_main_schema() {
     check_nested_creation("2.20", "Report", 89);
+    check_nested_creation("2.21", "Report", 89);
     check_nested_creation("2.22", "Report", 89);
 }
 
 #[test]
-fn data_processor_spreadsheet_creation_is_opt_in_for_both_supported_xml_profiles() {
+fn data_processor_spreadsheet_creation_is_opt_in_for_supported_xml_profiles() {
     check_nested_creation("2.20", "DataProcessor", 91);
+    check_nested_creation("2.21", "DataProcessor", 91);
     check_nested_creation("2.22", "DataProcessor", 91);
 }
 

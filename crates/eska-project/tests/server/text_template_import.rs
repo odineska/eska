@@ -7,11 +7,17 @@ const INITIAL: &[u8] = "\u{feff}Строка\r\nВторая\nТретья".as_b
 
 #[test]
 fn text_template_import_scopes_creation_and_exact_replacement_to_one_review() {
+    for profile in ["2.20", "2.21", "2.22"] {
+        check_common_text_template_import(profile);
+    }
+}
+
+fn check_common_text_template_import(profile: &str) {
     let dir = support::TestDir::new();
     let root = dir.0.join("template");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
-    fs::write(src.join("Configuration.xml"), "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.22'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>").unwrap();
+    fs::write(src.join("Configuration.xml"), format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{profile}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>")).unwrap();
     let mut client = Client::new(&root, "ru");
     let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":71},"client":{"name":"text-test","version":"1"},"allowPropertyEdits":true}));
     assert_eq!(
@@ -34,6 +40,9 @@ fn text_template_import_scopes_creation_and_exact_replacement_to_one_review() {
     assert_eq!(saved["objectId"], ID);
     assert_eq!(fs::read(&file).unwrap(), INITIAL);
     let original = fs::read(&descriptor).unwrap();
+    let xml = std::str::from_utf8(&original).unwrap();
+    assert!(xml.contains(&format!("version=\"{profile}\"")));
+    assert!(xml.contains("<TemplateType>TextDocument</TemplateType>"));
 
     args.as_object_mut().unwrap().remove("name");
     args["objectId"] = json!(ID);
@@ -181,4 +190,341 @@ fn check_external_text(project_type: ProjectType, tag: &str, id_kind: &str, vers
         assert_eq!(fs::read_to_string(&descriptor).unwrap(), desc_xml);
         client.finish();
     }
+}
+
+#[test]
+fn report_resource_uploads_negotiate_minor_and_preserve_unrelated_files() {
+    for version in ["2.20", "2.21"] {
+        check_nested_template_upload(false, NestedOwner::Report, version);
+        check_nested_template_upload(true, NestedOwner::Report, version);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NestedOwner {
+    Document,
+    DataProcessor,
+    Report,
+}
+
+#[test]
+fn document_template_uploads_negotiate_their_minors_and_only_write_the_reviewed_payload() {
+    check_nested_template_upload(false, NestedOwner::Document, "2.21");
+    check_nested_template_upload(true, NestedOwner::Document, "2.21");
+}
+
+#[test]
+fn processor_text_template_rpc_105_is_replacement_only_and_checks_write_permission() {
+    for xml_version in ["2.20", "2.21", "2.22"] {
+        check_nested_template_upload(false, NestedOwner::DataProcessor, xml_version);
+    }
+}
+
+#[test]
+fn processor_binary_template_rpc_107_supports_create_and_replace() {
+    check_nested_template_upload(true, NestedOwner::DataProcessor, "2.20");
+}
+
+struct NestedTemplateCase {
+    kind: &'static str,
+    suffix: &'static str,
+    method: &'static str,
+    version: u32,
+    original: &'static [u8],
+    edited: &'static [u8],
+}
+
+const fn nested_template_case(binary: bool, owner: NestedOwner) -> NestedTemplateCase {
+    if binary {
+        return NestedTemplateCase {
+            kind: "BinaryData",
+            suffix: "bin",
+            method: match owner {
+                NestedOwner::Document => "documentBinaryTemplate",
+                NestedOwner::DataProcessor => "dataProcessorBinaryTemplate",
+                NestedOwner::Report => "reportBinaryTemplate",
+            },
+            version: match owner {
+                NestedOwner::Document => 103,
+                NestedOwner::DataProcessor => 107,
+                NestedOwner::Report => 111,
+            },
+            original: b"\0\xffold",
+            edited: b"\xff\0new",
+        };
+    }
+    NestedTemplateCase {
+        kind: "TextDocument",
+        suffix: "txt",
+        method: match owner {
+            NestedOwner::Document => "documentTextTemplate",
+            NestedOwner::DataProcessor => "dataProcessorTextTemplate",
+            NestedOwner::Report => "reportTextTemplate",
+        },
+        version: match owner {
+            NestedOwner::Document => 102,
+            NestedOwner::DataProcessor => 105,
+            NestedOwner::Report => 110,
+        },
+        original: INITIAL,
+        edited: "Изменено\r\n".as_bytes(),
+    }
+}
+
+const fn nested_template_owner(owner: NestedOwner) -> (&'static str, &'static str, &'static str) {
+    match owner {
+        NestedOwner::DataProcessor => ("DataProcessors", "DataProcessor", "data-processor"),
+        NestedOwner::Document => ("Documents", "Document", "document"),
+        NestedOwner::Report => ("Reports", "Report", "report"),
+    }
+}
+
+fn check_nested_template_upload(binary: bool, object_owner: NestedOwner, xml_version: &str) {
+    let processor = object_owner == NestedOwner::DataProcessor;
+    let NestedTemplateCase {
+        kind,
+        suffix,
+        method,
+        version,
+        original,
+        edited,
+    } = nested_template_case(binary, object_owner);
+    let capability = format!("{method}Import");
+    let action = |step| format!("metadata/{capability}{step}");
+    let info = format!("metadata/{method}");
+    let dir = support::TestDir::new();
+    let root = dir.0.join("doc-text");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let src = root.join("src");
+    let config = src.join("Configuration.xml");
+    let (dir_name, owner_tag, owner_kind) = nested_template_owner(object_owner);
+    let owner_path = format!("{dir_name}/Demo.xml");
+    let desc_path = format!("{dir_name}/Demo/Templates/Probe.xml");
+    let owner = src.join(&owner_path);
+    let desc = src.join(&desc_path);
+    let body_path = format!("{dir_name}/Demo/Templates/Probe/Ext/Template.{suffix}");
+    let body = src.join(&body_path);
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    fs::write(&config, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{xml_version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><{owner_tag}>Demo</{owner_tag}></ChildObjects></Configuration></MetaDataObject>")).unwrap();
+    fs::write(&owner, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{xml_version}'><{owner_tag} uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Demo</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></{owner_tag}></MetaDataObject>")).unwrap();
+    fs::write(&desc, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{xml_version}'><Template uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType></Properties></Template></MetaDataObject>")).unwrap();
+    fs::write(&body, original).unwrap();
+    let originals = [&config, &owner, &desc].map(|p| fs::read(p).unwrap());
+    for (minor, writable) in [(version - 1, true), (version, false), (version, true)] {
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"text-test","version":"1"},"allowPropertyEdits":writable}));
+        assert_nested_template_capabilities(
+            &hello,
+            method,
+            minor == version && writable,
+            object_owner,
+        );
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":format!("{owner_kind}:Demo/template:Probe")});
+        if minor < version {
+            assert_eq!(client.response(&info, &args)["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        if !(processor && binary) && object_owner != NestedOwner::Report {
+            assert_nested_creation_unavailable(
+                &mut client,
+                &args,
+                &action("Begin"),
+                edited,
+                processor,
+            );
+        }
+        let info = client.request(&info, &args);
+        let paths: Vec<_> = info["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "Configuration.xml",
+                desc_path.as_str(),
+                body_path.as_str(),
+                owner_path.as_str()
+            ]
+        );
+        args["snapshot"] = info["snapshot"].clone();
+        args["bytes"] = json!(edited.len());
+        args["digest"] = json!(snapshot_bytes(edited));
+        if !writable {
+            assert!(client.response(&action("Begin"), &args)["error"].is_object());
+            client.finish();
+            continue;
+        }
+        assert_nested_template_bad_options(&mut client, &action("Begin"), &args, processor);
+        args["uploadId"] = client.request(&action("Begin"), &args)["uploadId"].clone();
+        args["offset"] = json!(0);
+        args["data"] = json!(STANDARD.encode(edited));
+        assert!(client.response("metadata/textTemplateImportChunk", &args)["error"].is_object());
+        client.request(&action("Chunk"), &args);
+        let plan = client.request(&action("Preview"), &args);
+        assert_eq!(plan["paths"], json!([body_path]));
+        assert_eq!(fs::read(&body).unwrap(), original);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        client.request(&action("Apply"), &args);
+        assert_eq!(fs::read(&body).unwrap(), edited);
+        assert_eq!(
+            [&config, &owner, &desc].map(|p| fs::read(p).unwrap()),
+            originals
+        );
+        client.finish();
+    }
+    check_nested_template_creation(&root, method, suffix, edited, object_owner);
+}
+
+fn assert_nested_template_capabilities(
+    hello: &serde_json::Value,
+    method: &str,
+    writable: bool,
+    object_owner: NestedOwner,
+) {
+    let capabilities = &hello["capabilities"];
+    assert_eq!(
+        capabilities[format!("{method}Import")].is_object(),
+        writable
+    );
+    if object_owner == NestedOwner::Report {
+        assert_eq!(
+            capabilities[format!("{method}Create")].as_bool(),
+            writable.then_some(true)
+        );
+    }
+}
+
+fn assert_nested_template_bad_options(
+    client: &mut Client,
+    method: &str,
+    args: &serde_json::Value,
+    replacement_only: bool,
+) {
+    let extra_fields: &[_] = if replacement_only {
+        &[("language", "ru"), ("name", "Another")]
+    } else {
+        &[("language", "ru")]
+    };
+    for &(key, value) in extra_fields {
+        let mut invalid = args.clone();
+        invalid[key] = json!(value);
+        assert!(client.response(method, &invalid)["error"].is_object());
+    }
+}
+
+fn assert_nested_creation_unavailable(
+    client: &mut Client,
+    args: &serde_json::Value,
+    method: &str,
+    bytes: &[u8],
+    processor: bool,
+) {
+    let mut create = json!({
+        "sessionId": args["sessionId"], "projectId": args["projectId"], "generation": args["generation"],
+        "name":"NewProbe", "bytes":bytes.len(), "digest":snapshot_bytes(bytes)
+    });
+    if processor {
+        create["dataProcessor"] = json!("data-processor:Demo");
+    } else {
+        create["document"] = json!("document:Demo");
+    }
+    assert_eq!(client.response(method, &create)["error"]["code"], -32601);
+}
+
+fn check_nested_template_creation(
+    root: &std::path::Path,
+    method: &str,
+    suffix: &str,
+    bytes: &[u8],
+    object_owner: NestedOwner,
+) {
+    let source = root.join("src");
+    let (parent, directory, field, minor) = if object_owner == NestedOwner::Report {
+        (
+            "report:Demo",
+            "Reports",
+            "report",
+            if suffix == "bin" { 111 } else { 110 },
+        )
+    } else if object_owner == NestedOwner::DataProcessor {
+        (
+            "data-processor:Demo",
+            "DataProcessors",
+            "dataProcessor",
+            if suffix == "bin" { 107 } else { 106 },
+        )
+    } else {
+        ("document:Demo", "Documents", "document", 104)
+    };
+    let bsl = source.join(format!("{directory}/Demo/Ext/ManagerModule.bsl"));
+    fs::create_dir_all(bsl.parent().unwrap()).unwrap();
+    fs::write(&bsl, b"// printing stays untouched").unwrap();
+    let mut client = Client::new(root, "ru");
+    let resource = format!("{method}Import");
+    let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"resource-test","version":"1"},"allowPropertyEdits":true}));
+    let create = format!("{method}Create");
+    assert_eq!(hello["capabilities"][&create], true);
+    let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &opened["projects"][0];
+    let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "name":"NewProbe","bytes":bytes.len(),"digest":snapshot_bytes(bytes)});
+    args[field] = json!(parent);
+    let stage = |action| format!("metadata/{resource}{action}");
+    if object_owner == NestedOwner::Report {
+        for (field, value) in [
+            ("language", json!("ru")),
+            ("dataProcessor", json!("data-processor:Demo")),
+            ("document", json!("document:Demo")),
+        ] {
+            let mut invalid = args.clone();
+            invalid[field] = value;
+            assert!(client.response(&stage("Begin"), &invalid)["error"].is_object());
+        }
+    }
+    let target = format!("{directory}/Demo/Templates/NewProbe/Ext/Template.{suffix}");
+    let owner = source.join(format!("{directory}/Demo.xml"));
+    let original = fs::read(&owner).unwrap();
+    let mut wrong = args.clone();
+    wrong["name"] = json!("Probe");
+    let duplicate = client.request(&stage("Begin"), &wrong);
+    wrong["uploadId"] = duplicate["uploadId"].clone();
+    wrong["offset"] = json!(0);
+    wrong["data"] = json!(STANDARD.encode(bytes));
+    client.request(&stage("Chunk"), &wrong);
+    assert!(client.response(&stage("Preview"), &wrong)["error"].is_object());
+    args["uploadId"] = client.request(&stage("Begin"), &args)["uploadId"].clone();
+    args["offset"] = json!(0);
+    args["data"] = json!(STANDARD.encode(bytes));
+    client.request(&stage("Chunk"), &args);
+    let plan = client.request(&stage("Preview"), &args);
+    assert_eq!(plan["objectId"], format!("{parent}/template:NewProbe"));
+    let mut paths: Vec<_> = plan["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| path["value"].as_str().unwrap())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            format!("{directory}/Demo.xml").as_str(),
+            format!("{directory}/Demo/Templates/NewProbe.xml").as_str(),
+            target.as_str()
+        ]
+    );
+    assert_eq!(fs::read(&owner).unwrap(), original);
+    assert!(!source.join(&target).exists());
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let saved = client.request(&stage("Apply"), &args);
+    assert_eq!(saved["objectId"], plan["objectId"]);
+    assert_eq!(fs::read(source.join(target)).unwrap(), bytes);
+    assert_eq!(fs::read(bsl).unwrap(), b"// printing stays untouched");
+    client.finish();
 }

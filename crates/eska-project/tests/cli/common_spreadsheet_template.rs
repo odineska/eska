@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 #[test]
 fn spreadsheet_import_preserves_exact_bytes_and_rejects_stale_or_other_formats() {
     check_spreadsheet_import("2.20");
+    check_spreadsheet_import("2.21");
     check_spreadsheet_import("2.22");
 }
 
@@ -56,9 +57,13 @@ fn check_spreadsheet_import(version: &str) {
     .unwrap();
     assert!(!inspect().status.success());
     fs::write(&descriptor, &metadata).unwrap();
-    fs::write(&descriptor, template_xml.replace("2.20", "2.21")).unwrap();
+    fs::write(
+        &descriptor,
+        template_xml.replace("2.20", if version == "2.21" { "2.22" } else { "2.21" }),
+    )
+    .unwrap();
     assert!(!inspect().status.success());
-    fs::write(&config, root_xml.replace("2.20", "2.21")).unwrap();
+    fs::write(&config, root_xml.replace("2.20", "2.23")).unwrap();
     assert!(!inspect().status.success());
     fs::write(&config, &root).unwrap();
     fs::write(&descriptor, &metadata).unwrap();
@@ -100,6 +105,7 @@ fn check_spreadsheet_import(version: &str) {
 #[test]
 fn spreadsheet_creation_uses_reviewed_registration_descriptor_and_only_the_selected_bytes() {
     check_spreadsheet_creation("2.20");
+    check_spreadsheet_creation("2.21");
     check_spreadsheet_creation("2.22");
 }
 
@@ -137,12 +143,9 @@ fn check_spreadsheet_creation(version: &str) {
     fs::write(&selected, "<document/>").unwrap();
     assert!(!call("spreadsheet", "preview", &input).status.success());
     fs::write(&selected, body).unwrap();
-    fs::write(&config, initial.replace("2.20", "2.21")).unwrap();
+    fs::write(&config, initial.replace("2.20", "2.23")).unwrap();
     assert!(!call("spreadsheet", "preview", &input).status.success());
     fs::write(&config, &root).unwrap();
-    if version == "2.22" {
-        assert!(!call("binary", "preview", &input).status.success());
-    }
     let plan = success(&call("spreadsheet", "preview", &input));
     assert_eq!(plan["result"]["files"].as_array().unwrap().len(), 3);
     assert!(!descriptor.exists());

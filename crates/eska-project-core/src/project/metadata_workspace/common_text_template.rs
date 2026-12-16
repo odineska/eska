@@ -47,7 +47,13 @@ pub(super) const EXTRNPROPS: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Text,
+    DocumentText,
+    ReportText,
+    DataProcessorText,
     Binary,
+    DocumentBinary,
+    DataProcessorBinary,
+    ReportBinary,
     Spreadsheet,
     DocumentSpreadsheet,
     ReportSpreadsheet,
@@ -56,6 +62,7 @@ enum Target<'a> {
     ExternalText,
     ExternalBinary,
     Html(&'a str),
+    DataProcessorHtml(&'a str),
     ExternalHtml(&'a str),
 }
 
@@ -67,22 +74,38 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "SpreadsheetDocument",
-            Self::Text | Self::ExternalText => "TextDocument",
-            Self::Binary | Self::ExternalBinary => "BinaryData",
-            Self::Html(_) | Self::ExternalHtml(_) => "HTMLDocument",
+            Self::Text
+            | Self::ReportText
+            | Self::DocumentText
+            | Self::DataProcessorText
+            | Self::ExternalText => "TextDocument",
+            Self::Binary
+            | Self::DocumentBinary
+            | Self::ReportBinary
+            | Self::DataProcessorBinary
+            | Self::ExternalBinary => "BinaryData",
+            Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => "HTMLDocument",
         }
     }
 
     const fn single_payload(self) -> Option<&'static str> {
         match self {
-            Self::Text | Self::ExternalText => Some(PAYLOAD),
-            Self::Binary | Self::ExternalBinary => Some(BINARY_PAYLOAD),
+            Self::Text
+            | Self::ReportText
+            | Self::DocumentText
+            | Self::DataProcessorText
+            | Self::ExternalText => Some(PAYLOAD),
+            Self::Binary
+            | Self::DocumentBinary
+            | Self::ReportBinary
+            | Self::DataProcessorBinary
+            | Self::ExternalBinary => Some(BINARY_PAYLOAD),
             Self::Spreadsheet
             | Self::DocumentSpreadsheet
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => Some(XML_PAYLOAD),
-            Self::Html(_) | Self::ExternalHtml(_) => None,
+            Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => None,
         }
     }
 
@@ -94,10 +117,17 @@ impl Target<'_> {
             Self::DataProcessorSpreadsheet => "data-processor-spreadsheet-template",
             Self::ExternalSpreadsheet => "external-spreadsheet-template",
             Self::Text => "common-text-template",
+            Self::DocumentText => "document-text-template",
+            Self::ReportText => "report-text-template",
+            Self::DataProcessorText => "data-processor-text-template",
             Self::ExternalText => "external-text-template",
             Self::Binary => "common-binary-template",
+            Self::DocumentBinary => "document-binary-template",
+            Self::DataProcessorBinary => "data-processor-binary-template",
+            Self::ReportBinary => "report-binary-template",
             Self::ExternalBinary => "external-binary-template",
             Self::Html(_) => "common-html-template",
+            Self::DataProcessorHtml(_) => "data-processor-html-template",
             Self::ExternalHtml(_) => "external-html-template",
         }
     }
@@ -114,9 +144,16 @@ impl Target<'_> {
 
     const fn parent(self) -> Option<(MetadataKind, &'static str)> {
         match self {
-            Self::DocumentSpreadsheet => Some((MetadataKind::Document, "Document")),
-            Self::ReportSpreadsheet => Some((MetadataKind::Report, "Report")),
-            Self::DataProcessorSpreadsheet => Some((MetadataKind::DataProcessor, "DataProcessor")),
+            Self::DocumentSpreadsheet | Self::DocumentText | Self::DocumentBinary => {
+                Some((MetadataKind::Document, "Document"))
+            }
+            Self::ReportSpreadsheet | Self::ReportText | Self::ReportBinary => {
+                Some((MetadataKind::Report, "Report"))
+            }
+            Self::DataProcessorSpreadsheet
+            | Self::DataProcessorText
+            | Self::DataProcessorBinary
+            | Self::DataProcessorHtml(_) => Some((MetadataKind::DataProcessor, "DataProcessor")),
             _ => None,
         }
     }
@@ -128,9 +165,17 @@ impl Target<'_> {
             | Self::ReportSpreadsheet
             | Self::DataProcessorSpreadsheet
             | Self::ExternalSpreadsheet => "spreadsheet",
-            Self::Text | Self::ExternalText => "text",
-            Self::Binary | Self::ExternalBinary => "payload",
-            Self::Html(_) | Self::ExternalHtml(_) => "html",
+            Self::Text
+            | Self::ReportText
+            | Self::DocumentText
+            | Self::DataProcessorText
+            | Self::ExternalText => "text",
+            Self::Binary
+            | Self::DocumentBinary
+            | Self::ReportBinary
+            | Self::DataProcessorBinary
+            | Self::ExternalBinary => "payload",
+            Self::Html(_) | Self::DataProcessorHtml(_) | Self::ExternalHtml(_) => "html",
         }
     }
 }
@@ -286,6 +331,8 @@ pub struct CommonBinaryTemplateState {
     pub path: PathBuf,
     #[serde(skip)]
     pub source_paths: [PathBuf; 3],
+    #[serde(skip)]
+    pub parent_descriptor: Option<PathBuf>,
 }
 
 pub type CommonBinaryTemplateEdit = CommonTemplateEdit<TemplateBinary>;
@@ -353,6 +400,108 @@ impl ProjectSession {
         )
     }
 
+    /// Inspect an owned text template of a registered document in XML 2.20 or 2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn document_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::DocumentText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of a document's existing text payload.
+    ///
+    /// # Errors
+    /// Rejects protected or stale sources and candidates changed after review.
+    pub fn replace_document_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DocumentText,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Inspect an owned text template of a registered report in XML 2.20 or 2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn report_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::ReportText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of a report's existing text payload.
+    ///
+    /// # Errors
+    /// Rejects protected or stale sources and candidates changed after review.
+    pub fn replace_report_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ReportText,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
+    /// Inspect an owned text template of a registered data processor in XML 2.20–2.22.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn data_processor_text_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonTextTemplateState, ObjectError> {
+        Ok(self
+            .template_source(id, Target::DataProcessorText, TemplateText::validate)?
+            .state)
+    }
+
+    /// Preview or apply an exact replacement of a data processor's existing text payload.
+    ///
+    /// # Errors
+    /// Rejects protected or stale sources and candidates changed after review.
+    pub fn replace_data_processor_text_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DataProcessorText,
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
     /// Inspect an existing declared text template in the standalone external report or processor.
     ///
     /// # Errors
@@ -397,6 +546,18 @@ impl ProjectSession {
         language: &str,
     ) -> Result<CommonHtmlTemplateState, ObjectError> {
         self.html_template_page(id, Target::Html(language), language)
+    }
+
+    /// Inspect one existing language page declared by an owned data processor HTML template.
+    ///
+    /// # Errors
+    /// Rejects missing or ambiguous languages and unsupported descriptor or manifest layout.
+    pub fn data_processor_html_template(
+        &self,
+        id: &ObjectId,
+        language: &str,
+    ) -> Result<CommonHtmlTemplateState, ObjectError> {
+        self.html_template_page(id, Target::DataProcessorHtml(language), language)
     }
 
     /// Inspect a declared HTML page of a standalone external processor.
@@ -470,6 +631,28 @@ impl ProjectSession {
         )
     }
 
+    /// Preview or apply an exact UTF-8 byte replacement for one declared page.
+    ///
+    /// # Errors
+    /// Rejects unsupported layouts, stale previews, invalid encodings and protected sources.
+    pub fn replace_data_processor_html_template(
+        &mut self,
+        id: &ObjectId,
+        language: &str,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonTextTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DataProcessorHtml(language),
+            expected,
+            bytes,
+            output,
+            TemplateText::validate,
+        )
+    }
+
     /// Inspect an existing `BinaryData` template without interpreting its contents.
     ///
     /// # Errors
@@ -479,6 +662,102 @@ impl ProjectSession {
         id: &ObjectId,
     ) -> Result<CommonBinaryTemplateState, ObjectError> {
         self.binary_template_state(id, Target::Binary)
+    }
+
+    /// Inspect an existing `BinaryData` template of an owned document in XML 2.20–2.22.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn document_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::DocumentBinary)
+    }
+
+    /// Preview or apply an exact opaque payload replacement in a document template.
+    ///
+    /// # Errors
+    /// Rejects stale snapshots, protected files and candidates changed after review.
+    pub fn replace_document_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DocumentBinary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
+    }
+
+    /// Inspect an existing `BinaryData` template of an owned data processor in XML 2.20–2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn data_processor_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::DataProcessorBinary)
+    }
+
+    /// Preview or apply an exact opaque payload replacement in a data processor template.
+    ///
+    /// # Errors
+    /// Rejects stale snapshots, protected files and candidates changed after review.
+    pub fn replace_data_processor_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::DataProcessorBinary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
+    }
+
+    /// Inspect an existing `BinaryData` template of an owned report in XML 2.20–2.21.
+    ///
+    /// # Errors
+    /// Rejects unregistered templates, mixed XML profiles and unverified layouts.
+    pub fn report_binary_template(
+        &self,
+        id: &ObjectId,
+    ) -> Result<CommonBinaryTemplateState, ObjectError> {
+        self.binary_template_state(id, Target::ReportBinary)
+    }
+
+    /// Preview or apply an exact opaque payload replacement in a report template.
+    ///
+    /// # Errors
+    /// Rejects stale snapshots, protected files and candidates changed after review.
+    pub fn replace_report_binary_template(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        bytes: &[u8],
+        output: Option<&str>,
+    ) -> Result<CommonBinaryTemplateEdit, ObjectError> {
+        self.replace_template_page(
+            id,
+            Target::ReportBinary,
+            expected,
+            bytes,
+            output,
+            TemplateBinary::summarize,
+        )
     }
 
     /// Inspect a registered external `BinaryData` template without opening its payload.
@@ -505,6 +784,7 @@ impl ProjectSession {
             payload: state.text,
             path: state.path,
             source_paths: state.source_paths,
+            parent_descriptor: state.parent_descriptor,
         })
     }
 
@@ -837,6 +1117,20 @@ impl ProjectSession {
             .ok_or_else(|| EditError::Conflict.into())
     }
 
+    /// Discover language codes from the existing verified manifest without loading a page.
+    ///
+    /// # Errors
+    /// Rejects unsupported versions, template types, manifests and inventories.
+    pub fn data_processor_html_template_languages(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Vec<String>, ObjectError> {
+        self.template_layout(id, Target::DataProcessorHtml(""))?
+            .manifest
+            .map(|(_, languages)| languages)
+            .ok_or_else(|| EditError::Conflict.into())
+    }
+
     /// Discover declared pages of a standalone external processor HTML template.
     /// # Errors
     /// Rejects unverified profiles, ownership and inconsistent page inventories.
@@ -887,7 +1181,7 @@ impl ProjectSession {
         let mut inputs = Inputs::default();
         let root_xml = inputs.required(&root, &root_descriptor)?;
         let descriptor_xml = inputs.required(&root, &descriptor)?;
-        let parent_descriptor = if external {
+        let (parent_descriptor, html_version) = if external {
             let parent = current.source.root().id();
             if entry.parent.as_ref() != Some(parent) {
                 return Err(EditError::Conflict.into());
@@ -900,7 +1194,10 @@ impl ProjectSession {
                 &entry.name,
                 target,
             )?;
-            Some((parent.clone(), root_descriptor.clone()))
+            (
+                Some((parent.clone(), root_descriptor.clone())),
+                Some("2.20"),
+            )
         } else if let Some((parent_kind, parent_tag)) = target.parent() {
             let parent = entry.parent.as_ref().ok_or(EditError::Conflict)?;
             let record = current.reveal_declared_object(parent)?;
@@ -914,19 +1211,19 @@ impl ProjectSession {
                 .ok_or(EditError::Conflict)?
                 .path;
             let parent_xml = inputs.required(&root, &path)?;
-            verify_descriptor(
+            let version = verify_descriptor(
                 &root_xml,
                 &descriptor_xml,
                 &entry.name,
                 target,
                 Some((parent_tag, &record.name, &parent_xml)),
             )?;
-            Some((parent.clone(), path))
+            (Some((parent.clone(), path)), version)
         } else {
-            verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
-            None
+            let version = verify_descriptor(&root_xml, &descriptor_xml, &entry.name, target, None)?;
+            (None, version)
         };
-        let manifest = template_payload_layout(&root, &owner, target, &mut inputs)?;
+        let manifest = template_payload_layout(&root, &owner, target, html_version, &mut inputs)?;
         Ok(TemplateLayout {
             current,
             root,
@@ -955,7 +1252,10 @@ impl ProjectSession {
             mut inputs,
             manifest,
         } = self.template_layout(id, target)?;
-        let path = if let Target::Html(language) | Target::ExternalHtml(language) = target {
+        let path = if let Target::Html(language)
+        | Target::DataProcessorHtml(language)
+        | Target::ExternalHtml(language) = target
+        {
             if !manifest
                 .as_ref()
                 .is_some_and(|(_, languages)| languages.iter().any(|entry| entry == language))
@@ -971,7 +1271,11 @@ impl ProjectSession {
                 &root,
                 &path,
                 match target {
-                    Target::Binary | Target::ExternalBinary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
+                    Target::Binary
+                    | Target::DocumentBinary
+                    | Target::ReportBinary
+                    | Target::DataProcessorBinary
+                    | Target::ExternalBinary => MAX_COMMON_TEMPLATE_BINARY_BYTES,
                     Target::Spreadsheet
                     | Target::DocumentSpreadsheet
                     | Target::ReportSpreadsheet
@@ -1051,6 +1355,7 @@ fn template_payload_layout(
     root: &Path,
     owner: &Path,
     target: Target<'_>,
+    html_version: Option<&str>,
     inputs: &mut Inputs,
 ) -> Result<Option<(PathBuf, Vec<String>)>, ObjectError> {
     if !inputs.directory(root, owner)? {
@@ -1070,7 +1375,7 @@ fn template_payload_layout(
         let bytes = inputs
             .read_with_limit(root, &manifest, 64 * 1024)?
             .ok_or_else(|| invalid("html", "unsupported_layout"))?;
-        let languages = html_languages(&bytes)?;
+        let languages = html_languages(&bytes, html_version)?;
         let mut expected = Vec::with_capacity(languages.len() + 1);
         expected.push(PathBuf::from(HTML_MANIFEST));
         expected.extend(languages.iter().map(|lang| html_path(lang)));
@@ -1094,25 +1399,39 @@ fn verify_descriptor(
     name: &str,
     target: Target<'_>,
     parent: Option<(&str, &str, &[u8])>,
-) -> Result<(), ObjectError> {
+) -> Result<Option<&'static str>, ObjectError> {
     let root = xml::document(std::str::from_utf8(root).map_err(|_| EditError::InvalidXml)?)?;
     let descriptor =
         xml::document(std::str::from_utf8(descriptor).map_err(|_| EditError::InvalidXml)?)?;
     let version = root.root_element().attribute("version");
     let body = descriptor.root_element();
+    let html_version = matches!(target, Target::Html(_) | Target::DataProcessorHtml(_))
+        .then(|| common_html_version(version))
+        .flatten();
     let supported = match target {
-        Target::Text
-        | Target::Spreadsheet
-        | Target::DocumentSpreadsheet
-        | Target::ReportSpreadsheet
-        | Target::DataProcessorSpreadsheet => {
-            matches!(version, Some("2.20" | "2.22"))
-        }
         Target::ExternalSpreadsheet
         | Target::ExternalText
         | Target::ExternalBinary
         | Target::ExternalHtml(_) => false, // Checked against the standalone root separately.
-        Target::Html(_) | Target::Binary => version == Some("2.20"),
+        Target::Html(_) | Target::DataProcessorHtml(_) => html_version.is_some(),
+        Target::ReportText => version.is_some_and(|v| REPORT_TEXT_VERSIONS.contains(&v)),
+        Target::DocumentText => version.is_some_and(|v| DOCUMENT_TEXT_VERSIONS.contains(&v)),
+        Target::DataProcessorText => {
+            version.is_some_and(|v| DATA_PROCESSOR_TEXT_VERSIONS.contains(&v))
+        }
+        Target::DocumentBinary => version.is_some_and(|v| DOCUMENT_BINARY_VERSIONS.contains(&v)),
+        Target::DataProcessorBinary => {
+            version.is_some_and(|v| DATA_PROCESSOR_BINARY_VERSIONS.contains(&v))
+        }
+        Target::ReportBinary => version.is_some_and(|v| REPORT_BINARY_VERSIONS.contains(&v)),
+        Target::Text
+        | Target::Binary
+        | Target::Spreadsheet
+        | Target::DocumentSpreadsheet
+        | Target::ReportSpreadsheet
+        | Target::DataProcessorSpreadsheet => {
+            matches!(version, Some("2.20" | "2.21" | "2.22"))
+        }
     };
     if !supported || body.attribute("version") != version {
         return Err(invalid(target.field(), "unsupported_version"));
@@ -1141,7 +1460,8 @@ fn verify_descriptor(
         verify_registration(root.root_element(), "Configuration", "CommonTemplate", name)?;
         "CommonTemplate"
     };
-    verify_template_type(body, object_kind, target, name)
+    verify_template_type(body, object_kind, target, name)?;
+    Ok(html_version)
 }
 
 fn verify_external_template(
@@ -1290,13 +1610,29 @@ pub(super) fn html_path(language: &str) -> PathBuf {
     Path::new(HTML_PAGES).join(format!("{language}.html"))
 }
 
-fn html_languages(bytes: &[u8]) -> Result<Vec<String>, ObjectError> {
+pub(super) const REPORT_BINARY_VERSIONS: &[&str] = &["2.20", "2.21"];
+pub(super) const DATA_PROCESSOR_BINARY_VERSIONS: &[&str] = &["2.20", "2.21"];
+pub(super) const DATA_PROCESSOR_TEXT_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
+pub(super) const REPORT_TEXT_VERSIONS: &[&str] = &["2.20", "2.21"];
+pub(super) const DOCUMENT_TEXT_VERSIONS: &[&str] = &["2.20", "2.21"];
+pub(super) const DOCUMENT_BINARY_VERSIONS: &[&str] = &["2.20", "2.21", "2.22"];
+
+pub(super) fn common_html_version(version: Option<&str>) -> Option<&'static str> {
+    match version {
+        Some("2.20") => Some("2.20"),
+        Some("2.21") => Some("2.21"),
+        _ => None,
+    }
+}
+
+fn html_languages(bytes: &[u8], version: Option<&str>) -> Result<Vec<String>, ObjectError> {
     let bad = || invalid("html", "unsupported_layout");
     let source = std::str::from_utf8(bytes).map_err(|_| bad())?;
     let document = xml::document(source).map_err(|_| bad())?;
     let root = document.root_element();
     if !root.has_tag_name((EXTRNPROPS, "Help"))
-        || root.attribute("version") != Some("2.20")
+        || version.is_none()
+        || root.attribute("version") != version
         || root.attributes().len() != 1
     {
         return Err(bad());
@@ -1352,6 +1688,50 @@ pub(super) fn portable_language(language: &str) -> bool {
 #[cfg(test)]
 mod scalar_tests {
     use super::*;
+
+    #[test]
+    fn common_binary_requires_matching_profiles_and_owned_binary_data() {
+        let config = |version| {
+            format!(
+                "<MetaDataObject xmlns='{MD}' version='{version}'><Configuration><ChildObjects><CommonTemplate>Probe</CommonTemplate></ChildObjects></Configuration></MetaDataObject>"
+            )
+        };
+        let descriptor = |version, kind, extra| {
+            format!(
+                "<MetaDataObject xmlns='{MD}' version='{version}'><CommonTemplate uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType>{extra}</Properties></CommonTemplate></MetaDataObject>"
+            )
+        };
+        for profile in ["2.20", "2.21", "2.22"] {
+            let root = config(profile);
+            let verify = |desc: String| {
+                verify_descriptor(
+                    root.as_bytes(),
+                    desc.as_bytes(),
+                    "Probe",
+                    Target::Binary,
+                    None,
+                )
+            };
+            assert!(verify(descriptor(profile, "BinaryData", "")).is_ok());
+            assert!(verify(descriptor(profile, "AddIn", "")).is_err());
+            for other in ["2.19", "2.20", "2.21", "2.22", "2.23"] {
+                if other != profile {
+                    assert!(verify(descriptor(other, "BinaryData", "")).is_err());
+                }
+            }
+        }
+        let root = config("2.23");
+        assert!(
+            verify_descriptor(
+                root.as_bytes(),
+                descriptor("2.23", "BinaryData", "").as_bytes(),
+                "Probe",
+                Target::Binary,
+                None,
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn metadata_registration_and_template_type_must_be_scalar() {

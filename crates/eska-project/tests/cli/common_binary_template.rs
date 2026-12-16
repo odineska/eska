@@ -140,7 +140,10 @@ fn binary_replacement_refuses_addin_wrong_version_extra_files_and_invalid_size()
     fs::write(&stand.descriptor, descriptor.replace("BinaryData", "AddIn")).unwrap();
     assert!(!stand.inspect("en").status.success());
     fs::write(&stand.root_xml, root_xml.replace("2.20", "2.22")).unwrap();
-    fs::write(&stand.descriptor, descriptor.replace("2.20", "2.22")).unwrap();
+    fs::write(&stand.descriptor, descriptor.replace("2.20", "2.21")).unwrap();
+    assert!(!stand.inspect("en").status.success());
+    fs::write(&stand.root_xml, root_xml.replace("2.20", "2.23")).unwrap();
+    fs::write(&stand.descriptor, descriptor.replace("2.20", "2.23")).unwrap();
     assert!(!stand.inspect("en").status.success());
     fs::write(&stand.root_xml, root_xml).unwrap();
     fs::write(&stand.descriptor, descriptor).unwrap();
@@ -163,7 +166,21 @@ fn binary_replacement_refuses_addin_wrong_version_extra_files_and_invalid_size()
 
 #[test]
 fn binary_creation_is_reviewed_and_atomic_and_produces_an_inspectable_template() {
+    for version in ["2.20", "2.21", "2.22"] {
+        check_binary_creation(version);
+    }
+}
+
+fn check_binary_creation(version: &str) {
     let stand = Stand::new();
+    for path in [&stand.root_xml, &stand.descriptor] {
+        let original = fs::read_to_string(path).unwrap();
+        fs::write(
+            path,
+            original.replace("version=\"2.20\"", &format!("version=\"{version}\"")),
+        )
+        .unwrap();
+    }
     let before = fs::read(&stand.root_xml).unwrap();
     let descriptor = fs::read(&stand.descriptor).unwrap();
     let preview = || {
@@ -209,7 +226,7 @@ fn binary_creation_is_reviewed_and_atomic_and_produces_an_inspectable_template()
     success(&apply(&plan));
     let created = fs::read_to_string(&prospective_descriptor).unwrap();
     assert!(created.contains("<TemplateType>BinaryData</TemplateType>"));
-    assert!(created.contains("version=\"2.20\""));
+    assert!(created.contains(&format!("version=\"{version}\"")));
     assert!(
         fs::read_to_string(&stand.root_xml)
             .unwrap()
@@ -232,6 +249,18 @@ fn binary_creation_is_reviewed_and_atomic_and_produces_an_inspectable_template()
         body["after"]["snapshot"]
     );
     assert!(!apply(&plan).status.success());
+
+    fs::write(&stand.candidate, ORIGINAL).unwrap();
+    let mut replace = json!({"schemaVersion":1,"objectId":"common-template:Новый","snapshot":success(&output)["result"]["snapshot"]});
+    let preview = success(&stand.call("common-binary-template-preview", &replace));
+    assert_eq!(
+        preview["result"]["paths"],
+        json!(["CommonTemplates/Новый/Ext/Template.bin"])
+    );
+    replace["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
+    success(&stand.call("common-binary-template-apply", &replace));
+    assert_eq!(fs::read(payload).unwrap(), ORIGINAL);
+    assert_eq!(fs::read_to_string(prospective_descriptor).unwrap(), created);
 }
 
 #[test]
@@ -239,7 +268,7 @@ fn binary_creation_rejects_unconfirmed_profiles_and_empty_payload() {
     let stand = Stand::new();
     let before = fs::read_to_string(&stand.root_xml).unwrap();
     let request = json!({"schemaVersion":1,"name":"Новый"});
-    for version in ["2.21", "2.22"] {
+    for version in ["2.19", "2.23"] {
         fs::write(&stand.root_xml, before.replace("2.20", version)).unwrap();
         assert!(
             !stand

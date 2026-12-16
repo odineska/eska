@@ -9,7 +9,7 @@ const AFTER: &[u8] = "<Значение>После\r\nбез закрывающ�
 
 #[test]
 fn template_text_replacement_pins_both_sides_and_preserves_non_target_files() {
-    for version in ["2.20", "2.22"] {
+    for version in ["2.20", "2.21", "2.22"] {
         let stand = TestDir::new();
         let root = stand.0.as_path();
         let (configuration, descriptor, body, neighbor) = setup(root, version);
@@ -73,6 +73,9 @@ fn template_text_replacement_pins_both_sides_and_preserves_non_target_files() {
             original.replace("TextDocument", "DataCompositionSchema"),
         )
         .unwrap();
+        assert!(!inspect(root).status.success());
+        let mismatched = if version == "2.21" { "2.22" } else { "2.21" };
+        fs::write(&descriptor, original.replace(version, mismatched)).unwrap();
         assert!(!inspect(root).status.success());
         fs::write(&descriptor, format!("{original}\n")).unwrap();
         assert!(!run(root, "apply", &request).status.success());
@@ -182,7 +185,7 @@ fn template_byte_only_changes_have_distinct_preview_facts_and_reversible_bytes()
 
 #[test]
 fn template_creation_publishes_all_three_files_only_after_review() {
-    for version in ["2.20", "2.22"] {
+    for version in ["2.20", "2.21", "2.22"] {
         let stand = TestDir::new();
         let root = stand.0.as_path();
         let (config, _, _, neighbor) = setup(root, version);
@@ -271,7 +274,7 @@ fn template_creation_publishes_all_three_files_only_after_review() {
 fn template_creation_rejects_unverified_profile() {
     let stand = TestDir::new();
     let root = stand.0.as_path();
-    let (config, _, _, _) = setup(root, "2.21");
+    let (config, _, _, _) = setup(root, "2.23");
     let before = fs::read(&config).unwrap();
     fs::write(root.join("input.txt"), BEFORE).unwrap();
     assert!(
@@ -365,7 +368,12 @@ fn html_fixture(root: &Path, version: &str) -> (std::path::PathBuf, std::path::P
     let manifest = ext.join("Template.xml");
     let pages = ext.join("Template");
     fs::create_dir(&pages).unwrap();
-    fs::write(&manifest, html_manifest("<Page>ru</Page><Page>en</Page>")).unwrap();
+    fs::write(
+        &manifest,
+        html_manifest("<Page>ru</Page><Page>en</Page>")
+            .replace("version='2.20'", &format!("version='{version}'")),
+    )
+    .unwrap();
     fs::write(pages.join("ru.html"), "\u{feff}<p>Соседняя страница</p>").unwrap();
     fs::write(pages.join("en.html"), "<p>Before</p>\r\n").unwrap();
     (manifest, pages)
@@ -429,10 +437,16 @@ fn append_languages(
 
 #[test]
 fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
+    for version in ["2.20", "2.21"] {
+        html_creation_binds_language_descriptors_and_publishes_one_complete_plan_for(version);
+    }
+}
+
+fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan_for(version: &str) {
     let stand = TestDir::new();
     let root = stand.0.as_path();
-    let (config, _, _, neighbor) = setup(root, "2.20");
-    let (english, russian) = append_languages(root, &config, "2.20");
+    let (config, _, _, neighbor) = setup(root, version);
+    let (english, russian) = append_languages(root, &config, version);
     let registration = fs::read_to_string(&config).unwrap();
     let en = fs::read_to_string(&english).unwrap();
     let ru = fs::read_to_string(&russian).unwrap();
@@ -496,7 +510,7 @@ fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
     );
     let owner = fs::read_to_string(&descriptor).unwrap();
     assert!(
-        owner.contains("version=\"2.20\"")
+        owner.contains(&format!("version=\"{version}\""))
             && owner.contains("<TemplateType>HTMLDocument</TemplateType>")
     );
     assert!(
@@ -509,7 +523,7 @@ fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
     assert!(
         fs::read_to_string(&manifest)
             .unwrap()
-            .contains("<Page>en</Page>")
+            .contains(&format!("version=\"{version}\">\n\t<Page>en</Page>"))
     );
     assert_eq!(fs::read(&page).unwrap(), html);
     assert!(!page.with_file_name("ru.html").exists());
@@ -521,7 +535,7 @@ fn html_creation_binds_language_descriptors_and_publishes_one_complete_plan() {
 
 #[test]
 fn html_creation_rejects_unregistered_and_ambiguous_languages() {
-    for version in ["2.20", "2.22"] {
+    for version in ["2.20", "2.21", "2.22"] {
         let stand = TestDir::new();
         let root = stand.0.as_path();
         let (config, _, _, _) = setup(root, version);
@@ -548,16 +562,22 @@ fn html_creation_rejects_unregistered_and_ambiguous_languages() {
         fs::write(&russian, russian_source).unwrap();
         assert_eq!(
             html_edit(root, "create-preview", &request).status.success(),
-            version == "2.20"
+            version != "2.22"
         );
     }
 }
 
 #[test]
 fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes() {
+    for version in ["2.20", "2.21"] {
+        html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes_for(version);
+    }
+}
+
+fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes_for(version: &str) {
     let stand = TestDir::new();
     let root = stand.0.as_path();
-    let (manifest, pages) = html_fixture(root, "2.20");
+    let (manifest, pages) = html_fixture(root, version);
     let manifest_bytes = fs::read(&manifest).unwrap();
     let english = pages.join("en.html");
     let russian = pages.join("ru.html");
@@ -601,6 +621,20 @@ fn html_template_replaces_only_the_reviewed_language_and_preserves_exact_bytes()
     fs::write(&manifest, &edited_manifest).unwrap();
     assert!(!html_edit(root, "apply", &request).status.success());
     assert_eq!(fs::read(&manifest).unwrap(), edited_manifest);
+    fs::write(&manifest, &manifest_bytes).unwrap();
+
+    let other = if version == "2.21" { "2.20" } else { "2.21" };
+    fs::write(
+        &manifest,
+        String::from_utf8_lossy(&manifest_bytes).replace(
+            &format!("version='{version}'"),
+            &format!("version='{other}'"),
+        ),
+    )
+    .unwrap();
+    assert!(!html_inspect(root, "en").status.success());
+    assert!(!html_edit(root, "apply", &request).status.success());
+    assert_eq!(fs::read(&english).unwrap(), original);
     fs::write(&manifest, &manifest_bytes).unwrap();
 
     let extra = pages.join("de.html");
@@ -691,4 +725,175 @@ fn run(root: &Path, action: &str, request: &Value) -> Output {
         .arg(root.join("input.txt"))
         .output()
         .unwrap()
+}
+
+#[test]
+fn document_template_replacement_pins_owner_registration_and_only_writes_the_payload() {
+    check_document_template_replacement(
+        "text",
+        "TextDocument",
+        "txt",
+        "--text",
+        "HTMLDocument",
+        BEFORE,
+        AFTER,
+    );
+    check_document_template_replacement(
+        "binary",
+        "BinaryData",
+        "bin",
+        "--file",
+        "AddIn",
+        b"\0\xffold",
+        b"\xff\0new",
+    );
+}
+
+fn check_document_template_replacement(
+    resource: &str,
+    kind: &str,
+    suffix: &str,
+    flag: &str,
+    forbidden: &str,
+    before: &[u8],
+    after: &[u8],
+) {
+    for version in document_test_versions(resource) {
+        let inspect = format!("document-{resource}-template");
+        let [preview, apply] = ["preview", "apply"].map(|op| format!("{inspect}-{op}"));
+        let common_apply = format!("common-{resource}-template-apply");
+        let stand = TestDir::new();
+        let root = stand.0.as_path();
+        let (config, _, _, neighbor) = setup(root, version);
+        let source = root.join("src");
+        let xml = fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            "<Document>Owner</Document></ChildObjects>",
+        );
+        fs::write(&config, &xml).unwrap();
+        let owner = source.join("Documents/Owner.xml");
+        let owner_xml = format!(
+            "<MetaDataObject xmlns='{NS}' version='{version}'><Document uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>Owner</Name></Properties><ChildObjects><Template>Probe</Template></ChildObjects></Document></MetaDataObject>"
+        );
+        let desc = source.join("Documents/Owner/Templates/Probe.xml");
+        let desc_xml = format!(
+            "<MetaDataObject xmlns='{NS}' version='{version}'><Template uuid='55555555-5555-4555-8555-555555555555'><Properties><Name>Probe</Name><TemplateType>{kind}</TemplateType></Properties></Template></MetaDataObject>"
+        );
+        let relative = format!("Documents/Owner/Templates/Probe/Ext/Template.{suffix}");
+        let body = source.join(&relative);
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::write(&owner, &owner_xml).unwrap();
+        fs::write(&desc, &desc_xml).unwrap();
+        fs::write(&body, before).unwrap();
+        let object = "document:Owner/template:Probe";
+        let info = || {
+            command(root, "ru")
+                .args(["metadata", &inspect, "--object", object])
+                .output()
+                .unwrap()
+        };
+        let input = root.join("new.txt");
+        let request = root.join("request.json");
+        let run = |op: &str, data: &Value| {
+            fs::write(&request, data.to_string()).unwrap();
+            command(root, "ru")
+                .args(["metadata", op])
+                .arg(&request)
+                .arg(flag)
+                .arg(&input)
+                .output()
+                .unwrap()
+        };
+        let initial = success(&info());
+        assert_eq!(initial["result"]["path"], relative);
+        fs::write(&input, after).unwrap();
+        let mut data =
+            json!({"schemaVersion":1,"objectId":object,"snapshot":initial["result"]["snapshot"]});
+        let reviewed = success(&run(&preview, &data));
+        assert_eq!(reviewed["result"]["paths"], json!([relative]));
+        assert_eq!(fs::read(&body).unwrap(), before);
+        data["outputSnapshot"] = reviewed["result"]["outputSnapshot"].clone();
+        for invalid_owner in [
+            owner_xml.replace(version, if version == "2.20" { "2.21" } else { "2.20" }),
+            owner_xml.replace("<Template>Probe</Template>", ""),
+            format!("{owner_xml}\n"),
+        ] {
+            fs::write(&owner, invalid_owner).unwrap();
+            assert!(!run(&apply, &data).status.success());
+            assert_eq!(fs::read(&body).unwrap(), before);
+        }
+        fs::write(&owner, &owner_xml).unwrap();
+        for invalid_desc in [
+            desc_xml.replace(version, "2.23"),
+            desc_xml.replace(kind, forbidden),
+        ] {
+            fs::write(&desc, invalid_desc).unwrap();
+            assert!(!info().status.success());
+            assert!(!run(&apply, &data).status.success());
+            assert_eq!(fs::read(&body).unwrap(), before);
+        }
+        fs::write(&desc, &desc_xml).unwrap();
+        assert!(!run(&common_apply, &data).status.success());
+        let saved = success(&run(&apply, &data));
+        assert_eq!(fs::read(&body).unwrap(), after);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), owner_xml);
+        assert_eq!(fs::read_to_string(&desc).unwrap(), desc_xml);
+        assert_eq!(fs::read_to_string(&config).unwrap(), xml);
+        assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+        fs::write(&input, before).unwrap();
+        data["snapshot"] = saved["result"]["resultSnapshot"].clone();
+        data.as_object_mut().unwrap().remove("outputSnapshot");
+        let restore = success(&run(&preview, &data));
+        data["outputSnapshot"] = restore["result"]["outputSnapshot"].clone();
+        success(&run(&apply, &data));
+        assert_eq!(fs::read(&body).unwrap(), before);
+
+        check_document_template_creation(
+            &run,
+            &source,
+            &inspect,
+            (kind, version),
+            suffix,
+            &owner_xml,
+            before,
+        );
+    }
+}
+
+fn check_document_template_creation(
+    run: &impl Fn(&str, &Value) -> Output,
+    source: &Path,
+    inspect: &str,
+    (kind, version): (&str, &str),
+    suffix: &str,
+    owner_xml: &str,
+    payload: &[u8],
+) {
+    let owner = source.join("Documents/Owner.xml");
+    let create_preview = format!("{inspect}-create-preview");
+    let create_apply = format!("{inspect}-create-apply");
+    let creation = json!({"schemaVersion":1,"document":"document:Owner","name":"Created"});
+    let planned = success(&run(&create_preview, &creation));
+    let created_descriptor = source.join("Documents/Owner/Templates/Created.xml");
+    let created_payload = source.join(format!(
+        "Documents/Owner/Templates/Created/Ext/Template.{suffix}"
+    ));
+    assert!(!created_descriptor.exists());
+    fs::write(&owner, format!("{owner_xml}\n")).unwrap();
+    assert!(!run(&create_apply, &planned).status.success());
+    assert!(!created_descriptor.exists());
+    assert!(!created_payload.exists());
+    fs::write(&owner, owner_xml).unwrap();
+    success(&run(&create_apply, &planned));
+    let created_xml = fs::read_to_string(&created_descriptor).unwrap();
+    assert!(created_xml.contains(&format!("version=\"{version}\"")));
+    assert!(created_xml.contains(&format!("<TemplateType>{kind}</TemplateType>")));
+    assert_eq!(fs::read(&created_payload).unwrap(), payload);
+    assert!(!run(&create_preview, &creation).status.success());
+}
+
+fn document_test_versions(resource: &str) -> impl Iterator<Item = &'static str> {
+    ["2.20", "2.21", "2.22"]
+        .into_iter()
+        .take(if resource == "binary" { 3 } else { 2 })
 }

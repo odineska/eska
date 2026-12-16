@@ -97,3 +97,62 @@ fn role_rights_preserve_neighbors_and_review_exact_candidate() {
         }
     }
 }
+
+#[test]
+fn extension_220_role_only_edits_explicit_own_catalog_rights() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("extension");
+    let src = root.join("src");
+    let body = src.join("Roles/F_Role/Ext/Rights.xml");
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    fs::create_dir_all(src.join("Catalogs")).unwrap();
+    fs::write(root.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    let xml = |inner: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+        )
+    };
+    fs::write(src.join("Configuration.xml"), xml(r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Fixed</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><NamePrefix>F_</NamePrefix></Properties><ChildObjects><Role>F_Role</Role><Catalog>F_Catalog</Catalog></ChildObjects></Configuration>"#)).unwrap();
+    let target = src.join("Catalogs/F_Catalog.xml");
+    let own = xml(
+        r#"<Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>F_Catalog</Name></Properties></Catalog>"#,
+    );
+    fs::write(&target, &own).unwrap();
+    fs::write(src.join("Roles/F_Role.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>F_Role</Name></Properties></Role>"#)).unwrap();
+    let old = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.F_Catalog</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right></object></Rights>"#;
+    fs::write(&body, old).unwrap();
+    let mut client = Client::new(&root, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":113},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"catalog:F_Catalog","roleId":"role:F_Role"});
+    let state = client.request("metadata/roleRights", &args);
+    assert_eq!(state["writable"], true);
+    assert_eq!(state["rights"].as_array().unwrap().len(), 2);
+    args["snapshot"] = state["snapshot"].clone();
+    args["changes"] = json!([{"name":"Insert","enabled":true}]);
+    assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    args["changes"] = json!([{"name":"View","enabled":false}]);
+    args["outputSnapshot"] =
+        client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+    fs::write(
+        &target,
+        own.replace(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+        ),
+    )
+    .unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), old);
+    fs::write(&target, own).unwrap();
+    client.request("metadata/roleRightsApply", &args);
+    assert_eq!(
+        fs::read_to_string(&body).unwrap(),
+        old.replace(
+            "<name>View</name><value>true",
+            "<name>View</name><value>false"
+        )
+    );
+    client.finish();
+}
