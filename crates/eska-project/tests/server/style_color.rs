@@ -24,14 +24,25 @@ fn existing_own_style_color_has_a_reviewed_rpc_edit() {
     let item = stand.0.join("src/StyleItems/F_ProbeColor.xml");
     let original = fs::read_to_string(&body).unwrap();
     let item_source = fs::read_to_string(&item).unwrap();
-    for (minor, writable) in [(114, true), (115, false), (115, true)] {
+    for (minor, writable) in [
+        (114, true),
+        (115, false),
+        (115, true),
+        (116, false),
+        (116, true),
+    ] {
+        fs::write(&body, &original).unwrap();
         let mut client = Client::new(&stand.0, "ru");
         let hello = client.request("initialize", &json!({
             "apiVersion":{"major":1,"minor":minor},"client":{"name":"style","version":"1"},"allowPropertyEdits":writable
         }));
         assert_eq!(
             hello["capabilities"]["styleColorOverride"] == true,
-            minor == 115 && writable
+            minor >= 115 && writable
+        );
+        assert_eq!(
+            hello["capabilities"]["styleColorOverrides"] == true,
+            minor >= 116
         );
         let session = client.request("workspace/open", &json!({
             "start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
@@ -39,6 +50,7 @@ fn existing_own_style_color_has_a_reviewed_rpc_edit() {
         let project = &session["projects"][0];
         let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "styleId":"style:F_ReportStyle","itemId":"style-item:F_ProbeColor"});
+        check_style_rows(&mut client, &args, &body, &original, minor, writable);
         if minor == 114 {
             let result = client.response("metadata/styleColorOverride", &args);
             assert_eq!(result["error"]["code"], -32601);
@@ -75,5 +87,58 @@ fn existing_own_style_color_has_a_reviewed_rpc_edit() {
             original.replace("#FF00FF", "#CC22EE")
         );
         client.finish();
+    }
+}
+
+fn check_style_rows(
+    client: &mut Client,
+    args: &Value,
+    body: &Path,
+    original: &str,
+    minor: u32,
+    writable: bool,
+) {
+    let mut listing_args = args.clone();
+    listing_args.as_object_mut().unwrap().remove("itemId");
+    let listing = client.response("metadata/styleColorOverrides", &listing_args);
+    if minor < 116 {
+        assert_eq!(listing["error"]["code"], -32601);
+    } else {
+        assert_eq!(
+            listing["result"]["items"],
+            json!([
+                {"name":"ActivityColor","kind":"color","itemId":null,"value":"#228800","writable":false},
+                {"name":"StyleItem.ProbeColor","kind":"color","itemId":null,"value":"#00FF00","writable":false},
+                {"name":"StyleItem.ProbeFont","kind":"color","itemId":null,"value":"#000000","writable":false},
+                {"name":"StyleItem.F_ProbeColor","kind":"color","itemId":"style-item:F_ProbeColor","value":"#FF00FF","writable":writable},
+                {"name":"StyleItem.F_ProbeFont","kind":"font","itemId":null,"value":null,"writable":false}
+            ])
+        );
+        assert_eq!(listing["result"]["generation"], args["generation"]);
+        fs::write(
+            body,
+            original.replace(
+                "</Style>",
+                "<Item name=\"StyleItem.F_ProbeColor\"><Color>#0A2B3C</Color></Item></Style>",
+            ),
+        )
+        .unwrap();
+        let duplicate = client.request("metadata/styleColorOverrides", &listing_args);
+        let rows = duplicate["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert!(
+            rows.iter()
+                .any(|row| row["name"] == "ActivityColor" && row["value"] == "#228800")
+        );
+        assert_eq!(
+            rows[3],
+            json!({
+                "name":"StyleItem.F_ProbeColor","kind":"other","itemId":null,"value":null,"writable":false
+            })
+        );
+        fs::write(body, original).unwrap();
+        listing_args["styleId"] = "style:ProbeStyleValues".into();
+        let borrowed = client.request("metadata/styleColorOverrides", &listing_args);
+        assert_eq!(borrowed["items"], json!([]));
     }
 }

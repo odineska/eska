@@ -212,6 +212,9 @@ impl Server {
     }
 
     fn authoring_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 116 {
+            capabilities["styleColorOverrides"] = json!(true);
+        }
         if self.client_minor >= 115 {
             capabilities["styleColorOverride"] = json!(self.property_editing);
         }

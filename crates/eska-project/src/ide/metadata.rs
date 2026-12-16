@@ -139,11 +139,15 @@ impl Server {
             .project_mut(&state.scope)
             .map_err(|failure| errors::workspace(&failure))?;
         let result = if style_color_method(method) {
-            check_pair_edit_access(
+            style_color_request(
+                project,
+                state,
+                &session.id,
+                method,
+                args,
+                events,
                 self.property_editing,
-                method == "metadata/styleColorOverride",
-            )?;
-            style_color_request(project, state, &session.id, method, args, events)
+            )
         } else if role_method(method) {
             check_pair_edit_access(self.property_editing, method == "metadata/roleRights")?;
             role_request(project, state, &session.id, method, args, events)
@@ -195,10 +199,7 @@ impl Server {
                     self.client_minor,
                     self.property_editing,
                 );
-                result["sessionId"] = json!(session.id);
-                result["projectId"] = json!(state.id);
-                result["generation"] = json!(project.generation().to_string());
-                result["eventSequence"] = json!(state.event.to_string());
+                attach_context(&mut result, &session.id, state, project.generation());
                 Ok(result)
             })
             .map_err(|mut failure| {
@@ -210,6 +211,13 @@ impl Server {
                 failure
             })
     }
+}
+
+fn attach_context(result: &mut Value, session_id: &str, state: &ProjectState, generation: u64) {
+    result["sessionId"] = json!(session_id);
+    result["projectId"] = json!(state.id);
+    result["generation"] = json!(generation.to_string());
+    result["eventSequence"] = json!(state.event.to_string());
 }
 
 fn style_items(
@@ -282,6 +290,7 @@ fn style_color_method(method: &str) -> bool {
     matches!(
         method,
         "metadata/styleColorOverride"
+            | "metadata/styleColorOverrides"
             | "metadata/styleColorOverridePreview"
             | "metadata/styleColorOverrideApply"
     )
@@ -318,6 +327,7 @@ fn has_writable_field(method: &str) -> bool {
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
         "metadata/documentFormWizard" => 114,
+        "metadata/styleColorOverrides" => 116,
         method if style_color_method(method) => 115,
         "metadata/previewObject" | "metadata/applyObject"
             if args["request"]["operation"] == "create-document-form"
@@ -839,11 +849,28 @@ fn style_color_request(
     method: &str,
     args: &Value,
     events: &mut Vec<Value>,
+    writable: bool,
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
+    check_pair_edit_access(
+        writable,
+        matches!(
+            method,
+            "metadata/styleColorOverride" | "metadata/styleColorOverrides"
+        ),
+    )?;
     let style: ObjectId = params::decode(&args["styleId"])?;
-    let item: ObjectId = params::decode(&args["itemId"])?;
     let fail = super::authoring::object_failure;
+    if method == "metadata/styleColorOverrides" {
+        let mut items = project.style_override_rows(&style).map_err(fail)?;
+        if !writable {
+            for row in &mut items {
+                row.writable = false;
+            }
+        }
+        return Ok(json!({"items":items}));
+    }
+    let item: ObjectId = params::decode(&args["itemId"])?;
     if method == "metadata/styleColorOverride" {
         let read = project.style_color_override(&style, &item).map_err(fail)?;
         let mut result = json!(read);

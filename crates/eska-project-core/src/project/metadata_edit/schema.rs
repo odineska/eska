@@ -158,7 +158,7 @@ fn palette_rgb_schema(node: Node<'_, '_>) -> Option<ScalarSchema> {
 }
 
 /// A native XML 2.20 style value is a typed color, not a generic Value or a palette reference.
-pub(super) fn style_rgb_schema(node: Node<'_, '_>) -> Option<ScalarSchema> {
+pub(in crate::project) fn style_rgb_schema(node: Node<'_, '_>) -> Option<ScalarSchema> {
     let properties = node.parent_element()?;
     let owner = properties.parent_element()?;
     let root = owner.parent_element()?;

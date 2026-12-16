@@ -1,6 +1,6 @@
 //! Update only the literal RGB span in a verified, existing style override.
 
-use std::{ops::Range, path::PathBuf};
+use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use serde::Serialize;
 
@@ -9,7 +9,7 @@ use super::{
     ProjectSession, ProjectType, WorkspaceError, exact_property, invalid, snapshot_bytes,
     sole_object, xml,
 };
-use crate::project::metadata_edit::{ScalarSchema, TextDomain};
+use crate::project::metadata_edit::style_rgb_schema;
 
 const LIMIT: u64 = 512 * 1024;
 
@@ -31,6 +31,25 @@ pub struct StyleColorEdit {
     pub before: String,
     pub after: String,
     pub paths: Vec<PathBuf>,
+}
+
+/// One declared style row, in payload order; not the effective style of a form.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleOverrideRow {
+    pub name: String,
+    pub item_id: Option<ObjectId>,
+    pub value: Option<String>,
+    pub kind: StyleOverrideKind,
+    pub writable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StyleOverrideKind {
+    Color,
+    Font,
+    Other,
 }
 
 struct Source {
@@ -63,10 +82,19 @@ fn color_range(bytes: &[u8], item_name: &str) -> Result<Range<usize>, ObjectErro
         node.has_tag_name((EXTRNPROPS, "Item")) && node.attribute("name") == Some(&key)
     });
     let row = matches.next().ok_or_else(unsupported)?;
+    if matches.next().is_some() {
+        return Err(unsupported());
+    }
+    literal_color_range(source, row)
+}
+
+fn literal_color_range(
+    source: &str,
+    row: roxmltree::Node<'_, '_>,
+) -> Result<Range<usize>, ObjectError> {
     let mut children = row.children().filter(roxmltree::Node::is_element);
     let color = children.next().ok_or_else(unsupported)?;
-    if matches.next().is_some()
-        || row.attributes().len() != 1
+    if row.attributes().len() != 1
         || row
             .children()
             .any(|node| node.is_text() && node.text().is_some_and(|text| !text.trim().is_empty()))
@@ -100,6 +128,101 @@ impl ProjectSession {
         item: &ObjectId,
     ) -> Result<StyleColorOverride, ObjectError> {
         Ok(self.style_color_source(style, item)?.state)
+    }
+
+    /// List the rows of an evidenced own 2.20 extension style without exposing XML.
+    ///
+    /// # Errors
+    /// Reports unknown objects, malformed sources, and invalid paths.
+    pub fn style_override_rows(
+        &self,
+        style: &ObjectId,
+    ) -> Result<Vec<StyleOverrideRow>, ObjectError> {
+        let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
+        current.source_protections = self.source_protections.clone();
+        let entry = current.reveal_declared_object(style)?;
+        let mut inputs = Inputs::default();
+        if entry.kind != MetadataKind::Style
+            || current.project().configuration().project_type() != ProjectType::Extension
+        {
+            return Ok(Vec::new());
+        }
+        let prefix = match current.extension_style_color_prefix_220(&mut inputs) {
+            Ok(Some(prefix)) => prefix,
+            Ok(None) | Err(ObjectError::Edit(EditError::ReadOnly)) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        if !current.extension_owns_style_color_with_prefix(style, &prefix, &mut inputs)? {
+            return Ok(Vec::new());
+        }
+        let style_path = current.checked_style_descriptor(style, &entry.name, &mut inputs)?;
+        let payload = style_path.with_extension("").join("Ext/Style.xml");
+        let Some(bytes) = inputs.read_with_limit(current.project().source(), &payload, LIMIT)?
+        else {
+            return Ok(Vec::new());
+        };
+        let source = std::str::from_utf8(&bytes).map_err(|_| unsupported())?;
+        let document = xml::document(source)?;
+        let root = document.root_element();
+        if !root.has_tag_name((EXTRNPROPS, "Style")) || root.attribute("version") != Some("2.20") {
+            return Ok(Vec::new());
+        }
+        let writable = current.style_payload_writable(style, &style_path, &payload)?;
+        let named = || {
+            root.children().filter_map(|row| {
+                row.has_tag_name((EXTRNPROPS, "Item"))
+                    .then(|| (row.attribute("name"), row))
+                    .and_then(|(name, row)| name.map(|name| (name, row)))
+            })
+        };
+        let mut counts = BTreeMap::<_, usize>::new();
+        for (name, _) in named() {
+            *counts.entry(name).or_default() += 1;
+        }
+        let mut rows = Vec::new();
+        for (name, row) in named() {
+            if counts.get(name) != Some(&1) {
+                if counts.remove(name).is_some() {
+                    rows.push(StyleOverrideRow {
+                        name: name.to_owned(),
+                        item_id: None,
+                        value: None,
+                        kind: StyleOverrideKind::Other,
+                        writable: false,
+                    });
+                }
+                continue;
+            }
+            let kind = match row.children().find(roxmltree::Node::is_element) {
+                Some(node) if node.has_tag_name((EXTRNPROPS, "Color")) => StyleOverrideKind::Color,
+                Some(node) if node.has_tag_name((EXTRNPROPS, "Font")) => StyleOverrideKind::Font,
+                _ => StyleOverrideKind::Other,
+            };
+            let value = literal_color_range(source, row)
+                .ok()
+                .map(|range| source[range].to_owned());
+            let item_id = if let Some(item) = name.strip_prefix("StyleItem.")
+                && value.is_some()
+                && counts[name] == 1
+            {
+                let id = ObjectId::from_parts(None, MetadataKind::StyleItem.as_str(), item);
+                let mut item_inputs = Inputs::default();
+                current
+                    .validate_style_rgb_item(&id, &prefix, &mut item_inputs)
+                    .is_ok()
+                    .then_some(id)
+            } else {
+                None
+            };
+            rows.push(StyleOverrideRow {
+                name: name.to_owned(),
+                writable: writable && item_id.is_some(),
+                item_id,
+                value,
+                kind,
+            });
+        }
+        Ok(rows)
     }
 
     /// Preview or publish the literal change. Apply checks the exact preview and current owners.
@@ -175,51 +298,21 @@ impl ProjectSession {
             return Err(unsupported());
         }
         let style_entry = current.reveal_declared_object(style)?;
-        let item_entry = current.reveal_declared_object(item)?;
-        if style_entry.kind != MetadataKind::Style || item_entry.kind != MetadataKind::StyleItem {
+        if style_entry.kind != MetadataKind::Style {
             return Err(unsupported());
         }
         let mut inputs = Inputs::default();
-        for id in [style, item] {
-            if !current.extension_owns_style_color_220(id, &mut inputs)? {
-                return Err(EditError::ReadOnly.into());
-            }
+        let prefix = current
+            .extension_style_color_prefix_220(&mut inputs)?
+            .ok_or(EditError::ReadOnly)?;
+        if !current.extension_owns_style_color_with_prefix(style, &prefix, &mut inputs)? {
+            return Err(EditError::ReadOnly.into());
         }
-        let descriptor = |id: &ObjectId| {
-            current
-                .source
-                .object_descriptor(id)
-                .map_err(WorkspaceError::Source)?
-                .map(|location| location.path)
-                .ok_or_else(unsupported)
-        };
-        let style_path = descriptor(style)?;
-        let item_path = descriptor(item)?;
+        let item_entry = current.validate_style_rgb_item(item, &prefix, &mut inputs)?;
+        let style_path = current.checked_style_descriptor(style, &style_entry.name, &mut inputs)?;
+        let item_path = current.style_descriptor_path(item)?;
         let payload = style_path.with_extension("").join("Ext/Style.xml");
-        // Require the paired declaration to be a proven native color, not a font
-        // encoded as Color in the payload. Reads verify known IDs before writing.
-        let item_fields = current.property_editing(item).map_err(|_| unsupported())?;
-        if !item_fields.properties.fields.iter().any(|field| {
-            matches!(
-                field.schema,
-                ScalarSchema::Text {
-                    domain: Some(TextDomain::StyleRgb)
-                }
-            )
-        }) {
-            return Err(unsupported());
-        }
         let root = current.project().source();
-        let style_bytes = inputs.required(root, &style_path)?;
-        let style_doc =
-            xml::document(std::str::from_utf8(&style_bytes).map_err(|_| unsupported())?)?;
-        if !exact_property(
-            sole_object(style_doc.root_element(), "Style")?,
-            "Name",
-            &style_entry.name,
-        )? {
-            return Err(unsupported());
-        }
         let bytes = inputs
             .read_with_limit(root, &payload, LIMIT)?
             .ok_or_else(unsupported)?;
@@ -227,13 +320,7 @@ impl ProjectSession {
         let value = std::str::from_utf8(&bytes[range.clone()])
             .map_err(|_| unsupported())?
             .to_owned();
-        let physical = root.join(&payload);
-        let writable = current.can_edit(style, &style_path)?
-            && current.can_edit(style, &payload)?
-            && !std::fs::metadata(physical)
-                .map_err(EditError::Io)?
-                .permissions()
-                .readonly();
+        let writable = current.style_payload_writable(style, &style_path, &payload)?;
         let snapshot = inputs.snapshot(&("style-color-override", style, item))?;
         Ok(Source {
             state: StyleColorOverride {
@@ -252,6 +339,69 @@ impl ProjectSession {
             bytes,
             range,
         })
+    }
+
+    fn style_descriptor_path(&self, id: &ObjectId) -> Result<PathBuf, ObjectError> {
+        self.source
+            .object_descriptor(id)
+            .map_err(WorkspaceError::Source)?
+            .map(|location| location.path)
+            .ok_or_else(unsupported)
+    }
+
+    fn checked_style_descriptor(
+        &self,
+        id: &ObjectId,
+        name: &str,
+        inputs: &mut Inputs,
+    ) -> Result<PathBuf, ObjectError> {
+        let path = self.style_descriptor_path(id)?;
+        let bytes = inputs.required(self.project().source(), &path)?;
+        let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| unsupported())?)?;
+        if !exact_property(sole_object(doc.root_element(), "Style")?, "Name", name)? {
+            return Err(unsupported());
+        }
+        Ok(path)
+    }
+
+    fn validate_style_rgb_item(
+        &mut self,
+        item: &ObjectId,
+        prefix: &str,
+        inputs: &mut Inputs,
+    ) -> Result<super::super::ObjectSummary, ObjectError> {
+        let entry = self.reveal_declared_object(item)?;
+        if entry.kind != MetadataKind::StyleItem {
+            return Err(unsupported());
+        }
+        if !self.extension_owns_style_color_with_prefix(item, prefix, inputs)? {
+            return Err(EditError::ReadOnly.into());
+        }
+        // Font can be encoded as Color in the payload; require the paired native declaration.
+        let path = self.style_descriptor_path(item)?;
+        let bytes = inputs.required(self.project().source(), &path)?;
+        let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| unsupported())?)?;
+        let node = sole_object(doc.root_element(), "StyleItem")?;
+        if !super::xml::properties(node)?.children().any(|field| {
+            field.has_tag_name((super::xml::MD, "Value")) && style_rgb_schema(field).is_some()
+        }) {
+            return Err(unsupported());
+        }
+        Ok(entry)
+    }
+
+    fn style_payload_writable(
+        &mut self,
+        style: &ObjectId,
+        style_path: &std::path::Path,
+        payload: &std::path::Path,
+    ) -> Result<bool, ObjectError> {
+        Ok(self.can_edit(style, style_path)?
+            && self.can_edit(style, payload)?
+            && !std::fs::metadata(self.project().source().join(payload))
+                .map_err(EditError::Io)?
+                .permissions()
+                .readonly())
     }
 }
 

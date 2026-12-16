@@ -22,6 +22,7 @@ pub(crate) use patch::{
 pub(crate) mod reference_lists;
 pub(crate) mod references;
 mod schema;
+pub(in crate::project) use schema::style_rgb_schema;
 mod standard;
 pub(crate) mod type_links;
 pub(crate) mod type_sets;

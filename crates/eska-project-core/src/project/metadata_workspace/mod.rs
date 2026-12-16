@@ -43,8 +43,9 @@ pub use common_text_template::{
     CommonTextTemplateEdit, CommonTextTemplateState, HtmlPageAddEdit, HtmlPageAddState,
     MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES,
     RoleChange, RoleRights, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
-    SpreadsheetCellPage, SpreadsheetCellState, StyleColorEdit, StyleColorOverride, TemplateBinary,
-    TemplateFinalEol, TemplateLineEndings, TemplateText,
+    SpreadsheetCellPage, SpreadsheetCellState, StyleColorEdit, StyleColorOverride,
+    StyleOverrideKind, StyleOverrideRow, TemplateBinary, TemplateFinalEol, TemplateLineEndings,
+    TemplateText,
 };
 pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
 pub use editing_history::{HistoryOperation, PropertyReplay};
