@@ -1759,3 +1759,152 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
         }
     }
 }
+
+#[test]
+fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
+    const MEMBER: &str = r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#;
+    for (content, registered, defaults, build, supported) in [
+        (MEMBER, true, false, "8.3.27.2342", true),
+        ("", true, false, "8.3.27.2342", false),
+        (
+            concat!(
+                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
+                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Second</xr:Item>"#
+            ),
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member.Document.Nested</xr:Item>"#,
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            r#"<xr:Item xsi:type="xx:MDObjectRef">Document.Member</xr:Item>"#,
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            r#"<xx:Item xsi:type="xr:MDObjectRef">Document.Member</xx:Item>"#,
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (MEMBER, false, false, "8.3.27.2342", false),
+        (MEMBER, true, true, "8.3.27.2342", false),
+        (MEMBER, true, false, "8.5.4.2072", false),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("rights");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        fs::write(
+            root.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+        )
+        .unwrap();
+        let src = root.join("src");
+        let body = src.join("Roles/Operator/Ext/Rights.xml");
+        for folder in [
+            body.parent().unwrap().to_owned(),
+            src.join("DocumentJournals"),
+            src.join("Documents"),
+        ] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xx="urn:foreign" version="2.20">{inner}</MetaDataObject>"#
+            )
+        };
+        let member_registration = if registered {
+            "<Document>Member</Document><Document>Second</Document>"
+        } else {
+            ""
+        };
+        let config = xml(&format!(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><DocumentJournal>Log</DocumentJournal>{member_registration}</ChildObjects></Configuration>"#
+        ));
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        let journal_path = src.join("DocumentJournals/Log.xml");
+        let journal = xml(&format!(
+            r#"<DocumentJournal uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Log</Name><UseStandardCommands>true</UseStandardCommands><RegisteredDocuments>{content}</RegisteredDocuments></Properties></DocumentJournal>"#
+        ));
+        fs::write(&journal_path, &journal).unwrap();
+        let member_path = src.join("Documents/Member.xml");
+        let member = xml(
+            r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#,
+        );
+        fs::write(&member_path, &member).unwrap();
+        fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
+        let old = format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>DocumentJournal.Log</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+        );
+        fs::write(&body, &old).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":"document-journal:Log","roleId":"role:Operator"});
+        let read = client.request("metadata/roleRights", &args);
+        assert_eq!(read["writable"], supported);
+        assert_eq!(read["scope"], "object");
+        assert_eq!(read["objects"][0]["kind"], "DocumentJournal");
+        assert_eq!(read["paths"].as_array().unwrap().len(), 4);
+        args["snapshot"] = read["snapshot"].clone();
+        for name in ["Use", "Update", "Edit", "Insert", "Output"] {
+            args["changes"] = json!([{"name":name,"enabled":true}]);
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+        }
+        args["changes"] = json!([{"name":"View","enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert!(blocked["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        if supported {
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!(["Read"])
+            );
+            args["changes"] =
+                json!([{"name":"Read","enabled":true},{"name":"View","enabled":true}]);
+            let preview = client.request("metadata/roleRightsPreview", &args);
+            args["outputSnapshot"] = preview["outputSnapshot"].clone();
+            fs::write(
+                &journal_path,
+                journal.replace("Document.Member", "Document.Second"),
+            )
+            .unwrap();
+            assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            fs::write(&journal_path, &journal).unwrap();
+            client.request("metadata/roleRightsApply", &args);
+            let edited = old
+                .replacen(
+                    "</object>",
+                    "<right><name>View</name><value>true</value></right></object>",
+                    1,
+                )
+                .replacen(
+                    "<name>Read</name><value>false</value>",
+                    "<name>Read</name><value>true</value>",
+                    1,
+                );
+            assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+        }
+        assert_eq!(fs::read_to_string(&journal_path).unwrap(), journal);
+        assert_eq!(fs::read_to_string(&member_path).unwrap(), member);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
+}

@@ -318,6 +318,11 @@ fn cli_role_rights_create_the_registry_selected_object_scope() {
         "<UseStandardCommands>true</UseStandardCommands><DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes><ActionPeriodUse>false</ActionPeriodUse><BaseCalculationTypes/>",
         "Read", 11,
     );
+    check_object_scope(
+        "DocumentJournal", "document-journal",
+        r#"<UseStandardCommands>true</UseStandardCommands><RegisteredDocuments xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item></RegisteredDocuments>"#,
+        "Read", 2,
+    );
     check_object_scope("Subsystem", "subsystem", "", "View", 1);
     check_object_scope("Report", "report", "", "Use", 2);
     check_object_scope("DataProcessor", "data-processor", "", "Use", 2);
@@ -356,8 +361,13 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
         fs::write(folder.join("Plan.xml"),xml(&format!(r#"<{tag} uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Plan</Name></Properties></{tag}>"#))).unwrap();
         format!("<{tag}>Plan</{tag}>")
     });
+    let registered_member = if kind == "DocumentJournal" {
+        fs::create_dir_all(src.join("Documents")).unwrap();
+        fs::write(src.join("Documents/Member.xml"),xml(r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#)).unwrap();
+        "<Document>Member</Document>"
+    } else { "" };
     let config = xml(&format!(
-        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestSubject</{kind}>{chart_registration}</ChildObjects></Configuration>"#,
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestSubject</{kind}>{chart_registration}{registered_member}</ChildObjects></Configuration>"#,
     ));
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();

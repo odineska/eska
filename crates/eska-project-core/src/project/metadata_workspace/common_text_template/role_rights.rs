@@ -89,6 +89,7 @@ const CHART_RIGHTS: &[Rule] = &[
         &["Read", "Insert", "Update", "View", "Edit"],
     ),
 ];
+const JOURNAL_RIGHTS: &[Rule] = &[("Read", &[]), ("View", &["Read"])];
 // A separately verified Configuration scope; these names are not valid object grants.
 const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
     ("ActiveUsers", &[]),
@@ -129,6 +130,8 @@ enum Scope {
     VerifiedSubsystem,
     Chart,
     VerifiedChart,
+    Journal,
+    VerifiedJournal,
     Configuration,
     VerifiedConfiguration,
 }
@@ -159,6 +162,8 @@ impl Scope {
             ("Subsystem", false, _) => Self::Subsystem,
             ("ChartOfAccounts" | "ChartOfCalculationTypes", true, true) => Self::VerifiedChart,
             ("ChartOfAccounts" | "ChartOfCalculationTypes", _, _) => Self::Chart,
+            ("DocumentJournal", true, true) => Self::VerifiedJournal,
+            ("DocumentJournal", _, _) => Self::Journal,
             ("Document", true, true) => Self::PostingDocument,
             (_, true, _) => Self::Deletion,
             (_, false, _) => Self::Object,
@@ -172,6 +177,7 @@ impl Scope {
             (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
             (Self::VerifiedChart, false) => Self::Chart,
+            (Self::VerifiedJournal, false) => Self::Journal,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -280,6 +286,7 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Configuration => Some("Configuration"),
         MetadataKind::Catalog => Some("Catalog"),
         MetadataKind::Document => Some("Document"),
+        MetadataKind::DocumentJournal => Some("DocumentJournal"),
         MetadataKind::InformationRegister => Some("InformationRegister"),
         MetadataKind::AccumulationRegister => Some("AccumulationRegister"),
         MetadataKind::AccountingRegister => Some("AccountingRegister"),
@@ -385,9 +392,11 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         | Scope::Register
         | Scope::UseObject
         | Scope::Subsystem
-        | Scope::Chart => [&[], &[], &[]],
+        | Scope::Chart
+        | Scope::Journal => [&[], &[], &[]],
         Scope::VerifiedSubsystem => [SUBSYSTEM_RIGHTS, &[], &[]],
         Scope::VerifiedChart => [CHART_RIGHTS, DELETE_RIGHTS, &[]],
+        Scope::VerifiedJournal => [JOURNAL_RIGHTS, &[], &[]],
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
@@ -490,6 +499,7 @@ fn validate_dependencies(
                 | Scope::VerifiedUseObject
                 | Scope::VerifiedSubsystem
                 | Scope::VerifiedChart
+                | Scope::VerifiedJournal
         ) || !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
@@ -935,6 +945,7 @@ fn verify_targets(
 enum DescriptorProfile {
     Simple(bool),
     Chart(ChartReference),
+    JournalMember(String),
 }
 
 impl DescriptorProfile {
@@ -952,6 +963,11 @@ impl DescriptorProfile {
                 let path = verified_chart(root_node, current, inputs, root, &chart, version);
                 (path.is_some(), path)
             }
+            Self::JournalMember(member) => (
+                verified_platform
+                    && verify_registration(root_node, "Configuration", "Document", &member).is_ok(),
+                None,
+            ),
             Self::Chart(_) => (false, None),
         }
     }
@@ -981,13 +997,36 @@ fn exact_profile_property(node: Node<'_, '_>, key: &str, value: &str) -> Result<
 
 fn empty_profile_fields(node: Node<'_, '_>, keys: &[&str]) -> bool {
     keys.iter().all(|key| {
-        profile_field(node, key).is_some_and(|field| {
-            field.children().all(|child| {
-                child.is_comment()
-                    || (child.is_text() && child.text().is_some_and(|text| text.trim().is_empty()))
-            })
-        })
+        profile_field(node, key).is_some_and(|field| field.children().all(ignorable_profile_node))
     })
+}
+
+fn ignorable_profile_node(node: Node<'_, '_>) -> bool {
+    node.is_comment() || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+}
+
+// This profile was proved on a journal with one registered document.
+// The reference is verified against Configuration.xml, not by opening the document descriptor.
+fn single_journal_member(node: Node<'_, '_>) -> Option<String> {
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+    let membership = profile_field(node, "RegisteredDocuments")?;
+    let mut content = membership
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    let item = content.next()?;
+    if content.next().is_some() || !item.has_tag_name((XR, "Item")) || item.attributes().len() != 1
+    {
+        return None;
+    }
+    let (prefix, local) = item.attribute((XSI, "type"))?.split_once(':')?;
+    if local != "MDObjectRef" || item.lookup_namespace_uri(Some(prefix)) != Some(XR) {
+        return None;
+    }
+    let mut text = item.children().filter(|child| !child.is_comment());
+    let value = text.next().filter(Node::is_text)?.text()?.trim();
+    let name = value.strip_prefix("Document.")?;
+    (text.next().is_none() && !name.is_empty() && !name.contains('.')).then(|| name.to_owned())
 }
 
 fn chart_reference(
@@ -1059,6 +1098,12 @@ fn verify_descriptor(
         return Err(EditError::Conflict.into());
     }
     reject_adopted(node)?;
+    if tag == "DocumentJournal"
+        && exact_profile_property(node, "UseStandardCommands", "true")?
+        && let Some(member) = single_journal_member(node)
+    {
+        return Ok(DescriptorProfile::JournalMember(member));
+    }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
             Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
