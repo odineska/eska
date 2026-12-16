@@ -744,6 +744,7 @@ mod tests {
             id: &id,
             parent: None,
             predefined: false,
+            style_rgb: false,
             profile: super::super::EditingProfile::Base,
         };
         let editing = document.inspect().unwrap();

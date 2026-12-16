@@ -2374,6 +2374,7 @@ fn external_tables_choose_one_binding_without_executing_or_touching_other_tables
         id: &object,
         parent: Some(source.clone()),
         predefined: false,
+        style_rgb: false,
         profile: crate::project::metadata_edit::EditingProfile::Base,
     };
     let schema = editing.inspect().unwrap();

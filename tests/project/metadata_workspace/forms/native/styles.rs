@@ -441,3 +441,113 @@ fn style_reference_cycle_across_layers_is_bounded_and_keeps_sources_unchanged() 
     );
     assert_eq!(bytes(&directory.0), before);
 }
+
+#[test]
+fn native_style_own_rgb_updates_only_fallback_and_preserves_active_override() {
+    use eska_project_core::project::{
+        metadata_edit::{PropertyChange, ScalarSchema, TextDomain},
+        metadata_model::ObjectId,
+    };
+    let source_bytes = |path: &Path| {
+        let mut snapshot = bytes(path);
+        // The descriptor writer keeps its project-wide lease outside Designer sources.
+        snapshot.remove(Path::new("first/.eska/metadata/write.lock"));
+        snapshot
+    };
+    let matrix = style_matrix();
+    for (case_id, visible_change) in [
+        ("styles-owned-items", true),
+        ("styles-active-own-items", false),
+    ] {
+        let case = matrix["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == case_id)
+            .unwrap();
+        let (directory, mut workspace, node) = setup_style(case);
+        let before = source_bytes(&directory.0);
+        let project = style_project(&mut workspace, "first");
+        let id = serde_json::from_value::<ObjectId>("style-item:F_ProbeColor".into()).unwrap();
+        let state = project.property_editing(&id).unwrap();
+        assert!(state.writable);
+        let field = state
+            .properties
+            .fields
+            .iter()
+            .find(|field| {
+                matches!(
+                    field.schema,
+                    ScalarSchema::Text {
+                        domain: Some(TextDomain::StyleRgb)
+                    }
+                )
+            })
+            .unwrap();
+        assert_eq!(field.value, "#008800");
+        for other in ["style-item:F_ProbeFont", "style-item:ProbeColor"] {
+            assert!(
+                !project
+                    .property_editing(&serde_json::from_value::<ObjectId>(other.into()).unwrap())
+                    .unwrap()
+                    .properties
+                    .fields
+                    .iter()
+                    .any(|field| field.path[0].key.name == "Value")
+            );
+        }
+        assert!(
+            project
+                .preview_property(
+                    &id,
+                    &state.properties.snapshot,
+                    None,
+                    &field.path,
+                    &PropertyChange::Text {
+                        value: "web:DarkOrange".into()
+                    }
+                )
+                .is_err()
+        );
+        let change = PropertyChange::Text {
+            value: "#007700".into(),
+        };
+        project
+            .preview_property(&id, &state.properties.snapshot, None, &field.path, &change)
+            .unwrap();
+        assert_eq!(source_bytes(&directory.0), before);
+        project
+            .update_property(&id, &state.properties.snapshot, None, &field.path, &change)
+            .unwrap();
+
+        let path = PathBuf::from("first/src/StyleItems/F_ProbeColor.xml");
+        let mut expected = before.clone();
+        let source = String::from_utf8(expected[&path].clone()).unwrap();
+        expected.insert(
+            path,
+            source
+                .replace(">#008800</Value>", ">#007700</Value>")
+                .into_bytes(),
+        );
+        assert_eq!(source_bytes(&directory.0), expected);
+        assert!(
+            project
+                .update_property(&id, &state.properties.snapshot, None, &field.path, &change)
+                .is_err()
+        );
+        let mut appearance = case.clone();
+        if visible_change {
+            appearance["expected"]["color"]["value"] = "#007700".into();
+        }
+        let preview = project
+            .form_preview(&node, Some("native"), FormPreviewInput::default(), None)
+            .unwrap();
+        assert_style(&appearance, &preview);
+
+        let edited = project.property_editing(&id).unwrap();
+        project
+            .undo_property(&id, &edited.properties.snapshot, None, true)
+            .unwrap();
+        assert_eq!(source_bytes(&directory.0), before);
+    }
+}

@@ -151,6 +151,21 @@ impl EditPlan {
         &self.original
     }
 
+    /// History replay must enforce the same extension policy as the initial color edit.
+    pub(crate) fn changes_style_rgb(&self) -> bool {
+        fn rgb(input: &str) -> Option<String> {
+            let document = roxmltree::Document::parse(input).ok()?;
+            document
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name((schema::MD, "Value"))
+                        && schema::style_rgb_schema(*node).is_some()
+                })
+                .and_then(|node| node.text().map(str::to_owned))
+        }
+        rgb(&self.original) != rgb(&self.updated)
+    }
+
     /// Inspect the validated output without publishing it.
     #[must_use]
     pub fn output(&self) -> &str {

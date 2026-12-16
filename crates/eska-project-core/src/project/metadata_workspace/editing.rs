@@ -644,7 +644,7 @@ impl ProjectSession {
 
     /// Determine the owning descriptor identity through the existing inline mapping.
     pub(super) fn editing_document<'a>(
-        &self,
+        &mut self,
         id: &'a ObjectId,
         location: &SourceLocation,
         input: &'a str,
@@ -672,8 +672,21 @@ impl ProjectSession {
                 owner.parent()
             },
             predefined,
+            style_rgb: self.style_item_color_writes_supported(id),
             profile,
         })
+    }
+
+    fn style_item_color_writes_supported(&mut self, id: &ObjectId) -> bool {
+        id.as_str().starts_with("style-item:")
+            && self.project().configuration().project_type()
+                == crate::project::ProjectType::Extension
+            && self
+                .extension_owns_style_color_220(
+                    id,
+                    &mut crate::project::metadata_objects::inventory::Inputs::default(),
+                )
+                .unwrap_or(false)
     }
 
     /// Object-level support permits a narrow edit even when a sibling in the same XML is locked.
@@ -762,7 +775,11 @@ impl ProjectSession {
         location: &SourceLocation,
         plan: &EditPlan,
     ) -> Result<RefreshReport, PropertyEditError> {
-        if !self.can_edit(id, &location.path)? {
+        if !self.can_edit(id, &location.path)?
+            || (id.as_str().starts_with("style-item:")
+                && plan.changes_style_rgb()
+                && !self.style_item_color_writes_supported(id))
+        {
             return Err(EditError::ReadOnly.into());
         }
         self.validate_predefined_constraints(id, plan)?;

@@ -73,6 +73,8 @@ pub struct EditingDocument<'a> {
     pub id: &'a ObjectId,
     pub parent: Option<ObjectId>,
     pub predefined: bool,
+    /// The workspace verifies registration, ownership and configuration before opening this field.
+    pub style_rgb: bool,
     pub profile: EditingProfile,
 }
 
@@ -471,7 +473,18 @@ impl EditingDocument<'_> {
         step: &FieldStep,
         fields: &mut Vec<EditableField>,
     ) {
-        if node.has_tag_name((schema::MD, "Type")) && queue_qualifier_profile(class).is_some() {
+        if self.style_rgb && node.has_tag_name((schema::MD, "Value")) {
+            if let Some(schema) = schema::style_rgb_schema(node) {
+                fields.push(EditableField {
+                    path: vec![step.clone()],
+                    value: node.text().unwrap_or_default().to_owned(),
+                    schema,
+                    language: None,
+                });
+            }
+        } else if node.has_tag_name((schema::MD, "Type"))
+            && queue_qualifier_profile(class).is_some()
+        {
             self.visit_queue_type(class, properties, node, step, fields);
         } else {
             let kind = schema::field_type(class, node, true, self.profile);
