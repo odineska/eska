@@ -91,7 +91,8 @@ pub(super) fn height<'a, 'input>(
 pub(super) fn replace(input: &str, node: Node<'_, '_>, next: &str) -> Result<EditPlan, EditError> {
     let attr = height(input, node).ok_or(EditError::UnsupportedValue)?;
     let value = canonical(next).ok_or(EditError::InvalidValue)?;
-    let changes = (value != attr.value()).then(|| Replacement {
+    let current = canonical(attr.value()).ok_or(EditError::UnsupportedValue)?;
+    let changes = (value != current).then(|| Replacement {
         range: attr.range_value(),
         text: value,
     });
@@ -134,6 +135,18 @@ mod tests {
             assert!(
                 matches!(patch(NATIVE, unknown), Err(EditError::InvalidValue)),
                 "{unknown}"
+            );
+        }
+    }
+
+    #[test]
+    fn equivalent_height_keeps_the_existing_decimal_literal_byte_exact() {
+        let explicit_zero = NATIVE.replace("height=\"16\"", "height=\"16.0\"");
+        for input in ["16", "16.0", "16,0"] {
+            assert_eq!(
+                patch(&explicit_zero, input).unwrap(),
+                explicit_zero,
+                "{input}"
             );
         }
     }
