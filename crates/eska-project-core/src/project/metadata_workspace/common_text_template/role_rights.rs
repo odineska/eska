@@ -1019,11 +1019,9 @@ impl DescriptorProfile {
             Self::PostingDocument
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister => (verified_platform, None),
-            // The 2.22 matrix covered only AccountingRegister linked to its own chart.
-            Self::Chart(chart)
-                if verified_platform
-                    && (version == "2.20" || chart.kind == MetadataKind::ChartOfAccounts) =>
-            {
+            // The platform allowlist applies to the register. Referencing a chart
+            // captures its identity and does not enable its own rights editor.
+            Self::Chart(chart) if verified_platform => {
                 let path = verified_chart(root_node, current, inputs, root, &chart, version);
                 (path.is_some(), path)
             }
@@ -1373,7 +1371,8 @@ fn verified_platform(
             | "DataProcessor"
             | "InformationRegister"
             | "AccumulationRegister"
-            | "AccountingRegister",
+            | "AccountingRegister"
+            | "CalculationRegister",
         ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(

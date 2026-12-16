@@ -1,0 +1,99 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22">
+	<ChartOfCalculationTypes uuid="15cfdffb-e69f-42c0-a2ad-50cc8ff51bc8">
+		<InternalInfo>
+			<xr:GeneratedType name="ChartOfCalculationTypesObject.ПробаВидовРасчета" category="Object">
+				<xr:TypeId>ec78971b-03ed-4999-bc3a-d7c94838c9c1</xr:TypeId>
+				<xr:ValueId>83ed0008-d500-433b-89c5-947dcf684b7f</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesRef.ПробаВидовРасчета" category="Ref">
+				<xr:TypeId>ee6434ce-113b-4236-b63d-c2af4024e6b0</xr:TypeId>
+				<xr:ValueId>83ad1dfd-88c6-4c31-92b1-3c483801b84b</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesSelection.ПробаВидовРасчета" category="Selection">
+				<xr:TypeId>7ed68238-7e92-4e6a-a705-4feaccbbf38f</xr:TypeId>
+				<xr:ValueId>a6548648-a977-4a06-a3c8-63781601771d</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesList.ПробаВидовРасчета" category="List">
+				<xr:TypeId>17e598eb-f3e2-4faf-a18e-2e6b0622c9cd</xr:TypeId>
+				<xr:ValueId>6c1383a9-ef29-4e74-a224-a3724dea2d5e</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="ChartOfCalculationTypesManager.ПробаВидовРасчета" category="Manager">
+				<xr:TypeId>17753858-68dc-414f-be14-6be17e192938</xr:TypeId>
+				<xr:ValueId>ab354ec1-3343-49d8-a083-047ada368073</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="DisplacingCalculationTypes.ПробаВидовРасчета" category="DisplacingCalculationTypes">
+				<xr:TypeId>195f0aa5-a193-471d-9bf8-618b0c709095</xr:TypeId>
+				<xr:ValueId>b7817f29-8208-4c5a-89c8-679a71ee0160</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="DisplacingCalculationTypesRow.ПробаВидовРасчета" category="DisplacingCalculationTypesRow">
+				<xr:TypeId>8031bd95-560c-4f83-8cbd-d9aec6b4c4ff</xr:TypeId>
+				<xr:ValueId>75f7e2f0-555a-4e63-ae63-2ca21142abd2</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="BaseCalculationTypes.ПробаВидовРасчета" category="BaseCalculationTypes">
+				<xr:TypeId>c279b6fc-b6c2-414f-b0d1-55980f6ae134</xr:TypeId>
+				<xr:ValueId>e11f17ff-9091-470c-a23f-b577c4c00cc1</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="BaseCalculationTypesRow.ПробаВидовРасчета" category="BaseCalculationTypesRow">
+				<xr:TypeId>c648402b-adbe-46b6-bacb-ba13650b5607</xr:TypeId>
+				<xr:ValueId>7ea3dfa5-613b-463e-a305-c896ef14c048</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="LeadingCalculationTypes.ПробаВидовРасчета" category="LeadingCalculationTypes">
+				<xr:TypeId>2b68d790-3c38-405d-bbfc-f49e63bb35f5</xr:TypeId>
+				<xr:ValueId>45eda7e7-4952-4346-9f25-c59aca7660ab</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="LeadingCalculationTypesRow.ПробаВидовРасчета" category="LeadingCalculationTypesRow">
+				<xr:TypeId>8f7bb7a2-598d-4bdd-b19b-82d6e19cccea</xr:TypeId>
+				<xr:ValueId>0b615ea3-4f9a-438f-8a7c-bb2db5517d08</xr:ValueId>
+			</xr:GeneratedType>
+		</InternalInfo>
+		<Properties>
+			<Name>ПробаВидовРасчета</Name>
+			<Synonym/>
+			<Comment/>
+			<UseStandardCommands>true</UseStandardCommands>
+			<CodeLength>9</CodeLength>
+			<DescriptionLength>40</DescriptionLength>
+			<CodeType>String</CodeType>
+			<CodeAllowedLength>Variable</CodeAllowedLength>
+			<DefaultPresentation>AsDescription</DefaultPresentation>
+			<EditType>InDialog</EditType>
+			<QuickChoice>false</QuickChoice>
+			<ChoiceMode>BothWays</ChoiceMode>
+			<InputByString>
+				<xr:Field>ChartOfCalculationTypes.ПробаВидовРасчета.StandardAttribute.Description</xr:Field>
+				<xr:Field>ChartOfCalculationTypes.ПробаВидовРасчета.StandardAttribute.Code</xr:Field>
+			</InputByString>
+			<SearchStringModeOnInputByString>Begin</SearchStringModeOnInputByString>
+			<FullTextSearchOnInputByString>DontUse</FullTextSearchOnInputByString>
+			<ChoiceDataGetModeOnInputByString>Directly</ChoiceDataGetModeOnInputByString>
+			<CreateOnInput>DontUse</CreateOnInput>
+			<ChoiceHistoryOnInput>Auto</ChoiceHistoryOnInput>
+			<DefaultObjectForm/>
+			<DefaultListForm/>
+			<DefaultChoiceForm/>
+			<AuxiliaryObjectForm/>
+			<AuxiliaryListForm/>
+			<AuxiliaryChoiceForm/>
+			<BasedOn/>
+			<DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes>
+			<BaseCalculationTypes/>
+			<ActionPeriodUse>false</ActionPeriodUse>
+			<Characteristics/>
+			<PredefinedDataUpdate>Auto</PredefinedDataUpdate>
+			<IncludeHelpInContents>false</IncludeHelpInContents>
+			<DataLockFields/>
+			<DataLockControlMode>Managed</DataLockControlMode>
+			<FullTextSearch>Use</FullTextSearch>
+			<ObjectPresentation/>
+			<ExtendedObjectPresentation/>
+			<ListPresentation/>
+			<ExtendedListPresentation/>
+			<Explanation/>
+			<DataHistory>DontUse</DataHistory>
+			<UpdateDataHistoryImmediatelyAfterWrite>false</UpdateDataHistoryImmediatelyAfterWrite>
+			<ExecuteAfterWriteDataHistoryVersionProcessing>false</ExecuteAfterWriteDataHistoryVersionProcessing>
+		</Properties>
+		<ChildObjects/>
+	</ChartOfCalculationTypes>
+</MetaDataObject>
