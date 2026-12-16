@@ -21,7 +21,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("Edit", &["Read", "View", "Update"]),
     ("InteractiveInsert", &["Read", "View", "Insert"]),
 ];
-// Verified by native Designer 8.3.27.2342, XML 2.20, separately for both owner kinds.
+// Verified for Catalog and Document on XML 2.20 (8.3.27.2342) and XML 2.22 (8.5.4.2072).
 const DELETE_RIGHTS: &[(&str, &[&str])] = &[
     ("Delete", &["Read"]),
     (
@@ -876,8 +876,7 @@ impl ProjectSession {
             (&role_desc, &role_entry.name),
             (&object_desc, tag, &object_entry.name),
         )?;
-        let verified =
-            !extension && verified_platform(&current, root_node, (version, configuration))?;
+        let verified = !extension && verified_platform(&current, root_node, (version, tag))?;
         let (descriptor_profile, profile_path) = evidence.check(
             verified,
             root_node,
@@ -1012,6 +1011,10 @@ impl DescriptorProfile {
         inputs: &mut Inputs,
         (root, version, object_desc): (&std::path::Path, &str, &std::path::Path),
     ) -> (bool, Option<PathBuf>) {
+        // A verified 2.22 platform does not qualify any 2.20 descriptor-based profile.
+        if version != "2.20" {
+            return (false, None);
+        }
         match self {
             Self::Simple(profile) => (profile, None),
             Self::Chart(chart) if verified_platform => {
@@ -1310,7 +1313,7 @@ fn verify_descriptor(
 fn verified_platform(
     project: &ProjectSession,
     root: Node<'_, '_>,
-    (version, configuration): (&str, bool),
+    (version, tag): (&str, &str),
 ) -> Result<bool, ObjectError> {
     let Some(build) = project
         .project()
@@ -1320,13 +1323,13 @@ fn verified_platform(
     else {
         return Ok(false);
     };
-    match (build.as_str(), version, configuration) {
+    match (build.as_str(), version, tag) {
         ("8.3.27.2342", "2.20", _) => exact_property(
             sole_object(root, "Configuration")?,
             "CompatibilityMode",
             "Version8_3_27",
         ),
-        ("8.5.4.2072", "2.22", true) => {
+        ("8.5.4.2072", "2.22", "Configuration" | "Catalog" | "Document") => {
             let config = sole_object(root, "Configuration")?;
             Ok(
                 exact_profile_property(config, "CompatibilityMode", "Version8_5_4")?

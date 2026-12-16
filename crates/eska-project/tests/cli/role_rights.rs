@@ -92,6 +92,11 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
 
 #[test]
 fn cli_role_rights_keeps_absent_deletion_distinct_from_explicit_false() {
+    check_absent_deletion("2.20", "8.3.27.2342", "<CompatibilityMode>Version8_3_27</CompatibilityMode>");
+    check_absent_deletion("2.22", "8.5.4.2072", "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>");
+}
+
+fn check_absent_deletion(version: &str, build: &str, modes: &str) {
     let stand = TestDir::new();
     let root = &stand.0;
     let src = root.join("src");
@@ -100,19 +105,20 @@ fn cli_role_rights_keeps_absent_deletion_distinct_from_explicit_false() {
     fs::create_dir_all(src.join("Catalogs")).unwrap();
     fs::write(
         root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'
+[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
     let xml = |inner: &str| {
         format!(
-            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
         )
     };
-    fs::write(src.join("Configuration.xml"), xml(r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration>"#)).unwrap();
+    fs::write(src.join("Configuration.xml"), xml(&format!(r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration>"#))).unwrap();
     fs::write(src.join("Catalogs/People.xml"), xml(r#"<Catalog uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>People</Name></Properties></Catalog>"#)).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-    let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object></Rights>"#;
-    fs::write(&rights, initial).unwrap();
+    let initial = format!(r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object></Rights>"#);
+    fs::write(&rights, &initial).unwrap();
     let read = || {
         success(
             &command(root, "en")

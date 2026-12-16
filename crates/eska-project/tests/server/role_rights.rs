@@ -240,14 +240,118 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
 }
 
 fn check_deletion_rights(prerequisite: &str, advanced: &str) {
-    for (kind, version, build, defaults, restricted, supported) in [
-        ("Catalog", "2.20", Some("8.3.27.2342"), false, false, true),
-        ("Document", "2.20", Some("8.3.27.2342"), false, false, true),
-        ("Catalog", "2.20", Some("8.3.27.2342"), false, true, true),
-        ("Catalog", "2.20", Some("8.3.27.2342"), true, false, false),
-        ("Document", "2.22", Some("8.3.27.2342"), false, false, false),
-        ("Catalog", "2.20", None, false, false, false),
-        ("Catalog", "2.20", Some("8.5.4.2072"), false, false, false),
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    for (kind, version, build, modes, defaults, restricted, supported) in [
+        (
+            "Catalog",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            false,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            false,
+            false,
+            true,
+        ),
+        (
+            "Catalog",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            false,
+            true,
+            true,
+        ),
+        (
+            "Catalog",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            true,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.3.27.2342"),
+            MODES_83,
+            false,
+            false,
+            false,
+        ),
+        ("Catalog", "2.20", None, MODES_83, false, false, false),
+        (
+            "Catalog",
+            "2.20",
+            Some("8.5.4.2072"),
+            MODES_85,
+            false,
+            false,
+            false,
+        ),
+        (
+            "Catalog",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            false,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            false,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            false,
+            true,
+            true,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            true,
+            false,
+            false,
+        ),
+        (
+            "Catalog",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_83,
+            false,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2028"),
+            MODES_85,
+            false,
+            false,
+            false,
+        ),
     ] {
         let dir = support::TestDir::new();
         let root = dir.0.join("rights");
@@ -269,12 +373,17 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
             )
         };
         let config = xml(&format!(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
         ));
         fs::write(src.join("Configuration.xml"), &config).unwrap();
         let object_descriptor = src.join(format!("{kind}s/Subject.xml"));
+        let posting_fields = if kind == "Document" && version == "2.22" {
+            "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>"
+        } else {
+            ""
+        };
         let descriptor = xml(&format!(
-            r#"<{kind} uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Subject</Name></Properties></{kind}>"#
+            r#"<{kind} uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Subject</Name>{posting_fields}</Properties></{kind}>"#
         ));
         fs::write(&object_descriptor, &descriptor).unwrap();
         fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
@@ -286,13 +395,15 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
         let right =
             |name, enabled| format!("<right><name>{name}</name><value>{enabled}</value></right>");
         let old = format!(
-            "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name><right><name>Read</name><value>true</value>{constraint}</right>{}{}{}{}{}</object>\r\n<object><name>{kind}.Subject.Attribute.Note</name>{}</object>\r\n</Rights>",
+            "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name><right><name>Read</name><value>true</value>{constraint}</right>{}{}{}{}{}</object>\r\n<object><name>{kind}.Subject.Attribute.Note</name>{}</object>\r\n<object><name>Configuration.Test</name>{}</object><object><name>Subsystem.Module</name>{}</object>\r\n</Rights>",
             right("Update", true),
             right("View", true),
             right("Edit", prerequisite != "Edit"),
             right("Delete", false),
             right(advanced, false),
             right("Delete", true),
+            right("ThinClient", true),
+            right("View", true),
         );
         fs::write(&body, &old).unwrap();
         let mut client = Client::new(&root, "ru");
@@ -315,6 +426,41 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
                 "{kind} {version} {build:?} {defaults} {name}"
             );
             assert_eq!(item["declared"], true);
+        }
+        if version == "2.22" && supported {
+            let without_read =
+                ["Read", "Update", "View", "Edit"]
+                    .iter()
+                    .fold(old.clone(), |text, name| {
+                        text.replacen(
+                            &format!("<name>{name}</name><value>true"),
+                            &format!("<name>{name}</name><value>false"),
+                            1,
+                        )
+                    });
+            fs::write(&body, &without_read).unwrap();
+            args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+            args["changes"] = json!([{"name":"Delete","enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert_eq!(blocked["error"]["data"]["details"]["right"], "Delete");
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!(["Read"])
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), without_read);
+            fs::write(&body, &old).unwrap();
+            args["snapshot"] = state["snapshot"].clone();
+            if kind == "Document" {
+                assert!(
+                    !state["rights"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["name"] == "Posting" && row["editable"] == true)
+                );
+                args["changes"] = json!([{"name":"Posting","enabled":true}]);
+                assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            }
         }
         args["snapshot"] = state["snapshot"].clone();
         args["changes"] = json!([{"name":advanced,"enabled":true}]);
@@ -844,7 +990,7 @@ fn configuration_rights_do_not_share_the_object_profile() {
         if version == "2.22" {
             let object_state = client.request("metadata/roleRights", &wrong);
             assert!(
-                !object_state["rights"]
+                object_state["rights"]
                     .as_array()
                     .unwrap()
                     .iter()
