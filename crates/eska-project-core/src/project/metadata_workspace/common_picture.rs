@@ -209,8 +209,13 @@ impl ProjectSession {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(id)?;
+        let project_type = current.project().configuration().project_type();
+        let extension = project_type == ProjectType::Extension;
         if entry.kind != MetadataKind::CommonPicture
-            || current.project().configuration().project_type() != ProjectType::Configuration
+            || !matches!(
+                project_type,
+                ProjectType::Configuration | ProjectType::Extension
+            )
         {
             return Err(ObjectError::Unsupported(entry.kind));
         }
@@ -226,9 +231,19 @@ impl ProjectSession {
         let png = owner.join(PNG);
         let root = current.project().source().to_owned();
         let mut inputs = Inputs::default();
+        if extension && !current.own_extension_picture_220(id, &mut inputs)? {
+            return Err(EditError::ReadOnly.into());
+        }
         let _ = inputs.required(&root, &root_desc)?;
         let version = descriptor_version(&inputs.required(&root, &descriptor)?)?;
-        let bytes = checked_bundle(&root, &owner, &wrapper, &png, &mut inputs)?;
+        let bytes = checked_bundle(
+            &root,
+            &owner,
+            &wrapper,
+            &png,
+            &mut inputs,
+            extension.then_some("2.20"),
+        )?;
         let image = bytes.as_deref().map(validate_png).transpose()?;
         let snapshot = inputs.snapshot(id)?;
         let writable = writable(
@@ -260,6 +275,7 @@ fn checked_bundle(
     wrapper: &std::path::Path,
     png: &std::path::Path,
     inputs: &mut Inputs,
+    required_version: Option<&str>,
 ) -> Result<Option<Vec<u8>>, ObjectError> {
     let inventory = if inputs.directory(root, owner)? {
         let inventory = Inventory::read(&root.join(owner), &[]).map_err(EditError::Io)?;
@@ -290,7 +306,7 @@ fn checked_bundle(
     {
         return Err(invalid("picture", "unsupported_layout"));
     }
-    verify_wrapper(&inputs.required(root, wrapper)?)?;
+    verify_wrapper(&inputs.required(root, wrapper)?, required_version)?;
     Ok(Some(inputs.required(root, png)?))
 }
 
@@ -330,13 +346,16 @@ fn descriptor_version(bytes: &[u8]) -> Result<String, ObjectError> {
     Ok(version.to_owned())
 }
 
-fn verify_wrapper(input: &[u8]) -> Result<(), ObjectError> {
+fn verify_wrapper(input: &[u8], required_version: Option<&str>) -> Result<(), ObjectError> {
     if input.len() > 64 * 1024 {
         return Err(EditError::InvalidXml.into());
     }
     let text = std::str::from_utf8(input).map_err(|_| EditError::InvalidXml)?;
     let doc = xml::document(text)?;
     let root = doc.root_element();
+    if required_version.is_some_and(|version| root.attribute("version") != Some(version)) {
+        return Err(invalid("picture", "unsupported_layout"));
+    }
     let mut values = root.children().filter(roxmltree::Node::is_element);
     let value = values
         .next()

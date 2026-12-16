@@ -4158,5 +4158,11 @@ fn extension_own_common_picture_creates_descriptor_without_payload() {
     assert!(xml.contains("<AvailabilityForChoice>false</AvailabilityForChoice>"));
     assert!(xml.contains("<AvailabilityForAppearance>false</AvailabilityForAppearance>"));
     assert_eq!(fs::read(neighbor).unwrap(), neighbor_xml);
-    assert!(project.common_picture_state(&created).is_err());
+    assert!(
+        project
+            .common_picture_state(&created)
+            .unwrap()
+            .image
+            .is_none()
+    );
 }

@@ -153,7 +153,7 @@ impl ProjectSession {
         if !profile.own_resources_220
             || !top.name.starts_with(&profile.prefix)
             || top.name == profile.prefix
-            || self.owned_module_context_220(&top.id, inputs)?.is_none()
+            || self.owned_context_220(&top.id, inputs)?.is_none()
         {
             return Ok(&[]);
         }
@@ -163,7 +163,24 @@ impl ProjectSession {
         Ok(roles)
     }
 
-    fn owned_module_context_220(
+    pub(in crate::project::metadata_workspace) fn own_extension_picture_220(
+        &mut self,
+        owner: &ObjectId,
+        inputs: &mut Inputs,
+    ) -> Result<bool, ObjectError> {
+        let object = self.reveal_declared_object(owner)?;
+        if object.kind != MetadataKind::CommonPicture || object.parent.is_some() {
+            return Ok(false);
+        }
+        let root = self.source.root().id().clone();
+        let profile = self.extension_profile(&root, inputs)?;
+        Ok(profile.own_resources_220
+            && object.name.starts_with(&profile.prefix)
+            && object.name != profile.prefix
+            && self.owned_context_220(owner, inputs)?.is_some())
+    }
+
+    fn owned_context_220(
         &mut self,
         owner: &ObjectId,
         inputs: &mut Inputs,
@@ -184,7 +201,7 @@ impl ProjectSession {
         owner: &ObjectId,
         inputs: &mut Inputs,
     ) -> Result<bool, ObjectError> {
-        let Some(context) = self.owned_module_context_220(owner, inputs)? else {
+        let Some(context) = self.owned_context_220(owner, inputs)? else {
             return Ok(false);
         };
         let document = xml::document(&context.input)?;
