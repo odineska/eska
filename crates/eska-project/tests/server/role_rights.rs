@@ -1002,3 +1002,122 @@ fn accumulation_balance_rights_do_not_leak_into_turnovers_or_other_scopes() {
         client.finish();
     }
 }
+
+#[test]
+fn report_and_processor_roles_distinguish_use_from_object_and_configuration_rights() {
+    for (kind, id_kind) in [("Report", "report"), ("DataProcessor", "data-processor")] {
+        for (version, build, defaults, supported) in [
+            ("2.20", "8.3.27.2342", false, true),
+            ("2.20", "8.3.27.2342", true, false),
+            ("2.20", "8.5.4.2072", false, false),
+            ("2.22", "8.3.27.2342", false, false),
+        ] {
+            let dir = support::TestDir::new();
+            let root = dir.0.join("rights");
+            create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+            fs::write(
+                root.join("eska.toml"),
+                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+            )
+            .unwrap();
+            let src = root.join("src");
+            let body = src.join("Roles/Operator/Ext/Rights.xml");
+            fs::create_dir_all(body.parent().unwrap()).unwrap();
+            fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
+            let xml = |inner: &str| {
+                format!(
+                    r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
+                )
+            };
+            let config = xml(&format!(
+                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+            ));
+            fs::write(src.join("Configuration.xml"), &config).unwrap();
+            fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+            let descriptor_path = src.join(format!("{kind}s/Subject.xml"));
+            let descriptor = xml(&format!(
+                r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Subject</Name></Properties></{kind}>"#
+            ));
+            fs::write(&descriptor_path, &descriptor).unwrap();
+            let right = |name, enabled| {
+                format!("<right><name>{name}</name><value>{enabled}</value></right>")
+            };
+            let old = format!(
+                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name>{}{}{}</object><object><name>Configuration.Test</name>{}{}</object></Rights>"#,
+                right("Use", false),
+                right("View", false),
+                right("Read", false),
+                right("InteractiveOpenExtReports", true),
+                right("InteractiveOpenExtDataProcessors", true)
+            );
+            fs::write(&body, &old).unwrap();
+            let mut client = Client::new(&root, "ru");
+            client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+            let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let project = &open["projects"][0];
+            let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+                "objectId":format!("{id_kind}:Subject"),"roleId":"role:Operator"});
+            let pair = client.request("metadata/roleRights", &args);
+            assert_eq!(pair["objects"][0]["kind"], kind);
+            assert_eq!(pair["scope"], "object");
+            assert_eq!(pair["writable"], supported);
+            let rows = pair["rights"].as_array().unwrap();
+            for name in ["Use", "View", "Read"] {
+                let item = rows.iter().find(|row| row["name"] == name).unwrap();
+                assert_eq!(item["editable"], supported && name != "Read");
+            }
+            args["snapshot"] = pair["snapshot"].clone();
+            for name in [
+                "Read",
+                "Update",
+                "Run",
+                "Open",
+                "InteractiveDelete",
+                "InteractiveOpenExtReports",
+                "InteractiveOpenExtDataProcessors",
+            ] {
+                args["changes"] = json!([{"name":name,"enabled":true}]);
+                assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            }
+            args["changes"] = json!([{"name":"View","enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert!(blocked["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            if supported {
+                assert_eq!(
+                    blocked["error"]["data"]["details"]["missing"],
+                    json!(["Use"])
+                );
+                args["changes"] =
+                    json!([{"name":"Use","enabled":true},{"name":"View","enabled":true}]);
+                let preview = client.request("metadata/roleRightsPreview", &args);
+                args["outputSnapshot"] = preview["outputSnapshot"].clone();
+                fs::write(
+                    &descriptor_path,
+                    descriptor.replace(">Subject<", ">Elsewhere<"),
+                )
+                .unwrap();
+                assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&body).unwrap(), old);
+                fs::write(&descriptor_path, &descriptor).unwrap();
+                let applied = client.request("metadata/roleRightsApply", &args);
+                let edited = old
+                    .replace(&right("Use", false), &right("Use", true))
+                    .replace(&right("View", false), &right("View", true));
+                assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+                args["generation"] = applied["generation"].clone();
+                args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+                args["changes"] = json!([{"name":"Use","enabled":false}]);
+                let blocked = client.response("metadata/roleRightsPreview", &args);
+                assert_eq!(blocked["error"]["data"]["details"]["right"], "View");
+                assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+            }
+            assert_eq!(fs::read_to_string(&descriptor_path).unwrap(), descriptor);
+            assert_eq!(
+                fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+                config
+            );
+            client.finish();
+        }
+    }
+}

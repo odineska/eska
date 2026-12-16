@@ -269,20 +269,26 @@ fn cli_configuration_rights_create_only_the_checked_global_scope() {
 }
 
 #[test]
-fn cli_role_rights_create_the_registry_selected_register_scope() {
-    check_register_scope(
+fn cli_role_rights_create_the_registry_selected_object_scope() {
+    check_object_scope(
         "InformationRegister",
         "information-register",
         "<WriteMode>Independent</WriteMode><InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>",
+        "Read",
+        4,
     );
-    check_register_scope(
+    check_object_scope(
         "AccumulationRegister",
         "accumulation-register",
         "<RegisterType>Balance</RegisterType>",
+        "Read",
+        4,
     );
+    check_object_scope("Report", "report", "", "Use", 2);
+    check_object_scope("DataProcessor", "data-processor", "", "Use", 2);
 }
 
-fn check_register_scope(kind: &str, id_kind: &str, profile: &str) {
+fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &str, count: usize) {
     let stand = TestDir::new();
     let root = &stand.0;
     let src = root.join("src");
@@ -300,11 +306,11 @@ fn check_register_scope(kind: &str, id_kind: &str, profile: &str) {
         )
     };
     let config = xml(&format!(
-        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestRegister</{kind}></ChildObjects></Configuration>"#,
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestSubject</{kind}></ChildObjects></Configuration>"#,
     ));
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-    fs::write(src.join(format!("{kind}s/TestRegister.xml")), xml(&format!(r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>TestRegister</Name>{profile}</Properties></{kind}>"#))).unwrap();
+    fs::write(src.join(format!("{kind}s/TestSubject.xml")), xml(&format!(r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>TestSubject</Name>{profile}</Properties></{kind}>"#))).unwrap();
     let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
     fs::write(&rights, initial).unwrap();
     let read = |object: Option<&str>| {
@@ -327,8 +333,8 @@ fn check_register_scope(kind: &str, id_kind: &str, profile: &str) {
     let state = success(&read(Some(id)));
     assert_eq!(state["result"]["scope"], "object");
     let rows = state["result"]["rights"].as_array().unwrap();
-    assert_eq!(rows.len(), 4);
-    let right = rows.iter().find(|row| row["name"] == "Read").unwrap();
+    assert_eq!(rows.len(), count);
+    let right = rows.iter().find(|row| row["name"] == first_right).unwrap();
     assert_eq!(right["declared"], false);
     assert_eq!(right["editable"], true);
     let request = root.join("request.json");
@@ -341,11 +347,11 @@ fn check_register_scope(kind: &str, id_kind: &str, profile: &str) {
             .unwrap()
     };
     let mut args = json!({"schemaVersion":1,"objectId":id,"roleId":"role:Operator","snapshot":state["result"]["snapshot"],
-        "changes":[{"name":"Read","enabled":true}]});
+        "changes":[{"name":first_right,"enabled":true}]});
     let preview = success(&run("role-rights-preview", &args));
     assert_eq!(
         preview["result"]["changes"],
-        json!([{"name":"Read","before":null,"after":true}])
+        json!([{"name":first_right,"before":null,"after":true}])
     );
     assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
     args["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
@@ -357,7 +363,7 @@ fn check_register_scope(kind: &str, id_kind: &str, profile: &str) {
     success(&run("role-rights-apply", &args));
     assert_eq!(
         fs::read_to_string(&rights).unwrap(),
-        initial.replace("</Rights>", &format!("<object><name>{kind}.TestRegister</name><right><name>Read</name><value>true</value></right></object></Rights>"))
+        initial.replace("</Rights>", &format!("<object><name>{kind}.TestSubject</name><right><name>{first_right}</name><value>true</value></right></object></Rights>"))
     );
     assert_eq!(
         fs::read_to_string(src.join("Configuration.xml")).unwrap(),

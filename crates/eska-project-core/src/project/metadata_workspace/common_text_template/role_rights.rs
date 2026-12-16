@@ -73,6 +73,8 @@ const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
     ("View", &["Read"]),
     ("Edit", &["Read", "Update", "View"]),
 ];
+// Native own Report and DataProcessor, not external processors or reports.
+const USE_RIGHTS: &[Rule] = &[("Use", &[]), ("View", &["Use"])];
 // A separately verified Configuration scope; these names are not valid object grants.
 const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
     ("ActiveUsers", &[]),
@@ -107,6 +109,8 @@ enum Scope {
     PostingDocument,
     Register,
     VerifiedRegister,
+    UseObject,
+    VerifiedUseObject,
     Configuration,
     VerifiedConfiguration,
 }
@@ -117,6 +121,8 @@ impl Scope {
             ("Configuration", false, _) => Self::Configuration,
             ("InformationRegister" | "AccumulationRegister", true, true) => Self::VerifiedRegister,
             ("InformationRegister" | "AccumulationRegister", _, _) => Self::Register,
+            ("Report" | "DataProcessor", true, _) => Self::VerifiedUseObject,
+            ("Report" | "DataProcessor", false, _) => Self::UseObject,
             ("Document", true, true) => Self::PostingDocument,
             (_, true, _) => Self::Deletion,
             (_, false, _) => Self::Object,
@@ -127,6 +133,7 @@ impl Scope {
         match (self, enabled) {
             (Self::Deletion | Self::PostingDocument, false) => Self::Object,
             (Self::VerifiedRegister, false) => Self::Register,
+            (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -237,6 +244,8 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Document => Some("Document"),
         MetadataKind::InformationRegister => Some("InformationRegister"),
         MetadataKind::AccumulationRegister => Some("AccumulationRegister"),
+        MetadataKind::Report => Some("Report"),
+        MetadataKind::DataProcessor => Some("DataProcessor"),
         _ => None,
     }
 }
@@ -329,7 +338,8 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::Object => [ALLOWED, &[], &[]],
         Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
         Scope::PostingDocument => [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS],
-        Scope::Configuration | Scope::Register => [&[], &[], &[]],
+        Scope::Configuration | Scope::Register | Scope::UseObject => [&[], &[], &[]],
+        Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
@@ -425,7 +435,7 @@ fn validate_dependencies(
         if !enabled(name) {
             continue;
         }
-        let verified = matches!(p.scope, Scope::VerifiedRegister)
+        let verified = matches!(p.scope, Scope::VerifiedRegister | Scope::VerifiedUseObject)
             || !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
@@ -456,6 +466,7 @@ fn validate_dependencies(
             && p.facts.get(name).is_some_and(|fact| fact.enabled)
             && (p.scope.is_configuration()
                 || ["Read", "Update", "Insert", "View", "Delete", "Edit"].contains(name)
+                || (matches!(p.scope, Scope::VerifiedUseObject) && *name == "Use")
                 || (matches!(p.scope, Scope::PostingDocument)
                     && ["Posting", "UndoPosting", "InteractivePosting"].contains(name)))
     }) && p
