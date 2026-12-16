@@ -1763,19 +1763,31 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
 #[test]
 fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
     const MEMBER: &str = r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#;
+    const SECOND: &str = r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Second</xr:Item>"#;
+    const BOTH: &str = concat!(
+        r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
+        r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Second</xr:Item>"#,
+    );
+    const THREE: &str = concat!(
+        r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
+        r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Second</xr:Item>"#,
+        r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Third</xr:Item>"#,
+    );
     for (content, registered, defaults, build, supported) in [
         (MEMBER, true, false, "8.3.27.2342", true),
         ("", true, false, "8.3.27.2342", false),
+        (BOTH, true, false, "8.3.27.2342", true),
         (
             concat!(
                 r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
-                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Second</xr:Item>"#
+                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
             ),
             true,
             false,
             "8.3.27.2342",
             false,
         ),
+        (THREE, true, false, "8.3.27.2342", true),
         (
             r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member.Document.Nested</xr:Item>"#,
             true,
@@ -1824,7 +1836,7 @@ fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
             )
         };
         let member_registration = if registered {
-            "<Document>Member</Document><Document>Second</Document>"
+            "<Document>Member</Document><Document>Second</Document><Document>Third</Document>"
         } else {
             ""
         };
@@ -1877,11 +1889,14 @@ fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
                 json!([{"name":"Read","enabled":true},{"name":"View","enabled":true}]);
             let preview = client.request("metadata/roleRightsPreview", &args);
             args["outputSnapshot"] = preview["outputSnapshot"].clone();
-            fs::write(
-                &journal_path,
-                journal.replace("Document.Member", "Document.Second"),
-            )
-            .unwrap();
+            let switched = if content == THREE {
+                THREE.replacen(BOTH, &format!("{SECOND}{MEMBER}"), 1)
+            } else if content == BOTH {
+                format!("{SECOND}{MEMBER}")
+            } else {
+                SECOND.to_owned()
+            };
+            fs::write(&journal_path, journal.replace(content, &switched)).unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
             fs::write(&journal_path, &journal).unwrap();

@@ -6,7 +6,11 @@ use super::{
 use crate::project::metadata_model::NodeId;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::PathBuf,
+};
 
 const NS: &str = "http://v8.1c.ru/8.2/roles";
 const ALLOWED: &[(&str, &[&str])] = &[
@@ -945,7 +949,7 @@ fn verify_targets(
 enum DescriptorProfile {
     Simple(bool),
     Chart(ChartReference),
-    JournalMember(String),
+    JournalMembers(BTreeSet<String>),
 }
 
 impl DescriptorProfile {
@@ -963,9 +967,11 @@ impl DescriptorProfile {
                 let path = verified_chart(root_node, current, inputs, root, &chart, version);
                 (path.is_some(), path)
             }
-            Self::JournalMember(member) => (
+            Self::JournalMembers(members) => (
                 verified_platform
-                    && verify_registration(root_node, "Configuration", "Document", &member).is_ok(),
+                    && members.iter().all(|member| {
+                        verify_registration(root_node, "Configuration", "Document", member).is_ok()
+                    }),
                 None,
             ),
             Self::Chart(_) => (false, None),
@@ -1005,18 +1011,25 @@ fn ignorable_profile_node(node: Node<'_, '_>) -> bool {
     node.is_comment() || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
 }
 
-// This profile was proved on a journal with one registered document.
-// The reference is verified against Configuration.xml, not by opening the document descriptor.
-fn single_journal_member(node: Node<'_, '_>) -> Option<String> {
+// Native cases cover journals with one and two registered documents.
+fn journal_members(node: Node<'_, '_>) -> Option<BTreeSet<String>> {
+    let membership = profile_field(node, "RegisteredDocuments")?;
+    let mut members = BTreeSet::new();
+    for item in membership
+        .children()
+        .filter(|child| !ignorable_profile_node(*child))
+    {
+        if !members.insert(journal_member(item)?) {
+            return None;
+        }
+    }
+    (!members.is_empty()).then_some(members)
+}
+
+fn journal_member(item: Node<'_, '_>) -> Option<String> {
     const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
     const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
-    let membership = profile_field(node, "RegisteredDocuments")?;
-    let mut content = membership
-        .children()
-        .filter(|child| !ignorable_profile_node(*child));
-    let item = content.next()?;
-    if content.next().is_some() || !item.has_tag_name((XR, "Item")) || item.attributes().len() != 1
-    {
+    if !item.has_tag_name((XR, "Item")) || item.attributes().len() != 1 {
         return None;
     }
     let (prefix, local) = item.attribute((XSI, "type"))?.split_once(':')?;
@@ -1100,9 +1113,9 @@ fn verify_descriptor(
     reject_adopted(node)?;
     if tag == "DocumentJournal"
         && exact_profile_property(node, "UseStandardCommands", "true")?
-        && let Some(member) = single_journal_member(node)
+        && let Some(members) = journal_members(node)
     {
-        return Ok(DescriptorProfile::JournalMember(member));
+        return Ok(DescriptorProfile::JournalMembers(members));
     }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
