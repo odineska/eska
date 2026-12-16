@@ -148,7 +148,12 @@ fn cli_role_rights_keeps_absent_deletion_distinct_from_explicit_false() {
             .unwrap()
     };
     let mut args = json!({"schemaVersion":1,"objectId":"catalog:People","roleId":"role:Operator",
-        "snapshot":initial_state["result"]["snapshot"],"changes":[{"name":"Delete","enabled":false}]});
+        "snapshot":initial_state["result"]["snapshot"],"changes":[
+            {"name":"Delete","enabled":false},
+            {"name":"InteractiveSetDeletionMark","enabled":false},
+            {"name":"InteractiveClearDeletionMark","enabled":false},
+            {"name":"InteractiveDeleteMarked","enabled":false}
+        ]});
     let no_write = success(&run("role-rights-preview", &args));
     assert_eq!(no_write["result"]["changes"], json!([]));
     assert_eq!(no_write["result"]["changed"], false);

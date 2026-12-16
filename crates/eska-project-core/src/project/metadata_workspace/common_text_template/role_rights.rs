@@ -24,6 +24,18 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         "InteractiveDelete",
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
+    (
+        "InteractiveSetDeletionMark",
+        &["Read", "Update", "View", "Edit"],
+    ),
+    (
+        "InteractiveClearDeletionMark",
+        &["Read", "Update", "View", "Edit"],
+    ),
+    (
+        "InteractiveDeleteMarked",
+        &["Read", "Update", "Delete", "View", "Edit"],
+    ),
 ];
 // A separately verified Configuration scope; these names are not valid object grants.
 const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[

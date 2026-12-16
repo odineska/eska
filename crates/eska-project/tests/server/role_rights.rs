@@ -184,6 +184,17 @@ fn extension_220_role_only_edits_explicit_own_catalog_rights() {
 /// Synthetic declarations exercise the policy checked independently in native Designer.
 #[test]
 fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
+    for (prerequisite, advanced) in [
+        ("Delete", "InteractiveDelete"),
+        ("Delete", "InteractiveDeleteMarked"),
+        ("Edit", "InteractiveSetDeletionMark"),
+        ("Edit", "InteractiveClearDeletionMark"),
+    ] {
+        check_deletion_rights(prerequisite, advanced);
+    }
+}
+
+fn check_deletion_rights(prerequisite: &str, advanced: &str) {
     for (kind, version, build, defaults, restricted, supported) in [
         ("Catalog", "2.20", Some("8.3.27.2342"), false, false, true),
         ("Document", "2.20", Some("8.3.27.2342"), false, false, true),
@@ -233,9 +244,9 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
             "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name><right><name>Read</name><value>true</value>{constraint}</right>{}{}{}{}{}</object>\r\n<object><name>{kind}.Subject.Attribute.Note</name>{}</object>\r\n</Rights>",
             right("Update", true),
             right("View", true),
-            right("Edit", true),
+            right("Edit", prerequisite != "Edit"),
             right("Delete", false),
-            right("InteractiveDelete", false),
+            right(advanced, false),
             right("Delete", true),
         );
         fs::write(&body, &old).unwrap();
@@ -246,7 +257,7 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":format!("{}:Subject",kind.to_lowercase()),"roleId":"role:Operator"});
         let state = client.request("metadata/roleRights", &args);
-        for name in ["Delete", "InteractiveDelete"] {
+        for name in [prerequisite, advanced] {
             let item = state["rights"]
                 .as_array()
                 .unwrap()
@@ -254,32 +265,36 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
                 .find(|row| row["name"] == name)
                 .unwrap();
             assert_eq!(
-                item["editable"], supported,
+                item["editable"], supported || name == "Edit",
                 "{kind} {version} {build:?} {defaults} {name}"
             );
             assert_eq!(item["declared"], true);
         }
         args["snapshot"] = state["snapshot"].clone();
-        args["changes"] = json!([{"name":"InteractiveDelete","enabled":true}]);
+        args["changes"] = json!([{"name":advanced,"enabled":true}]);
         let blocked = client.response("metadata/roleRightsPreview", &args);
         assert!(blocked["error"].is_object());
         if supported && !restricted {
-            assert_eq!(
-                blocked["error"]["data"]["details"]["right"],
-                "InteractiveDelete"
-            );
+            assert_eq!(blocked["error"]["data"]["details"]["right"], advanced);
             assert_eq!(
                 blocked["error"]["data"]["details"]["missing"],
-                json!(["Delete"])
+                json!([prerequisite])
             );
         }
         args["changes"] =
-            json!([{"name":"Delete","enabled":true},{"name":"InteractiveDelete","enabled":true}]);
+            json!([{"name":prerequisite,"enabled":true},{"name":advanced,"enabled":true}]);
         if !supported || restricted {
             let blocked = client.response("metadata/roleRightsPreview", &args);
             assert!(blocked["error"].is_object());
             if restricted {
-                assert_eq!(blocked["error"]["data"]["details"]["right"], "Delete");
+                assert_eq!(
+                    blocked["error"]["data"]["details"]["right"],
+                    if prerequisite == "Delete" {
+                        prerequisite
+                    } else {
+                        advanced
+                    }
+                );
                 assert_eq!(
                     blocked["error"]["data"]["details"]["missing"],
                     json!(["Read"])
@@ -293,7 +308,7 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
         assert_eq!(
             preview["changes"],
             json!([
-                {"name":"Delete","before":false,"after":true},{"name":"InteractiveDelete","before":false,"after":true}
+                {"name":prerequisite,"before":false,"after":true},{"name":advanced,"before":false,"after":true}
             ])
         );
         assert_eq!(fs::read_to_string(&body).unwrap(), old);
@@ -304,27 +319,21 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
         fs::write(&object_descriptor, &descriptor).unwrap();
         let result = client.request("metadata/roleRightsApply", &args);
         let edited = old
-            .replace(&right("Delete", false), &right("Delete", true))
-            .replace(
-                &right("InteractiveDelete", false),
-                &right("InteractiveDelete", true),
-            );
+            .replace(&right(prerequisite, false), &right(prerequisite, true))
+            .replace(&right(advanced, false), &right(advanced, true));
         assert_eq!(fs::read_to_string(&body).unwrap(), edited);
         args["generation"] = result["generation"].clone();
         args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
-        args["changes"] = json!([{"name":"Delete","enabled":false}]);
+        args["changes"] = json!([{"name":prerequisite,"enabled":false}]);
         let blocked = client.response("metadata/roleRightsPreview", &args);
-        assert_eq!(
-            blocked["error"]["data"]["details"]["right"],
-            "InteractiveDelete"
-        );
+        assert_eq!(blocked["error"]["data"]["details"]["right"], advanced);
         assert_eq!(
             blocked["error"]["data"]["details"]["missing"],
-            json!(["Delete"])
+            json!([prerequisite])
         );
         assert_eq!(fs::read_to_string(&body).unwrap(), edited);
         args["changes"] =
-            json!([{"name":"Delete","enabled":false},{"name":"InteractiveDelete","enabled":false}]);
+            json!([{"name":prerequisite,"enabled":false},{"name":advanced,"enabled":false}]);
         args["outputSnapshot"] =
             client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
         client.request("metadata/roleRightsApply", &args);
@@ -453,6 +462,9 @@ fn configuration_rights_do_not_share_the_object_profile() {
         for name in [
             "Read",
             "VendorGlobal",
+            "InteractiveSetDeletionMark",
+            "InteractiveClearDeletionMark",
+            "InteractiveDeleteMarked",
             "AllFunctionsMode",
             "TechnicalSpecialistMode",
         ] {
