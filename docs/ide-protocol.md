@@ -3293,3 +3293,39 @@ API до 1.56 получает прежний профиль и не получ�
 в `Columns/AdditionalColumns` и адресуется как
 `{"kind":"attribute","name":"Объект.ПараметрыПортфеля.ТипПараметра"}`.
 `addDefinition` без `table` сохраняет прежнее поведение.
+
+### API 1.114: мастер формы документа
+
+Клиент с правом записи и согласованной версией API 1.114 получает
+`capabilities.documentFormWizard:true`. Для зарегистрированного документа
+основной конфигурации Designer XML 2.20–2.22 вызов
+`metadata/documentFormWizard` принимает `owner` (ID документа) и `preset`
+(`"list"` либо `"card"`). Ответ содержит `supported`, предложенное
+`defaultName`, текущую ссылку `defaultForm` (или `null`) и упорядоченные
+`fields` с `key`, `caption` (`ru-RU` и `en-US`) и `selected`.
+Ключи стандартных реквизитов `Date`, `Number` и `LineNumber`
+не зависят от языка интерфейса. Для колонок табличной части ключ включает имя
+табличной части, например `Строки.LineNumber`.
+
+Для `metadata/previewObject` используйте запрос:
+
+```json
+{
+  "operation": "create-document-form",
+  "owner": "document:Заявка",
+  "name": "СписокЗаявок",
+  "preset": "list",
+  "fields": ["Date", "Number", "Клиент"],
+  "makeDefault": true,
+  "expectedDefault": null
+}
+```
+
+Список полей должен содержать только ключи из схемы; порядок определяется
+ядром. Пустая форма создаётся прежней операцией `create` с `kind:"Form"`.
+Если `makeDefault:true`, текущее назначение должно точно совпасть с
+`expectedDefault`; новый файл формы и назначение входят в одну транзакцию.
+`metadata/applyObject` применяет точный `prepared` из предпросмотра, а
+не запрашивает замену XML от клиента. Изменённые после предпросмотра входы
+отклоняются без записи. Те же запросы и планы доступны через
+`eska tools call metadata.create_preview` и `metadata.create_apply`.
