@@ -351,6 +351,7 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
 fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_values() {
     const ALLOWED_POSTING: &str =
         "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>";
+    const REGULAR_ONLY: &str = "<Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting>";
     let rights = [
         ("Posting", &["Read", "Update"][..]),
         ("UndoPosting", &["Read", "Update"][..]),
@@ -408,9 +409,9 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             "Document",
             "2.20",
             Some("8.3.27.2342"),
-            "<Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting>",
+            REGULAR_ONLY,
             false,
-            false,
+            true,
         ),
         (
             "Document",
@@ -532,7 +533,12 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             );
             let preview = client.request("metadata/roleRightsPreview", &args);
             args["outputSnapshot"] = preview["outputSnapshot"].clone();
-            fs::write(&object_descriptor, descriptor.replace(ALLOWED_POSTING, "")).unwrap();
+            let other_mode = if mode == ALLOWED_POSTING {
+                REGULAR_ONLY
+            } else {
+                ALLOWED_POSTING
+            };
+            fs::write(&object_descriptor, descriptor.replace(mode, other_mode)).unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
             fs::write(&object_descriptor, &descriptor).unwrap();

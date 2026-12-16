@@ -37,7 +37,7 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
 ];
-// Only native Document (Posting=Allow and RealTimePosting=Allow), XML 2.20.
+// Native XML 2.20 Document: Posting=Allow, RealTimePosting=Allow or Deny.
 const POSTING_RIGHTS: &[Rule] = &[
     ("Posting", &["Read", "Update"]),
     ("UndoPosting", &["Read", "Update"]),
@@ -886,7 +886,8 @@ fn verify_descriptor(
     Ok(match tag {
         "Document" => {
             exact_property(node, "Posting", "Allow")?
-                && exact_property(node, "RealTimePosting", "Allow")?
+                && (exact_property(node, "RealTimePosting", "Allow")?
+                    || exact_property(node, "RealTimePosting", "Deny")?)
         }
         "InformationRegister" => {
             exact_property(node, "WriteMode", "Independent")?
