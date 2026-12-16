@@ -1549,3 +1549,213 @@ fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
         }
     }
 }
+
+#[test]
+fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers() {
+    let rules = [
+        ("Read", &[][..]),
+        ("Update", &["Read"][..]),
+        ("View", &["Read"][..]),
+        ("Insert", &["Read"][..]),
+        ("Delete", &["Read"][..]),
+        ("Edit", &["Read", "Update", "View"][..]),
+        (
+            "InteractiveInsert",
+            &["Read", "Insert", "Update", "View", "Edit"][..],
+        ),
+        (
+            "InteractiveDelete",
+            &["Read", "Update", "Delete", "View", "Edit"][..],
+        ),
+        (
+            "InteractiveSetDeletionMark",
+            &["Read", "Update", "View", "Edit"][..],
+        ),
+        (
+            "InteractiveClearDeletionMark",
+            &["Read", "Update", "View", "Edit"][..],
+        ),
+        (
+            "InteractiveDeleteMarked",
+            &["Read", "Update", "Delete", "View", "Edit"][..],
+        ),
+    ];
+    for (kind, id_kind, folder, extra, changed) in [
+        (
+            "ChartOfAccounts",
+            "chart-of-accounts",
+            "ChartsOfAccounts",
+            "<MaxExtDimensionCount>0</MaxExtDimensionCount><ExtDimensionTypes/>",
+            "<MaxExtDimensionCount>1</MaxExtDimensionCount><ExtDimensionTypes>ChartOfCharacteristicTypes.Types</ExtDimensionTypes>",
+        ),
+        (
+            "ChartOfCalculationTypes",
+            "chart-of-calculation-types",
+            "ChartsOfCalculationTypes",
+            "<DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes><ActionPeriodUse>false</ActionPeriodUse><BaseCalculationTypes/>",
+            "<DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes><ActionPeriodUse>true</ActionPeriodUse><BaseCalculationTypes/>",
+        ),
+    ] {
+        for (profile, version, build, defaults, supported) in [
+            (extra, "2.20", "8.3.27.2342", false, true),
+            (changed, "2.20", "8.3.27.2342", false, false),
+            (extra, "2.20", "8.3.27.2342", true, false),
+            (extra, "2.20", "8.5.4.2072", false, false),
+            (extra, "2.22", "8.3.27.2342", false, false),
+        ] {
+            let dir = support::TestDir::new();
+            let root = dir.0.join("rights");
+            create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+            fs::write(
+                root.join("eska.toml"),
+                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+            )
+            .unwrap();
+            let src = root.join("src");
+            let body = src.join("Roles/Operator/Ext/Rights.xml");
+            fs::create_dir_all(body.parent().unwrap()).unwrap();
+            fs::create_dir_all(src.join(folder)).unwrap();
+            let xml = |inner: &str| {
+                format!(
+                    r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
+                )
+            };
+            let config = xml(&format!(
+                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Plan</{kind}></ChildObjects></Configuration>"#
+            ));
+            fs::write(src.join("Configuration.xml"), &config).unwrap();
+            fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+            let chart_path = src.join(folder).join("Plan.xml");
+            let chart = xml(&format!(
+                r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Plan</Name><UseStandardCommands>true</UseStandardCommands>{profile}</Properties></{kind}>"#
+            ));
+            fs::write(&chart_path, &chart).unwrap();
+            let right = |name: &str, enabled| {
+                format!("<right><name>{name}</name><value>{enabled}</value></right>")
+            };
+            let own = rules
+                .iter()
+                .map(|(name, _)| right(name, false))
+                .collect::<Vec<_>>()
+                .join("");
+            let sibling_kind = if kind == "ChartOfAccounts" {
+                "AccountingRegister"
+            } else {
+                "CalculationRegister"
+            };
+            let old = format!(
+                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Plan</name>{own}{}</object><object><name>{sibling_kind}.Linked</name>{}</object><object><name>Configuration.Test</name>{}</object></Rights>"#,
+                right("Write", false),
+                right("Read", false),
+                right("Output", true)
+            );
+            fs::write(&body, &old).unwrap();
+            let mut client = Client::new(&root, "ru");
+            client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+            let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let project = &open["projects"][0];
+            let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+                "objectId":format!("{id_kind}:Plan"),"roleId":"role:Operator"});
+            let initial = client.request("metadata/roleRights", &args);
+            assert_eq!(initial["scope"], "object");
+            assert_eq!(initial["objects"][0]["kind"], kind);
+            assert_eq!(initial["writable"], supported);
+            for name in ["Write", "Use", "Output"] {
+                args["snapshot"] = initial["snapshot"].clone();
+                args["changes"] = json!([{"name":name,"enabled":true}]);
+                assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            }
+            for (name, deps) in rules {
+                let state = client.request("metadata/roleRights", &args);
+                let row = state["rights"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["name"] == name)
+                    .unwrap();
+                assert_eq!(row["editable"], supported);
+                args["snapshot"] = state["snapshot"].clone();
+                args["changes"] = json!([{"name":name,"enabled":true}]);
+                if !supported || !deps.is_empty() {
+                    let blocked = client.response("metadata/roleRightsPreview", &args);
+                    assert!(blocked["error"].is_object());
+                    assert_eq!(fs::read_to_string(&body).unwrap(), old);
+                    if !supported {
+                        continue;
+                    }
+                    assert_eq!(blocked["error"]["data"]["details"]["missing"], json!(deps));
+                }
+                let complete = deps.iter().copied().chain([name]).collect::<Vec<_>>();
+                args["changes"] = json!(
+                    complete
+                        .iter()
+                        .map(|name| json!({"name":name,"enabled":true}))
+                        .collect::<Vec<_>>()
+                );
+                args["outputSnapshot"] =
+                    client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+                assert_eq!(fs::read_to_string(&body).unwrap(), old);
+                fs::write(&chart_path, format!("{chart}<!-- stale chart -->")).unwrap();
+                assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&body).unwrap(), old);
+                fs::write(&chart_path, &chart).unwrap();
+                let result = client.request("metadata/roleRightsApply", &args);
+                let edited = complete.iter().fold(old.clone(), |text, name| {
+                    text.replacen(&right(name, false), &right(name, true), 1)
+                });
+                assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+                args["generation"] = result["generation"].clone();
+                args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+                args["changes"] = json!(
+                    complete
+                        .iter()
+                        .map(|name| json!({"name":name,"enabled":false}))
+                        .collect::<Vec<_>>()
+                );
+                args["outputSnapshot"] =
+                    client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+                args["generation"] =
+                    client.request("metadata/roleRightsApply", &args)["generation"].clone();
+                assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            }
+            if supported {
+                let rls = old.replacen(
+                    &right("Update", false),
+                    "<right><name>Update</name><value>true</value><restriction><condition>Secret</condition></restriction></right>",
+                    1,
+                );
+                let rls = ["Read", "Insert", "View", "Edit"]
+                    .iter()
+                    .fold(rls, |text, name| {
+                        text.replacen(&right(name, false), &right(name, true), 1)
+                    });
+                fs::write(&body, &rls).unwrap();
+                args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+                args["changes"] = json!([{"name":"InteractiveInsert","enabled":true}]);
+                let blocked = client.response("metadata/roleRightsPreview", &args);
+                assert_eq!(
+                    blocked["error"]["data"]["details"]["missing"],
+                    json!(["Update"])
+                );
+                assert_eq!(fs::read_to_string(&body).unwrap(), rls);
+                fs::write(&body, &old).unwrap();
+                for wrong in [
+                    chart.replace("<UseStandardCommands>true</UseStandardCommands>", "<UseStandardCommands xmlns='urn:other'>true</UseStandardCommands>"),
+                    chart.replace("<UseStandardCommands>true</UseStandardCommands>", "<UseStandardCommands>true</UseStandardCommands><UseStandardCommands>false</UseStandardCommands>"),
+                ] {
+                    fs::write(&chart_path, wrong).unwrap();
+                    let read = client.request("metadata/roleRights", &args);
+                    assert_eq!(read["writable"], false);
+                    assert_eq!(fs::read_to_string(&body).unwrap(), old);
+                }
+                fs::write(&chart_path, &chart).unwrap();
+            }
+            assert_eq!(fs::read_to_string(&chart_path).unwrap(), chart);
+            assert_eq!(
+                fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+                config
+            );
+            client.finish();
+        }
+    }
+}

@@ -308,6 +308,16 @@ fn cli_role_rights_create_the_registry_selected_object_scope() {
         "<Periodicity>Month</Periodicity><ActionPeriod>false</ActionPeriod><BasePeriod>false</BasePeriod><Schedule/><ScheduleValue/><ScheduleDate/><ChartOfCalculationTypes>ChartOfCalculationTypes.Plan</ChartOfCalculationTypes>",
         "Read", 4,
     );
+    check_object_scope(
+        "ChartOfAccounts", "chart-of-accounts",
+        "<UseStandardCommands>true</UseStandardCommands><MaxExtDimensionCount>0</MaxExtDimensionCount><ExtDimensionTypes/>",
+        "Read", 11,
+    );
+    check_object_scope(
+        "ChartOfCalculationTypes", "chart-of-calculation-types",
+        "<UseStandardCommands>true</UseStandardCommands><DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes><ActionPeriodUse>false</ActionPeriodUse><BaseCalculationTypes/>",
+        "Read", 11,
+    );
     check_object_scope("Subsystem", "subsystem", "", "View", 1);
     check_object_scope("Report", "report", "", "Use", 2);
     check_object_scope("DataProcessor", "data-processor", "", "Use", 2);
@@ -319,7 +329,12 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
     let src = root.join("src");
     let rights = src.join("Roles/Operator/Ext/Rights.xml");
     fs::create_dir_all(rights.parent().unwrap()).unwrap();
-    fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
+    let folder = match kind {
+        "ChartOfAccounts" => "ChartsOfAccounts".to_owned(),
+        "ChartOfCalculationTypes" => "ChartsOfCalculationTypes".to_owned(),
+        _ => format!("{kind}s"),
+    };
+    fs::create_dir_all(src.join(&folder)).unwrap();
     fs::write(
         root.join("eska.toml"),
         "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
@@ -346,7 +361,7 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
     ));
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-    fs::write(src.join(format!("{kind}s/TestSubject.xml")), xml(&format!(r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>TestSubject</Name>{profile}</Properties></{kind}>"#))).unwrap();
+    fs::write(src.join(format!("{folder}/TestSubject.xml")), xml(&format!(r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>TestSubject</Name>{profile}</Properties></{kind}>"#))).unwrap();
     let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
     fs::write(&rights, initial).unwrap();
     let read = |object: Option<&str>| {

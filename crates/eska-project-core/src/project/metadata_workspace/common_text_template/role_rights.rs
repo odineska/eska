@@ -77,6 +77,18 @@ const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
 const USE_RIGHTS: &[Rule] = &[("Use", &[]), ("View", &["Use"])];
 // Subsystem visibility never implies rights on its member objects.
 const SUBSYSTEM_RIGHTS: &[Rule] = &[("View", &[])];
+// Own simple charts have a stricter InteractiveInsert dependency than Catalog/Document.
+const CHART_RIGHTS: &[Rule] = &[
+    ("Read", &[]),
+    ("Update", &["Read"]),
+    ("View", &["Read"]),
+    ("Insert", &["Read"]),
+    ("Edit", &["Read", "Update", "View"]),
+    (
+        "InteractiveInsert",
+        &["Read", "Insert", "Update", "View", "Edit"],
+    ),
+];
 // A separately verified Configuration scope; these names are not valid object grants.
 const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
     ("ActiveUsers", &[]),
@@ -115,6 +127,8 @@ enum Scope {
     VerifiedUseObject,
     Subsystem,
     VerifiedSubsystem,
+    Chart,
+    VerifiedChart,
     Configuration,
     VerifiedConfiguration,
 }
@@ -143,6 +157,8 @@ impl Scope {
             ("Report" | "DataProcessor", false, _) => Self::UseObject,
             ("Subsystem", true, _) => Self::VerifiedSubsystem,
             ("Subsystem", false, _) => Self::Subsystem,
+            ("ChartOfAccounts" | "ChartOfCalculationTypes", true, true) => Self::VerifiedChart,
+            ("ChartOfAccounts" | "ChartOfCalculationTypes", _, _) => Self::Chart,
             ("Document", true, true) => Self::PostingDocument,
             (_, true, _) => Self::Deletion,
             (_, false, _) => Self::Object,
@@ -155,6 +171,7 @@ impl Scope {
             (Self::VerifiedRegister, false) => Self::Register,
             (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
+            (Self::VerifiedChart, false) => Self::Chart,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -267,6 +284,8 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::AccumulationRegister => Some("AccumulationRegister"),
         MetadataKind::AccountingRegister => Some("AccountingRegister"),
         MetadataKind::CalculationRegister => Some("CalculationRegister"),
+        MetadataKind::ChartOfAccounts => Some("ChartOfAccounts"),
+        MetadataKind::ChartOfCalculationTypes => Some("ChartOfCalculationTypes"),
         MetadataKind::Report => Some("Report"),
         MetadataKind::DataProcessor => Some("DataProcessor"),
         MetadataKind::Subsystem => Some("Subsystem"),
@@ -362,10 +381,13 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::Object => [ALLOWED, &[], &[]],
         Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
         Scope::PostingDocument => [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS],
-        Scope::Configuration | Scope::Register | Scope::UseObject | Scope::Subsystem => {
-            [&[], &[], &[]]
-        }
+        Scope::Configuration
+        | Scope::Register
+        | Scope::UseObject
+        | Scope::Subsystem
+        | Scope::Chart => [&[], &[], &[]],
         Scope::VerifiedSubsystem => [SUBSYSTEM_RIGHTS, &[], &[]],
+        Scope::VerifiedChart => [CHART_RIGHTS, DELETE_RIGHTS, &[]],
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
@@ -464,7 +486,10 @@ fn validate_dependencies(
         }
         let verified = matches!(
             p.scope,
-            Scope::VerifiedRegister | Scope::VerifiedUseObject | Scope::VerifiedSubsystem
+            Scope::VerifiedRegister
+                | Scope::VerifiedUseObject
+                | Scope::VerifiedSubsystem
+                | Scope::VerifiedChart
         ) || !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
@@ -954,18 +979,15 @@ fn exact_profile_property(node: Node<'_, '_>, key: &str, value: &str) -> Result<
     Ok(profile_field(node, key).is_some() && exact_property(node, key, value)?)
 }
 
-fn empty_schedule(node: Node<'_, '_>) -> bool {
-    ["Schedule", "ScheduleValue", "ScheduleDate"]
-        .into_iter()
-        .all(|key| {
-            profile_field(node, key).is_some_and(|field| {
-                field.children().all(|child| {
-                    child.is_comment()
-                        || (child.is_text()
-                            && child.text().is_some_and(|text| text.trim().is_empty()))
-                })
+fn empty_profile_fields(node: Node<'_, '_>, keys: &[&str]) -> bool {
+    keys.iter().all(|key| {
+        profile_field(node, key).is_some_and(|field| {
+            field.children().all(|child| {
+                child.is_comment()
+                    || (child.is_text() && child.text().is_some_and(|text| text.trim().is_empty()))
             })
         })
+    })
 }
 
 fn chart_reference(
@@ -1045,7 +1067,7 @@ fn verify_descriptor(
             if exact_profile_property(node, "Periodicity", "Month")?
                 && exact_profile_property(node, "ActionPeriod", "false")?
                 && exact_profile_property(node, "BasePeriod", "false")?
-                && empty_schedule(node) =>
+                && empty_profile_fields(node, &["Schedule", "ScheduleValue", "ScheduleDate"]) =>
         {
             Some((
                 MetadataKind::ChartOfCalculationTypes,
@@ -1060,6 +1082,17 @@ fn verify_descriptor(
         return Ok(DescriptorProfile::Chart(chart));
     }
     Ok(DescriptorProfile::Simple(match tag {
+        "ChartOfAccounts" => {
+            exact_profile_property(node, "UseStandardCommands", "true")?
+                && exact_profile_property(node, "MaxExtDimensionCount", "0")?
+                && empty_profile_fields(node, &["ExtDimensionTypes"])
+        }
+        "ChartOfCalculationTypes" => {
+            exact_profile_property(node, "UseStandardCommands", "true")?
+                && exact_profile_property(node, "DependenceOnCalculationTypes", "DontUse")?
+                && exact_profile_property(node, "ActionPeriodUse", "false")?
+                && empty_profile_fields(node, &["BaseCalculationTypes"])
+        }
         "Document" => {
             exact_property(node, "Posting", "Allow")?
                 && (exact_property(node, "RealTimePosting", "Allow")?
