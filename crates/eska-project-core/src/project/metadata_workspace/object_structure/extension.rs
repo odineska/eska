@@ -133,15 +133,18 @@ impl ProjectSession {
         inputs: &mut Inputs,
     ) -> Result<&'static [ModuleRole], ObjectError> {
         let object = self.reveal_declared_object(owner)?;
-        let (top, roles): (_, &[_]) = match (object.kind, object.parent.as_ref()) {
-            (MetadataKind::CommonModule, None) => (object, &[ModuleRole::Module]),
-            (MetadataKind::Catalog, None) => (object, &[ModuleRole::Object, ModuleRole::Manager]),
+        let (top, roles, managed_form): (_, &[_], _) = match (object.kind, object.parent.as_ref()) {
+            (MetadataKind::CommonModule, None) => (object, &[ModuleRole::Module], false),
+            (MetadataKind::CommonForm, None) => (object, &[ModuleRole::Module], true),
+            (MetadataKind::Catalog, None) => {
+                (object, &[ModuleRole::Object, ModuleRole::Manager], false)
+            }
             (MetadataKind::Form, Some(parent)) => {
                 let parent = self.reveal_declared_object(parent)?;
                 if parent.kind != MetadataKind::Catalog || parent.parent.is_some() {
                     return Ok(&[]);
                 }
-                (parent, &[ModuleRole::Module])
+                (parent, &[ModuleRole::Module], true)
             }
             _ => return Ok(&[]),
         };
@@ -154,7 +157,7 @@ impl ProjectSession {
         {
             return Ok(&[]);
         }
-        if &top.id != owner && !self.own_catalog_form_module(owner, inputs)? {
+        if managed_form && !self.own_managed_form_module(owner, inputs)? {
             return Ok(&[]);
         }
         Ok(roles)
@@ -176,7 +179,7 @@ impl ProjectSession {
         Ok(allowed.then_some(context))
     }
 
-    fn own_catalog_form_module(
+    fn own_managed_form_module(
         &mut self,
         owner: &ObjectId,
         inputs: &mut Inputs,

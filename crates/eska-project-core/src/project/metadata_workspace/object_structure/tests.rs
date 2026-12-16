@@ -4036,3 +4036,69 @@ fn extension_own_catalog_creates_object_and_manager_modules_only() {
         [] as [ModuleRole; 0]
     );
 }
+
+#[test]
+fn extension_own_common_form_module_checks_payload_and_ownership() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-picture-composition/first");
+    for relative in [
+        "Configuration.xml",
+        "CommonForms/F_PictureOwn.xml",
+        "CommonForms/F_PictureOwn/Ext/Form.xml",
+    ] {
+        stand.write(
+            relative,
+            &fs::read_to_string(fixture.join(relative)).unwrap(),
+        );
+    }
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::CommonForm, "F_PictureOwn", None);
+    let request = ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role: ModuleRole::Module,
+    };
+    let schema =
+        |project: &mut ProjectSession| project.object_schema(Some(&owner)).unwrap().module_roles;
+    let relative = "CommonForms/F_PictureOwn/Ext/Form";
+    let payload = stand.source().join(format!("{relative}.xml"));
+    let code = stand.source().join(relative).join("Module.bsl");
+    let initial = fs::read_to_string(&payload).unwrap();
+    let invalid = initial.replacen("version=\"2.20\"", "version=\"2.21\"", 1);
+    assert_ne!(initial, invalid);
+    assert_eq!(schema(project), [ModuleRole::Module]);
+    let plan = project.preview_object(&request).unwrap();
+    fs::write(&payload, &invalid).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    assert_eq!(schema(project), [] as [ModuleRole; 0]);
+    assert!(!code.exists());
+    fs::write(&payload, &initial).unwrap();
+    let descriptor = stand.source().join("CommonForms/F_PictureOwn.xml");
+    let original = fs::read_to_string(&descriptor).unwrap();
+    for invalid in [
+        original.replace(
+            "<FormType>Managed</FormType>",
+            "<FormType>Ordinary</FormType>",
+        ),
+        original.replace(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+        ),
+    ] {
+        assert_ne!(original, invalid);
+        fs::write(&descriptor, &invalid).unwrap();
+        assert_eq!(schema(project), [] as [ModuleRole; 0]);
+        assert!(project.preview_object(&request).is_err());
+        assert!(!code.exists());
+    }
+    fs::write(&descriptor, &original).unwrap();
+    let plan = project.preview_object(&request).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read(code).unwrap(), b"");
+    assert_eq!(fs::read_to_string(payload).unwrap(), initial);
+    assert_eq!(fs::read_to_string(descriptor).unwrap(), original);
+    assert_eq!(schema(project), [] as [ModuleRole; 0]);
+}
