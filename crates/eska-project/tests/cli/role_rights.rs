@@ -298,6 +298,16 @@ fn cli_role_rights_create_the_registry_selected_object_scope() {
         "Read",
         4,
     );
+    check_object_scope(
+        "AccountingRegister", "accounting-register",
+        "<Correspondence>false</Correspondence><ChartOfAccounts>ChartOfAccounts.Plan</ChartOfAccounts>",
+        "Read", 4,
+    );
+    check_object_scope(
+        "CalculationRegister", "calculation-register",
+        "<Periodicity>Month</Periodicity><ActionPeriod>false</ActionPeriod><BasePeriod>false</BasePeriod><Schedule/><ScheduleValue/><ScheduleDate/><ChartOfCalculationTypes>ChartOfCalculationTypes.Plan</ChartOfCalculationTypes>",
+        "Read", 4,
+    );
     check_object_scope("Subsystem", "subsystem", "", "View", 1);
     check_object_scope("Report", "report", "", "Use", 2);
     check_object_scope("DataProcessor", "data-processor", "", "Use", 2);
@@ -320,8 +330,19 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
             r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
         )
     };
+    let chart_tag = match kind {
+        "AccountingRegister" => Some("ChartOfAccounts"),
+        "CalculationRegister" => Some("ChartOfCalculationTypes"),
+        _ => None,
+    };
+    let chart_registration = chart_tag.map_or_else(String::new, |tag| {
+        let folder = src.join(if tag == "ChartOfAccounts" { "ChartsOfAccounts" } else { "ChartsOfCalculationTypes" });
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Plan.xml"),xml(&format!(r#"<{tag} uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Plan</Name></Properties></{tag}>"#))).unwrap();
+        format!("<{tag}>Plan</{tag}>")
+    });
     let config = xml(&format!(
-        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestSubject</{kind}></ChildObjects></Configuration>"#,
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestSubject</{kind}>{chart_registration}</ChildObjects></Configuration>"#,
     ));
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();

@@ -1308,3 +1308,244 @@ fn subsystem_visibility_does_not_grant_member_access_or_require_read() {
         client.finish();
     }
 }
+
+#[test]
+fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
+    const ACCOUNT: &str = "<Correspondence>false</Correspondence><ChartOfAccounts>ChartOfAccounts.Plan</ChartOfAccounts>";
+    const CALC: &str = "<Periodicity>Month</Periodicity><ActionPeriod>false</ActionPeriod><BasePeriod>false</BasePeriod><Schedule/><ScheduleValue/><ScheduleDate/><ChartOfCalculationTypes>ChartOfCalculationTypes.Plan</ChartOfCalculationTypes>";
+    for (kind, id_kind, chart, chart_folder, expected) in [
+        (
+            "AccountingRegister",
+            "accounting-register",
+            "ChartOfAccounts",
+            "ChartsOfAccounts",
+            ACCOUNT,
+        ),
+        (
+            "CalculationRegister",
+            "calculation-register",
+            "ChartOfCalculationTypes",
+            "ChartsOfCalculationTypes",
+            CALC,
+        ),
+    ] {
+        for (properties, registered, plan_name, plan_owner, defaults, build, supported) in [
+            (
+                expected.to_owned(),
+                true,
+                "Plan",
+                "",
+                false,
+                "8.3.27.2342",
+                true,
+            ),
+            (
+                expected.to_owned(),
+                false,
+                "Plan",
+                "",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                expected.to_owned(),
+                true,
+                "Other",
+                "",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                expected.to_owned(),
+                true,
+                "Plan",
+                "<ObjectBelonging>Adopted</ObjectBelonging>",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                expected.to_owned(),
+                true,
+                "Plan",
+                "",
+                true,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                expected.to_owned(),
+                true,
+                "Plan",
+                "",
+                false,
+                "8.5.4.2072",
+                false,
+            ),
+            (
+                expected.replace(".Plan", ".Unknown"),
+                true,
+                "Plan",
+                "",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                expected.replace(&format!(">{chart}.Plan"), ">ForeignChart.Plan"),
+                true,
+                "Plan",
+                "",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                format!("{expected}<{chart}>{chart}.Plan</{chart}>"),
+                true,
+                "Plan",
+                "",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                expected
+                    .replace("<Correspondence>false", "<Correspondence>true")
+                    .replace("<ActionPeriod>false", "<ActionPeriod>true"),
+                true,
+                "Plan",
+                "",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+            (
+                expected
+                    .replace("<Correspondence>false", "<Correspondence>malformed")
+                    .replace(
+                        "<Schedule/>",
+                        "<Schedule>InformationRegister.Plan</Schedule>",
+                    ),
+                true,
+                "Plan",
+                "",
+                false,
+                "8.3.27.2342",
+                false,
+            ),
+        ] {
+            let dir = support::TestDir::new();
+            let root = dir.0.join("rights");
+            create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+            fs::write(
+                root.join("eska.toml"),
+                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+            )
+            .unwrap();
+            let src = root.join("src");
+            let body = src.join("Roles/Operator/Ext/Rights.xml");
+            fs::create_dir_all(body.parent().unwrap()).unwrap();
+            fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
+            fs::create_dir_all(src.join(chart_folder)).unwrap();
+            let xml = |inner: &str| {
+                format!(
+                    r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+                )
+            };
+            let chart_registration = if registered {
+                format!("<{chart}>Plan</{chart}>")
+            } else {
+                String::new()
+            };
+            let config = xml(&format!(
+                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Stock</{kind}>{chart_registration}</ChildObjects></Configuration>"#,
+            ));
+            fs::write(src.join("Configuration.xml"), &config).unwrap();
+            fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+            let chart_path = src.join(chart_folder).join("Plan.xml");
+            let chart_descriptor = xml(&format!(
+                r#"<{chart} uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>{plan_name}</Name>{plan_owner}</Properties></{chart}>"#
+            ));
+            fs::write(&chart_path, &chart_descriptor).unwrap();
+            let descriptor_path = src.join(format!("{kind}s/Stock.xml"));
+            let descriptor = xml(&format!(
+                r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Stock</Name>{properties}</Properties></{kind}>"#
+            ));
+            fs::write(&descriptor_path, &descriptor).unwrap();
+            let old = format!(
+                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Stock</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Stock</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+            );
+            fs::write(&body, &old).unwrap();
+            let mut client = Client::new(&root, "ru");
+            client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+            let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let project = &open["projects"][0];
+            let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{id_kind}:Stock"),"roleId":"role:Operator"});
+            let pair = client.request("metadata/roleRights", &args);
+            assert_eq!(pair["objects"][0]["kind"], kind);
+            assert_eq!(pair["scope"], "object");
+            assert_eq!(pair["writable"], supported);
+            let rows = pair["rights"].as_array().unwrap();
+            for name in ["Read", "Update", "View", "Insert", "ReadDataHistory"] {
+                let item = rows.iter().find(|row| row["name"] == name).unwrap();
+                assert_eq!(
+                    item["editable"],
+                    supported && matches!(name, "Read" | "View" | "Update")
+                );
+            }
+            args["snapshot"] = pair["snapshot"].clone();
+            for name in [
+                "Insert",
+                "Delete",
+                "Write",
+                "InteractiveInsert",
+                "ReadDataHistory",
+                "Output",
+            ] {
+                args["changes"] = json!([{"name":name,"enabled":true}]);
+                assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            }
+            args["changes"] = json!([{"name":"Edit","enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert!(blocked["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            if supported {
+                assert_eq!(
+                    blocked["error"]["data"]["details"]["missing"],
+                    json!(["Update"])
+                );
+                args["changes"] =
+                    json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
+                let preview = client.request("metadata/roleRightsPreview", &args);
+                args["outputSnapshot"] = preview["outputSnapshot"].clone();
+                fs::write(
+                    &chart_path,
+                    format!("{chart_descriptor}<!-- stale plan -->"),
+                )
+                .unwrap();
+                assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&body).unwrap(), old);
+                fs::write(&chart_path, &chart_descriptor).unwrap();
+                client.request("metadata/roleRightsApply", &args);
+                let updated = fs::read_to_string(&body).unwrap();
+                assert!(updated.contains("<name>Edit</name><value>true</value>"));
+                assert!(updated.contains("<name>Update</name><value>true</value>"));
+                let unaffected = "<object><name>Catalog.Stock</name>";
+                assert_eq!(
+                    updated.split_once(unaffected).unwrap().1,
+                    old.split_once(unaffected).unwrap().1
+                );
+            }
+            assert_eq!(fs::read_to_string(&descriptor_path).unwrap(), descriptor);
+            assert_eq!(
+                fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+                config
+            );
+            client.finish();
+        }
+    }
+}

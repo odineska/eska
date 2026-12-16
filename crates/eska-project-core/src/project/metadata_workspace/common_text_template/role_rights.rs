@@ -1,5 +1,5 @@
 use super::{
-    EditError, FileChange, Guard, Inputs, MetadataKind, ObjectError, ObjectId, ProjectSession,
+    EditError, FileChange, Guard, Inputs, MD, MetadataKind, ObjectError, ObjectId, ProjectSession,
     ProjectType, WorkspaceError, exact_property, invalid, reject_adopted, snapshot_bytes,
     sole_object, verify_registration, xml,
 };
@@ -66,7 +66,7 @@ const POSTING_RIGHTS: &[Rule] = &[
     ),
 ];
 // Same four separately tested rights for daily or nonperiodical independent information registers
-// and Balance or Turnovers accumulation registers in native XML 2.20.
+// and the verified accumulation, accounting, and calculation profiles in native XML 2.20.
 const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
     ("Read", &[]),
     ("Update", &["Read"]),
@@ -123,8 +123,22 @@ impl Scope {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
             ("Configuration", false, _) => Self::Configuration,
-            ("InformationRegister" | "AccumulationRegister", true, true) => Self::VerifiedRegister,
-            ("InformationRegister" | "AccumulationRegister", _, _) => Self::Register,
+            (
+                "InformationRegister"
+                | "AccumulationRegister"
+                | "AccountingRegister"
+                | "CalculationRegister",
+                true,
+                true,
+            ) => Self::VerifiedRegister,
+            (
+                "InformationRegister"
+                | "AccumulationRegister"
+                | "AccountingRegister"
+                | "CalculationRegister",
+                _,
+                _,
+            ) => Self::Register,
             ("Report" | "DataProcessor", true, _) => Self::VerifiedUseObject,
             ("Report" | "DataProcessor", false, _) => Self::UseObject,
             ("Subsystem", true, _) => Self::VerifiedSubsystem,
@@ -251,6 +265,8 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Document => Some("Document"),
         MetadataKind::InformationRegister => Some("InformationRegister"),
         MetadataKind::AccumulationRegister => Some("AccumulationRegister"),
+        MetadataKind::AccountingRegister => Some("AccountingRegister"),
+        MetadataKind::CalculationRegister => Some("CalculationRegister"),
         MetadataKind::Report => Some("Report"),
         MetadataKind::DataProcessor => Some("DataProcessor"),
         MetadataKind::Subsystem => Some("Subsystem"),
@@ -804,7 +820,7 @@ impl ProjectSession {
             .attribute("version")
             .filter(|version| matches!(*version, "2.20" | "2.22"))
             .ok_or_else(bad)?;
-        let verified_descriptor_profile = verify_targets(
+        let evidence = verify_targets(
             &mut inputs,
             root,
             root_node,
@@ -813,24 +829,23 @@ impl ProjectSession {
             (&object_desc, tag, &object_entry.name),
         )?;
         let verified = !extension && version == "2.20" && verified_platform(&current, root_node)?;
-        let scope = Scope::new(tag, verified, verified_descriptor_profile);
+        let (descriptor_profile, chart_path) =
+            evidence.check(verified, root_node, &current, &mut inputs, (root, version));
+        let scope = Scope::new(tag, verified, descriptor_profile);
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
-        let writable = current.can_edit(role, &role_desc)?
-            && current.can_edit(role, &path)?
-            && !std::fs::metadata(root.join(&path))
-                .map_err(EditError::Io)?
-                .permissions()
-                .readonly();
+        let writable = rights_writable(&mut current, root, role, (&role_desc, &path))?;
         let snapshot = inputs.snapshot(&("role-rights", object, role))?;
         Ok(Source {
             inputs,
-            paths: if configuration {
-                vec![root_desc, role_desc, path]
-            } else {
-                vec![root_desc, object_desc, role_desc, path]
-            },
+            paths: source_paths(
+                root_desc,
+                (!configuration).then_some(object_desc),
+                role_desc,
+                chart_path,
+                path,
+            ),
             bytes,
             snapshot,
             object_name: format!("{tag}.{}", object_entry.name),
@@ -842,6 +857,33 @@ impl ProjectSession {
     }
 }
 
+fn rights_writable(
+    current: &mut ProjectSession,
+    root: &std::path::Path,
+    role: &ObjectId,
+    (role_desc, path): (&std::path::Path, &std::path::Path),
+) -> Result<bool, ObjectError> {
+    Ok(current.can_edit(role, role_desc)?
+        && current.can_edit(role, path)?
+        && !std::fs::metadata(root.join(path))
+            .map_err(EditError::Io)?
+            .permissions()
+            .readonly())
+}
+
+fn source_paths(
+    root: PathBuf,
+    object: Option<PathBuf>,
+    role: PathBuf,
+    chart: Option<PathBuf>,
+    rights: PathBuf,
+) -> Vec<PathBuf> {
+    [Some(root), object, Some(role), chart, Some(rights)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 fn verify_targets(
     inputs: &mut Inputs,
     root: &std::path::Path,
@@ -849,7 +891,7 @@ fn verify_targets(
     version: &str,
     (role, role_name): (&std::path::Path, &str),
     (object, tag, name): (&std::path::Path, &str, &str),
-) -> Result<bool, ObjectError> {
+) -> Result<DescriptorProfile, ObjectError> {
     verify_registration(root_node, "Configuration", "Role", role_name)?;
     verify_descriptor(inputs, root, role, "Role", role_name, version)?;
     if tag == "Configuration" {
@@ -858,11 +900,123 @@ fn verify_targets(
             return Err(EditError::Conflict.into());
         }
         reject_adopted(node)?;
-        Ok(false)
+        Ok(DescriptorProfile::Simple(false))
     } else {
         verify_registration(root_node, "Configuration", tag, name)?;
         verify_descriptor(inputs, root, object, tag, name, version)
     }
+}
+
+enum DescriptorProfile {
+    Simple(bool),
+    Chart(ChartReference),
+}
+
+impl DescriptorProfile {
+    fn check(
+        self,
+        verified_platform: bool,
+        root_node: Node<'_, '_>,
+        current: &ProjectSession,
+        inputs: &mut Inputs,
+        (root, version): (&std::path::Path, &str),
+    ) -> (bool, Option<PathBuf>) {
+        match self {
+            Self::Simple(profile) => (profile, None),
+            Self::Chart(chart) if verified_platform => {
+                let path = verified_chart(root_node, current, inputs, root, &chart, version);
+                (path.is_some(), path)
+            }
+            Self::Chart(_) => (false, None),
+        }
+    }
+}
+
+struct ChartReference {
+    kind: MetadataKind,
+    tag: &'static str,
+    name: String,
+}
+
+fn profile_field<'a, 'i>(node: Node<'a, 'i>, key: &str) -> Option<Node<'a, 'i>> {
+    let properties = node
+        .children()
+        .find(|child| child.has_tag_name((MD, "Properties")))?;
+    let mut fields = properties
+        .children()
+        .filter(|child| child.is_element() && child.tag_name().name() == key);
+    let field = fields.next()?;
+    (fields.next().is_none() && field.has_tag_name((MD, key)) && field.attributes().len() == 0)
+        .then_some(field)
+}
+
+fn exact_profile_property(node: Node<'_, '_>, key: &str, value: &str) -> Result<bool, ObjectError> {
+    Ok(profile_field(node, key).is_some() && exact_property(node, key, value)?)
+}
+
+fn empty_schedule(node: Node<'_, '_>) -> bool {
+    ["Schedule", "ScheduleValue", "ScheduleDate"]
+        .into_iter()
+        .all(|key| {
+            profile_field(node, key).is_some_and(|field| {
+                field.children().all(|child| {
+                    child.is_comment()
+                        || (child.is_text()
+                            && child.text().is_some_and(|text| text.trim().is_empty()))
+                })
+            })
+        })
+}
+
+fn chart_reference(
+    node: Node<'_, '_>,
+    kind: MetadataKind,
+    key: &'static str,
+) -> Result<Option<ChartReference>, ObjectError> {
+    let Some(value) = profile_field(node, key)
+        .and_then(|field| field.text())
+        .map(str::trim)
+    else {
+        return Ok(None);
+    };
+    let Some((prefix, name)) = value.split_once('.') else {
+        return Ok(None);
+    };
+    Ok((prefix == key
+        && !name.is_empty()
+        && !name.contains('.')
+        && exact_property(node, key, value)?)
+    .then(|| ChartReference {
+        kind,
+        tag: key,
+        name: name.to_owned(),
+    }))
+}
+
+fn verified_chart(
+    root_node: Node<'_, '_>,
+    current: &ProjectSession,
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    chart: &ChartReference,
+    version: &str,
+) -> Option<PathBuf> {
+    verify_registration(root_node, "Configuration", chart.tag, &chart.name).ok()?;
+    let id = ObjectId::from_parts(None, chart.kind.as_str(), &chart.name);
+    let descriptor = current.source.object_descriptor(&id).ok()??;
+    if !descriptor.inline.is_empty() {
+        return None;
+    }
+    verify_descriptor(
+        inputs,
+        root,
+        &descriptor.path,
+        chart.tag,
+        &chart.name,
+        version,
+    )
+    .ok()?;
+    Some(descriptor.path)
 }
 
 fn verify_descriptor(
@@ -872,7 +1026,7 @@ fn verify_descriptor(
     tag: &str,
     name: &str,
     version: &str,
-) -> Result<bool, ObjectError> {
+) -> Result<DescriptorProfile, ObjectError> {
     let bytes = inputs.required(root, path)?;
     let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
     if doc.root_element().attribute("version") != Some(version) {
@@ -883,7 +1037,29 @@ fn verify_descriptor(
         return Err(EditError::Conflict.into());
     }
     reject_adopted(node)?;
-    Ok(match tag {
+    let chart = match tag {
+        "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
+            Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
+        }
+        "CalculationRegister"
+            if exact_profile_property(node, "Periodicity", "Month")?
+                && exact_profile_property(node, "ActionPeriod", "false")?
+                && exact_profile_property(node, "BasePeriod", "false")?
+                && empty_schedule(node) =>
+        {
+            Some((
+                MetadataKind::ChartOfCalculationTypes,
+                "ChartOfCalculationTypes",
+            ))
+        }
+        _ => None,
+    };
+    if let Some((kind, key)) = chart
+        && let Some(chart) = chart_reference(node, kind, key)?
+    {
+        return Ok(DescriptorProfile::Chart(chart));
+    }
+    Ok(DescriptorProfile::Simple(match tag {
         "Document" => {
             exact_property(node, "Posting", "Allow")?
                 && (exact_property(node, "RealTimePosting", "Allow")?
@@ -899,7 +1075,7 @@ fn verify_descriptor(
                 || exact_property(node, "RegisterType", "Turnovers")?
         }
         _ => false,
-    })
+    }))
 }
 
 fn verified_platform(project: &ProjectSession, root: Node<'_, '_>) -> Result<bool, ObjectError> {
