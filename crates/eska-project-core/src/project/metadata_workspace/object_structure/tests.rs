@@ -3890,3 +3890,76 @@ fn queue_numeric_qualifiers_edit_only_the_declared_leaf() {
         assert_eq!(fs::read_to_string(&path).unwrap(), initial);
     }
 }
+#[test]
+fn extension_own_catalog_form_module_keeps_exact_layout_and_checks_ancestors() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-owner-composition/first");
+    for (catalog, form) in [
+        ("F_OwnCatalog", "F_OwnObject"),
+        ("ProbeOwner", "F_OwnForm"),
+        ("ProbeOwner", "ProbeObject"),
+    ] {
+        for relative in [
+            format!("Catalogs/{catalog}/Forms/{form}.xml"),
+            format!("Catalogs/{catalog}/Forms/{form}/Ext/Form.xml"),
+        ] {
+            stand.write(
+                &relative,
+                &fs::read_to_string(fixture.join(&relative)).unwrap(),
+            );
+        }
+    }
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let form = |catalog, name| {
+        id(
+            MetadataKind::Form,
+            name,
+            Some(&id(MetadataKind::Catalog, catalog, None)),
+        )
+    };
+    for name in ["F_OwnForm", "ProbeObject"] {
+        let owner = form("ProbeOwner", name);
+        assert_eq!(
+            project.object_schema(Some(&owner)).unwrap().module_roles,
+            [] as [ModuleRole; 0]
+        );
+        assert!(
+            project
+                .preview_object(&ObjectRequest::CreateModule {
+                    owner,
+                    role: ModuleRole::Module
+                })
+                .is_err()
+        );
+    }
+    let owner = form("F_OwnCatalog", "F_OwnObject");
+    let request = ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role: ModuleRole::Module,
+    };
+    let schema = project.object_schema(Some(&owner)).unwrap();
+    assert_eq!(schema.operations, ["create"]);
+    assert_eq!(schema.module_roles, [ModuleRole::Module]);
+    let plan = project.preview_object(&request).unwrap();
+    let base = stand
+        .source()
+        .join("Catalogs/F_OwnCatalog/Forms/F_OwnObject");
+    let body = base.join("Ext/Form.xml");
+    let code = base.join("Ext/Form/Module.bsl");
+    let initial = fs::read(&body).unwrap();
+    let mut changed = initial.clone();
+    changed.push(b'\n');
+    fs::write(&body, &changed).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    assert!(!code.exists());
+    fs::write(&body, &initial).unwrap();
+    let plan = project.preview_object(&request).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read(&body).unwrap(), initial);
+    assert_eq!(fs::read(&code).unwrap(), b"");
+    assert!(project.preview_object(&request).is_err());
+}

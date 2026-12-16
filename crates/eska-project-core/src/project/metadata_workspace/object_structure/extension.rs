@@ -5,7 +5,11 @@ use crate::project::{
     ProjectType,
     metadata_edit::EditError,
     metadata_model::{MetadataKind, ModuleRole, ObjectId},
-    metadata_objects::{ObjectError, invalid, inventory::Inputs, xml},
+    metadata_objects::{
+        ObjectError, invalid,
+        inventory::{Inputs, text},
+        xml,
+    },
 };
 
 const BASE: &[MetadataKind] = &[
@@ -26,7 +30,7 @@ const EXTENDED: &[MetadataKind] = &[
 struct ExtensionProfile {
     prefix: String,
     compatibility: [u32; 3],
-    common_module: bool,
+    modules_220: bool,
 }
 
 impl ExtensionProfile {
@@ -41,7 +45,7 @@ impl ExtensionProfile {
         if self.compatibility >= [8, 3, 13] {
             kinds.extend_from_slice(EXTENDED);
         }
-        if self.common_module {
+        if self.modules_220 {
             kinds.push(MetadataKind::CommonModule);
         }
         kinds
@@ -122,39 +126,97 @@ impl ProjectSession {
         owns_descriptor(&context)
     }
 
-    /// Common modules are independent own declarations; never create a BSL body for a borrowed shell.
-    pub(super) fn extension_common_module(
+    /// Module bodies are writable only for known own XML declarations and ancestors.
+    pub(super) fn extension_module_owner(
         &mut self,
         owner: &ObjectId,
         inputs: &mut Inputs,
     ) -> Result<bool, ObjectError> {
         let object = self.reveal_declared_object(owner)?;
-        if object.kind != MetadataKind::CommonModule || object.parent.is_some() {
-            return Ok(false);
-        }
+        let top = match (object.kind, object.parent.as_ref()) {
+            (MetadataKind::CommonModule, None) => object,
+            (MetadataKind::Form, Some(parent)) => {
+                let parent = self.reveal_declared_object(parent)?;
+                if parent.kind != MetadataKind::Catalog || parent.parent.is_some() {
+                    return Ok(false);
+                }
+                parent
+            }
+            _ => return Ok(false),
+        };
         let root = self.source.root().id().clone();
         let profile = self.extension_profile(&root, inputs)?;
-        if !profile.common_module
-            || !object.name.starts_with(&profile.prefix)
-            || object.name == profile.prefix
+        if !profile.modules_220
+            || !top.name.starts_with(&profile.prefix)
+            || top.name == profile.prefix
         {
             return Ok(false);
         }
+        let Some(top_context) = self.owned_module_context_220(&top.id, inputs)? else {
+            return Ok(false);
+        };
+        if top_context.kind == MetadataKind::CommonModule {
+            return Ok(true);
+        }
+        self.own_catalog_form_module(owner, inputs)
+    }
+
+    fn owned_module_context_220(
+        &mut self,
+        owner: &ObjectId,
+        inputs: &mut Inputs,
+    ) -> Result<Option<Context>, ObjectError> {
         let context = match self.object_context(owner, inputs) {
             Ok(context) => context,
-            Err(ObjectError::Edit(EditError::ReadOnly)) => return Ok(false),
+            Err(ObjectError::Edit(EditError::ReadOnly)) => return Ok(None),
             Err(error) => return Err(error),
         };
         let document = xml::document(&context.input)?;
-        Ok(document.root_element().attribute("version") == Some("2.20")
-            && owns_descriptor(&context)?)
+        let allowed = document.root_element().attribute("version") == Some("2.20")
+            && owns_descriptor(&context)?;
+        Ok(allowed.then_some(context))
+    }
+
+    fn own_catalog_form_module(
+        &mut self,
+        owner: &ObjectId,
+        inputs: &mut Inputs,
+    ) -> Result<bool, ObjectError> {
+        let Some(context) = self.owned_module_context_220(owner, inputs)? else {
+            return Ok(false);
+        };
+        let document = xml::document(&context.input)?;
+        let form = document
+            .descendants()
+            .find(|node| node.is_element() && node.range() == context.range)
+            .ok_or(EditError::InvalidXml)?;
+        let mut types = xml::properties(form)?
+            .children()
+            .filter(|node| node.has_tag_name((xml::MD, "FormType")));
+        if !types.next().is_some_and(|node| {
+            node.text() == Some("Managed")
+                && node.attributes().len() == 0
+                && node.children().all(|node| node.is_text())
+        }) || types.next().is_some()
+        {
+            return Ok(false);
+        }
+        let path = context.path.with_extension("").join("Ext/Form.xml");
+        let Some(bytes) = inputs.read(self.project().source(), &path)? else {
+            return Ok(false);
+        };
+        let body = xml::document(text(&bytes)?)?;
+        Ok(body
+            .root_element()
+            .has_tag_name((crate::project::forms::FORM_NAMESPACE, "Form"))
+            && body.root_element().attribute("version") == Some("2.20"))
     }
 
     pub(super) fn extension_module_roles(
         &mut self,
         owner: &ObjectId,
     ) -> Result<Vec<ModuleRole>, ObjectError> {
-        if self.extension_common_module(owner, &mut Inputs::default())? {
+        if self.extension_module_owner(owner, &mut Inputs::default())? {
             self.missing_module_roles(owner)
         } else {
             Ok(Vec::new())
@@ -247,12 +309,12 @@ fn extension_profile(
             .map_or([0; 3], |version| version.series_components()),
         None => [0; 3],
     };
-    let common_module = document.root_element().attribute("version") == Some("2.20")
+    let modules_220 = document.root_element().attribute("version") == Some("2.20")
         && compatibility >= [8, 3, 11]
         && platform.is_none_or(|value| value.series_components() >= [8, 3, 11]);
     Ok(ExtensionProfile {
         prefix: prefix.to_owned(),
         compatibility,
-        common_module,
+        modules_220,
     })
 }

@@ -1148,7 +1148,7 @@ impl ProjectSession {
                 ObjectRequest::CreateModule {
                     owner,
                     role: crate::project::metadata_model::ModuleRole::Module,
-                } if self.extension_common_module(owner, inputs)? => {}
+                } if self.extension_module_owner(owner, inputs)? => {}
                 _ => return Err(EditError::ReadOnly.into()),
             }
         }
