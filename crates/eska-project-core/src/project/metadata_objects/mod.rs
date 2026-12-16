@@ -233,6 +233,10 @@ pub enum ObjectError {
         field: &'static str,
         reason: &'static str,
     },
+    RoleRightDependencies {
+        right: &'static str,
+        missing: Vec<&'static str>,
+    },
     ReviewRequired(Vec<ObjectReference>),
     Committed(Box<WorkspaceError>),
     Io {

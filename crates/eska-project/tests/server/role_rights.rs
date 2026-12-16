@@ -60,6 +60,15 @@ fn role_rights_preserve_neighbors_and_review_exact_candidate() {
                 rows.iter()
                     .any(|r| r["name"] == "View" && r["enabled"] == false)
             );
+            assert!(
+                rows.iter()
+                    .any(|r| r["name"] == "View" && r["declared"] == true)
+            );
+            assert!(
+                rows.iter().any(|r| r["name"] == "Insert"
+                    && r["declared"] == false
+                    && r["enabled"] == false)
+            );
             args["snapshot"] = state["snapshot"].clone();
             args["changes"] = json!([{"name":"View","enabled":true}]);
             if !writable {
@@ -67,7 +76,22 @@ fn role_rights_preserve_neighbors_and_review_exact_candidate() {
                 client.finish();
                 continue;
             }
+            args["changes"] = json!([{"name":"Insert","enabled":false}]);
+            let no_write = client.request("metadata/roleRightsPreview", &args);
+            assert_eq!(no_write["changes"], json!([]));
+            assert_eq!(no_write["paths"], json!([]));
+            args["changes"] = json!([{"name":"Insert","enabled":true}]);
+            let add = client.request("metadata/roleRightsPreview", &args);
+            assert_eq!(
+                add["changes"],
+                json!([{"name":"Insert","before":null,"after":true}])
+            );
+            args["changes"] = json!([{"name":"View","enabled":true}]);
             let plan = client.request("metadata/roleRightsPreview", &args);
+            assert_eq!(
+                plan["changes"],
+                json!([{"name":"View","before":false,"after":true}])
+            );
             assert_eq!(plan["changed"], true);
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
             args["outputSnapshot"] = plan["outputSnapshot"].clone();
@@ -155,4 +179,160 @@ fn extension_220_role_only_edits_explicit_own_catalog_rights() {
         )
     );
     client.finish();
+}
+
+/// Synthetic declarations exercise the policy checked independently in native Designer.
+#[test]
+fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
+    for (kind, version, build, defaults, restricted, supported) in [
+        ("Catalog", "2.20", Some("8.3.27.2342"), false, false, true),
+        ("Document", "2.20", Some("8.3.27.2342"), false, false, true),
+        ("Catalog", "2.20", Some("8.3.27.2342"), false, true, true),
+        ("Catalog", "2.20", Some("8.3.27.2342"), true, false, false),
+        ("Document", "2.22", Some("8.3.27.2342"), false, false, false),
+        ("Catalog", "2.20", None, false, false, false),
+        ("Catalog", "2.20", Some("8.5.4.2072"), false, false, false),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("rights");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        if let Some(build) = build {
+            fs::write(
+                root.join("eska.toml"),
+                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+            )
+            .unwrap();
+        }
+        let src = root.join("src");
+        let body = src.join("Roles/Operator/Ext/Rights.xml");
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
+            )
+        };
+        let config = xml(&format!(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+        ));
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        let object_descriptor = src.join(format!("{kind}s/Subject.xml"));
+        let descriptor = xml(&format!(
+            r#"<{kind} uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Subject</Name></Properties></{kind}>"#
+        ));
+        fs::write(&object_descriptor, &descriptor).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        let constraint = if restricted {
+            "<restriction><condition>Secret</condition></restriction>"
+        } else {
+            ""
+        };
+        let right =
+            |name, enabled| format!("<right><name>{name}</name><value>{enabled}</value></right>");
+        let old = format!(
+            "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name><right><name>Read</name><value>true</value>{constraint}</right>{}{}{}{}{}</object>\r\n<object><name>{kind}.Subject.Attribute.Note</name>{}</object>\r\n</Rights>",
+            right("Update", true),
+            right("View", true),
+            right("Edit", true),
+            right("Delete", false),
+            right("InteractiveDelete", false),
+            right("Delete", true),
+        );
+        fs::write(&body, &old).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{}:Subject",kind.to_lowercase()),"roleId":"role:Operator"});
+        let state = client.request("metadata/roleRights", &args);
+        for name in ["Delete", "InteractiveDelete"] {
+            let item = state["rights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap();
+            assert_eq!(
+                item["editable"], supported,
+                "{kind} {version} {build:?} {defaults} {name}"
+            );
+            assert_eq!(item["declared"], true);
+        }
+        args["snapshot"] = state["snapshot"].clone();
+        args["changes"] = json!([{"name":"InteractiveDelete","enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert!(blocked["error"].is_object());
+        if supported && !restricted {
+            assert_eq!(
+                blocked["error"]["data"]["details"]["right"],
+                "InteractiveDelete"
+            );
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!(["Delete"])
+            );
+        }
+        args["changes"] =
+            json!([{"name":"Delete","enabled":true},{"name":"InteractiveDelete","enabled":true}]);
+        if !supported || restricted {
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert!(blocked["error"].is_object());
+            if restricted {
+                assert_eq!(blocked["error"]["data"]["details"]["right"], "Delete");
+                assert_eq!(
+                    blocked["error"]["data"]["details"]["missing"],
+                    json!(["Read"])
+                );
+            }
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            client.finish();
+            continue;
+        }
+        let preview = client.request("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            preview["changes"],
+            json!([
+                {"name":"Delete","before":false,"after":true},{"name":"InteractiveDelete","before":false,"after":true}
+            ])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        args["outputSnapshot"] = preview["outputSnapshot"].clone();
+        fs::write(&object_descriptor, format!("{descriptor}<!-- stale -->")).unwrap();
+        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        fs::write(&object_descriptor, &descriptor).unwrap();
+        let result = client.request("metadata/roleRightsApply", &args);
+        let edited = old
+            .replace(&right("Delete", false), &right("Delete", true))
+            .replace(
+                &right("InteractiveDelete", false),
+                &right("InteractiveDelete", true),
+            );
+        assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+        args["generation"] = result["generation"].clone();
+        args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+        args["changes"] = json!([{"name":"Delete","enabled":false}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["right"],
+            "InteractiveDelete"
+        );
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!(["Delete"])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+        args["changes"] =
+            json!([{"name":"Delete","enabled":false},{"name":"InteractiveDelete","enabled":false}]);
+        args["outputSnapshot"] =
+            client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+        client.request("metadata/roleRightsApply", &args);
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
 }

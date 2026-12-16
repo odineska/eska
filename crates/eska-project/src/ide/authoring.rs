@@ -178,6 +178,10 @@ pub fn object_failure(error: ObjectError) -> Value {
         ObjectError::Invalid { field, reason } => {
             domain("object_invalid", json!({"field":field,"reason":reason}))
         }
+        ObjectError::RoleRightDependencies { right, missing } => domain(
+            "object_invalid",
+            json!({"field":"rights","reason":"role_right_dependencies","right":right,"missing":missing}),
+        ),
         ObjectError::ReviewRequired(references) => {
             domain("object_references", json!({"references":references}))
         }

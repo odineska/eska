@@ -39,6 +39,13 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
     let old = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.F_Catalog</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right></object></Rights>"#;
     fs::write(&rights, old).unwrap();
     let state = success(&read());
+    assert!(
+        state["result"]["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["declared"] == true)
+    );
     assert_eq!(state["result"]["rights"].as_array().unwrap().len(), 2);
     let mut args = json!({"schemaVersion":1,"objectId":"catalog:F_Catalog","roleId":"role:F_Role","snapshot":state["result"]["snapshot"],"changes":[{"name":"View","enabled":false}]});
     let path = root.join("request.json");
@@ -52,6 +59,10 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
     };
     assert!(!run("role-rights-apply", &args).status.success());
     let verified = success(&run("role-rights-preview", &args));
+    assert_eq!(
+        verified["result"]["changes"],
+        json!([{"name":"View","before":true,"after":false}])
+    );
     assert_eq!(fs::read_to_string(&rights).unwrap(), old);
     let paths = verified["result"]["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 1);
@@ -76,5 +87,95 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
     assert_eq!(
         fs::read_to_string(src.join("Configuration.xml")).unwrap(),
         config
+    );
+}
+
+#[test]
+fn cli_role_rights_keeps_absent_deletion_distinct_from_explicit_false() {
+    let stand = TestDir::new();
+    let root = &stand.0;
+    let src = root.join("src");
+    let rights = src.join("Roles/Operator/Ext/Rights.xml");
+    fs::create_dir_all(rights.parent().unwrap()).unwrap();
+    fs::create_dir_all(src.join("Catalogs")).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let xml = |inner: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+        )
+    };
+    fs::write(src.join("Configuration.xml"), xml(r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration>"#)).unwrap();
+    fs::write(src.join("Catalogs/People.xml"), xml(r#"<Catalog uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>People</Name></Properties></Catalog>"#)).unwrap();
+    fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+    let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object></Rights>"#;
+    fs::write(&rights, initial).unwrap();
+    let read = || {
+        success(
+            &command(root, "en")
+                .args([
+                    "metadata",
+                    "role-rights",
+                    "--object",
+                    "catalog:People",
+                    "--role",
+                    "role:Operator",
+                ])
+                .output()
+                .unwrap(),
+        )
+    };
+    let initial_state = read();
+    let delete = initial_state["result"]["rights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Delete")
+        .unwrap();
+    assert_eq!(delete["declared"], false);
+    assert_eq!(delete["enabled"], false);
+    assert_eq!(delete["editable"], true);
+    let request = root.join("request.json");
+    let run = |op, input: &serde_json::Value| {
+        fs::write(&request, input.to_string()).unwrap();
+        command(root, "en")
+            .args(["metadata", op])
+            .arg(&request)
+            .output()
+            .unwrap()
+    };
+    let mut args = json!({"schemaVersion":1,"objectId":"catalog:People","roleId":"role:Operator",
+        "snapshot":initial_state["result"]["snapshot"],"changes":[{"name":"Delete","enabled":false}]});
+    let no_write = success(&run("role-rights-preview", &args));
+    assert_eq!(no_write["result"]["changes"], json!([]));
+    assert_eq!(no_write["result"]["changed"], false);
+    args["changes"][0]["enabled"] = json!(true);
+    let add = success(&run("role-rights-preview", &args));
+    assert_eq!(
+        add["result"]["changes"],
+        json!([{"name":"Delete","before":null,"after":true}])
+    );
+    assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
+    args["outputSnapshot"] = add["result"]["outputSnapshot"].clone();
+    success(&run("role-rights-apply", &args));
+    assert!(!run("role-rights-apply", &args).status.success());
+    args["snapshot"] = read()["result"]["snapshot"].clone();
+    args["changes"][0]["enabled"] = json!(false);
+    let disable = success(&run("role-rights-preview", &args));
+    assert_eq!(
+        disable["result"]["changes"],
+        json!([{"name":"Delete","before":true,"after":false}])
+    );
+    args["outputSnapshot"] = disable["result"]["outputSnapshot"].clone();
+    success(&run("role-rights-apply", &args));
+    assert_eq!(
+        fs::read_to_string(&rights).unwrap(),
+        initial.replace(
+            "</object>",
+            "<right><name>Delete</name><value>false</value></right></object>"
+        )
     );
 }

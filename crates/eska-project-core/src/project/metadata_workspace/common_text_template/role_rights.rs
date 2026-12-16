@@ -16,6 +16,14 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("Edit", &["Read", "View", "Update"]),
     ("InteractiveInsert", &["Read", "View", "Insert"]),
 ];
+// Verified by native Designer 8.3.27.2342, XML 2.20, separately for both owner kinds.
+const DELETE_RIGHTS: &[(&str, &[&str])] = &[
+    ("Delete", &["Read"]),
+    (
+        "InteractiveDelete",
+        &["Read", "Update", "Delete", "View", "Edit"],
+    ),
+];
 const LIMIT: u64 = 8 * 1024 * 1024;
 type Pair<'a> = (&'a ObjectId, &'a ObjectId);
 
@@ -30,9 +38,15 @@ pub struct Right {
     object_id: ObjectId,
     role_id: ObjectId,
     name: String,
-    enabled: bool,
+    #[serde(flatten)]
+    declaration: Declaration,
     restricted: bool,
     editable: bool,
+}
+#[derive(Serialize)]
+struct Declaration {
+    enabled: bool,
+    declared: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,10 +66,18 @@ pub struct RoleChange {
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RightDelta {
+    name: String,
+    before: Option<bool>,
+    after: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoleEdit {
     snapshot: String,
     output_snapshot: String,
     changed: bool,
+    changes: Vec<RightDelta>,
     pub paths: Vec<PathBuf>,
 }
 struct Source {
@@ -67,6 +89,7 @@ struct Source {
     version: String,
     writable: bool,
     explicit_only: bool,
+    delete_profile: bool,
 }
 const fn bad() -> ObjectError {
     invalid("rights", "unsupported_role_rights")
@@ -114,6 +137,7 @@ struct Parsed<'a, 'i> {
     object: Option<Node<'a, 'i>>,
     facts: BTreeMap<&'a str, Fact<'a, 'i>>,
     explicit_defaults: bool,
+    delete_profile: bool,
 }
 fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, ObjectError> {
     if !root.has_tag_name((NS, "Rights"))
@@ -158,10 +182,18 @@ fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, 
         object,
         facts,
         explicit_defaults,
+        delete_profile: source.delete_profile && explicit_defaults,
     })
 }
+fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    ALLOWED
+        .iter()
+        .chain(DELETE_RIGHTS.iter().filter(|_| p.delete_profile))
+        .copied()
+}
+
 fn editable(name: &str, p: &Parsed<'_, '_>) -> bool {
-    ALLOWED.iter().any(|(right, _)| *right == name)
+    rules(p).any(|(right, _)| right == name)
         && p.facts
             .get(name)
             .map_or(p.explicit_defaults, |f| !f.restricted)
@@ -172,9 +204,8 @@ fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
         .keys()
         .copied()
         .chain(
-            ALLOWED
-                .iter()
-                .map(|(name, _)| *name)
+            rules(p)
+                .map(|(name, _)| name)
                 .filter(|name| p.explicit_defaults || p.facts.contains_key(name)),
         )
         .collect();
@@ -184,20 +215,77 @@ fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
             object_id: object.clone(),
             role_id: role.clone(),
             name: name.to_owned(),
-            enabled: p.facts.get(name).is_some_and(|f| f.enabled),
+            declaration: Declaration {
+                enabled: p.facts.get(name).is_some_and(|f| f.enabled),
+                declared: p.facts.contains_key(name),
+            },
             restricted: p.facts.get(name).is_some_and(|f| f.restricted),
             editable: editable(name, p),
         })
         .collect()
 }
+fn validate_dependencies(
+    p: &Parsed<'_, '_>,
+    overrides: &BTreeMap<&str, bool>,
+) -> Result<(), ObjectError> {
+    let enabled = |name: &str| {
+        overrides
+            .get(name)
+            .copied()
+            .or_else(|| p.facts.get(name).map(|f| f.enabled))
+            .unwrap_or(false)
+    };
+    for (name, deps) in rules(p) {
+        if !enabled(name) {
+            continue;
+        }
+        let deletion = DELETE_RIGHTS.iter().any(|(right, _)| *right == name);
+        if !deletion && deps.iter().any(|dep| !enabled(dep)) {
+            return Err(invalid("rights", "role_right_dependencies"));
+        }
+        if deletion
+            && (overrides.contains_key(name) || deps.iter().any(|dep| overrides.contains_key(dep)))
+        {
+            let granting =
+                overrides.get(name) == Some(&true) && !p.facts.get(name).is_some_and(|f| f.enabled);
+            let missing = deps
+                .iter()
+                .copied()
+                .filter(|dep| {
+                    !enabled(dep) || (granting && p.facts.get(dep).is_some_and(|f| f.restricted))
+                })
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return Err(ObjectError::RoleRightDependencies {
+                    right: name,
+                    missing,
+                });
+            }
+        }
+    }
+    // Do not remove base grants while native dependencies outside our known set are enabled.
+    if ["Read", "Update", "Insert", "View", "Delete", "Edit"]
+        .into_iter()
+        .any(|name| {
+            overrides.get(name) == Some(&false) && p.facts.get(name).is_some_and(|f| f.enabled)
+        })
+        && p.facts
+            .iter()
+            .any(|(name, f)| f.enabled && !rules(p).any(|(known, _)| known == *name))
+    {
+        return Err(invalid("rights", "role_right_dependencies_unknown"));
+    }
+    Ok(())
+}
+
 fn update(
     text: &str,
     root: Node<'_, '_>,
     p: &Parsed<'_, '_>,
     source: &Source,
     changes: &[RoleChange],
-) -> Result<String, ObjectError> {
-    if changes.is_empty() || changes.len() > ALLOWED.len() {
+) -> Result<(String, Vec<RightDelta>), ObjectError> {
+    if changes.is_empty() || changes.len() > rules(p).count() {
         return Err(bad());
     }
     let mut overrides = BTreeMap::new();
@@ -210,31 +298,9 @@ fn update(
             return Err(bad());
         }
     }
-    let enabled = |name: &str| {
-        overrides
-            .get(name)
-            .copied()
-            .or_else(|| p.facts.get(name).map(|f| f.enabled))
-            .unwrap_or(false)
-    };
-    for &(name, deps) in ALLOWED {
-        if enabled(name) && deps.iter().any(|dep| !enabled(dep)) {
-            return Err(invalid("rights", "role_right_dependencies"));
-        }
-    }
-    // Do not remove base grants while native dependencies outside our known set are enabled.
-    if ["Read", "Update", "Insert", "View"]
-        .into_iter()
-        .any(|name| {
-            overrides.get(name) == Some(&false) && p.facts.get(name).is_some_and(|f| f.enabled)
-        })
-        && p.facts
-            .iter()
-            .any(|(name, f)| f.enabled && !ALLOWED.iter().any(|(known, _)| known == name))
-    {
-        return Err(invalid("rights", "role_right_dependencies_unknown"));
-    }
+    validate_dependencies(p, &overrides)?;
     let mut edits = Vec::new();
+    let mut delta = Vec::new();
     let mut added = String::new();
     for (name, enabled) in overrides {
         if let Some(f) = p.facts.get(name) {
@@ -248,7 +314,17 @@ fn update(
                 return Err(bad());
             }
             edits.push((start, end, enabled.to_string()));
+            delta.push(RightDelta {
+                name: name.to_owned(),
+                before: Some(f.enabled),
+                after: enabled,
+            });
         } else if enabled {
+            delta.push(RightDelta {
+                name: name.to_owned(),
+                before: None,
+                after: true,
+            });
             write!(
                 added,
                 "<right><name>{name}</name><value>true</value></right>"
@@ -295,7 +371,7 @@ fn update(
     if out.len() as u64 > LIMIT {
         return Err(bad());
     }
-    Ok(out)
+    Ok((out, delta))
 }
 
 impl ProjectSession {
@@ -394,7 +470,7 @@ impl ProjectSession {
         let text = std::str::from_utf8(&source.bytes).map_err(|_| bad())?;
         let doc = xml::document(text)?;
         let root = doc.root_element();
-        let next = update(text, root, &parse(root, &source)?, &source, requested)?;
+        let (next, delta) = update(text, root, &parse(root, &source)?, &source, requested)?;
         let out = snapshot_bytes(
             &serde_json::to_vec(&(
                 "role-rights",
@@ -426,6 +502,7 @@ impl ProjectSession {
             snapshot: source.snapshot,
             output_snapshot: out,
             changed,
+            changes: delta,
             paths: if changed {
                 vec![source.paths[3].clone()]
             } else {
@@ -505,6 +582,8 @@ impl ProjectSession {
             }
             reject_adopted(node)?;
         }
+        let delete_profile =
+            !extension && version == "2.20" && verified_delete_profile(&current, root_node)?;
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
@@ -524,8 +603,26 @@ impl ProjectSession {
             version: version.to_owned(),
             writable,
             explicit_only: extension,
+            delete_profile,
         })
     }
+}
+
+fn verified_delete_profile(
+    project: &ProjectSession,
+    root: Node<'_, '_>,
+) -> Result<bool, ObjectError> {
+    Ok(project
+        .project()
+        .configuration()
+        .build_settings()
+        .platform_version()
+        .is_some_and(|build| build.as_str() == "8.3.27.2342")
+        && exact_property(
+            sole_object(root, "Configuration")?,
+            "CompatibilityMode",
+            "Version8_3_27",
+        )?)
 }
 
 fn own_name(name: &str, prefix: &str) -> bool {
