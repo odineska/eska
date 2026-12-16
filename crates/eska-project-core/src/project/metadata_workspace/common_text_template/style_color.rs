@@ -9,7 +9,9 @@ use super::{
     ProjectSession, ProjectType, WorkspaceError, exact_property, invalid, snapshot_bytes,
     sole_object, xml,
 };
-use crate::project::metadata_edit::style_rgb_schema;
+use crate::project::{metadata_edit::style_rgb_schema, metadata_model::LocalizedText};
+
+use super::super::ObjectSummary;
 
 const LIMIT: u64 = 512 * 1024;
 
@@ -38,6 +40,8 @@ pub struct StyleColorEdit {
 #[serde(rename_all = "camelCase")]
 pub struct StyleOverrideRow {
     pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub synonyms: Vec<LocalizedText>,
     pub item_id: Option<ObjectId>,
     pub value: Option<String>,
     pub kind: StyleOverrideKind,
@@ -175,6 +179,19 @@ impl ProjectSession {
                     .and_then(|(name, row)| name.map(|name| (name, row)))
             })
         };
+        Ok(current.collect_style_rows(named, source, &prefix, writable))
+    }
+
+    fn collect_style_rows<'a, 'input: 'a, I>(
+        &mut self,
+        named: impl Fn() -> I,
+        source: &str,
+        prefix: &str,
+        writable: bool,
+    ) -> Vec<StyleOverrideRow>
+    where
+        I: Iterator<Item = (&'a str, roxmltree::Node<'a, 'input>)>,
+    {
         let mut counts = BTreeMap::<_, usize>::new();
         for (name, _) in named() {
             *counts.entry(name).or_default() += 1;
@@ -185,6 +202,7 @@ impl ProjectSession {
                 if counts.remove(name).is_some() {
                     rows.push(StyleOverrideRow {
                         name: name.to_owned(),
+                        synonyms: Vec::new(),
                         item_id: None,
                         value: None,
                         kind: StyleOverrideKind::Other,
@@ -201,28 +219,31 @@ impl ProjectSession {
             let value = literal_color_range(source, row)
                 .ok()
                 .map(|range| source[range].to_owned());
-            let item_id = if let Some(item) = name.strip_prefix("StyleItem.")
-                && value.is_some()
-                && counts[name] == 1
-            {
-                let id = ObjectId::from_parts(None, MetadataKind::StyleItem.as_str(), item);
-                let mut item_inputs = Inputs::default();
-                current
-                    .validate_style_rgb_item(&id, &prefix, &mut item_inputs)
-                    .is_ok()
-                    .then_some(id)
-            } else {
-                None
-            };
+            let entry = name.strip_prefix("StyleItem.").and_then(|item| {
+                self.declared_style_item(&ObjectId::from_parts(
+                    None,
+                    MetadataKind::StyleItem.as_str(),
+                    item,
+                ))
+                .ok()
+            });
+            let item_id = entry.as_ref().and_then(|entry| {
+                (value.is_some()
+                    && self
+                        .check_style_rgb_item(entry, prefix, &mut Inputs::default())
+                        .is_ok())
+                .then(|| entry.id.clone())
+            });
             rows.push(StyleOverrideRow {
                 name: name.to_owned(),
+                synonyms: entry.map_or_else(Vec::new, |entry| entry.synonyms),
                 writable: writable && item_id.is_some(),
                 item_id,
                 value,
                 kind,
             });
         }
-        Ok(rows)
+        rows
     }
 
     /// Preview or publish the literal change. Apply checks the exact preview and current owners.
@@ -308,7 +329,8 @@ impl ProjectSession {
         if !current.extension_owns_style_color_with_prefix(style, &prefix, &mut inputs)? {
             return Err(EditError::ReadOnly.into());
         }
-        let item_entry = current.validate_style_rgb_item(item, &prefix, &mut inputs)?;
+        let item_entry = current.declared_style_item(item)?;
+        current.check_style_rgb_item(&item_entry, &prefix, &mut inputs)?;
         let style_path = current.checked_style_descriptor(style, &style_entry.name, &mut inputs)?;
         let item_path = current.style_descriptor_path(item)?;
         let payload = style_path.with_extension("").join("Ext/Style.xml");
@@ -364,21 +386,27 @@ impl ProjectSession {
         Ok(path)
     }
 
-    fn validate_style_rgb_item(
-        &mut self,
-        item: &ObjectId,
-        prefix: &str,
-        inputs: &mut Inputs,
-    ) -> Result<super::super::ObjectSummary, ObjectError> {
+    // Resolve only exact registered top-level StyleItems through the existing typed,
+    // namespace-aware descriptor parser. Do not follow arbitrary Style.xml references.
+    fn declared_style_item(&mut self, item: &ObjectId) -> Result<ObjectSummary, ObjectError> {
         let entry = self.reveal_declared_object(item)?;
-        if entry.kind != MetadataKind::StyleItem {
+        if entry.kind != MetadataKind::StyleItem || entry.parent.is_some() {
             return Err(unsupported());
         }
-        if !self.extension_owns_style_color_with_prefix(item, prefix, inputs)? {
+        Ok(entry)
+    }
+
+    fn check_style_rgb_item(
+        &mut self,
+        entry: &ObjectSummary,
+        prefix: &str,
+        inputs: &mut Inputs,
+    ) -> Result<(), ObjectError> {
+        if !self.extension_owns_style_color_with_prefix(&entry.id, prefix, inputs)? {
             return Err(EditError::ReadOnly.into());
         }
         // Font can be encoded as Color in the payload; require the paired native declaration.
-        let path = self.style_descriptor_path(item)?;
+        let path = self.style_descriptor_path(&entry.id)?;
         let bytes = inputs.required(self.project().source(), &path)?;
         let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| unsupported())?)?;
         let node = sole_object(doc.root_element(), "StyleItem")?;
@@ -387,7 +415,7 @@ impl ProjectSession {
         }) {
             return Err(unsupported());
         }
-        Ok(entry)
+        Ok(())
     }
 
     fn style_payload_writable(

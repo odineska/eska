@@ -227,3 +227,102 @@ fn own_font_height_is_a_reviewed_scalar_with_exact_undo() {
         client.finish();
     }
 }
+
+#[test]
+fn style_rows_expose_only_declared_typed_synonyms_in_both_locales() {
+    fn insert(path: &Path, before: &str, value: &str) {
+        let xml = fs::read_to_string(path).unwrap();
+        assert_eq!(xml.matches(before).count(), 1);
+        fs::write(path, xml.replace(before, value)).unwrap();
+    }
+    let stand = style_stand();
+    let src = stand.0.join("src");
+    let own = src.join("StyleItems/F_ProbeColor.xml");
+    let item = |language, content| {
+        format!(
+            "<v8:item><v8:lang>{language}</v8:lang><v8:content>{content}</v8:content></v8:item>"
+        )
+    };
+    let localized = |value| format!("<Synonym>{value}</Synonym>");
+    insert(
+        &own,
+        "<Synonym/>",
+        &localized(item("ru", "Цвет отчёта") + &item("en", "Report color")),
+    );
+    insert(
+        &src.join("StyleItems/ProbeColor.xml"),
+        "<Comment/>",
+        &(localized(item("ru", "Исходный цвет")) + "<Comment/>"),
+    );
+    insert(
+        &src.join("StyleItems/F_ProbeFont.xml"),
+        "<Synonym/>",
+        &localized(item("en", "Report font")),
+    );
+    insert(
+        &src.join("StyleItems/ProbeFont.xml"),
+        "<Comment/>",
+        "<Synonym><item><lang>ru</lang><content>Неверное пространство имён</content></item></Synonym><Comment/>",
+    );
+    fs::write(
+        src.join("StyleItems/F_Unregistered.xml"),
+        fs::read_to_string(own)
+            .unwrap()
+            .replace("F_ProbeColor", "F_Unregistered"),
+    )
+    .unwrap();
+    insert(
+        &src.join("Styles/F_ReportStyle/Ext/Style.xml"),
+        "</Style>",
+        "<Item name=\"StyleItem.F_Unregistered\"><Color>#112233</Color></Item></Style>",
+    );
+    let mut previous = None;
+    for locale in ["ru", "en"] {
+        let mut client = Client::new(&stand.0, locale);
+        client.request("initialize", &json!({
+            "apiVersion":{"major":1,"minor":116},"client":{"name":"style","version":"1"},"allowPropertyEdits":true
+        }));
+        let workspace = client.request("workspace/open", &json!({
+            "start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+        }));
+        let project = &workspace["projects"][0];
+        let listed = client.request("metadata/styleColorOverrides", &json!({"sessionId":workspace["sessionId"],
+            "projectId":project["projectId"],"generation":project["generation"],"styleId":"style:F_ReportStyle"}));
+        let items = listed["items"].as_array().unwrap();
+        let row = |name| items.iter().find(|row| row["name"] == name).unwrap();
+        let own = row("StyleItem.F_ProbeColor");
+        assert_eq!(
+            own["synonyms"],
+            json!([
+                {"language":"ru","content":"Цвет отчёта"}, {"language":"en","content":"Report color"}
+            ])
+        );
+        assert_eq!(own["writable"], true);
+        let adopted = row("StyleItem.ProbeColor");
+        assert_eq!(
+            adopted["synonyms"],
+            json!([{"language":"ru","content":"Исходный цвет"}])
+        );
+        assert_eq!(adopted["writable"], false);
+        assert!(adopted["itemId"].is_null());
+        let font = row("StyleItem.F_ProbeFont");
+        assert_eq!(
+            font["synonyms"],
+            json!([{"language":"en","content":"Report font"}])
+        );
+        assert_eq!(font["kind"], "font");
+        assert!(font["itemId"].is_null());
+        for name in [
+            "ActivityColor",
+            "StyleItem.ProbeFont",
+            "StyleItem.F_Unregistered",
+        ] {
+            assert!(row(name).get("synonyms").is_none(), "{name}");
+        }
+        if let Some(expected) = &previous {
+            assert_eq!(items, expected);
+        }
+        previous = Some(items.clone());
+        client.finish();
+    }
+}
