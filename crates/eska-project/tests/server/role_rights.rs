@@ -3245,3 +3245,170 @@ fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights(
         client.finish();
     }
 }
+
+#[test]
+fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
+    const JOURNAL: &str = include_str!("../fixtures/role-rights-journal-2.22/ЖурналЗаявок.xml");
+    const FIRST: &str = "Document.Заявка";
+    const SECOND: &str = "Document.ПробаОбычногоПроведения";
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><DocumentJournal>ЖурналЗаявок</DocumentJournal><Document>Заявка</Document><Document>ПробаОбычногоПроведения</Document></ChildObjects></Configuration></MetaDataObject>"#;
+    const INITIAL: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>DocumentJournal.ЖурналЗаявок</name><right><name>Read</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let src = root.join("src");
+    let write = |path, text| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    };
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    let config = write("Configuration.xml", CONFIG);
+    let descriptor = write("DocumentJournals/ЖурналЗаявок.xml", JOURNAL);
+    let body = write("Roles/Operator/Ext/Rights.xml", INITIAL);
+    let role_desc = write(
+        "Roles/Operator.xml",
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+    );
+
+    // Registry declarations suffice. Member descriptor files are deliberately absent.
+    let mut client = Client::new(&root, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "objectId":"document-journal:ЖурналЗаявок","roleId":"role:Operator"});
+
+    for (path, old, changed) in [
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace("<Document>Заявка</Document>", ""),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<Document>Заявка</Document>",
+                "<Document>Заявка</Document><Document>Заявка</Document>",
+            ),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (&descriptor, JOURNAL, JOURNAL.replace(SECOND, FIRST)),
+        (
+            &descriptor,
+            JOURNAL,
+            JOURNAL.replace(SECOND, "Document.Unknown"),
+        ),
+        (
+            &descriptor,
+            JOURNAL,
+            JOURNAL.replace("xsi:type=\"xr:MDObjectRef\"", "xsi:type=\"xs:string\""),
+        ),
+        (
+            &descriptor,
+            JOURNAL,
+            JOURNAL.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
+        ),
+        (
+            &body,
+            INITIAL,
+            INITIAL.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(state["writable"], false);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"Read","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            if path == &body { &changed } else { INITIAL }
+        );
+        fs::write(path, old).unwrap();
+    }
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["writable"], true);
+    assert_eq!(
+        pair["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Read", "View"]
+    );
+    let paths = pair["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 4);
+    for expected in [&config, &descriptor, &role_desc, &body] {
+        assert!(paths.iter().any(|entry| {
+            std::path::Path::new(entry["value"].as_str().unwrap())
+                .ends_with(expected.strip_prefix(&src).unwrap())
+        }));
+    }
+    args["snapshot"] = pair["snapshot"].clone();
+    for right in ["Use", "Update", "Edit", "Insert"] {
+        args["changes"] = json!([{"name":right,"enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    }
+    args["changes"] = json!([{"name":"View","enabled":true}]);
+    let blocked = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        blocked["error"]["data"]["details"]["missing"],
+        json!(["Read"])
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), INITIAL);
+    args["changes"] = json!([{"name":"Read","enabled":true},{"name":"View","enabled":true}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let remove = format!(r#"<xr:Item xsi:type="xr:MDObjectRef">{SECOND}</xr:Item>"#);
+    for changed in [
+        JOURNAL.replace(&remove, ""),
+        JOURNAL
+            .replace(FIRST, "Document.Swap")
+            .replace(SECOND, FIRST)
+            .replace("Document.Swap", SECOND),
+    ] {
+        assert_ne!(changed, JOURNAL);
+        fs::write(&descriptor, changed).unwrap();
+        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), INITIAL);
+    }
+    fs::write(&descriptor, JOURNAL).unwrap();
+    let applied = client.request("metadata/roleRightsApply", &args);
+    let written = applied["paths"].as_array().unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(
+        std::path::Path::new(written[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let rights = fs::read_to_string(&body).unwrap();
+    assert!(rights.contains("<name>View</name><value>true</value>"));
+    assert_eq!(
+        rights.split_once("<name>Document.Заявка</name>").unwrap().1,
+        INITIAL
+            .split_once("<name>Document.Заявка</name>")
+            .unwrap()
+            .1
+    );
+    assert!(!rights.contains("<name>Document.ПробаОбычногоПроведения</name>"));
+    assert!(!src.join("Documents").exists());
+    assert_eq!(fs::read_to_string(config).unwrap(), CONFIG);
+    assert_eq!(fs::read_to_string(descriptor).unwrap(), JOURNAL);
+    client.finish();
+}
