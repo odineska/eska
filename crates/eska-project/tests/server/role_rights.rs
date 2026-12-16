@@ -1157,26 +1157,68 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
     const DAY: &str = "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>";
     const NONPERIODICAL: &str =
         "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>";
-    for (mode, period, default_on, build, supported) in [
-        ("Independent", DAY, false, "8.3.27.2342", true),
-        ("Independent", NONPERIODICAL, false, "8.3.27.2342", true),
-        ("Independent", NONPERIODICAL, true, "8.3.27.2342", false),
-        ("Independent", "", false, "8.3.27.2342", false),
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    const DUPLICATE_DAY: &str = concat!(
+        "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>",
+        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>"
+    );
+    const MONTH: &str = "<InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>";
+    const FOREIGN: &str =
+        "<InformationRegisterPeriodicity xmlns='urn:unknown'>Day</InformationRegisterPeriodicity>";
+    for (mode, period, default_on, build, version, compatibility, supported) in [
         (
             "Independent",
-            concat!(
-                "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>",
-                "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>"
-            ),
+            DAY,
             false,
             "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            true,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            true,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL,
+            true,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
             false,
         ),
         (
             "Independent",
-            "<InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>",
+            "",
             false,
             "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            DUPLICATE_DAY,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            MONTH,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
             false,
         ),
         (
@@ -1184,9 +1226,91 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
             NONPERIODICAL,
             false,
             "8.3.27.2342",
+            "2.20",
+            MODES_83,
             false,
         ),
-        ("Independent", NONPERIODICAL, false, "8.5.4.2072", false),
+        (
+            "Independent",
+            NONPERIODICAL,
+            false,
+            "8.5.4.2072",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            true,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "RecorderSubordinate",
+            DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            DAY,
+            true,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            DAY,
+            false,
+            "8.5.4.2028",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            DUPLICATE_DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            FOREIGN,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
     ] {
         let dir = support::TestDir::new();
         let root = dir.0.join("rights");
@@ -1202,12 +1326,12 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
         fs::create_dir_all(src.join("InformationRegisters")).unwrap();
         let xml = |inner: &str| {
             format!(
-                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
             )
         };
-        let config = xml(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>Daily</InformationRegister></ChildObjects></Configuration>"#,
-        );
+        let config = xml(&format!(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{compatibility}</Properties><ChildObjects><Role>Operator</Role><InformationRegister>Daily</InformationRegister></ChildObjects></Configuration>"#,
+        ));
         fs::write(src.join("Configuration.xml"), &config).unwrap();
         fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
         let descriptor_path = src.join("InformationRegisters/Daily.xml");
@@ -1216,7 +1340,7 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
         ));
         fs::write(&descriptor_path, &descriptor).unwrap();
         let old = format!(
-            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{default_on}</setForNewObjects><object><name>InformationRegister.Daily</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Daily</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{default_on}</setForNewObjects><object><name>InformationRegister.Daily</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Daily</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
         let mut client = Client::new(&root, "ru");

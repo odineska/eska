@@ -998,6 +998,7 @@ fn verify_targets(
 enum DescriptorProfile {
     Simple(bool),
     PostingDocument,
+    DayInformationRegister,
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1013,8 +1014,8 @@ impl DescriptorProfile {
         (root, version, object_desc): (&std::path::Path, &str, &std::path::Path),
     ) -> (bool, Option<PathBuf>) {
         match self {
-            // Posting has a separate native matrix for each verified platform.
-            Self::PostingDocument => (verified_platform, None),
+            // These have separate native matrices for the applicable platforms.
+            Self::PostingDocument | Self::DayInformationRegister => (verified_platform, None),
             // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
             _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
@@ -1262,6 +1263,13 @@ fn verify_descriptor(
     if tag == "Document" && posting_profile(node, version)? {
         return Ok(DescriptorProfile::PostingDocument);
     }
+    if tag == "InformationRegister"
+        && version == "2.22"
+        && exact_profile_property(node, "WriteMode", "Independent")?
+        && exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?
+    {
+        return Ok(DescriptorProfile::DayInformationRegister);
+    }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
             Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
@@ -1342,7 +1350,12 @@ fn verified_platform(
         (
             "8.5.4.2072",
             "2.22",
-            "Configuration" | "Catalog" | "Document" | "Report" | "DataProcessor",
+            "Configuration"
+            | "Catalog"
+            | "Document"
+            | "Report"
+            | "DataProcessor"
+            | "InformationRegister",
         ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(
