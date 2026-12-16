@@ -75,6 +75,7 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/creationSchema"
             | "metadata/previewCreate"
             | "metadata/create"
+            | "metadata/documentFormWizard"
             | "metadata/objectSchema"
             | "metadata/previewObject"
             | "metadata/applyObject"
@@ -294,6 +295,13 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/documentFormWizard" => 114,
+        "metadata/previewObject" | "metadata/applyObject"
+            if args["request"]["operation"] == "create-document-form"
+                || args["prepared"]["request"]["operation"] == "create-document-form" =>
+        {
+            114
+        }
         "metadata/objectSchema"
         | "metadata/previewObject"
         | "metadata/applyObject"
@@ -561,6 +569,9 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
 }
 
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    if method == "metadata/documentFormWizard" && !writable {
+        result["supported"] = json!(false);
+    }
     if minor < 59 || !writable {
         let nodes = match method {
             "metadata/previewFormEdit" => result
@@ -715,6 +726,7 @@ fn metadata_request(
         }
         "metadata/create" => super::creation::apply(session, state, project, args, events),
         "metadata/objectSchema"
+        | "metadata/documentFormWizard"
         | "metadata/previewObject"
         | "metadata/formEditSchema"
         | "metadata/formEditHistory"

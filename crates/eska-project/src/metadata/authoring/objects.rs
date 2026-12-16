@@ -37,10 +37,9 @@ pub(super) fn load(command: &MetadataCommand) -> Result<Option<Loaded>, Value> {
     } else {
         None
     };
-    if loaded
-        .as_ref()
-        .is_some_and(|value| shared::object_operation(value.request()) != operation)
-    {
+    if loaded.as_ref().is_some_and(|value| {
+        !input::matches_operation(operation, shared::object_operation(value.request()))
+    }) {
         return Err(input::invalid("request", "operation_mismatch"));
     }
     Ok(loaded)

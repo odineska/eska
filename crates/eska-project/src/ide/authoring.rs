@@ -162,6 +162,7 @@ pub const fn object_operation(request: &ObjectRequest) -> &'static str {
         ObjectRequest::CreateModule { .. } => "create-module",
         ObjectRequest::Copy { .. } => "copy",
         ObjectRequest::Delete { .. } => "delete",
+        ObjectRequest::CreateDocumentForm { .. } => "create-document-form",
     }
 }
 

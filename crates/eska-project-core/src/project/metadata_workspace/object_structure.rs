@@ -5,6 +5,7 @@ mod copying;
 mod creating;
 mod deleting;
 mod discovery;
+mod document_form;
 mod extension;
 mod modules;
 mod predefined;
@@ -952,6 +953,9 @@ impl ProjectSession {
         };
         current.validate_structural_request(request, &mut inputs)?;
         let mut plan = match request {
+            ObjectRequest::CreateDocumentForm { .. } => {
+                current.create_document_form(request, identities, &mut inputs)?
+            }
             ObjectRequest::CreateModule { owner, role } => {
                 current.create_module(owner, *role, request, &mut inputs)?
             }
@@ -1026,7 +1030,11 @@ impl ProjectSession {
         ) {
             current.object_properties(&mut plan, &mut inputs)?;
         }
-        current.finalize_object_plan(plan, &inputs, payload.is_some())
+        current.finalize_object_plan(
+            plan,
+            &inputs,
+            payload.is_some() || matches!(request, ObjectRequest::CreateDocumentForm { .. }),
+        )
     }
 
     fn finalize_object_plan(

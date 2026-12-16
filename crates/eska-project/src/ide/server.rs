@@ -315,6 +315,9 @@ impl Server {
             result["capabilities"]["sourceLabels"] = json!(true);
         }
         self.authoring_capabilities(&mut result["capabilities"]);
+        if self.client_minor >= 114 {
+            result["capabilities"]["documentFormWizard"] = json!(self.property_editing);
+        }
         if self.client_minor >= 25 {
             result["capabilities"]["supportObjects"] = json!(true);
         }

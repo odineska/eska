@@ -67,7 +67,9 @@ impl ProjectSession {
                 property_types,
                 ..
             } => (property_values, property_references, property_types),
-            ObjectRequest::Delete { .. } | ObjectRequest::CreateModule { .. } => return Ok(()),
+            ObjectRequest::Delete { .. }
+            | ObjectRequest::CreateModule { .. }
+            | ObjectRequest::CreateDocumentForm { .. } => return Ok(()),
         };
         let id = plan.object_id.as_ref().ok_or(EditError::Conflict)?;
         let (owner, paths) = self
