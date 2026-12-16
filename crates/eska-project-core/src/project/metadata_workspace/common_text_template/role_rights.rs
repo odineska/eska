@@ -66,6 +66,7 @@ struct Source {
     object_name: String,
     version: String,
     writable: bool,
+    explicit_only: bool,
 }
 const fn bad() -> ObjectError {
     invalid("rights", "unsupported_role_rights")
@@ -120,8 +121,8 @@ fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, 
     {
         return Err(bad());
     }
-    let explicit_defaults =
-        unique(root, "setForNewObjects")?.map(scalar).transpose()? == Some("false");
+    let default = unique(root, "setForNewObjects")?.map(scalar).transpose()?;
+    let explicit_defaults = !source.explicit_only && default == Some("false");
     let mut object = None;
     for node in children(root, "object") {
         let name = scalar(unique(node, "name")?.ok_or_else(bad)?)?;
@@ -302,13 +303,23 @@ impl ProjectSession {
     /// # Errors
     /// Invalid objects, role declarations or unsupported XML.
     pub fn role_rights(
-        &self,
+        &mut self,
         object: Option<&ObjectId>,
         role: Option<&ObjectId>,
     ) -> Result<RoleRights, ObjectError> {
-        if self.project().configuration().project_type() != ProjectType::Configuration {
-            return Err(bad());
-        }
+        let prefix = match self.project().configuration().project_type() {
+            ProjectType::Configuration => None,
+            ProjectType::Extension => Some(
+                self.extension_authoring_prefix_220(&mut Inputs::default())?
+                    .ok_or_else(bad)?,
+            ),
+            _ => return Err(bad()),
+        };
+        let matching_prefix = |entry: &super::super::ObjectSummary| {
+            prefix
+                .as_deref()
+                .is_none_or(|prefix| own_name(&entry.name, prefix))
+        };
         let choice = |entry: &super::super::ObjectSummary| Choice {
             id: entry.id.clone(),
             name: entry.name.clone(),
@@ -319,6 +330,8 @@ impl ProjectSession {
             .filter(|o| {
                 o.parent.is_none()
                     && kind_tag(o.kind).is_some()
+                    && (prefix.is_none() || o.kind == MetadataKind::Catalog)
+                    && matching_prefix(o)
                     && object.is_none_or(|id| id == &o.id)
             })
             .map(choice)
@@ -329,6 +342,7 @@ impl ProjectSession {
             .filter(|o| {
                 o.parent.is_none()
                     && o.kind == MetadataKind::Role
+                    && matching_prefix(o)
                     && role.is_none_or(|id| id == &o.id)
             })
             .map(choice)
@@ -423,7 +437,12 @@ impl ProjectSession {
     fn role_source(&self, (object, role): Pair<'_>) -> Result<Source, ObjectError> {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
-        if current.project().configuration().project_type() != ProjectType::Configuration {
+        let project_type = current.project().configuration().project_type();
+        let extension = project_type == ProjectType::Extension;
+        if !matches!(
+            project_type,
+            ProjectType::Configuration | ProjectType::Extension
+        ) {
             return Err(bad());
         }
         let object_entry = current.reveal_declared_object(object)?;
@@ -450,6 +469,19 @@ impl ProjectSession {
         let root_path = current.project().source().to_owned();
         let root = root_path.as_path();
         let mut inputs = Inputs::default();
+        if extension {
+            let prefix = current
+                .extension_authoring_prefix_220(&mut inputs)?
+                .ok_or_else(bad)?;
+            if object_entry.kind != MetadataKind::Catalog
+                || !own_name(&object_entry.name, &prefix)
+                || !own_name(&role_entry.name, &prefix)
+                || !current.extension_owns_role_target_220(object, &mut inputs)?
+                || !current.extension_owns_role_target_220(role, &mut inputs)?
+            {
+                return Err(EditError::ReadOnly.into());
+            }
+        }
         let root_xml = inputs.required(root, &root_desc)?;
         let root_document = xml::document(std::str::from_utf8(&root_xml).map_err(|_| bad())?)?;
         let root_node = root_document.root_element();
@@ -491,6 +523,11 @@ impl ProjectSession {
             object_name: format!("{tag}.{}", object_entry.name),
             version: version.to_owned(),
             writable,
+            explicit_only: extension,
         })
     }
+}
+
+fn own_name(name: &str, prefix: &str) -> bool {
+    name.starts_with(prefix) && name != prefix
 }

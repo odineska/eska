@@ -180,6 +180,23 @@ impl ProjectSession {
             && self.owned_context_220(owner, inputs)?.is_some())
     }
 
+    pub(in crate::project::metadata_workspace) fn extension_authoring_prefix_220(
+        &mut self,
+        inputs: &mut Inputs,
+    ) -> Result<Option<String>, ObjectError> {
+        let root = self.source.root().id().clone();
+        let profile = self.extension_profile(&root, inputs)?;
+        Ok(profile.own_resources_220.then_some(profile.prefix))
+    }
+
+    pub(in crate::project::metadata_workspace) fn extension_owns_role_target_220(
+        &mut self,
+        owner: &ObjectId,
+        inputs: &mut Inputs,
+    ) -> Result<bool, ObjectError> {
+        Ok(self.owned_context_220(owner, inputs)?.is_some())
+    }
+
     fn owned_context_220(
         &mut self,
         owner: &ObjectId,
