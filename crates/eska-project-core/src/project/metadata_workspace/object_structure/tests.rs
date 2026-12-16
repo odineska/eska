@@ -1880,7 +1880,7 @@ fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     let schema = project.object_schema(None).unwrap();
-    assert_eq!(schema.kinds.len(), 11);
+    assert_eq!(schema.kinds.len(), 12);
     assert_eq!(schema.operations, ["create"]);
     assert!(
         project
@@ -2167,8 +2167,8 @@ fn extension_stand(version: &str) -> Stand {
 fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
     for (compatibility, expected) in [
         ("Version8_3_10", 0),
-        ("Version8_3_11", 5),
-        ("Version8_3_27", 11),
+        ("Version8_3_11", 6),
+        ("Version8_3_27", 12),
     ] {
         let stand = extension_stand(compatibility);
         let mut workspace = stand.workspace();
@@ -4101,4 +4101,62 @@ fn extension_own_common_form_module_checks_payload_and_ownership() {
     assert_eq!(fs::read_to_string(payload).unwrap(), initial);
     assert_eq!(fs::read_to_string(descriptor).unwrap(), original);
     assert_eq!(schema(project), [] as [ModuleRole; 0]);
+}
+
+#[test]
+fn extension_own_common_picture_creates_descriptor_without_payload() {
+    let stand = extension_stand("Version8_3_27");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/forms/native-picture-composition/first");
+    for relative in [
+        "Configuration.xml",
+        "CommonPictures/F_OwnIcon.xml",
+        "CommonPictures/F_OwnIcon/Ext/Picture.xml",
+        "CommonPictures/F_OwnIcon/Ext/Picture/Picture.svg",
+        "CommonPictures/ProbeIcon.xml",
+        "CommonPictures/ProbeIcon/Ext/Picture.xml",
+        "CommonPictures/ProbeIcon/Ext/Picture/Picture.svg",
+    ] {
+        stand.write(
+            relative,
+            &fs::read_to_string(fixture.join(relative)).unwrap(),
+        );
+    }
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let root = stand.source();
+    let neighbor = root.join("CommonPictures/ProbeIcon.xml");
+    let neighbor_xml = fs::read(&neighbor).unwrap();
+    let empty = root.join("CommonPictures/F_EmptyIcon");
+    assert!(
+        project
+            .object_schema(None)
+            .unwrap()
+            .kinds
+            .contains(&MetadataKind::CommonPicture)
+    );
+    assert!(
+        project
+            .preview_object(&create_request(
+                MetadataKind::CommonPicture,
+                "UnprefixedIcon",
+                None
+            ))
+            .is_err()
+    );
+    let created = create_with_properties(
+        project,
+        MetadataKind::CommonPicture,
+        "F_EmptyIcon",
+        None,
+        &[],
+    );
+    assert_eq!(created.as_str(), "common-picture:F_EmptyIcon");
+    assert!(!empty.exists());
+    let xml = fs::read_to_string(empty.with_extension("xml")).unwrap();
+    assert!(xml.contains("version=\"2.20\""));
+    assert!(xml.contains("<AvailabilityForChoice>false</AvailabilityForChoice>"));
+    assert!(xml.contains("<AvailabilityForAppearance>false</AvailabilityForAppearance>"));
+    assert_eq!(fs::read(neighbor).unwrap(), neighbor_xml);
+    assert!(project.common_picture_state(&created).is_err());
 }

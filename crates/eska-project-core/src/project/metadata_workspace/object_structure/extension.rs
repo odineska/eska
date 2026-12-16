@@ -30,7 +30,7 @@ const EXTENDED: &[MetadataKind] = &[
 struct ExtensionProfile {
     prefix: String,
     compatibility: [u32; 3],
-    modules_220: bool,
+    own_resources_220: bool,
 }
 
 impl ExtensionProfile {
@@ -45,8 +45,8 @@ impl ExtensionProfile {
         if self.compatibility >= [8, 3, 13] {
             kinds.extend_from_slice(EXTENDED);
         }
-        if self.modules_220 {
-            kinds.push(MetadataKind::CommonModule);
+        if self.own_resources_220 {
+            kinds.extend([MetadataKind::CommonModule, MetadataKind::CommonPicture]);
         }
         kinds
     }
@@ -150,7 +150,7 @@ impl ProjectSession {
         };
         let root = self.source.root().id().clone();
         let profile = self.extension_profile(&root, inputs)?;
-        if !profile.modules_220
+        if !profile.own_resources_220
             || !top.name.starts_with(&profile.prefix)
             || top.name == profile.prefix
             || self.owned_module_context_220(&top.id, inputs)?.is_none()
@@ -315,12 +315,12 @@ fn extension_profile(
             .map_or([0; 3], |version| version.series_components()),
         None => [0; 3],
     };
-    let modules_220 = document.root_element().attribute("version") == Some("2.20")
+    let own_resources_220 = document.root_element().attribute("version") == Some("2.20")
         && compatibility >= [8, 3, 11]
         && platform.is_none_or(|value| value.series_components() >= [8, 3, 11]);
     Ok(ExtensionProfile {
         prefix: prefix.to_owned(),
         compatibility,
-        modules_220,
+        own_resources_220,
     })
 }
