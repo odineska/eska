@@ -130,27 +130,30 @@ impl Upload {
                     }
                     return Ok(response);
                 }
-                let plan = if let Some(target) = language {
-                    if self.kind == Kind::DataProcessorHtml {
-                        project.preview_create_data_processor_html_template(
-                            parent
-                                .as_ref()
-                                .ok_or_else(|| (self.kind.invalid(), false))?,
+                let plan = match (self.kind, parent.as_ref(), language.as_ref()) {
+                    (Kind::Html, None, Some(target)) => {
+                        project.preview_create_common_html_template(name, &target.object, data)
+                    }
+                    (Kind::DataProcessorHtml, Some(parent), Some(target)) => project
+                        .preview_create_data_processor_html_template(
+                            parent,
                             name,
                             &target.object,
                             data,
-                        )
-                    } else {
-                        project.preview_create_common_html_template(name, &target.object, data)
+                        ),
+                    (kind, Some(parent), None) => {
+                        preview_nested_creation(kind, project, parent, name, data)
                     }
-                } else if let Some(parent) = parent {
-                    preview_nested_creation(self.kind, project, parent, name, data)
-                } else if self.kind == Kind::Spreadsheet {
-                    project.preview_create_common_spreadsheet_template(name, data)
-                } else if self.kind == Kind::Binary {
-                    project.preview_create_common_binary_template(name, data)
-                } else {
-                    project.preview_create_common_text_template(name, data)
+                    (Kind::Spreadsheet, None, None) => {
+                        project.preview_create_common_spreadsheet_template(name, data)
+                    }
+                    (Kind::Binary, None, None) => {
+                        project.preview_create_common_binary_template(name, data)
+                    }
+                    (Kind::Text, None, None) => {
+                        project.preview_create_common_text_template(name, data)
+                    }
+                    _ => return Err((self.kind.invalid(), false)),
                 }
                 .map_err(object_failure)?;
                 if let Some(target) = language
@@ -194,39 +197,48 @@ fn apply_template_creation(
     language: Option<&HtmlTarget>,
     data: &[u8],
 ) -> Result<eska_project_core::project::metadata_objects::ObjectResult, (Value, bool)> {
-    let result = if let Some(target) = language {
-        if kind == Kind::DataProcessorHtml {
-            project.apply_create_data_processor_html_template(plan, &target.object, data)
-        } else {
+    let result = match (kind, language) {
+        (Kind::Html, Some(target)) => {
             project.apply_create_common_html_template(plan, &target.object, data)
         }
-    } else if kind == Kind::ExternalHtmlCreate {
-        project.apply_create_external_html_template(plan, "ru", data)
-    } else {
-        let apply = match kind {
-            Kind::ExternalBinaryCreate => ProjectSession::apply_create_external_binary_template,
-            Kind::ExternalTextCreate => ProjectSession::apply_create_external_text_template,
-            Kind::ExternalSpreadsheetCreate => {
-                ProjectSession::apply_create_external_spreadsheet_template
-            }
-            Kind::DataProcessorSpreadsheet => {
-                ProjectSession::apply_create_data_processor_spreadsheet_template
-            }
-            Kind::ReportSpreadsheet => ProjectSession::apply_create_report_spreadsheet_template,
-            Kind::DocumentSpreadsheet => ProjectSession::apply_create_document_spreadsheet_template,
-            Kind::DocumentText => ProjectSession::apply_create_document_text_template,
-            Kind::DataProcessorText => ProjectSession::apply_create_data_processor_text_template,
-            Kind::ReportText => ProjectSession::apply_create_report_text_template,
-            Kind::DocumentBinary => ProjectSession::apply_create_document_binary_template,
-            Kind::ReportBinary => ProjectSession::apply_create_report_binary_template,
-            Kind::DataProcessorBinary => {
-                ProjectSession::apply_create_data_processor_binary_template
-            }
-            Kind::Spreadsheet => ProjectSession::apply_create_common_spreadsheet_template,
-            Kind::Binary => ProjectSession::apply_create_common_binary_template,
-            _ => ProjectSession::apply_create_common_text_template,
-        };
-        apply(project, plan, data)
+        (Kind::DataProcessorHtml, Some(target)) => {
+            project.apply_create_data_processor_html_template(plan, &target.object, data)
+        }
+        (Kind::ExternalHtmlCreate, None) => {
+            project.apply_create_external_html_template(plan, "ru", data)
+        }
+        (_, None) => {
+            let apply = match kind {
+                Kind::ExternalBinaryCreate => ProjectSession::apply_create_external_binary_template,
+                Kind::ExternalTextCreate => ProjectSession::apply_create_external_text_template,
+                Kind::ExternalSpreadsheetCreate => {
+                    ProjectSession::apply_create_external_spreadsheet_template
+                }
+                Kind::DataProcessorSpreadsheet => {
+                    ProjectSession::apply_create_data_processor_spreadsheet_template
+                }
+                Kind::ReportSpreadsheet => ProjectSession::apply_create_report_spreadsheet_template,
+                Kind::DocumentSpreadsheet => {
+                    ProjectSession::apply_create_document_spreadsheet_template
+                }
+                Kind::DocumentText => ProjectSession::apply_create_document_text_template,
+                Kind::DataProcessorText => {
+                    ProjectSession::apply_create_data_processor_text_template
+                }
+                Kind::ReportText => ProjectSession::apply_create_report_text_template,
+                Kind::DocumentBinary => ProjectSession::apply_create_document_binary_template,
+                Kind::ReportBinary => ProjectSession::apply_create_report_binary_template,
+                Kind::DataProcessorBinary => {
+                    ProjectSession::apply_create_data_processor_binary_template
+                }
+                Kind::Spreadsheet => ProjectSession::apply_create_common_spreadsheet_template,
+                Kind::Binary => ProjectSession::apply_create_common_binary_template,
+                Kind::Text => ProjectSession::apply_create_common_text_template,
+                _ => return Err((kind.invalid(), false)),
+            };
+            apply(project, plan, data)
+        }
+        _ => return Err((kind.invalid(), false)),
     }
     .map_err(object_failure)?;
     Ok(result)
