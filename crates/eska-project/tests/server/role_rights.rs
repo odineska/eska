@@ -1421,12 +1421,18 @@ fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
 
 #[test]
 fn report_and_processor_roles_distinguish_use_from_object_and_configuration_rights() {
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
     for (kind, id_kind) in [("Report", "report"), ("DataProcessor", "data-processor")] {
-        for (version, build, defaults, supported) in [
-            ("2.20", "8.3.27.2342", false, true),
-            ("2.20", "8.3.27.2342", true, false),
-            ("2.20", "8.5.4.2072", false, false),
-            ("2.22", "8.3.27.2342", false, false),
+        for (version, build, modes, defaults, supported) in [
+            ("2.20", "8.3.27.2342", MODES_83, false, true),
+            ("2.20", "8.3.27.2342", MODES_83, true, false),
+            ("2.20", "8.5.4.2072", MODES_85, false, false),
+            ("2.22", "8.3.27.2342", MODES_83, false, false),
+            ("2.22", "8.5.4.2072", MODES_85, false, true),
+            ("2.22", "8.5.4.2072", MODES_85, true, false),
+            ("2.22", "8.5.4.2072", MODES_83, false, false),
+            ("2.22", "8.5.4.2028", MODES_85, false, false),
         ] {
             let dir = support::TestDir::new();
             let root = dir.0.join("rights");
@@ -1446,7 +1452,7 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
                 )
             };
             let config = xml(&format!(
-                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
             ));
             fs::write(src.join("Configuration.xml"), &config).unwrap();
             fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
@@ -1459,12 +1465,13 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
                 format!("<right><name>{name}</name><value>{enabled}</value></right>")
             };
             let old = format!(
-                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name>{}{}{}</object><object><name>Configuration.Test</name>{}{}</object></Rights>"#,
+                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name>{}{}{}</object><object><name>Configuration.Test</name>{}{}</object><object><name>Catalog.People</name>{}</object></Rights>"#,
                 right("Use", false),
                 right("View", false),
                 right("Read", false),
                 right("InteractiveOpenExtReports", true),
-                right("InteractiveOpenExtDataProcessors", true)
+                right("InteractiveOpenExtDataProcessors", true),
+                right("Read", true),
             );
             fs::write(&body, &old).unwrap();
             let mut client = Client::new(&root, "ru");
@@ -1499,6 +1506,33 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
             let blocked = client.response("metadata/roleRightsPreview", &args);
             assert!(blocked["error"].is_object());
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            if supported && version == "2.22" {
+                let absent = old.replace(
+                    &format!(
+                        "<object><name>{kind}.Subject</name>{}{}{}</object>",
+                        right("Use", false),
+                        right("View", false),
+                        right("Read", false)
+                    ),
+                    "",
+                );
+                fs::write(&body, &absent).unwrap();
+                let state = client.request("metadata/roleRights", &args);
+                let choices = state["rights"].as_array().unwrap();
+                assert_eq!(choices.len(), 2);
+                assert!(
+                    choices
+                        .iter()
+                        .all(|row| row["editable"] == true && row["declared"] == false)
+                );
+                args["snapshot"] = state["snapshot"].clone();
+                args["changes"] = json!([{"name":"View","enabled":false}]);
+                let no_write = client.request("metadata/roleRightsPreview", &args);
+                assert_eq!(no_write["changes"], json!([]));
+                assert_eq!(fs::read_to_string(&body).unwrap(), absent);
+                fs::write(&body, &old).unwrap();
+                args["snapshot"] = pair["snapshot"].clone();
+            }
             if supported {
                 assert_eq!(
                     blocked["error"]["data"]["details"]["missing"],

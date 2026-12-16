@@ -1339,7 +1339,11 @@ fn verified_platform(
             "CompatibilityMode",
             "Version8_3_27",
         ),
-        ("8.5.4.2072", "2.22", "Configuration" | "Catalog" | "Document") => {
+        (
+            "8.5.4.2072",
+            "2.22",
+            "Configuration" | "Catalog" | "Document" | "Report" | "DataProcessor",
+        ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(
                 exact_profile_property(config, "CompatibilityMode", "Version8_5_4")?
