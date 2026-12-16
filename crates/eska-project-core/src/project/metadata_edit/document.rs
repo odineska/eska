@@ -163,11 +163,7 @@ impl EditingDocument<'_> {
             ));
         }
         append_external_table_fields(properties, &mut fields);
-        for name in OPTIONAL_REGISTERED_SCALARS {
-            if let Some(schema) = missing_registered_scalar(name, properties) {
-                fields.push(container_field(name, schema));
-            }
-        }
+        append_optional_scalars(properties, &mut fields);
         append_external_root_field(properties, self.id, &mut fields, &mut read_only_properties);
         for rule in type_rules.into_iter().filter(|rule| {
             !properties
@@ -696,6 +692,14 @@ fn queue_qualifiers<'a, 'i>(
     elements(group)
         .any(|child| child.has_tag_name((schema::CORE, mode)) && child.text() == Some(value))
         .then_some((group, editable))
+}
+
+fn append_optional_scalars(properties: Node<'_, '_>, fields: &mut Vec<EditableField>) {
+    for name in OPTIONAL_REGISTERED_SCALARS {
+        if let Some(schema) = missing_registered_scalar(name, properties) {
+            fields.push(container_field(name, schema));
+        }
+    }
 }
 
 fn append_external_root_field(

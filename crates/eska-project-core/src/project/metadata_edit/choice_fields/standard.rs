@@ -217,7 +217,7 @@ fn append_metadata<'a>(
 }
 
 /// Native 1C fills this omitted setting on unnumbered-by-reference Document descriptors.
-pub(crate) fn default_document_number_length<'a>(
+pub fn default_document_number_length<'a>(
     kind: &str,
     value: &dyn Fn(&str) -> Option<&'a str>,
 ) -> Option<u32> {
