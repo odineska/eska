@@ -483,6 +483,17 @@ SHA-256; `inputs` — прочитанные зависимости; `references
 повторять. Ошибка `object_committed_refresh_required` означает, что запись уже
 произошла и требуется обновление сессии.
 
+Полный сценарий создания исходников можно выполнить через `eska tools`:
+`project.new` создаёт пустой проект типа «Конфигурация» в новой дочерней папке.
+Далее указывайте эту папку в `--project-dir` и создайте корневую метаданную
+`Configuration` через `metadata.create_preview` и `metadata.create_apply`.
+`metadata.property_preview` проверяет запрос из `metadata.inspect`;
+`metadata.property_apply` принимает тот же запрос и его снимок.
+Для формы используйте `metadata.form_schema`, `metadata.form_preview`
+и полный ответ предпросмотра в `metadata.form_apply`. Каждый вызов записи
+требует `--allow-write`. Эти операции работают с Designer XML и сами не
+создают информационную базу 1С.
+
 ## Изменение формы
 
 ```bash

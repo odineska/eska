@@ -36,6 +36,7 @@ enum ToolsCommand {
 #[derive(Clone, Copy)]
 enum Input {
     Text,
+    ProjectName,
     Limit,
     Object,
 }
@@ -44,6 +45,9 @@ impl Input {
     fn schema(self) -> Value {
         match self {
             Self::Text => json!({"type":"string","minLength":1}),
+            Self::ProjectName => {
+                json!({"type":"string","minLength":1,"maxLength":64,"pattern":r"^[\p{L}\p{N}_][\p{L}\p{N}_-]*$"})
+            }
             Self::Limit => json!({"type":"integer","minimum":1,"maximum":500}),
             Self::Object => json!({"type":"object"}),
         }
@@ -54,6 +58,14 @@ impl Input {
             Self::Text => value
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && !s.contains('\0')),
+            Self::ProjectName => value.as_str().is_some_and(|s| {
+                let mut chars = s.chars();
+                chars
+                    .next()
+                    .is_some_and(|first| first.is_alphanumeric() || first == '_')
+                    && chars.clone().count() < 64
+                    && chars.all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+            }),
             Self::Limit => value.as_u64().is_some_and(|n| (1..=500).contains(&n)),
             Self::Object => value.is_object(),
         }
@@ -96,10 +108,26 @@ struct Tool {
 
 const TOOLS: &[Tool] = &[
     Tool {
+        name: "project.new",
+        description: "Create a configuration scaffold in a new child directory of --project-dir. Reuse that child as --project-dir for metadata tools; create Configuration before other objects.",
+        effect: "write",
+        argv: &["new", "--type=configuration"],
+        fields: &[
+            Field {
+                key: "name",
+                flag: None,
+                input: Input::ProjectName,
+                required: true,
+            },
+            text("platformVersion", "platform-version", false),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
         name: "metadata.object_schema",
         description: "Discover allowed kinds and request schemas for a project or parent. Also works on a new scaffold.",
         effect: "read",
-        argv: &["object-schema"],
+        argv: &["metadata", "object-schema"],
         fields: &[
             text("project", "project", false),
             text("parent", "parent", false),
@@ -111,7 +139,7 @@ const TOOLS: &[Tool] = &[
         name: "metadata.list",
         description: "Find immediate metadata objects. Use result.objects[].id.objectId as the object ID and result.nextAfter for pagination.",
         effect: "read",
-        argv: &["list"],
+        argv: &["metadata", "list"],
         fields: &[
             text("project", "project", false),
             text("parent", "parent", false),
@@ -131,7 +159,7 @@ const TOOLS: &[Tool] = &[
         name: "metadata.inspect",
         description: "Read properties and editable fields of an object. Use the exact objectId returned by metadata.list.",
         effect: "read",
-        argv: &["inspect"],
+        argv: &["metadata", "inspect"],
         fields: &[
             text("project", "project", false),
             text("objectId", "object", true),
@@ -139,10 +167,67 @@ const TOOLS: &[Tool] = &[
         input_schema_from: None,
     },
     Tool {
+        name: "metadata.property_choices",
+        description: "Get candidates for an editable reference, list or typed value, using the exact path from metadata.inspect.",
+        effect: "read",
+        argv: &["metadata", "choices", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.inspect:result.editing"),
+    },
+    Tool {
+        name: "metadata.property_preview",
+        description: "Validate a property change without writing. Use schemaVersion 1, objectId, snapshot, exact path and change from the editing schema; include contextSnapshot when present.",
+        effect: "preview",
+        argv: &["metadata", "check", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.inspect:result.editing"),
+    },
+    Tool {
+        name: "metadata.property_apply",
+        description: "Apply the same reviewed property request using its original snapshots. Requires --allow-write and caller approval.",
+        effect: "write",
+        argv: &["metadata", "apply", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.inspect:result.editing"),
+    },
+    Tool {
+        name: "metadata.form_schema",
+        description: "Inspect a managed form to discover its IDs, snapshot, data bindings and supported edits.",
+        effect: "read",
+        argv: &["metadata", "form-schema"],
+        fields: &[
+            text("project", "project", false),
+            text("formId", "form", true),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.form_preview",
+        description: "Preview managed form operations without writing. Use the schemaVersion 1 form edit request and the snapshot from metadata.form_schema.",
+        effect: "preview",
+        argv: &[
+            "metadata",
+            "form-edit",
+            "--input=-",
+            "--dry-run",
+            "--no-input",
+        ],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.form_schema:result"),
+    },
+    Tool {
+        name: "metadata.form_apply",
+        description: "Apply the full, unmodified response from metadata.form_preview. Requires --allow-write and caller approval.",
+        effect: "write",
+        argv: &["metadata", "form-edit", "--plan=-", "--no-input"],
+        fields: &[text("project", "project", false), body("plan")],
+        input_schema_from: None,
+    },
+    Tool {
         name: "metadata.create_preview",
         description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema; a new scaffold needs Configuration before other objects.",
         effect: "preview",
-        argv: &["create", "--input=-", "--dry-run", "--no-input"],
+        argv: &["metadata", "create", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],
         input_schema_from: Some("metadata.object_schema:result.requestSchemas.create"),
     },
@@ -150,7 +235,7 @@ const TOOLS: &[Tool] = &[
         name: "metadata.create_apply",
         description: "Create an object from the full, unmodified response of metadata.create_preview. Requires --allow-write and caller approval.",
         effect: "write",
-        argv: &["create", "--plan=-", "--no-input"],
+        argv: &["metadata", "create", "--plan=-", "--no-input"],
         fields: &[text("project", "project", false), body("plan")],
         input_schema_from: None,
     },
@@ -201,6 +286,13 @@ impl Tool {
                         .as_str()
                         .map_or_else(|| value.to_string(), ToOwned::to_owned);
                     flags.push(format!("--{flag}={part}"));
+                } else if let Input::ProjectName = field.input {
+                    flags.push(
+                        value
+                            .as_str()
+                            .ok_or_else(|| error("invalid_arguments", json!({})))?
+                            .to_owned(),
+                    );
                 } else {
                     payload = serde_json::to_vec(value)
                         .map_err(|_| error("invalid_arguments", json!({})))?;
@@ -217,7 +309,6 @@ impl Tool {
         let mut command = Command::new(binary);
         command
             .arg(location)
-            .arg("metadata")
             .args(self.argv)
             .arg("--format=json")
             .args(flags);
@@ -247,6 +338,21 @@ impl Tool {
             )
         };
         let response: Value = serde_json::from_slice(&output.stdout).map_err(|_| invalid())?;
+        if self.name == "project.new" && response["schema_version"] == 1 {
+            if output.status.success()
+                && response["kind"] == "project-new"
+                && response["status"] == "created"
+                && response["project"].is_object()
+            {
+                return Ok(json!({"schema_version":1,"result":response["project"]}));
+            }
+            if !output.status.success()
+                && let Some(code) = response["error"]["code"].as_str()
+            {
+                return Ok(error(code, response["error"]["data"].clone()));
+            }
+            return Err(invalid());
+        }
         if response["schema_version"] != 1
             || output.status.success() != response.get("result").is_some()
             || output.status.success() == response.get("error").is_some()
