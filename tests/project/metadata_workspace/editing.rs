@@ -1327,3 +1327,116 @@ fn common_module_global_flag_obeys_the_same_name_domain_as_rename() {
         }
     }
 }
+
+#[test]
+fn fresh_document_default_forms_and_subsystem_visibility_are_editable() {
+    let (directory, workspace, _, configuration) = editable_fixture("configuration");
+    drop(workspace);
+    let source = directory.0.join("src");
+    let configuration = source.join(configuration);
+    let input = fs::read_to_string(&configuration).unwrap().replace(
+        "<ChildObjects/>",
+        "<ChildObjects><Document>Order</Document><Document>Other</Document><Subsystem>Orders</Subsystem></ChildObjects>",
+    );
+    fs::write(configuration, input).unwrap();
+    for document in ["Order", "Other"] {
+        selector_file(
+            &source,
+            &format!("Documents/{document}.xml"),
+            "Document",
+            document,
+            "",
+            "<Form>List</Form><Form>Record</Form>",
+        );
+        for form in ["List", "Record"] {
+            selector_file(
+                &source,
+                &format!("Documents/{document}/Forms/{form}.xml"),
+                "Form",
+                form,
+                "<FormType>Managed</FormType>",
+                "",
+            );
+        }
+    }
+    selector_file(
+        &source,
+        "Subsystems/Orders.xml",
+        "Subsystem",
+        "Orders",
+        "",
+        "",
+    );
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let document = object(MetadataKind::Document, "Order", None);
+    let subsystem = object(MetadataKind::Subsystem, "Orders", None);
+    for (id, path, key, value, invalid) in [
+        (
+            &document,
+            "Documents/Order.xml",
+            "DefaultListForm",
+            "Document.Order.Form.List",
+            "Document.Other.Form.List",
+        ),
+        (
+            &document,
+            "Documents/Order.xml",
+            "DefaultObjectForm",
+            "Document.Order.Form.Record",
+            "Document.Order.Form.Missing",
+        ),
+        (
+            &subsystem,
+            "Subsystems/Orders.xml",
+            "IncludeInCommandInterface",
+            "true",
+            "maybe",
+        ),
+    ] {
+        let path = source.join(path);
+        let before = fs::read_to_string(&path).unwrap();
+        let state = project.property_editing(id).unwrap();
+        let field = state
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.path[0].key.name == key)
+            .unwrap();
+        assert!(field.value.is_empty());
+        assert!(
+            project
+                .preview_property(
+                    id,
+                    &state.properties.snapshot,
+                    None,
+                    &field.path,
+                    &PropertyChange::Text {
+                        value: invalid.into()
+                    }
+                )
+                .is_err()
+        );
+        let change = PropertyChange::Text {
+            value: value.into(),
+        };
+        let preview = project
+            .preview_property(id, &state.properties.snapshot, None, &field.path, &change)
+            .unwrap();
+        assert!(
+            preview
+                .output()
+                .contains(&format!("<{key}>{value}</{key}>"))
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        project
+            .update_property(id, &state.properties.snapshot, None, &field.path, &change)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), preview.output());
+        let written = project.property_editing(id).unwrap();
+        project
+            .undo_property(id, &written.properties.snapshot, None, true)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+}

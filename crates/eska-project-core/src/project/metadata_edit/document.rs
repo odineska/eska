@@ -163,6 +163,11 @@ impl EditingDocument<'_> {
             ));
         }
         append_external_table_fields(properties, &mut fields);
+        for name in OPTIONAL_REGISTERED_SCALARS {
+            if let Some(schema) = missing_registered_scalar(name, properties) {
+                fields.push(container_field(name, schema));
+            }
+        }
         append_external_root_field(properties, self.id, &mut fields, &mut read_only_properties);
         for rule in type_rules.into_iter().filter(|rule| {
             !properties
@@ -428,7 +433,8 @@ impl EditingDocument<'_> {
                 super::reference_lists::insert(self.input, properties, rule, values)?
             }
             PropertyChange::Text { value }
-                if schema::external_table_scalar(&step.key.name, properties).is_some() =>
+                if missing_registered_scalar(&step.key.name, properties).is_some()
+                    || schema::external_table_scalar(&step.key.name, properties).is_some() =>
             {
                 if value.is_empty() {
                     EditPlan::from_replacements(self.input, Vec::new())?
@@ -715,6 +721,40 @@ fn append_external_table_fields(properties: Node<'_, '_>, fields: &mut Vec<Edita
         {
             fields.push(container_field(property, schema));
         }
+    }
+}
+
+const OPTIONAL_REGISTERED_SCALARS: [&str; 3] = [
+    "DefaultObjectForm",
+    "DefaultListForm",
+    "IncludeInCommandInterface",
+];
+
+/// Native optional scalar properties omitted in the clean object templates.
+fn missing_registered_scalar(name: &str, properties: Node<'_, '_>) -> Option<ScalarSchema> {
+    let owner = properties.parent_element()?;
+    let root = owner.parent_element()?;
+    if !properties.has_tag_name((schema::MD, "Properties"))
+        || !root.has_tag_name((schema::MD, "MetaDataObject"))
+        || !matches!(root.attribute("version"), Some("2.20" | "2.21" | "2.22"))
+        || properties
+            .children()
+            .any(|node| node.has_tag_name((schema::MD, name)))
+    {
+        return None;
+    }
+    match name {
+        "DefaultObjectForm" | "DefaultListForm" if owner.has_tag_name((schema::MD, "Document")) => {
+            Some(ScalarSchema::Reference {
+                domain: "DocumentForm".to_owned(),
+                nullable: true,
+                reference_type: None,
+            })
+        }
+        "IncludeInCommandInterface" if owner.has_tag_name((schema::MD, "Subsystem")) => {
+            Some(ScalarSchema::Boolean)
+        }
+        _ => None,
     }
 }
 
