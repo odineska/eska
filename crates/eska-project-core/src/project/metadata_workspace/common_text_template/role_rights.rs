@@ -65,8 +65,9 @@ const POSTING_RIGHTS: &[Rule] = &[
         &["Read", "Update", "View", "Edit"],
     ),
 ];
-// Native XML 2.20: independent, daily information register.
-const INFORMATION_REGISTER_RIGHTS: &[Rule] = &[
+// Same four separately tested rights for daily independent information registers
+// and Balance accumulation registers in native XML 2.20.
+const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
     ("Read", &[]),
     ("Update", &["Read"]),
     ("View", &["Read"]),
@@ -104,8 +105,8 @@ enum Scope {
     Object,
     Deletion,
     PostingDocument,
-    InformationRegister,
-    VerifiedInformationRegister,
+    Register,
+    VerifiedRegister,
     Configuration,
     VerifiedConfiguration,
 }
@@ -114,8 +115,8 @@ impl Scope {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
             ("Configuration", false, _) => Self::Configuration,
-            ("InformationRegister", true, true) => Self::VerifiedInformationRegister,
-            ("InformationRegister", _, _) => Self::InformationRegister,
+            ("InformationRegister" | "AccumulationRegister", true, true) => Self::VerifiedRegister,
+            ("InformationRegister" | "AccumulationRegister", _, _) => Self::Register,
             ("Document", true, true) => Self::PostingDocument,
             (_, true, _) => Self::Deletion,
             (_, false, _) => Self::Object,
@@ -125,7 +126,7 @@ impl Scope {
     const fn explicit_defaults(self, enabled: bool) -> Self {
         match (self, enabled) {
             (Self::Deletion | Self::PostingDocument, false) => Self::Object,
-            (Self::VerifiedInformationRegister, false) => Self::InformationRegister,
+            (Self::VerifiedRegister, false) => Self::Register,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -235,6 +236,7 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Catalog => Some("Catalog"),
         MetadataKind::Document => Some("Document"),
         MetadataKind::InformationRegister => Some("InformationRegister"),
+        MetadataKind::AccumulationRegister => Some("AccumulationRegister"),
         _ => None,
     }
 }
@@ -327,8 +329,8 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::Object => [ALLOWED, &[], &[]],
         Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
         Scope::PostingDocument => [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS],
-        Scope::Configuration | Scope::InformationRegister => [&[], &[], &[]],
-        Scope::VerifiedInformationRegister => [INFORMATION_REGISTER_RIGHTS, &[], &[]],
+        Scope::Configuration | Scope::Register => [&[], &[], &[]],
+        Scope::VerifiedRegister => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
     sections.into_iter().flatten().copied()
@@ -423,7 +425,7 @@ fn validate_dependencies(
         if !enabled(name) {
             continue;
         }
-        let verified = matches!(p.scope, Scope::VerifiedInformationRegister)
+        let verified = matches!(p.scope, Scope::VerifiedRegister)
             || !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
@@ -866,6 +868,7 @@ fn verify_descriptor(
             exact_property(node, "WriteMode", "Independent")?
                 && exact_property(node, "InformationRegisterPeriodicity", "Day")?
         }
+        "AccumulationRegister" => exact_property(node, "RegisterType", "Balance")?,
         _ => false,
     })
 }

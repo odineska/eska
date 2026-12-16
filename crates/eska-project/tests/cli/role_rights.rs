@@ -269,13 +269,26 @@ fn cli_configuration_rights_create_only_the_checked_global_scope() {
 }
 
 #[test]
-fn cli_role_rights_create_the_registry_selected_information_register_scope() {
+fn cli_role_rights_create_the_registry_selected_register_scope() {
+    check_register_scope(
+        "InformationRegister",
+        "information-register",
+        "<WriteMode>Independent</WriteMode><InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>",
+    );
+    check_register_scope(
+        "AccumulationRegister",
+        "accumulation-register",
+        "<RegisterType>Balance</RegisterType>",
+    );
+}
+
+fn check_register_scope(kind: &str, id_kind: &str, profile: &str) {
     let stand = TestDir::new();
     let root = &stand.0;
     let src = root.join("src");
     let rights = src.join("Roles/Operator/Ext/Rights.xml");
     fs::create_dir_all(rights.parent().unwrap()).unwrap();
-    fs::create_dir_all(src.join("InformationRegisters")).unwrap();
+    fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
     fs::write(
         root.join("eska.toml"),
         "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
@@ -286,12 +299,12 @@ fn cli_role_rights_create_the_registry_selected_information_register_scope() {
             r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
         )
     };
-    let config = xml(
-        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>Daily</InformationRegister></ChildObjects></Configuration>"#,
-    );
+    let config = xml(&format!(
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestRegister</{kind}></ChildObjects></Configuration>"#,
+    ));
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-    fs::write(src.join("InformationRegisters/Daily.xml"), xml(r#"<InformationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Daily</Name><WriteMode>Independent</WriteMode><InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity></Properties></InformationRegister>"#)).unwrap();
+    fs::write(src.join(format!("{kind}s/TestRegister.xml")), xml(&format!(r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>TestRegister</Name>{profile}</Properties></{kind}>"#))).unwrap();
     let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
     fs::write(&rights, initial).unwrap();
     let read = |object: Option<&str>| {
@@ -306,11 +319,11 @@ fn cli_role_rights_create_the_registry_selected_information_register_scope() {
     let objects = directory["result"]["objects"].as_array().unwrap();
     let id = objects
         .iter()
-        .find(|row| row["scope"] == "object" && row["kind"] == "InformationRegister")
+        .find(|row| row["scope"] == "object" && row["kind"] == kind)
         .unwrap()["id"]
         .as_str()
         .unwrap();
-    assert!(!read(Some("information-register:Other")).status.success());
+    assert!(!read(Some(&format!("{id_kind}:Other"))).status.success());
     let state = success(&read(Some(id)));
     assert_eq!(state["result"]["scope"], "object");
     let rows = state["result"]["rights"].as_array().unwrap();
@@ -344,7 +357,7 @@ fn cli_role_rights_create_the_registry_selected_information_register_scope() {
     success(&run("role-rights-apply", &args));
     assert_eq!(
         fs::read_to_string(&rights).unwrap(),
-        initial.replace("</Rights>", "<object><name>InformationRegister.Daily</name><right><name>Read</name><value>true</value></right></object></Rights>")
+        initial.replace("</Rights>", &format!("<object><name>{kind}.TestRegister</name><right><name>Read</name><value>true</value></right></object></Rights>"))
     );
     assert_eq!(
         fs::read_to_string(src.join("Configuration.xml")).unwrap(),

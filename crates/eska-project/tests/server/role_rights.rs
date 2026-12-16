@@ -892,3 +892,113 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
         client.finish();
     }
 }
+
+#[test]
+fn accumulation_balance_rights_do_not_leak_into_turnovers_or_other_scopes() {
+    for (register_type, default_on, build, supported) in [
+        ("Balance", false, "8.3.27.2342", true),
+        ("Balance", true, "8.3.27.2342", false),
+        ("Turnovers", false, "8.3.27.2342", false),
+        ("", false, "8.3.27.2342", false),
+        ("Balance", false, "8.5.4.2072", false),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("rights");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        fs::write(
+            root.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+        )
+        .unwrap();
+        let src = root.join("src");
+        let body = src.join("Roles/Operator/Ext/Rights.xml");
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::create_dir_all(src.join("AccumulationRegisters")).unwrap();
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+            )
+        };
+        let config = xml(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccumulationRegister>Stock</AccumulationRegister></ChildObjects></Configuration>"#,
+        );
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        let descriptor_path = src.join("AccumulationRegisters/Stock.xml");
+        let descriptor = xml(&format!(
+            r#"<AccumulationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Stock</Name><RegisterType>{register_type}</RegisterType></Properties></AccumulationRegister>"#
+        ));
+        fs::write(&descriptor_path, &descriptor).unwrap();
+        let old = format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{default_on}</setForNewObjects><object><name>AccumulationRegister.Stock</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Stock</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+        );
+        fs::write(&body, &old).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":"accumulation-register:Stock","roleId":"role:Operator"});
+        let pair = client.request("metadata/roleRights", &args);
+        assert_eq!(pair["objects"][0]["kind"], "AccumulationRegister");
+        assert_eq!(pair["scope"], "object");
+        assert_eq!(pair["writable"], supported);
+        let rows = pair["rights"].as_array().unwrap();
+        for name in ["Read", "Update", "View", "Insert", "ReadDataHistory"] {
+            let item = rows.iter().find(|row| row["name"] == name).unwrap();
+            assert_eq!(
+                item["editable"],
+                supported && matches!(name, "Read" | "View" | "Update")
+            );
+        }
+        args["snapshot"] = pair["snapshot"].clone();
+        for name in [
+            "Insert",
+            "Delete",
+            "Write",
+            "InteractiveInsert",
+            "ReadDataHistory",
+            "Output",
+        ] {
+            args["changes"] = json!([{"name":name,"enabled":true}]);
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+        }
+        args["changes"] = json!([{"name":"Edit","enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert!(blocked["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        if supported {
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!(["Update"])
+            );
+            args["changes"] =
+                json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
+            let preview = client.request("metadata/roleRightsPreview", &args);
+            args["outputSnapshot"] = preview["outputSnapshot"].clone();
+            fs::write(
+                &descriptor_path,
+                descriptor.replace(">Balance<", ">Turnovers<"),
+            )
+            .unwrap();
+            assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            fs::write(&descriptor_path, &descriptor).unwrap();
+            client.request("metadata/roleRightsApply", &args);
+            let updated = fs::read_to_string(&body).unwrap();
+            assert!(updated.contains("<name>Edit</name><value>true</value>"));
+            assert!(updated.contains("<name>Update</name><value>true</value>"));
+            let unaffected = "<object><name>Catalog.Stock</name>";
+            assert_eq!(
+                updated.split_once(unaffected).unwrap().1,
+                old.split_once(unaffected).unwrap().1
+            );
+        }
+        assert_eq!(fs::read_to_string(&descriptor_path).unwrap(), descriptor);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
+}
