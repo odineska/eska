@@ -494,7 +494,31 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         command =
             command.mut_subcommand(name, |command| localize_subcommand(command, name, locale));
     }
+    for name in [
+        "style-color-override",
+        "style-color-override-preview",
+        "style-color-override-apply",
+    ] {
+        command = command.mut_subcommand(name, |part| localize_style_color(part, name, locale));
+    }
     authoring::localize(creation::localize(command, locale), locale)
+}
+
+fn localize_style_color(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
+    let command = command
+        .about(locale.text(&format!("metadata-{name}-about")))
+        .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
+    if name == "style-color-override" {
+        command
+            .mut_arg("style", |arg| {
+                arg.help(locale.text("metadata-style-id-help"))
+            })
+            .mut_arg("item", |arg| {
+                arg.help(locale.text("metadata-style-item-id-help"))
+            })
+    } else {
+        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+    }
 }
 
 fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
