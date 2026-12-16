@@ -4,7 +4,7 @@ use super::{ProjectSession, context::Context};
 use crate::project::{
     ProjectType,
     metadata_edit::EditError,
-    metadata_model::{MetadataKind, ObjectId},
+    metadata_model::{MetadataKind, ModuleRole, ObjectId},
     metadata_objects::{ObjectError, invalid, inventory::Inputs, xml},
 };
 
@@ -26,6 +26,7 @@ const EXTENDED: &[MetadataKind] = &[
 struct ExtensionProfile {
     prefix: String,
     compatibility: [u32; 3],
+    common_module: bool,
 }
 
 impl ExtensionProfile {
@@ -39,6 +40,9 @@ impl ExtensionProfile {
         };
         if self.compatibility >= [8, 3, 13] {
             kinds.extend_from_slice(EXTENDED);
+        }
+        if self.common_module {
+            kinds.push(MetadataKind::CommonModule);
         }
         kinds
     }
@@ -115,14 +119,46 @@ impl ProjectSession {
             Err(ObjectError::Edit(EditError::ReadOnly)) => return Ok(false),
             Err(error) => return Err(error),
         };
+        owns_descriptor(&context)
+    }
+
+    /// Common modules are independent own declarations; never create a BSL body for a borrowed shell.
+    pub(super) fn extension_common_module(
+        &mut self,
+        owner: &ObjectId,
+        inputs: &mut Inputs,
+    ) -> Result<bool, ObjectError> {
+        let object = self.reveal_declared_object(owner)?;
+        if object.kind != MetadataKind::CommonModule || object.parent.is_some() {
+            return Ok(false);
+        }
+        let root = self.source.root().id().clone();
+        let profile = self.extension_profile(&root, inputs)?;
+        if !profile.common_module
+            || !object.name.starts_with(&profile.prefix)
+            || object.name == profile.prefix
+        {
+            return Ok(false);
+        }
+        let context = match self.object_context(owner, inputs) {
+            Ok(context) => context,
+            Err(ObjectError::Edit(EditError::ReadOnly)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
         let document = xml::document(&context.input)?;
-        let node = document
-            .descendants()
-            .find(|node| node.is_element() && node.range() == context.range)
-            .ok_or(EditError::InvalidXml)?;
-        Ok(!xml::properties(node)?
-            .children()
-            .any(|property| property.has_tag_name((xml::MD, "ExtendedConfigurationObject"))))
+        Ok(document.root_element().attribute("version") == Some("2.20")
+            && owns_descriptor(&context)?)
+    }
+
+    pub(super) fn extension_module_roles(
+        &mut self,
+        owner: &ObjectId,
+    ) -> Result<Vec<ModuleRole>, ObjectError> {
+        if self.extension_common_module(owner, &mut Inputs::default())? {
+            self.missing_module_roles(owner)
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     pub(super) fn validate_extension_create(
@@ -146,6 +182,27 @@ impl ProjectSession {
         }
         Ok(())
     }
+}
+
+fn owns_descriptor(context: &Context) -> Result<bool, ObjectError> {
+    let document = xml::document(&context.input)?;
+    let node = document
+        .descendants()
+        .find(|node| node.is_element() && node.range() == context.range)
+        .ok_or(EditError::InvalidXml)?;
+    let properties = xml::properties(node)?;
+    let mut ownership = properties
+        .children()
+        .filter(|property| property.has_tag_name((xml::MD, "ObjectBelonging")));
+    let unambiguous = ownership.next().is_none_or(|value| {
+        value.text() == Some("Own")
+            && value.attributes().len() == 0
+            && value.children().all(|node| node.is_text())
+    }) && ownership.next().is_none();
+    Ok(unambiguous
+        && !properties
+            .children()
+            .any(|property| property.has_tag_name((xml::MD, "ExtendedConfigurationObject"))))
 }
 
 fn extension_profile(
@@ -190,8 +247,12 @@ fn extension_profile(
             .map_or([0; 3], |version| version.series_components()),
         None => [0; 3],
     };
+    let common_module = document.root_element().attribute("version") == Some("2.20")
+        && compatibility >= [8, 3, 11]
+        && platform.is_none_or(|value| value.series_components() >= [8, 3, 11]);
     Ok(ExtensionProfile {
         prefix: prefix.to_owned(),
         compatibility,
+        common_module,
     })
 }

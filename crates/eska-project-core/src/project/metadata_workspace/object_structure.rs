@@ -48,7 +48,7 @@ impl ProjectSession {
             .clone();
         let extension = self.structural_extension();
         let module_roles = if extension {
-            Vec::new()
+            self.extension_module_roles(&module_owner)?
         } else {
             self.missing_module_roles(&module_owner)?
         };
@@ -66,7 +66,7 @@ impl ProjectSession {
             None
         };
         let operations = if extension {
-            if kinds.is_empty() {
+            if kinds.is_empty() && module_roles.is_empty() {
                 Vec::new()
             } else {
                 vec!["create"]
@@ -1135,17 +1135,22 @@ impl ProjectSession {
         inputs: &mut Inputs,
     ) -> Result<(), ObjectError> {
         if self.structural_extension() {
-            let ObjectRequest::Create {
-                kind,
-                name,
-                parent,
-                template: None,
-                ..
-            } = request
-            else {
-                return Err(EditError::ReadOnly.into());
-            };
-            self.validate_extension_create(*kind, name, parent.as_ref(), inputs)?;
+            match request {
+                ObjectRequest::Create {
+                    kind,
+                    name,
+                    parent,
+                    template: None,
+                    ..
+                } => {
+                    self.validate_extension_create(*kind, name, parent.as_ref(), inputs)?;
+                }
+                ObjectRequest::CreateModule {
+                    owner,
+                    role: crate::project::metadata_model::ModuleRole::Module,
+                } if self.extension_common_module(owner, inputs)? => {}
+                _ => return Err(EditError::ReadOnly.into()),
+            }
         }
         Ok(())
     }

@@ -1880,7 +1880,7 @@ fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     let schema = project.object_schema(None).unwrap();
-    assert_eq!(schema.kinds.len(), 10);
+    assert_eq!(schema.kinds.len(), 11);
     assert_eq!(schema.operations, ["create"]);
     assert!(
         project
@@ -1947,6 +1947,53 @@ fn extension_own_catalog_and_form_do_not_touch_adopted_objects() {
             .is_err()
     );
     assert_eq!(fs::read(adopted_path).unwrap(), adopted);
+}
+
+#[test]
+fn extension_own_common_module_adds_only_owned_empty_bsl() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let module = create_with_properties(
+        project,
+        MetadataKind::CommonModule,
+        "F_Utilities",
+        None,
+        &[],
+    );
+    let own = "CommonModules/F_Utilities.xml";
+    let before = fs::read(stand.source().join(own)).unwrap();
+    assert_eq!(
+        project.object_schema(Some(&module)).unwrap().module_roles,
+        [ModuleRole::Module]
+    );
+    let request = ObjectRequest::CreateModule {
+        owner: module.clone(),
+        role: ModuleRole::Module,
+    };
+    let plan = project.preview_object(&request).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    let code = stand
+        .source()
+        .join("CommonModules/F_Utilities/Ext/Module.bsl");
+    assert!(!code.exists());
+    // A name matching the extension prefix must not override explicit base ownership.
+    let descriptor = stand.source().join(own);
+    let adopted = String::from_utf8(before.clone()).unwrap().replace(
+        "<Properties>",
+        "<Properties><ExtendedConfigurationObject>11111111-1111-4111-8111-111111111111</ExtendedConfigurationObject>",
+    );
+    fs::write(&descriptor, &adopted).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    assert!(project.preview_object(&request).is_err());
+    assert_eq!(fs::read_to_string(&descriptor).unwrap(), adopted);
+    assert!(!code.exists());
+    fs::write(&descriptor, &before).unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read(&code).unwrap(), b"");
+    assert!(project.preview_object(&request).is_err());
+    assert_eq!(fs::read(stand.source().join(own)).unwrap(), before);
 }
 
 #[test]
@@ -2120,8 +2167,8 @@ fn extension_stand(version: &str) -> Stand {
 fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
     for (compatibility, expected) in [
         ("Version8_3_10", 0),
-        ("Version8_3_11", 4),
-        ("Version8_3_27", 10),
+        ("Version8_3_11", 5),
+        ("Version8_3_27", 11),
     ] {
         let stand = extension_stand(compatibility);
         let mut workspace = stand.workspace();
