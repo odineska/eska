@@ -645,11 +645,53 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
 
 #[test]
 fn configuration_rights_do_not_share_the_object_profile() {
-    for (version, build, defaults, supported) in [
-        ("2.20", "8.3.27.2342", false, true),
-        ("2.20", "8.3.27.2342", true, false),
-        ("2.22", "8.3.27.2342", false, false),
-        ("2.20", "8.5.4.2072", false, false),
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    for (version, build, modes, defaults, supported) in [
+        ("2.20", "8.3.27.2342", MODES_83.to_owned(), false, true),
+        ("2.20", "8.3.27.2342", MODES_83.to_owned(), true, false),
+        ("2.22", "8.3.27.2342", MODES_83.to_owned(), false, false),
+        ("2.20", "8.5.4.2072", MODES_85.to_owned(), false, false),
+        ("2.22", "8.5.4.2072", MODES_85.to_owned(), false, true),
+        ("2.22", "8.5.4.2072", MODES_85.to_owned(), true, false),
+        ("2.22", "8.5.4.2028", MODES_85.to_owned(), false, false),
+        ("2.22", "8.5.4.2072", MODES_83.to_owned(), false, false),
+        (
+            "2.22",
+            "8.5.4.2072",
+            MODES_85.replace(
+                "Version8_5_4</ConfigurationExtension",
+                "Version8_3_27</ConfigurationExtension",
+            ),
+            false,
+            false,
+        ),
+        (
+            "2.22",
+            "8.5.4.2072",
+            MODES_85.replace(">Taxi<", ">Version8_2<"),
+            false,
+            false,
+        ),
+        (
+            "2.22",
+            "8.5.4.2072",
+            MODES_85.replace(
+                "<InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>",
+                "",
+            ),
+            false,
+            false,
+        ),
+        (
+            "2.22",
+            "8.5.4.2072",
+            format!(
+                "{MODES_85}<InterfaceCompatibilityMode xmlns='urn:unknown'>Taxi</InterfaceCompatibilityMode>"
+            ),
+            false,
+            false,
+        ),
     ] {
         let dir = support::TestDir::new();
         let root = dir.0.join("global");
@@ -668,9 +710,9 @@ fn configuration_rights_do_not_share_the_object_profile() {
                 r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
             )
         };
-        let config = xml(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration>"#,
-        );
+        let config = xml(&format!(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration>"#,
+        ));
         fs::write(src.join("Configuration.xml"), &config).unwrap();
         fs::write(src.join("Catalogs/People.xml"), xml(r#"<Catalog uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>People</Name></Properties></Catalog>"#)).unwrap();
         fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
@@ -799,6 +841,25 @@ fn configuration_rights_do_not_share_the_object_profile() {
         wrong["snapshot"] = client.request("metadata/roleRights", &wrong)["snapshot"].clone();
         assert!(client.response("metadata/roleRightsApply", &wrong)["error"].is_object());
         assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        if version == "2.22" {
+            let object_state = client.request("metadata/roleRights", &wrong);
+            assert!(
+                !object_state["rights"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["name"] == "Delete" && row["editable"] == true)
+            );
+            let descriptor = src.join("Configuration.xml");
+            fs::write(&descriptor, config.replace(">Taxi<", ">Version8_2<")).unwrap();
+            let stale = client.response("metadata/roleRightsApply", &args);
+            assert_eq!(
+                stale["error"]["data"]["details"]["reason"],
+                "role_rights_review_required"
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            fs::write(&descriptor, &config).unwrap();
+        }
         let applied = client.request("metadata/roleRightsApply", &args);
         let updated = old
             .replace(

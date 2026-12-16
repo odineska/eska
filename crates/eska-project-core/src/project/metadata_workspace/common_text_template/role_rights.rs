@@ -876,7 +876,8 @@ impl ProjectSession {
             (&role_desc, &role_entry.name),
             (&object_desc, tag, &object_entry.name),
         )?;
-        let verified = !extension && version == "2.20" && verified_platform(&current, root_node)?;
+        let verified =
+            !extension && verified_platform(&current, root_node, (version, configuration))?;
         let (descriptor_profile, profile_path) = evidence.check(
             verified,
             root_node,
@@ -1306,18 +1307,39 @@ fn verify_descriptor(
     }))
 }
 
-fn verified_platform(project: &ProjectSession, root: Node<'_, '_>) -> Result<bool, ObjectError> {
-    Ok(project
+fn verified_platform(
+    project: &ProjectSession,
+    root: Node<'_, '_>,
+    (version, configuration): (&str, bool),
+) -> Result<bool, ObjectError> {
+    let Some(build) = project
         .project()
         .configuration()
         .build_settings()
         .platform_version()
-        .is_some_and(|build| build.as_str() == "8.3.27.2342")
-        && exact_property(
+    else {
+        return Ok(false);
+    };
+    match (build.as_str(), version, configuration) {
+        ("8.3.27.2342", "2.20", _) => exact_property(
             sole_object(root, "Configuration")?,
             "CompatibilityMode",
             "Version8_3_27",
-        )?)
+        ),
+        ("8.5.4.2072", "2.22", true) => {
+            let config = sole_object(root, "Configuration")?;
+            Ok(
+                exact_profile_property(config, "CompatibilityMode", "Version8_5_4")?
+                    && exact_profile_property(
+                        config,
+                        "ConfigurationExtensionCompatibilityMode",
+                        "Version8_5_4",
+                    )?
+                    && exact_profile_property(config, "InterfaceCompatibilityMode", "Taxi")?,
+            )
+        }
+        _ => Ok(false),
+    }
 }
 
 fn own_name(name: &str, prefix: &str) -> bool {

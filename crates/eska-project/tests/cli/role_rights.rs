@@ -187,6 +187,19 @@ fn cli_role_rights_keeps_absent_deletion_distinct_from_explicit_false() {
 
 #[test]
 fn cli_configuration_rights_create_only_the_checked_global_scope() {
+    check_configuration_rights(
+        "2.20",
+        "8.3.27.2342",
+        "<CompatibilityMode>Version8_3_27</CompatibilityMode>",
+    );
+    check_configuration_rights(
+        "2.22",
+        "8.5.4.2072",
+        "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>",
+    );
+}
+
+fn check_configuration_rights(version: &str, build: &str, modes: &str) {
     let stand = TestDir::new();
     let root = &stand.0;
     let src = root.join("src");
@@ -194,21 +207,23 @@ fn cli_configuration_rights_create_only_the_checked_global_scope() {
     fs::create_dir_all(rights.parent().unwrap()).unwrap();
     fs::write(
         root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
     let xml = |inner: &str| {
         format!(
-            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
         )
     };
-    let config = xml(
-        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role></ChildObjects></Configuration>"#,
-    );
+    let config = xml(&format!(
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role></ChildObjects></Configuration>"#,
+    ));
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-    let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
-    fs::write(&rights, initial).unwrap();
+    let initial = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#
+    );
+    fs::write(&rights, &initial).unwrap();
     let read = |object: Option<&str>| {
         let mut call = command(root, "en");
         call.args(["metadata", "role-rights", "--role", "role:Operator"]);
@@ -256,7 +271,7 @@ fn cli_configuration_rights_create_only_the_checked_global_scope() {
     fs::write(&rights, &stale).unwrap();
     assert!(!run("role-rights-apply", &args).status.success());
     assert_eq!(fs::read_to_string(&rights).unwrap(), stale);
-    fs::write(&rights, initial).unwrap();
+    fs::write(&rights, &initial).unwrap();
     success(&run("role-rights-apply", &args));
     assert_eq!(
         fs::read_to_string(&rights).unwrap(),
