@@ -1157,6 +1157,10 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
     const DAY: &str = "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>";
     const NONPERIODICAL: &str =
         "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>";
+    const NONPERIODICAL_85: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>false</MainFilterOnPeriod>";
+    const NONPERIODICAL_WRONG_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>true</MainFilterOnPeriod>";
+    const NONPERIODICAL_FOREIGN_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod xmlns='urn:unknown'>false</MainFilterOnPeriod>";
+    const NONPERIODICAL_DUPLICATE_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>false</MainFilterOnPeriod><MainFilterOnPeriod>true</MainFilterOnPeriod>";
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
     const DUPLICATE_DAY: &str = concat!(
@@ -1247,6 +1251,51 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
             "2.22",
             MODES_85,
             true,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL_85,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            true,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL_WRONG_FILTER,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL_FOREIGN_FILTER,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL_DUPLICATE_FILTER,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "RecorderSubordinate",
+            NONPERIODICAL_85,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
         ),
         (
             "Independent",
@@ -1386,7 +1435,11 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
                 json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
             let preview = client.request("metadata/roleRightsPreview", &args);
             args["outputSnapshot"] = preview["outputSnapshot"].clone();
-            let switched = if period == DAY { NONPERIODICAL } else { DAY };
+            let switched = match (period, version) {
+                (DAY, "2.22") => NONPERIODICAL_85,
+                (DAY, _) => NONPERIODICAL,
+                _ => DAY,
+            };
             fs::write(&descriptor_path, descriptor.replace(period, switched)).unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
             assert_eq!(fs::read_to_string(&body).unwrap(), old);

@@ -998,7 +998,7 @@ fn verify_targets(
 enum DescriptorProfile {
     Simple(bool),
     PostingDocument,
-    DayInformationRegister,
+    IndependentInformationRegister,
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1015,7 +1015,9 @@ impl DescriptorProfile {
     ) -> (bool, Option<PathBuf>) {
         match self {
             // These have separate native matrices for the applicable platforms.
-            Self::PostingDocument | Self::DayInformationRegister => (verified_platform, None),
+            Self::PostingDocument | Self::IndependentInformationRegister => {
+                (verified_platform, None)
+            }
             // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
             _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
@@ -1266,9 +1268,11 @@ fn verify_descriptor(
     if tag == "InformationRegister"
         && version == "2.22"
         && exact_profile_property(node, "WriteMode", "Independent")?
-        && exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?
+        && (exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?
+            || (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
+                && exact_profile_property(node, "MainFilterOnPeriod", "false")?))
     {
-        return Ok(DescriptorProfile::DayInformationRegister);
+        return Ok(DescriptorProfile::IndependentInformationRegister);
     }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
