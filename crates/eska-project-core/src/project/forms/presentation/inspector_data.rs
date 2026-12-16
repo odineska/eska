@@ -10,6 +10,27 @@ use super::{
 };
 use crate::project::forms::{FormPreview, MAX_FORM_ELEMENTS};
 
+/// A query-free dynamic list exposes the columns of its actual native main table.
+fn simple_list_target(attribute: &EffectiveDefinition, value_type: &FieldType) -> Option<ObjectId> {
+    if !super::super::commands::is_dynamic_list(value_type) {
+        return None;
+    }
+    let settings = &attribute.property("Settings")?.property;
+    let native_field = |name| {
+        let field = record(&settings.value, name)?;
+        (field.key.namespace.as_deref() == Some(super::super::FORM_NAMESPACE))
+            .then(|| appearance::text(&field.value))
+            .flatten()
+    };
+    if !matches!(native_field("ManualQuery"), Some("false" | "0")) {
+        return None;
+    }
+    let (kind, name) = native_field("MainTable")?.split_once('.')?;
+    let kind = references::type_kind(kind)?;
+    (matches!(kind, MetadataKind::Catalog | MetadataKind::Document) && !name.is_empty())
+        .then(|| ObjectId::from_parts(None, kind.as_str(), name))
+}
+
 /// Resolve only the explicitly requested branch. A self-reference consumes a path segment;
 /// neither loading nor enumeration recursively walks the metadata reference graph.
 fn targets(
@@ -38,6 +59,12 @@ fn targets(
         .iter()
         .filter_map(references::metadata_type_id)
         .collect();
+    if current.is_empty()
+        && consumed == 0
+        && let Some(target) = simple_list_target(attribute, &value_type)
+    {
+        current.push(target);
+    }
     for part in &remaining[consumed..] {
         let mut next = Vec::new();
         for target in current {
@@ -133,8 +160,13 @@ impl FormPreview {
                 .property("MainAttribute")
                 .and_then(|field| appearance::text(&field.property.value))
                 .is_some_and(|value| matches!(value, "true" | "1"));
-            if main && let Some(target) = single_type_target(&definition_type(attribute)) {
-                data.metadata(&target, &mut path);
+            if main {
+                let value_type = definition_type(attribute);
+                if let Some(target) = single_type_target(&value_type) {
+                    data.metadata(&target, &mut path, true);
+                } else if let Some(target) = simple_list_target(attribute, &value_type) {
+                    data.metadata(&target, &mut path, false);
+                }
             }
         }
         let mut nodes = vec![&self.form.root];
@@ -163,8 +195,12 @@ impl FormPreview {
             }
         }
         for path in &self.expanded_data {
+            let list_root = path.len() == 1
+                && attributes.get(path[0].as_str()).is_some_and(|attribute| {
+                    simple_list_target(attribute, &definition_type(attribute)).is_some()
+                });
             for target in targets(&self.form, &self.resources, path).0 {
-                data.metadata(&target, &mut path.clone());
+                data.metadata(&target, &mut path.clone(), !list_root);
             }
         }
         data.fields
@@ -294,7 +330,7 @@ impl<'a> DataFields<'a> {
         }
     }
 
-    fn metadata(&mut self, id: &ObjectId, path: &mut Vec<String>) {
+    fn metadata(&mut self, id: &ObjectId, path: &mut Vec<String>, include_table_parts: bool) {
         let resources = &self.preview.resources;
         let Some((_, owner)) = effective_metadata(id, resources) else {
             return;
@@ -334,6 +370,9 @@ impl<'a> DataFields<'a> {
             {
                 continue;
             }
+            if !include_table_parts && child.metadata.kind() == MetadataKind::TabularSection {
+                continue;
+            }
             path.push(child.metadata.name().to_owned());
             if let Some((resource, child)) = effective_metadata(child.metadata.id(), resources) {
                 let binding = metadata_field(resource, child, resources);
@@ -345,7 +384,7 @@ impl<'a> DataFields<'a> {
                     binding.source,
                 );
                 if child.metadata.kind() == MetadataKind::TabularSection {
-                    self.metadata(child.metadata.id(), path);
+                    self.metadata(child.metadata.id(), path, true);
                 }
             }
             path.pop();
