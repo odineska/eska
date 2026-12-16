@@ -999,7 +999,7 @@ enum DescriptorProfile {
     Simple(bool),
     PostingDocument,
     IndependentInformationRegister,
-    BalanceAccumulationRegister,
+    VerifiedAccumulationRegister,
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1018,7 +1018,7 @@ impl DescriptorProfile {
             // These have separate native matrices for the applicable platforms.
             Self::PostingDocument
             | Self::IndependentInformationRegister
-            | Self::BalanceAccumulationRegister => (verified_platform, None),
+            | Self::VerifiedAccumulationRegister => (verified_platform, None),
             // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
             _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
@@ -1277,9 +1277,10 @@ fn verify_descriptor(
     }
     if tag == "AccumulationRegister"
         && version == "2.22"
-        && exact_profile_property(node, "RegisterType", "Balance")?
+        && (exact_profile_property(node, "RegisterType", "Balance")?
+            || exact_profile_property(node, "RegisterType", "Turnovers")?)
     {
-        return Ok(DescriptorProfile::BalanceAccumulationRegister);
+        return Ok(DescriptorProfile::VerifiedAccumulationRegister);
     }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
