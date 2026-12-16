@@ -37,6 +37,34 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
 ];
+// Only native Document (Posting=Allow and RealTimePosting=Allow), XML 2.20.
+const POSTING_RIGHTS: &[Rule] = &[
+    ("Posting", &["Read", "Update"]),
+    ("UndoPosting", &["Read", "Update"]),
+    (
+        "InteractivePosting",
+        &["Read", "Update", "View", "Edit", "Posting"],
+    ),
+    (
+        "InteractivePostingRegular",
+        &[
+            "Read",
+            "Update",
+            "View",
+            "Edit",
+            "Posting",
+            "InteractivePosting",
+        ],
+    ),
+    (
+        "InteractiveUndoPosting",
+        &["Read", "Update", "View", "Edit", "UndoPosting"],
+    ),
+    (
+        "InteractiveChangeOfPosted",
+        &["Read", "Update", "View", "Edit"],
+    ),
+];
 // A separately verified Configuration scope; these names are not valid object grants.
 const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
     ("ActiveUsers", &[]),
@@ -68,22 +96,24 @@ const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
 enum Scope {
     Object,
     Deletion,
+    PostingDocument,
     Configuration,
     VerifiedConfiguration,
 }
 impl Scope {
-    const fn new(configuration: bool, verified: bool) -> Self {
-        match (configuration, verified) {
-            (true, true) => Self::VerifiedConfiguration,
-            (true, false) => Self::Configuration,
-            (false, true) => Self::Deletion,
-            (false, false) => Self::Object,
+    const fn new(configuration: bool, verified: bool, posting_document: bool) -> Self {
+        match (configuration, verified, posting_document) {
+            (true, true, _) => Self::VerifiedConfiguration,
+            (true, false, _) => Self::Configuration,
+            (false, true, true) => Self::PostingDocument,
+            (false, true, false) => Self::Deletion,
+            (false, false, _) => Self::Object,
         }
     }
 
     const fn explicit_defaults(self, enabled: bool) -> Self {
         match (self, enabled) {
-            (Self::Deletion, false) => Self::Object,
+            (Self::Deletion | Self::PostingDocument, false) => Self::Object,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -278,11 +308,12 @@ fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, 
     })
 }
 fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
-    let sections: [&[Rule]; 2] = match p.scope {
-        Scope::Object => [ALLOWED, &[]],
-        Scope::Deletion => [ALLOWED, DELETE_RIGHTS],
-        Scope::Configuration => [&[], &[]],
-        Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[]],
+    let sections: [&[Rule]; 3] = match p.scope {
+        Scope::Object => [ALLOWED, &[], &[]],
+        Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
+        Scope::PostingDocument => [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS],
+        Scope::Configuration => [&[], &[], &[]],
+        Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
     sections.into_iter().flatten().copied()
 }
@@ -376,8 +407,7 @@ fn validate_dependencies(
         if !enabled(name) {
             continue;
         }
-        let verified =
-            p.scope.is_configuration() || DELETE_RIGHTS.iter().any(|(right, _)| *right == name);
+        let verified = !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
         }
@@ -406,7 +436,9 @@ fn validate_dependencies(
         !enabled
             && p.facts.get(name).is_some_and(|fact| fact.enabled)
             && (p.scope.is_configuration()
-                || ["Read", "Update", "Insert", "View", "Delete", "Edit"].contains(name))
+                || ["Read", "Update", "Insert", "View", "Delete", "Edit"].contains(name)
+                || (matches!(p.scope, Scope::PostingDocument)
+                    && ["Posting", "UndoPosting", "InteractivePosting"].contains(name)))
     }) && p
         .facts
         .iter()
@@ -728,7 +760,7 @@ impl ProjectSession {
             .attribute("version")
             .filter(|version| matches!(*version, "2.20" | "2.22"))
             .ok_or_else(bad)?;
-        verify_targets(
+        let posting_document = verify_targets(
             &mut inputs,
             root,
             root_node,
@@ -737,7 +769,7 @@ impl ProjectSession {
             (&object_desc, tag, &object_entry.name),
         )?;
         let verified = !extension && version == "2.20" && verified_platform(&current, root_node)?;
-        let scope = Scope::new(configuration, verified);
+        let scope = Scope::new(configuration, verified, posting_document);
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
@@ -773,7 +805,7 @@ fn verify_targets(
     version: &str,
     (role, role_name): (&std::path::Path, &str),
     (object, tag, name): (&std::path::Path, &str, &str),
-) -> Result<(), ObjectError> {
+) -> Result<bool, ObjectError> {
     verify_registration(root_node, "Configuration", "Role", role_name)?;
     verify_descriptor(inputs, root, role, "Role", role_name, version)?;
     if tag == "Configuration" {
@@ -781,7 +813,8 @@ fn verify_targets(
         if !exact_property(node, "Name", name)? {
             return Err(EditError::Conflict.into());
         }
-        reject_adopted(node)
+        reject_adopted(node)?;
+        Ok(false)
     } else {
         verify_registration(root_node, "Configuration", tag, name)?;
         verify_descriptor(inputs, root, object, tag, name, version)
@@ -795,7 +828,7 @@ fn verify_descriptor(
     tag: &str,
     name: &str,
     version: &str,
-) -> Result<(), ObjectError> {
+) -> Result<bool, ObjectError> {
     let bytes = inputs.required(root, path)?;
     let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
     if doc.root_element().attribute("version") != Some(version) {
@@ -806,7 +839,9 @@ fn verify_descriptor(
         return Err(EditError::Conflict.into());
     }
     reject_adopted(node)?;
-    Ok(())
+    Ok(tag == "Document"
+        && exact_property(node, "Posting", "Allow")?
+        && exact_property(node, "RealTimePosting", "Allow")?)
 }
 
 fn verified_platform(project: &ProjectSession, root: Node<'_, '_>) -> Result<bool, ObjectError> {

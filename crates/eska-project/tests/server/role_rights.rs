@@ -265,7 +265,8 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
                 .find(|row| row["name"] == name)
                 .unwrap();
             assert_eq!(
-                item["editable"], supported || name == "Edit",
+                item["editable"],
+                supported || name == "Edit",
                 "{kind} {version} {build:?} {defaults} {name}"
             );
             assert_eq!(item["declared"], true);
@@ -338,6 +339,258 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
             client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
         client.request("metadata/roleRightsApply", &args);
         assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
+}
+
+#[test]
+fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_values() {
+    const ALLOWED_POSTING: &str =
+        "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>";
+    let rights = [
+        ("Posting", &["Read", "Update"][..]),
+        ("UndoPosting", &["Read", "Update"][..]),
+        (
+            "InteractivePosting",
+            &["Read", "Update", "View", "Edit", "Posting"][..],
+        ),
+        (
+            "InteractivePostingRegular",
+            &[
+                "Read",
+                "Update",
+                "View",
+                "Edit",
+                "Posting",
+                "InteractivePosting",
+            ][..],
+        ),
+        (
+            "InteractiveUndoPosting",
+            &["Read", "Update", "View", "Edit", "UndoPosting"][..],
+        ),
+        (
+            "InteractiveChangeOfPosted",
+            &["Read", "Update", "View", "Edit"][..],
+        ),
+    ];
+    for (kind, version, build, mode, defaults, supported) in [
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            ALLOWED_POSTING,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            ALLOWED_POSTING,
+            true,
+            false,
+        ),
+        ("Document", "2.20", Some("8.3.27.2342"), "", false, false),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>",
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            "<Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting>",
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            "<Posting>Allow</Posting>",
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            "<Posting>Allow</Posting><Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>",
+            false,
+            false,
+        ),
+        (
+            "Catalog",
+            "2.20",
+            Some("8.3.27.2342"),
+            ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.5.4.2072"),
+            ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        ("Document", "2.20", None, ALLOWED_POSTING, false, false),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("rights");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        if let Some(build) = build {
+            fs::write(
+                root.join("eska.toml"),
+                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+            )
+            .unwrap();
+        }
+        let src = root.join("src");
+        let body = src.join("Roles/Operator/Ext/Rights.xml");
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
+            )
+        };
+        let config = xml(&format!(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+        ));
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        let object_descriptor = src.join(format!("{kind}s/Subject.xml"));
+        let descriptor = xml(&format!(
+            r#"<{kind} uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Subject</Name>{mode}</Properties></{kind}>"#
+        ));
+        fs::write(&object_descriptor, &descriptor).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+
+        let right =
+            |name, enabled| format!("<right><name>{name}</name><value>{enabled}</value></right>");
+        let client_rights = ["Read", "Update", "View", "Edit"]
+            .into_iter()
+            .chain(rights.map(|(name, _)| name))
+            .map(|name| right(name, false))
+            .collect::<Vec<_>>()
+            .join("");
+        let old = format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name>{client_rights}</object><object><name>Configuration.Test</name>{}</object><object><name>{kind}.Subject.Attribute.Note</name>{}</object></Rights>"#,
+            right("Output", true),
+            right("Read", true)
+        );
+        fs::write(&body, &old).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{}:Subject",kind.to_lowercase()),"roleId":"role:Operator"});
+        for (name, deps) in rights {
+            let state = client.request("metadata/roleRights", &args);
+            let row = state["rights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap();
+            assert_eq!(row["editable"], supported, "{kind} {mode} {name}");
+            assert_eq!(row["declared"], true);
+            args["snapshot"] = state["snapshot"].clone();
+            args["changes"] = json!([{"name":name,"enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert!(blocked["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            if !supported {
+                continue;
+            }
+            assert_eq!(blocked["error"]["data"]["details"]["missing"], json!(deps));
+            let complete = deps.iter().copied().chain([name]).collect::<Vec<_>>();
+            args["changes"] = json!(
+                complete
+                    .iter()
+                    .map(|name| json!({"name":name,"enabled":true}))
+                    .collect::<Vec<_>>()
+            );
+            let preview = client.request("metadata/roleRightsPreview", &args);
+            args["outputSnapshot"] = preview["outputSnapshot"].clone();
+            fs::write(&object_descriptor, descriptor.replace(ALLOWED_POSTING, "")).unwrap();
+            assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            fs::write(&object_descriptor, &descriptor).unwrap();
+            let applied = client.request("metadata/roleRightsApply", &args);
+            let edited = complete.iter().fold(old.clone(), |xml, name| {
+                xml.replacen(&right(name, false), &right(name, true), 1)
+            });
+            assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+            args["generation"] = applied["generation"].clone();
+            args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+            let dep = deps.last().unwrap();
+            args["changes"] = json!([{"name":dep,"enabled":false}]);
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+            args["changes"] = json!(
+                complete
+                    .iter()
+                    .map(|name| json!({"name":name,"enabled":false}))
+                    .collect::<Vec<_>>()
+            );
+            args["outputSnapshot"] =
+                client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+            let reverted = client.request("metadata/roleRightsApply", &args);
+            args["generation"] = reverted["generation"].clone();
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        }
+        if supported {
+            let restricted = old.replacen(
+                &right("Posting", false),
+                "<right><name>Posting</name><value>true</value><restriction><condition>Secret</condition></restriction></right>",
+                1,
+            );
+            let restricted = ["Read", "Update", "View", "Edit"]
+                .iter()
+                .fold(restricted, |xml, name| {
+                    xml.replacen(&right(name, false), &right(name, true), 1)
+                });
+            fs::write(&body, &restricted).unwrap();
+            let state = client.request("metadata/roleRights", &args);
+            assert!(
+                state["rights"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["name"] == "Posting"
+                        && row["restricted"] == true
+                        && row["editable"] == false)
+            );
+            args["snapshot"] = state["snapshot"].clone();
+            args["changes"] = json!([{"name":"InteractivePosting","enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!(["Posting"])
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), restricted);
+        }
+        assert_eq!(fs::read_to_string(&object_descriptor).unwrap(), descriptor);
         assert_eq!(
             fs::read_to_string(src.join("Configuration.xml")).unwrap(),
             config
