@@ -3963,3 +3963,76 @@ fn extension_own_catalog_form_module_keeps_exact_layout_and_checks_ancestors() {
     assert_eq!(fs::read(&code).unwrap(), b"");
     assert!(project.preview_object(&request).is_err());
 }
+
+#[test]
+fn extension_own_catalog_creates_object_and_manager_modules_only() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let own = id(MetadataKind::Catalog, "F_OwnCatalog", None);
+    let borrowed = id(MetadataKind::Catalog, "ProbeOwner", None);
+    assert_eq!(
+        project.object_schema(Some(&borrowed)).unwrap().module_roles,
+        [] as [ModuleRole; 0]
+    );
+    let request = |owner: &ObjectId, role| ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role,
+    };
+    for role in [ModuleRole::Object, ModuleRole::Manager] {
+        assert!(project.preview_object(&request(&borrowed, role)).is_err());
+    }
+    assert!(
+        project
+            .preview_object(&request(&own, ModuleRole::Module))
+            .is_err()
+    );
+    let initial_roles = project.object_schema(Some(&own)).unwrap().module_roles;
+    assert_eq!(initial_roles.len(), 2);
+    assert!(initial_roles.contains(&ModuleRole::Object));
+    assert!(initial_roles.contains(&ModuleRole::Manager));
+    let descriptor = stand.source().join("Catalogs/F_OwnCatalog.xml");
+    let before = fs::read_to_string(&descriptor).unwrap();
+    for invalid_descriptor in [
+        before.replace(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+        ),
+        before.replacen("version=\"2.20\"", "version=\"2.21\"", 1),
+    ] {
+        assert_ne!(before, invalid_descriptor);
+        fs::write(&descriptor, &invalid_descriptor).unwrap();
+        assert_eq!(
+            project.object_schema(Some(&own)).unwrap().module_roles,
+            [] as [ModuleRole; 0]
+        );
+        assert!(
+            project
+                .preview_object(&request(&own, ModuleRole::Object))
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&descriptor).unwrap(), invalid_descriptor);
+    }
+    fs::write(&descriptor, &before).unwrap();
+    for (role, filename) in [
+        (ModuleRole::Object, "ObjectModule.bsl"),
+        (ModuleRole::Manager, "ManagerModule.bsl"),
+    ] {
+        let request = request(&own, role);
+        let plan = project.preview_object(&request).unwrap();
+        let relative = format!("Catalogs/F_OwnCatalog/Ext/{filename}");
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].path, Path::new(&relative));
+        let target = stand.source().join(&relative);
+        assert!(!target.exists());
+        project.apply_object(&plan.prepared).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"");
+        assert_eq!(fs::read_to_string(&descriptor).unwrap(), before);
+        assert!(project.preview_object(&request).is_err());
+    }
+    assert_eq!(
+        project.object_schema(Some(&own)).unwrap().module_roles,
+        [] as [ModuleRole; 0]
+    );
+}

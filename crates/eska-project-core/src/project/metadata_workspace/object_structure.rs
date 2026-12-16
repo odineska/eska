@@ -1145,10 +1145,10 @@ impl ProjectSession {
                 } => {
                     self.validate_extension_create(*kind, name, parent.as_ref(), inputs)?;
                 }
-                ObjectRequest::CreateModule {
-                    owner,
-                    role: crate::project::metadata_model::ModuleRole::Module,
-                } if self.extension_module_owner(owner, inputs)? => {}
+                ObjectRequest::CreateModule { owner, role }
+                    if self
+                        .allowed_extension_module_roles(owner, inputs)?
+                        .contains(role) => {}
                 _ => return Err(EditError::ReadOnly.into()),
             }
         }

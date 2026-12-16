@@ -126,39 +126,38 @@ impl ProjectSession {
         owns_descriptor(&context)
     }
 
-    /// Module bodies are writable only for known own XML declarations and ancestors.
-    pub(super) fn extension_module_owner(
+    /// One ownership check feeds both discovery and prepare/apply.
+    pub(super) fn allowed_extension_module_roles(
         &mut self,
         owner: &ObjectId,
         inputs: &mut Inputs,
-    ) -> Result<bool, ObjectError> {
+    ) -> Result<&'static [ModuleRole], ObjectError> {
         let object = self.reveal_declared_object(owner)?;
-        let top = match (object.kind, object.parent.as_ref()) {
-            (MetadataKind::CommonModule, None) => object,
+        let (top, roles): (_, &[_]) = match (object.kind, object.parent.as_ref()) {
+            (MetadataKind::CommonModule, None) => (object, &[ModuleRole::Module]),
+            (MetadataKind::Catalog, None) => (object, &[ModuleRole::Object, ModuleRole::Manager]),
             (MetadataKind::Form, Some(parent)) => {
                 let parent = self.reveal_declared_object(parent)?;
                 if parent.kind != MetadataKind::Catalog || parent.parent.is_some() {
-                    return Ok(false);
+                    return Ok(&[]);
                 }
-                parent
+                (parent, &[ModuleRole::Module])
             }
-            _ => return Ok(false),
+            _ => return Ok(&[]),
         };
         let root = self.source.root().id().clone();
         let profile = self.extension_profile(&root, inputs)?;
         if !profile.modules_220
             || !top.name.starts_with(&profile.prefix)
             || top.name == profile.prefix
+            || self.owned_module_context_220(&top.id, inputs)?.is_none()
         {
-            return Ok(false);
+            return Ok(&[]);
         }
-        let Some(top_context) = self.owned_module_context_220(&top.id, inputs)? else {
-            return Ok(false);
-        };
-        if top_context.kind == MetadataKind::CommonModule {
-            return Ok(true);
+        if &top.id != owner && !self.own_catalog_form_module(owner, inputs)? {
+            return Ok(&[]);
         }
-        self.own_catalog_form_module(owner, inputs)
+        Ok(roles)
     }
 
     fn owned_module_context_220(
@@ -216,11 +215,15 @@ impl ProjectSession {
         &mut self,
         owner: &ObjectId,
     ) -> Result<Vec<ModuleRole>, ObjectError> {
-        if self.extension_module_owner(owner, &mut Inputs::default())? {
-            self.missing_module_roles(owner)
-        } else {
-            Ok(Vec::new())
+        let allowed = self.allowed_extension_module_roles(owner, &mut Inputs::default())?;
+        if allowed.is_empty() {
+            return Ok(Vec::new());
         }
+        Ok(self
+            .missing_module_roles(owner)?
+            .into_iter()
+            .filter(|role| allowed.contains(role))
+            .collect())
     }
 
     pub(super) fn validate_extension_create(
