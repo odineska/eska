@@ -378,7 +378,7 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
         fs::write(src.join("Configuration.xml"), &config).unwrap();
         let object_descriptor = src.join(format!("{kind}s/Subject.xml"));
         let posting_fields = if kind == "Document" && version == "2.22" {
-            "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>"
+            "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>"
         } else {
             ""
         };
@@ -563,11 +563,20 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             &["Read", "Update", "View", "Edit"][..],
         ),
     ];
-    for (kind, version, build, mode, defaults, supported) in [
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    const DENY_POSTING: &str = "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
+    const MISSING_REALTIME: &str = "<Posting>Allow</Posting>";
+    const DUPLICATE_POSTING: &str =
+        "<Posting>Allow</Posting><Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
+    const WRONG_NAMESPACE: &str =
+        "<Posting>Allow</Posting><RealTimePosting xmlns='urn:unknown'>Allow</RealTimePosting>";
+    for (kind, version, build, profile, mode, defaults, supported) in [
         (
             "Document",
             "2.20",
             Some("8.3.27.2342"),
+            MODES_83,
             ALLOWED_POSTING,
             false,
             true,
@@ -576,23 +585,7 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             "Document",
             "2.20",
             Some("8.3.27.2342"),
-            ALLOWED_POSTING,
-            true,
-            false,
-        ),
-        ("Document", "2.20", Some("8.3.27.2342"), "", false, false),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>",
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
+            MODES_83,
             REGULAR_ONLY,
             false,
             true,
@@ -601,7 +594,17 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             "Document",
             "2.20",
             Some("8.3.27.2342"),
-            "<Posting>Allow</Posting>",
+            MODES_83,
+            ALLOWED_POSTING,
+            true,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            "",
             false,
             false,
         ),
@@ -609,7 +612,26 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             "Document",
             "2.20",
             Some("8.3.27.2342"),
-            "<Posting>Allow</Posting><Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>",
+            MODES_83,
+            DENY_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            MISSING_REALTIME,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            DUPLICATE_POSTING,
             false,
             false,
         ),
@@ -617,6 +639,7 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             "Catalog",
             "2.20",
             Some("8.3.27.2342"),
+            MODES_83,
             ALLOWED_POSTING,
             false,
             false,
@@ -625,6 +648,79 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             "Document",
             "2.22",
             Some("8.5.4.2072"),
+            MODES_85,
+            ALLOWED_POSTING,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            REGULAR_ONLY,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            ALLOWED_POSTING,
+            true,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            DENY_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            MISSING_REALTIME,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            DUPLICATE_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            WRONG_NAMESPACE,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_83,
+            ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Catalog",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
             ALLOWED_POSTING,
             false,
             false,
@@ -633,11 +729,29 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             "Document",
             "2.20",
             Some("8.5.4.2072"),
+            MODES_85,
             ALLOWED_POSTING,
             false,
             false,
         ),
-        ("Document", "2.20", None, ALLOWED_POSTING, false, false),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2028"),
+            MODES_85,
+            ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            None,
+            MODES_83,
+            ALLOWED_POSTING,
+            false,
+            false,
+        ),
     ] {
         let dir = support::TestDir::new();
         let root = dir.0.join("rights");
@@ -659,7 +773,7 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             )
         };
         let config = xml(&format!(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{profile}</Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
         ));
         fs::write(src.join("Configuration.xml"), &config).unwrap();
         let object_descriptor = src.join(format!("{kind}s/Subject.xml"));

@@ -41,7 +41,7 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
 ];
-// Native XML 2.20 Document: Posting=Allow, RealTimePosting=Allow or Deny.
+// Native XML 2.20 and 2.22 Document: Posting=Allow, RealTimePosting=Allow or Deny.
 const POSTING_RIGHTS: &[Rule] = &[
     ("Posting", &["Read", "Update"]),
     ("UndoPosting", &["Read", "Update"]),
@@ -997,6 +997,7 @@ fn verify_targets(
 
 enum DescriptorProfile {
     Simple(bool),
+    PostingDocument,
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1011,11 +1012,11 @@ impl DescriptorProfile {
         inputs: &mut Inputs,
         (root, version, object_desc): (&std::path::Path, &str, &std::path::Path),
     ) -> (bool, Option<PathBuf>) {
-        // A verified 2.22 platform does not qualify any 2.20 descriptor-based profile.
-        if version != "2.20" {
-            return (false, None);
-        }
         match self {
+            // Posting has a separate native matrix for each verified platform.
+            Self::PostingDocument => (verified_platform, None),
+            // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
+            _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
             Self::Chart(chart) if verified_platform => {
                 let path = verified_chart(root_node, current, inputs, root, &chart, version);
@@ -1258,6 +1259,9 @@ fn verify_descriptor(
     {
         return Ok(DescriptorProfile::ExchangeContent);
     }
+    if tag == "Document" && posting_profile(node, version)? {
+        return Ok(DescriptorProfile::PostingDocument);
+    }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
             Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
@@ -1292,11 +1296,6 @@ fn verify_descriptor(
                 && exact_profile_property(node, "ActionPeriodUse", "false")?
                 && empty_profile_fields(node, &["BaseCalculationTypes"])
         }
-        "Document" => {
-            exact_property(node, "Posting", "Allow")?
-                && (exact_property(node, "RealTimePosting", "Allow")?
-                    || exact_property(node, "RealTimePosting", "Deny")?)
-        }
         "InformationRegister" => {
             exact_property(node, "WriteMode", "Independent")?
                 && (exact_property(node, "InformationRegisterPeriodicity", "Day")?
@@ -1308,6 +1307,17 @@ fn verify_descriptor(
         }
         _ => false,
     }))
+}
+
+fn posting_profile(node: Node<'_, '_>, version: &str) -> Result<bool, ObjectError> {
+    let property = if version == "2.22" {
+        exact_profile_property
+    } else {
+        exact_property
+    };
+    Ok(property(node, "Posting", "Allow")?
+        && (property(node, "RealTimePosting", "Allow")?
+            || property(node, "RealTimePosting", "Deny")?))
 }
 
 fn verified_platform(
