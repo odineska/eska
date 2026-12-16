@@ -10,7 +10,7 @@ use eska_project_core::project::{
     configurator::TreeOptions,
     metadata_model::{NodeId, ObjectId},
     metadata_workspace::{
-        ProjectSession, SpreadsheetCellCursor,
+        ProjectSession, SpreadsheetCellCursor, WorkspaceError,
         search::{IndexFailure, SearchOptions},
     },
 };
@@ -1046,14 +1046,24 @@ fn reveal_source(
     Ok(json!({"source":dto::source(&navigation.source),"nodes":nodes}))
 }
 
-/// Reuse visible ancestry before asking the lazy index to reveal an unloaded object.
+/// Reuse visible and indexed ancestry, then walk declarations when an invalidation
+/// temporarily removes a known exact identity from the lazy index.
 fn reveal_ancestry(project: &mut ProjectSession, id: &ObjectId) -> Result<Vec<NodeId>, Value> {
     if let Ok(ancestry) = project.ancestry(&NodeId::Object(id.clone())) {
         return Ok(ancestry);
     }
-    project
-        .reveal_indexed_object(id)
-        .map_err(|failure| errors::workspace(&failure))
+    match project.reveal_indexed_object(id) {
+        Ok(ancestry) => Ok(ancestry),
+        Err(failure @ WorkspaceError::UnknownObject(_)) => {
+            if project.reveal_declared_object(id).is_err() {
+                return Err(errors::workspace(&failure));
+            }
+            project
+                .ancestry(&NodeId::Object(id.clone()))
+                .map_err(|failure| errors::workspace(&failure))
+        }
+        Err(failure) => Err(errors::workspace(&failure)),
+    }
 }
 
 /// Mutations publish an ordered invalidation once; clients must never replay them after a lost reply.
