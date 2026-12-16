@@ -65,6 +65,13 @@ const POSTING_RIGHTS: &[Rule] = &[
         &["Read", "Update", "View", "Edit"],
     ),
 ];
+// Native XML 2.20: independent, daily information register.
+const INFORMATION_REGISTER_RIGHTS: &[Rule] = &[
+    ("Read", &[]),
+    ("Update", &["Read"]),
+    ("View", &["Read"]),
+    ("Edit", &["Read", "Update", "View"]),
+];
 // A separately verified Configuration scope; these names are not valid object grants.
 const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
     ("ActiveUsers", &[]),
@@ -97,23 +104,28 @@ enum Scope {
     Object,
     Deletion,
     PostingDocument,
+    InformationRegister,
+    VerifiedInformationRegister,
     Configuration,
     VerifiedConfiguration,
 }
 impl Scope {
-    const fn new(configuration: bool, verified: bool, posting_document: bool) -> Self {
-        match (configuration, verified, posting_document) {
-            (true, true, _) => Self::VerifiedConfiguration,
-            (true, false, _) => Self::Configuration,
-            (false, true, true) => Self::PostingDocument,
-            (false, true, false) => Self::Deletion,
-            (false, false, _) => Self::Object,
+    fn new(tag: &str, verified: bool, verified_descriptor_profile: bool) -> Self {
+        match (tag, verified, verified_descriptor_profile) {
+            ("Configuration", true, _) => Self::VerifiedConfiguration,
+            ("Configuration", false, _) => Self::Configuration,
+            ("InformationRegister", true, true) => Self::VerifiedInformationRegister,
+            ("InformationRegister", _, _) => Self::InformationRegister,
+            ("Document", true, true) => Self::PostingDocument,
+            (_, true, _) => Self::Deletion,
+            (_, false, _) => Self::Object,
         }
     }
 
     const fn explicit_defaults(self, enabled: bool) -> Self {
         match (self, enabled) {
             (Self::Deletion | Self::PostingDocument, false) => Self::Object,
+            (Self::VerifiedInformationRegister, false) => Self::InformationRegister,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -148,6 +160,8 @@ pub struct Choice {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<TargetScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +234,7 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Configuration => Some("Configuration"),
         MetadataKind::Catalog => Some("Catalog"),
         MetadataKind::Document => Some("Document"),
+        MetadataKind::InformationRegister => Some("InformationRegister"),
         _ => None,
     }
 }
@@ -312,7 +327,8 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::Object => [ALLOWED, &[], &[]],
         Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
         Scope::PostingDocument => [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS],
-        Scope::Configuration => [&[], &[], &[]],
+        Scope::Configuration | Scope::InformationRegister => [&[], &[], &[]],
+        Scope::VerifiedInformationRegister => [INFORMATION_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
     sections.into_iter().flatten().copied()
@@ -407,7 +423,8 @@ fn validate_dependencies(
         if !enabled(name) {
             continue;
         }
-        let verified = !ALLOWED.iter().any(|(right, _)| *right == name);
+        let verified = matches!(p.scope, Scope::VerifiedInformationRegister)
+            || !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
         }
@@ -571,6 +588,7 @@ impl ProjectSession {
             id: entry.id.clone(),
             name: entry.name.clone(),
             scope: (entry.kind != MetadataKind::Role).then(|| TargetScope::from_kind(entry.kind)),
+            kind: kind_tag(entry.kind),
         };
         let objects = self
             .objects
@@ -760,7 +778,7 @@ impl ProjectSession {
             .attribute("version")
             .filter(|version| matches!(*version, "2.20" | "2.22"))
             .ok_or_else(bad)?;
-        let posting_document = verify_targets(
+        let verified_descriptor_profile = verify_targets(
             &mut inputs,
             root,
             root_node,
@@ -769,7 +787,7 @@ impl ProjectSession {
             (&object_desc, tag, &object_entry.name),
         )?;
         let verified = !extension && version == "2.20" && verified_platform(&current, root_node)?;
-        let scope = Scope::new(configuration, verified, posting_document);
+        let scope = Scope::new(tag, verified, verified_descriptor_profile);
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
@@ -839,9 +857,17 @@ fn verify_descriptor(
         return Err(EditError::Conflict.into());
     }
     reject_adopted(node)?;
-    Ok(tag == "Document"
-        && exact_property(node, "Posting", "Allow")?
-        && exact_property(node, "RealTimePosting", "Allow")?)
+    Ok(match tag {
+        "Document" => {
+            exact_property(node, "Posting", "Allow")?
+                && exact_property(node, "RealTimePosting", "Allow")?
+        }
+        "InformationRegister" => {
+            exact_property(node, "WriteMode", "Independent")?
+                && exact_property(node, "InformationRegisterPeriodicity", "Day")?
+        }
+        _ => false,
+    })
 }
 
 fn verified_platform(project: &ProjectSession, root: Node<'_, '_>) -> Result<bool, ObjectError> {

@@ -267,3 +267,87 @@ fn cli_configuration_rights_create_only_the_checked_global_scope() {
         config
     );
 }
+
+#[test]
+fn cli_role_rights_create_the_registry_selected_information_register_scope() {
+    let stand = TestDir::new();
+    let root = &stand.0;
+    let src = root.join("src");
+    let rights = src.join("Roles/Operator/Ext/Rights.xml");
+    fs::create_dir_all(rights.parent().unwrap()).unwrap();
+    fs::create_dir_all(src.join("InformationRegisters")).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let xml = |inner: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+        )
+    };
+    let config = xml(
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>Daily</InformationRegister></ChildObjects></Configuration>"#,
+    );
+    fs::write(src.join("Configuration.xml"), &config).unwrap();
+    fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+    fs::write(src.join("InformationRegisters/Daily.xml"), xml(r#"<InformationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Daily</Name><WriteMode>Independent</WriteMode><InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity></Properties></InformationRegister>"#)).unwrap();
+    let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
+    fs::write(&rights, initial).unwrap();
+    let read = |object: Option<&str>| {
+        let mut call = command(root, "en");
+        call.args(["metadata", "role-rights", "--role", "role:Operator"]);
+        if let Some(id) = object {
+            call.args(["--object", id]);
+        }
+        call.output().unwrap()
+    };
+    let directory = success(&read(None));
+    let objects = directory["result"]["objects"].as_array().unwrap();
+    let id = objects
+        .iter()
+        .find(|row| row["scope"] == "object" && row["kind"] == "InformationRegister")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    assert!(!read(Some("information-register:Other")).status.success());
+    let state = success(&read(Some(id)));
+    assert_eq!(state["result"]["scope"], "object");
+    let rows = state["result"]["rights"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    let right = rows.iter().find(|row| row["name"] == "Read").unwrap();
+    assert_eq!(right["declared"], false);
+    assert_eq!(right["editable"], true);
+    let request = root.join("request.json");
+    let run = |op, input: &serde_json::Value| {
+        fs::write(&request, input.to_string()).unwrap();
+        command(root, "en")
+            .args(["metadata", op])
+            .arg(&request)
+            .output()
+            .unwrap()
+    };
+    let mut args = json!({"schemaVersion":1,"objectId":id,"roleId":"role:Operator","snapshot":state["result"]["snapshot"],
+        "changes":[{"name":"Read","enabled":true}]});
+    let preview = success(&run("role-rights-preview", &args));
+    assert_eq!(
+        preview["result"]["changes"],
+        json!([{"name":"Read","before":null,"after":true}])
+    );
+    assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
+    args["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
+    let stale = initial.replace("</Rights>", "<!-- changed -->\n</Rights>");
+    fs::write(&rights, &stale).unwrap();
+    assert!(!run("role-rights-apply", &args).status.success());
+    assert_eq!(fs::read_to_string(&rights).unwrap(), stale);
+    fs::write(&rights, initial).unwrap();
+    success(&run("role-rights-apply", &args));
+    assert_eq!(
+        fs::read_to_string(&rights).unwrap(),
+        initial.replace("</Rights>", "<object><name>InformationRegister.Daily</name><right><name>Read</name><value>true</value></right></object></Rights>")
+    );
+    assert_eq!(
+        fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+        config
+    );
+}
