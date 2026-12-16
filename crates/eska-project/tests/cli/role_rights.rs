@@ -284,6 +284,7 @@ fn cli_role_rights_create_the_registry_selected_object_scope() {
         "Read",
         4,
     );
+    check_object_scope("Subsystem", "subsystem", "", "View", 1);
     check_object_scope("Report", "report", "", "Use", 2);
     check_object_scope("DataProcessor", "data-processor", "", "Use", 2);
 }

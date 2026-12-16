@@ -1121,3 +1121,133 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
         }
     }
 }
+
+#[test]
+fn subsystem_visibility_does_not_grant_member_access_or_require_read() {
+    for (build, default_on, writable) in [
+        ("8.3.27.2342", false, true),
+        ("8.3.27.2342", true, false),
+        ("8.5.4.2072", false, false),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("rights");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        fs::write(
+            root.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+        )
+        .unwrap();
+        let src = root.join("src");
+        let body = src.join("Roles/Operator/Ext/Rights.xml");
+        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        fs::create_dir_all(src.join("Subsystems/Orders/Subsystems")).unwrap();
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20">{inner}</MetaDataObject>"#
+            )
+        };
+        let config = xml(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Subsystem>Orders</Subsystem><Catalog>Clients</Catalog><Document>Request</Document></ChildObjects></Configuration>"#,
+        );
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        for (kind, name, id) in [
+            ("Catalog", "Clients", "55555555-5555-4555-8555-555555555555"),
+            (
+                "Document",
+                "Request",
+                "66666666-6666-4666-8666-666666666666",
+            ),
+        ] {
+            let folder = src.join(format!("{kind}s"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join(format!("{name}.xml")),
+                xml(&format!(
+                    r#"<{kind} uuid="{id}"><Properties><Name>{name}</Name></Properties></{kind}>"#
+                )),
+            )
+            .unwrap();
+        }
+        let descriptor_path = src.join("Subsystems/Orders.xml");
+        let descriptor = xml(
+            r#"<Subsystem uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Orders</Name><Content><xr:Item xsi:type="xr:MDObjectRef">Catalog.Clients</xr:Item><xr:Item xsi:type="xr:MDObjectRef">Document.Request</xr:Item></Content></Properties><ChildObjects><Subsystem>Nested</Subsystem></ChildObjects></Subsystem>"#,
+        );
+        fs::write(&descriptor_path, &descriptor).unwrap();
+        fs::write(src.join("Subsystems/Orders/Subsystems/Nested.xml"), xml(r#"<Subsystem uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Nested</Name></Properties></Subsystem>"#)).unwrap();
+        let old = format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{default_on}</setForNewObjects><object><name>Subsystem.Orders</name><right><name>Read</name><value>false</value></right></object><object><name>Catalog.Clients</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+        );
+        fs::write(&body, &old).unwrap();
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":"subsystem:Orders","roleId":"role:Operator"});
+        let mut directory_args = args.clone();
+        directory_args["objectId"] = json!(null);
+        let directory = client.request("metadata/roleRights", &directory_args);
+        let targets = directory["objects"].as_array().unwrap();
+        assert!(targets.iter().any(|row| row["id"] == "catalog:Clients"));
+        assert!(targets.iter().any(|row| row["id"] == "document:Request"));
+        assert!(!targets.iter().any(|row| row["name"] == "Nested"));
+        let pair = client.request("metadata/roleRights", &args);
+        assert_eq!(pair["objects"][0]["kind"], "Subsystem");
+        assert_eq!(pair["scope"], "object");
+        assert_eq!(pair["writable"], writable);
+        assert!(
+            pair["rights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == "Read" && row["editable"] == false)
+        );
+        args["snapshot"] = pair["snapshot"].clone();
+        for name in ["Read", "Use", "Edit", "Output"] {
+            args["changes"] = json!([{"name":name,"enabled":true}]);
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+        }
+        args["changes"] = json!([{"name":"View","enabled":true}]);
+        for id in ["subsystem:Other", "subsystem:Orders/subsystem:Nested"] {
+            let mut invalid = args.clone();
+            invalid["objectId"] = json!(id);
+            assert!(client.response("metadata/roleRightsPreview", &invalid)["error"].is_object());
+        }
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        if writable {
+            let preview = client.request("metadata/roleRightsPreview", &args);
+            assert_eq!(
+                preview["changes"],
+                json!([{"name":"View","before":null,"after":true}])
+            );
+            args["outputSnapshot"] = preview["outputSnapshot"].clone();
+            fs::write(
+                &descriptor_path,
+                format!("{descriptor}<!-- stale membership -->"),
+            )
+            .unwrap();
+            assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            fs::write(&descriptor_path, &descriptor).unwrap();
+            client.request("metadata/roleRightsApply", &args);
+            assert_eq!(
+                fs::read_to_string(&body).unwrap(),
+                old.replacen(
+                    "</object>",
+                    "<right><name>View</name><value>true</value></right></object>",
+                    1
+                )
+            );
+        } else {
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        }
+        assert_eq!(fs::read_to_string(&descriptor_path).unwrap(), descriptor);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
+}
