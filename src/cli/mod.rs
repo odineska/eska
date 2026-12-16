@@ -18,6 +18,14 @@ pub fn run() -> ExitCode {
     {
         return code;
     }
+    // Tools returns locale-independent JSON. Avoid loading all localization and help text
+    // on every successful machine invocation, retaining ordinary localized help and errors.
+    if args.iter().skip(1).any(|arg| arg == "tools")
+        && let Some(cli) = Cli::parse_machine(&args)
+        && let Some(commands::Commands::Tools(tools)) = cli.command.as_ref()
+    {
+        return tools.run(&cli.project_dir);
+    }
     let cli_locale = args::bootstrap_lang(&args);
     let locale = resolve_locale_from_environment(cli_locale.as_deref());
     let localizer = match Localizer::try_new(locale) {

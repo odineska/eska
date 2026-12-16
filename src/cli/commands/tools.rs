@@ -384,7 +384,7 @@ fn input() -> Result<Value, Value> {
 }
 
 impl ToolArgs {
-    pub(super) fn run(&self, project_dir: &Path) -> ExitCode {
+    pub(in crate::cli) fn run(&self, project_dir: &Path) -> ExitCode {
         let reply = match &self.command {
             ToolsCommand::List => Ok(json!({
                 "schema_version":1,
