@@ -999,6 +999,7 @@ enum DescriptorProfile {
     Simple(bool),
     PostingDocument,
     IndependentInformationRegister,
+    BalanceAccumulationRegister,
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1015,9 +1016,9 @@ impl DescriptorProfile {
     ) -> (bool, Option<PathBuf>) {
         match self {
             // These have separate native matrices for the applicable platforms.
-            Self::PostingDocument | Self::IndependentInformationRegister => {
-                (verified_platform, None)
-            }
+            Self::PostingDocument
+            | Self::IndependentInformationRegister
+            | Self::BalanceAccumulationRegister => (verified_platform, None),
             // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
             _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
@@ -1274,6 +1275,12 @@ fn verify_descriptor(
     {
         return Ok(DescriptorProfile::IndependentInformationRegister);
     }
+    if tag == "AccumulationRegister"
+        && version == "2.22"
+        && exact_profile_property(node, "RegisterType", "Balance")?
+    {
+        return Ok(DescriptorProfile::BalanceAccumulationRegister);
+    }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
             Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
@@ -1359,7 +1366,8 @@ fn verified_platform(
             | "Document"
             | "Report"
             | "DataProcessor"
-            | "InformationRegister",
+            | "InformationRegister"
+            | "AccumulationRegister",
         ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(

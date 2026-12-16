@@ -1467,28 +1467,36 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
 fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
     const BALANCE: &str = "<RegisterType>Balance</RegisterType>";
     const TURNOVERS: &str = "<RegisterType>Turnovers</RegisterType>";
-    for (register_type, default_on, build, supported) in [
-        (BALANCE, false, "8.3.27.2342", true),
-        (BALANCE, true, "8.3.27.2342", false),
-        (TURNOVERS, false, "8.3.27.2342", true),
-        (TURNOVERS, true, "8.3.27.2342", false),
-        (
-            concat!(
-                "<RegisterType>Balance</RegisterType>",
-                "<RegisterType>Turnovers</RegisterType>"
-            ),
-            false,
-            "8.3.27.2342",
-            false,
-        ),
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    const DUPLICATE: &str = concat!(
+        "<RegisterType>Balance</RegisterType>",
+        "<RegisterType>Turnovers</RegisterType>"
+    );
+    const FOREIGN: &str = "<RegisterType xmlns='urn:unknown'>Balance</RegisterType>";
+    for (register_type, defaults, build, version, compatibility, supported) in [
+        (BALANCE, false, "8.3.27.2342", "2.20", MODES_83, true),
+        (BALANCE, true, "8.3.27.2342", "2.20", MODES_83, false),
+        (TURNOVERS, false, "8.3.27.2342", "2.20", MODES_83, true),
+        (TURNOVERS, true, "8.3.27.2342", "2.20", MODES_83, false),
+        (DUPLICATE, false, "8.3.27.2342", "2.20", MODES_83, false),
         (
             "<RegisterType>Unsupported</RegisterType>",
             false,
             "8.3.27.2342",
+            "2.20",
+            MODES_83,
             false,
         ),
-        ("", false, "8.3.27.2342", false),
-        (BALANCE, false, "8.5.4.2072", false),
+        ("", false, "8.3.27.2342", "2.20", MODES_83, false),
+        (BALANCE, false, "8.5.4.2072", "2.20", MODES_85, false),
+        (BALANCE, false, "8.5.4.2072", "2.22", MODES_85, true),
+        (TURNOVERS, false, "8.5.4.2072", "2.22", MODES_85, false),
+        (BALANCE, true, "8.5.4.2072", "2.22", MODES_85, false),
+        (FOREIGN, false, "8.5.4.2072", "2.22", MODES_85, false),
+        (DUPLICATE, false, "8.5.4.2072", "2.22", MODES_85, false),
+        (BALANCE, false, "8.5.4.2072", "2.22", MODES_83, false),
+        (BALANCE, false, "8.5.4.2028", "2.22", MODES_85, false),
     ] {
         let dir = support::TestDir::new();
         let root = dir.0.join("rights");
@@ -1504,21 +1512,31 @@ fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
         fs::create_dir_all(src.join("AccumulationRegisters")).unwrap();
         let xml = |inner: &str| {
             format!(
-                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="{version}">{inner}</MetaDataObject>"#
             )
         };
-        let config = xml(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccumulationRegister>Stock</AccumulationRegister></ChildObjects></Configuration>"#,
-        );
+        let config = xml(&format!(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{compatibility}</Properties><ChildObjects><Role>Operator</Role><AccumulationRegister>Stock</AccumulationRegister><Document>Recorder</Document><Document>Other</Document></ChildObjects></Configuration>"#,
+        ));
         fs::write(src.join("Configuration.xml"), &config).unwrap();
         fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        let docs = src.join("Documents");
+        fs::create_dir_all(&docs).unwrap();
+        let recorder = xml(
+            r#"<Document uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Recorder</Name><RegisterRecords><xr:Item xsi:type="xr:MDObjectRef">AccumulationRegister.Stock</xr:Item></RegisterRecords></Properties></Document>"#,
+        );
+        let other_doc = xml(
+            r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Other</Name></Properties></Document>"#,
+        );
+        fs::write(docs.join("Recorder.xml"), &recorder).unwrap();
+        fs::write(docs.join("Other.xml"), &other_doc).unwrap();
         let descriptor_path = src.join("AccumulationRegisters/Stock.xml");
         let descriptor = xml(&format!(
             r#"<AccumulationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Stock</Name>{register_type}</Properties></AccumulationRegister>"#
         ));
         fs::write(&descriptor_path, &descriptor).unwrap();
         let old = format!(
-            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{default_on}</setForNewObjects><object><name>AccumulationRegister.Stock</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Stock</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>AccumulationRegister.Stock</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Stock</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
         let mut client = Client::new(&root, "ru");
@@ -1531,6 +1549,7 @@ fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
         assert_eq!(pair["objects"][0]["kind"], "AccumulationRegister");
         assert_eq!(pair["scope"], "object");
         assert_eq!(pair["writable"], supported);
+        assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
         let rows = pair["rights"].as_array().unwrap();
         for name in ["Read", "Update", "View", "Insert", "ReadDataHistory"] {
             let item = rows.iter().find(|row| row["name"] == name).unwrap();
@@ -1587,6 +1606,14 @@ fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
                 old.split_once(unaffected).unwrap().1
             );
         }
+        assert_eq!(
+            fs::read_to_string(docs.join("Recorder.xml")).unwrap(),
+            recorder
+        );
+        assert_eq!(
+            fs::read_to_string(docs.join("Other.xml")).unwrap(),
+            other_doc
+        );
         assert_eq!(fs::read_to_string(&descriptor_path).unwrap(), descriptor);
         assert_eq!(
             fs::read_to_string(src.join("Configuration.xml")).unwrap(),
