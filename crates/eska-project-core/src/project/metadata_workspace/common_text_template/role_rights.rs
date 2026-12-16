@@ -66,7 +66,7 @@ const POSTING_RIGHTS: &[Rule] = &[
     ),
 ];
 // Same four separately tested rights for daily independent information registers
-// and Balance accumulation registers in native XML 2.20.
+// and Balance or Turnovers accumulation registers in native XML 2.20.
 const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
     ("Read", &[]),
     ("Update", &["Read"]),
@@ -893,7 +893,10 @@ fn verify_descriptor(
             exact_property(node, "WriteMode", "Independent")?
                 && exact_property(node, "InformationRegisterPeriodicity", "Day")?
         }
-        "AccumulationRegister" => exact_property(node, "RegisterType", "Balance")?,
+        "AccumulationRegister" => {
+            exact_property(node, "RegisterType", "Balance")?
+                || exact_property(node, "RegisterType", "Turnovers")?
+        }
         _ => false,
     })
 }

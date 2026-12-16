@@ -900,13 +900,31 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
 }
 
 #[test]
-fn accumulation_balance_rights_do_not_leak_into_turnovers_or_other_scopes() {
+fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
+    const BALANCE: &str = "<RegisterType>Balance</RegisterType>";
+    const TURNOVERS: &str = "<RegisterType>Turnovers</RegisterType>";
     for (register_type, default_on, build, supported) in [
-        ("Balance", false, "8.3.27.2342", true),
-        ("Balance", true, "8.3.27.2342", false),
-        ("Turnovers", false, "8.3.27.2342", false),
+        (BALANCE, false, "8.3.27.2342", true),
+        (BALANCE, true, "8.3.27.2342", false),
+        (TURNOVERS, false, "8.3.27.2342", true),
+        (TURNOVERS, true, "8.3.27.2342", false),
+        (
+            concat!(
+                "<RegisterType>Balance</RegisterType>",
+                "<RegisterType>Turnovers</RegisterType>"
+            ),
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "<RegisterType>Unsupported</RegisterType>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
         ("", false, "8.3.27.2342", false),
-        ("Balance", false, "8.5.4.2072", false),
+        (BALANCE, false, "8.5.4.2072", false),
     ] {
         let dir = support::TestDir::new();
         let root = dir.0.join("rights");
@@ -932,7 +950,7 @@ fn accumulation_balance_rights_do_not_leak_into_turnovers_or_other_scopes() {
         fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
         let descriptor_path = src.join("AccumulationRegisters/Stock.xml");
         let descriptor = xml(&format!(
-            r#"<AccumulationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Stock</Name><RegisterType>{register_type}</RegisterType></Properties></AccumulationRegister>"#
+            r#"<AccumulationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Stock</Name>{register_type}</Properties></AccumulationRegister>"#
         ));
         fs::write(&descriptor_path, &descriptor).unwrap();
         let old = format!(
@@ -982,9 +1000,14 @@ fn accumulation_balance_rights_do_not_leak_into_turnovers_or_other_scopes() {
                 json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
             let preview = client.request("metadata/roleRightsPreview", &args);
             args["outputSnapshot"] = preview["outputSnapshot"].clone();
+            let changed_type = if register_type == BALANCE {
+                TURNOVERS
+            } else {
+                BALANCE
+            };
             fs::write(
                 &descriptor_path,
-                descriptor.replace(">Balance<", ">Turnovers<"),
+                descriptor.replace(register_type, changed_type),
             )
             .unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
