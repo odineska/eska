@@ -2973,3 +2973,169 @@ fn role_rights_proof_tracks_workspace_member_identity_without_session_tokens() {
         right_proof
     );
 }
+
+#[test]
+fn accounting_854_validates_the_stock_chart_without_widening_other_scopes() {
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccountingRegister>ПробаБухгалтерии</AccountingRegister><ChartOfAccounts>ПробаСчетов</ChartOfAccounts><Document>Заявка</Document><CalculationRegister>Payroll</CalculationRegister><ChartOfCalculationTypes>Plans</ChartOfCalculationTypes></ChildObjects></Configuration></MetaDataObject>"#;
+    const REGISTER: &str = include_str!("../fixtures/role-rights-accounting-2.22/Register.xml");
+    const CHART: &str = include_str!("../fixtures/role-rights-accounting-2.22/Chart.xml");
+    const RECORDER: &str = include_str!("../fixtures/role-rights-accounting-2.22/Recorder.xml");
+    const INITIAL: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>AccountingRegister.ПробаБухгалтерии</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let src = root.join("src");
+    let write = |path, text| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    };
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    let config = write("Configuration.xml", CONFIG);
+    let descriptor = write("AccountingRegisters/ПробаБухгалтерии.xml", REGISTER);
+    let chart = write("ChartsOfAccounts/ПробаСчетов.xml", CHART);
+    let doc = write("Documents/Заявка.xml", RECORDER);
+    let body = write("Roles/Operator/Ext/Rights.xml", INITIAL);
+    write(
+        "Roles/Operator.xml",
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+    );
+    write(
+        "CalculationRegisters/Payroll.xml",
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><CalculationRegister uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Payroll</Name><Periodicity>Month</Periodicity><ActionPeriod>false</ActionPeriod><BasePeriod>false</BasePeriod><Schedule/><ScheduleValue/><ScheduleDate/><ChartOfCalculationTypes>ChartOfCalculationTypes.Plans</ChartOfCalculationTypes></Properties></CalculationRegister></MetaDataObject>"#,
+    );
+    write(
+        "ChartsOfCalculationTypes/Plans.xml",
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><ChartOfCalculationTypes uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Plans</Name></Properties></ChartOfCalculationTypes></MetaDataObject>"#,
+    );
+
+    let mut client = Client::new(&root, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "objectId":"accounting-register:ПробаБухгалтерии","roleId":"role:Operator"});
+    for id in [
+        "calculation-register:Payroll",
+        "chart-of-accounts:ПробаСчетов",
+    ] {
+        let mut other = args.clone();
+        other["objectId"] = json!(id);
+        assert_eq!(
+            client.request("metadata/roleRights", &other)["writable"],
+            false
+        );
+    }
+    for (path, old, changed) in [
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace("<Correspondence>false", "<Correspondence>true"),
+        ),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace("<ChartOfAccounts>", "<ChartOfAccounts xmlns='urn:unknown'>"),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace("<ChartOfAccounts>ПробаСчетов</ChartOfAccounts>", ""),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<ConfigurationExtensionCompatibilityMode>Version8_5_4",
+                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            ),
+        ),
+        (
+            &chart,
+            CHART,
+            CHART.replace("<Name>ПробаСчетов", "<Name>ДругойПлан"),
+        ),
+        (
+            &body,
+            INITIAL,
+            INITIAL.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(state["writable"], false);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"Update","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            if path == &body { &changed } else { INITIAL }
+        );
+        fs::write(path, old).unwrap();
+    }
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["writable"], true);
+    let paths = pair["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 5);
+    for expected in [
+        config.as_path(),
+        descriptor.as_path(),
+        chart.as_path(),
+        body.as_path(),
+        src.join("Roles/Operator.xml").as_path(),
+    ] {
+        assert!(paths.iter().any(|entry| {
+            std::path::Path::new(entry["value"].as_str().unwrap())
+                .ends_with(expected.strip_prefix(&src).unwrap())
+        }));
+    }
+    args["snapshot"] = pair["snapshot"].clone();
+    args["changes"] = json!([{"name":"Edit","enabled":true}]);
+    let blocked = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        blocked["error"]["data"]["details"]["missing"],
+        json!(["Update"])
+    );
+    args["changes"] = json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    fs::write(&chart, format!("{CHART}\n")).unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), INITIAL);
+    fs::write(&chart, CHART).unwrap();
+    let applied = client.request("metadata/roleRightsApply", &args);
+    let written = applied["paths"].as_array().unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(
+        std::path::Path::new(written[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let rights = fs::read_to_string(&body).unwrap();
+    assert!(rights.contains("<name>Edit</name><value>true</value>"));
+    assert_eq!(
+        rights
+            .split_once("<name>Configuration.Test</name>")
+            .unwrap()
+            .1,
+        INITIAL
+            .split_once("<name>Configuration.Test</name>")
+            .unwrap()
+            .1
+    );
+    for (path, expected) in [
+        (config, CONFIG),
+        (descriptor, REGISTER),
+        (chart, CHART),
+        (doc, RECORDER),
+    ] {
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
+    client.finish();
+}

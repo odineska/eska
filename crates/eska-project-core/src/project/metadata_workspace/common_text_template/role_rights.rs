@@ -1019,13 +1019,17 @@ impl DescriptorProfile {
             Self::PostingDocument
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister => (verified_platform, None),
-            // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
-            _ if version != "2.20" => (false, None),
-            Self::Simple(profile) => (profile, None),
-            Self::Chart(chart) if verified_platform => {
+            // The 2.22 matrix covered only AccountingRegister linked to its own chart.
+            Self::Chart(chart)
+                if verified_platform
+                    && (version == "2.20" || chart.kind == MetadataKind::ChartOfAccounts) =>
+            {
                 let path = verified_chart(root_node, current, inputs, root, &chart, version);
                 (path.is_some(), path)
             }
+            // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
+            _ if version != "2.20" => (false, None),
+            Self::Simple(profile) => (profile, None),
             Self::JournalMembers(members) => (
                 verified_platform && journal_registration(root_node, &members).is_ok(),
                 None,
@@ -1368,7 +1372,8 @@ fn verified_platform(
             | "Report"
             | "DataProcessor"
             | "InformationRegister"
-            | "AccumulationRegister",
+            | "AccumulationRegister"
+            | "AccountingRegister",
         ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(
