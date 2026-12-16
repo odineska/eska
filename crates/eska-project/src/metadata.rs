@@ -430,6 +430,11 @@ fn resource_command(
         MetadataCommand::RoleRights(_)
         | MetadataCommand::RoleRightsPreview(_)
         | MetadataCommand::RoleRightsApply(_) => role_rights_command(project, command),
+        MetadataCommand::StyleColorOverride(_)
+        | MetadataCommand::StyleColorOverridePreview(_)
+        | MetadataCommand::StyleColorOverrideApply(_) => {
+            style_color_override_command(project, command)
+        }
         MetadataCommand::CommonPicture(_)
         | MetadataCommand::CommonPicturePreview(_)
         | MetadataCommand::CommonPictureApply(_) => common_picture_command(project, command),
@@ -1288,6 +1293,59 @@ fn local_resource_bytes(path: &Path, limit: usize) -> Result<Vec<u8>, Value> {
         return Err(failure("input_too_large"));
     }
     Ok(bytes)
+}
+
+fn style_color_override_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Result<Value, Value> {
+    let parse_id =
+        |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
+    let fail = crate::ide::authoring::object_failure;
+    match command {
+        MetadataCommand::StyleColorOverride(args) => project
+            .style_color_override(
+                &parse_id(&json!(args.style))?,
+                &parse_id(&json!(args.item))?,
+            )
+            .map(|state| json!(state))
+            .map_err(fail),
+        MetadataCommand::StyleColorOverridePreview(args)
+        | MetadataCommand::StyleColorOverrideApply(args) => {
+            let input = read_input(
+                &args.input,
+                &[
+                    "schemaVersion",
+                    "styleId",
+                    "itemId",
+                    "snapshot",
+                    "value",
+                    "outputSnapshot",
+                ],
+            )?;
+            let text = |key| {
+                input[key]
+                    .as_str()
+                    .ok_or_else(|| failure("invalid_request"))
+            };
+            let output = if matches!(command, MetadataCommand::StyleColorOverrideApply(_)) {
+                Some(text("outputSnapshot")?)
+            } else {
+                None
+            };
+            project
+                .edit_style_color_override(
+                    &parse_id(&input["styleId"])?,
+                    &parse_id(&input["itemId"])?,
+                    text("snapshot")?,
+                    text("value")?,
+                    output,
+                )
+                .map(|edit| json!(edit))
+                .map_err(fail)
+        }
+        _ => Err(failure("invalid_request")),
+    }
 }
 
 fn role_rights_command(

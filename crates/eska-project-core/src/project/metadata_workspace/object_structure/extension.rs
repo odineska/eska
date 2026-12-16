@@ -197,14 +197,16 @@ impl ProjectSession {
         Ok(self.owned_context_220(owner, inputs)?.is_some())
     }
 
-    /// Only a registered own style descriptor in the evidenced extension profile.
+    /// Only a registered own style or style item in the evidenced extension profile.
     pub(in crate::project::metadata_workspace) fn extension_owns_style_color_220(
         &mut self,
         owner: &ObjectId,
         inputs: &mut Inputs,
     ) -> Result<bool, ObjectError> {
         let object = self.reveal_declared_object(owner)?;
-        if object.kind != MetadataKind::StyleItem || object.parent.is_some() {
+        if !matches!(object.kind, MetadataKind::Style | MetadataKind::StyleItem)
+            || object.parent.is_some()
+        {
             return Ok(false);
         }
         let root = self.source.root().id().clone();

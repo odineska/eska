@@ -551,3 +551,118 @@ fn native_style_own_rgb_updates_only_fallback_and_preserves_active_override() {
         assert_eq!(source_bytes(&directory.0), before);
     }
 }
+
+#[test]
+fn native_style_edit_own_override_keeps_fallback_and_other_items() {
+    use eska_project_core::project::metadata_model::ObjectId;
+    let matrix = style_matrix();
+    let case = matrix["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "styles-active-own-items")
+        .unwrap();
+    let (directory, mut workspace, form) = setup_style(case);
+    let read = || {
+        let mut snapshot = bytes(&directory.0);
+        snapshot.retain(|path, _| !path.components().any(|part| part.as_os_str() == ".eska"));
+        snapshot
+    };
+    let original = read();
+    let style_id = serde_json::from_value::<ObjectId>("style:F_ReportStyle".into()).unwrap();
+    let id = |name| {
+        serde_json::from_value::<ObjectId>(Value::String(format!("style-item:{name}"))).unwrap()
+    };
+    let item = id("F_ProbeColor");
+    let project = style_project(&mut workspace, "first");
+    for name in ["ProbeColor", "ProbeFont", "F_ProbeFont", "Missing"] {
+        assert!(
+            project.style_color_override(&style_id, &id(name)).is_err(),
+            "{name}"
+        );
+    }
+    let initial = project.style_color_override(&style_id, &item).unwrap();
+    assert!(initial.writable);
+    assert_eq!(initial.value, "#FF00FF");
+    assert!(
+        project
+            .edit_style_color_override(&style_id, &item, &initial.snapshot, "web:Red", None)
+            .is_err()
+    );
+    let preview = project
+        .edit_style_color_override(&style_id, &item, &initial.snapshot, "#CC22EE", None)
+        .unwrap();
+    assert_eq!(
+        preview.paths,
+        [PathBuf::from("Styles/F_ReportStyle/Ext/Style.xml")]
+    );
+    assert!(preview.changed);
+    assert_eq!(original, read());
+    assert!(
+        project
+            .edit_style_color_override(
+                &style_id,
+                &item,
+                &initial.snapshot,
+                "#007700",
+                Some(&preview.output_snapshot)
+            )
+            .is_err()
+    );
+    project
+        .edit_style_color_override(
+            &style_id,
+            &item,
+            &initial.snapshot,
+            "#CC22EE",
+            Some(&preview.output_snapshot),
+        )
+        .unwrap();
+    assert!(
+        project
+            .edit_style_color_override(
+                &style_id,
+                &item,
+                &initial.snapshot,
+                "#CC22EE",
+                Some(&preview.output_snapshot)
+            )
+            .is_err()
+    );
+    let path = PathBuf::from("first/src").join(&preview.paths[0]);
+    let mut expected = original.clone();
+    let previous = String::from_utf8(expected[&path].clone()).unwrap();
+    expected.insert(
+        path,
+        previous
+            .replace("<Color>#FF00FF</Color>", "<Color>#CC22EE</Color>")
+            .into_bytes(),
+    );
+    let actual = read();
+    let unexpected: Vec<_> = expected
+        .keys()
+        .chain(actual.keys())
+        .filter(|path| expected.get(*path) != actual.get(*path))
+        .collect();
+    assert!(unexpected.is_empty(), "unexpected paths: {unexpected:?}");
+    let mut changed = case.clone();
+    changed["expected"]["color"]["value"] = "#cc22ee".into();
+    let appearance = project
+        .form_preview(&form, Some("native"), FormPreviewInput::default(), None)
+        .unwrap();
+    assert_style(&changed, &appearance);
+    let updated = project.style_color_override(&style_id, &item).unwrap();
+    let revert = project
+        .edit_style_color_override(&style_id, &item, &updated.snapshot, "#FF00FF", None)
+        .unwrap();
+    project
+        .edit_style_color_override(
+            &style_id,
+            &item,
+            &updated.snapshot,
+            "#FF00FF",
+            Some(&revert.output_snapshot),
+        )
+        .unwrap();
+    assert_eq!(original, read());
+}

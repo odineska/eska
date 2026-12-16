@@ -67,6 +67,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     RoleRightsApply(InputArgs),
     #[command(disable_help_flag = true)]
+    StyleColorOverride(StyleColorOverrideArgs),
+    #[command(disable_help_flag = true)]
+    StyleColorOverridePreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    StyleColorOverrideApply(InputArgs),
+    #[command(disable_help_flag = true)]
     CommonPicture(InspectArgs),
     #[command(disable_help_flag = true)]
     CommonPicturePreview(CommonPictureInput),
@@ -342,6 +348,16 @@ pub struct RoleRightsArgs {
     pub object: Option<String>,
     #[arg(long)]
     pub role: Option<String>,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
+pub struct StyleColorOverrideArgs {
+    #[arg(long)]
+    pub style: String,
+    #[arg(long)]
+    pub item: String,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
 }

@@ -27,6 +27,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/undoProperty"
                 | "metadata/renameApply"
                 | "metadata/roleRightsApply"
+                | "metadata/styleColorOverrideApply"
                 | "metadata/spreadsheetCellApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
@@ -40,7 +41,7 @@ pub(super) fn writes(method: &str) -> bool {
 
 /// Recognize request-only methods before validating metadata parameters.
 pub(super) fn is_method(method: &str) -> bool {
-    if super::resource_import::method(method).is_some() {
+    if style_color_method(method) || super::resource_import::method(method).is_some() {
         return true;
     }
     matches!(
@@ -137,13 +138,14 @@ impl Server {
             .workspace
             .project_mut(&state.scope)
             .map_err(|failure| errors::workspace(&failure))?;
-        let result = if role_method(method) {
-            if method != "metadata/roleRights" && !self.property_editing {
-                return Err(domain(
-                    "property_read_only",
-                    json!({"reason":"client_read_only"}),
-                ));
-            }
+        let result = if style_color_method(method) {
+            check_pair_edit_access(
+                self.property_editing,
+                method == "metadata/styleColorOverride",
+            )?;
+            style_color_request(project, state, &session.id, method, args, events)
+        } else if role_method(method) {
+            check_pair_edit_access(self.property_editing, method == "metadata/roleRights")?;
             role_request(project, state, &session.id, method, args, events)
         } else if let Some(action) = super::resource_import::method(method) {
             let access = check_resource_access(
@@ -259,6 +261,16 @@ fn check_resource_access(
     }
 }
 
+fn check_pair_edit_access(writable: bool, read_only_request: bool) -> Result<(), Value> {
+    if !writable && !read_only_request {
+        return Err(domain(
+            "property_read_only",
+            json!({"reason":"client_read_only"}),
+        ));
+    }
+    Ok(())
+}
+
 fn role_method(method: &str) -> bool {
     matches!(
         method,
@@ -266,10 +278,20 @@ fn role_method(method: &str) -> bool {
     )
 }
 
+fn style_color_method(method: &str) -> bool {
+    matches!(
+        method,
+        "metadata/styleColorOverride"
+            | "metadata/styleColorOverridePreview"
+            | "metadata/styleColorOverrideApply"
+    )
+}
+
 fn has_writable_field(method: &str) -> bool {
     matches!(
         method,
         "metadata/roleRights"
+            | "metadata/styleColorOverride"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/externalSpreadsheetCell"
@@ -296,6 +318,7 @@ fn has_writable_field(method: &str) -> bool {
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
         "metadata/documentFormWizard" => 114,
+        method if style_color_method(method) => 115,
         "metadata/previewObject" | "metadata/applyObject"
             if args["request"]["operation"] == "create-document-form"
                 || args["prepared"]["request"]["operation"] == "create-document-form" =>
@@ -806,6 +829,56 @@ pub fn spreadsheet_cell(
             .map(|path| dto::path(path))
             .collect::<Vec<_>>()
     );
+    Ok(result)
+}
+
+fn style_color_request(
+    project: &mut ProjectSession,
+    state: &mut ProjectState,
+    session: &str,
+    method: &str,
+    args: &Value,
+    events: &mut Vec<Value>,
+) -> Result<Value, Value> {
+    check_metadata_request(project, state, method, args)?;
+    let style: ObjectId = params::decode(&args["styleId"])?;
+    let item: ObjectId = params::decode(&args["itemId"])?;
+    let fail = super::authoring::object_failure;
+    if method == "metadata/styleColorOverride" {
+        let read = project.style_color_override(&style, &item).map_err(fail)?;
+        let mut result = json!(read);
+        result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
+        return Ok(result);
+    }
+    let text = |key| args[key].as_str().ok_or_else(|| error(-32602));
+    let output = if method == "metadata/styleColorOverrideApply" {
+        if state.event == u64::MAX {
+            return Err(domain("generation_exhausted", json!({})));
+        }
+        Some(text("outputSnapshot")?)
+    } else {
+        None
+    };
+    let generation = project.generation();
+    let result = project
+        .edit_style_color_override(&style, &item, text("snapshot")?, text("value")?, output)
+        .map_err(fail);
+    let committed = result
+        .as_ref()
+        .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");
+    if generation != project.generation() || committed {
+        state.refresh = result.is_err();
+        let affected = if committed {
+            Value::Null
+        } else {
+            json!([style])
+        };
+        changed(session, state, project, affected, events)?;
+        Server::progress_event(session, state, project, events);
+    }
+    let edit = result?;
+    let mut result = json!(edit);
+    result["paths"] = json!(edit.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
     Ok(result)
 }
 
