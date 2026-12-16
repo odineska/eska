@@ -1372,7 +1372,8 @@ fn verified_platform(
             | "InformationRegister"
             | "AccumulationRegister"
             | "AccountingRegister"
-            | "CalculationRegister",
+            | "CalculationRegister"
+            | "Subsystem",
         ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(
