@@ -76,6 +76,40 @@ fn role_rights_preserve_neighbors_and_review_exact_candidate() {
                 client.finish();
                 continue;
             }
+            // A restricted ordinary prerequisite cannot support new Edit.
+            args["changes"] =
+                json!([{"name":"View","enabled":true},{"name":"Edit","enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert_eq!(blocked["error"]["data"]["details"]["right"], "Edit");
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!(["Update"])
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+
+            // Preserve a previously granted ordinary right and allow an unrelated grant.
+            let existing = old
+                .replace(
+                    "<name>View</name><value>false",
+                    "<name>View</name><value>true",
+                )
+                .replacen(
+                    "</object>",
+                    "<right><name>Edit</name><value>true</value></right></object>",
+                    1,
+                );
+            fs::write(&body, &existing).unwrap();
+            args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+            args["changes"] =
+                json!([{"name":"Edit","enabled":true},{"name":"Insert","enabled":true}]);
+            let unrelated = client.request("metadata/roleRightsPreview", &args);
+            assert_eq!(
+                unrelated["changes"],
+                json!([{"name":"Insert","before":null,"after":true}])
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), existing);
+            fs::write(&body, &old).unwrap();
+            args["snapshot"] = state["snapshot"].clone();
             args["changes"] = json!([{"name":"Insert","enabled":false}]);
             let no_write = client.request("metadata/roleRightsPreview", &args);
             assert_eq!(no_write["changes"], json!([]));
@@ -153,6 +187,17 @@ fn extension_220_role_only_edits_explicit_own_catalog_rights() {
     let state = client.request("metadata/roleRights", &args);
     assert_eq!(state["writable"], true);
     assert_eq!(state["rights"].as_array().unwrap().len(), 2);
+    let restricted = old.replacen("</object>", "<right><name>Update</name><value>true</value><restriction><condition>Secret</condition></restriction></right><right><name>Edit</name><value>false</value></right></object>", 1);
+    fs::write(&body, &restricted).unwrap();
+    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+    args["changes"] = json!([{"name":"Edit","enabled":true}]);
+    let blocked = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        blocked["error"]["data"]["details"]["missing"],
+        json!(["Update"])
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), restricted);
+    fs::write(&body, old).unwrap();
     args["snapshot"] = state["snapshot"].clone();
     args["changes"] = json!([{"name":"Insert","enabled":true}]);
     assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
@@ -288,14 +333,7 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
             let blocked = client.response("metadata/roleRightsPreview", &args);
             assert!(blocked["error"].is_object());
             if restricted {
-                assert_eq!(
-                    blocked["error"]["data"]["details"]["right"],
-                    if prerequisite == "Delete" {
-                        prerequisite
-                    } else {
-                        advanced
-                    }
-                );
+                assert_eq!(blocked["error"]["data"]["details"]["right"], prerequisite);
                 assert_eq!(
                     blocked["error"]["data"]["details"]["missing"],
                     json!(["Read"])

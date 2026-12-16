@@ -525,11 +525,11 @@ fn validate_dependencies(
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
         }
-        if verified
-            && (overrides.contains_key(name) || deps.iter().any(|dep| overrides.contains_key(dep)))
-        {
-            let granting =
-                overrides.get(name) == Some(&true) && !p.facts.get(name).is_some_and(|f| f.enabled);
+        let granting =
+            overrides.get(name) == Some(&true) && !p.facts.get(name).is_some_and(|f| f.enabled);
+        let affected =
+            overrides.contains_key(name) || deps.iter().any(|dep| overrides.contains_key(dep));
+        if granting || (verified && affected) {
             let missing = deps
                 .iter()
                 .copied()
