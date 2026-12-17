@@ -285,10 +285,10 @@ fn check_configuration_rights(version: &str, build: &str, modes: &str) {
     );
     assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
     args["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
-    let stale = initial.replace("</Rights>", "<!-- changed -->\n</Rights>");
-    fs::write(&rights, &stale).unwrap();
+    let concurrent_xml = initial.replace("</Rights>", "<!-- changed -->\n</Rights>");
+    fs::write(&rights, &concurrent_xml).unwrap();
     assert!(!run("role-rights-apply", &args).status.success());
-    assert_eq!(fs::read_to_string(&rights).unwrap(), stale);
+    assert_eq!(fs::read_to_string(&rights).unwrap(), concurrent_xml);
     fs::write(&rights, &initial).unwrap();
     success(&run("role-rights-apply", &args));
     assert_eq!(
@@ -381,6 +381,71 @@ fn cli_role_rights_create_the_registry_selected_object_scope() {
 fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &str, count: usize) {
     let stand = TestDir::new();
     let root = &stand.0;
+    let (src, rights, config, initial) = object_scope_fixture(root, kind, profile);
+    let read = |object: Option<&str>| {
+        let mut call = command(root, "en");
+        call.args(["metadata", "role-rights", "--role", "role:Operator"]);
+        if let Some(id) = object {
+            call.args(["--object", id]);
+        }
+        call.output().unwrap()
+    };
+    let directory = success(&read(None));
+    let objects = directory["result"]["objects"].as_array().unwrap();
+    let id = objects
+        .iter()
+        .find(|row| row["scope"] == "object" && row["kind"] == kind)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    assert!(!read(Some(&format!("{id_kind}:Other"))).status.success());
+    let state = success(&read(Some(id)));
+    assert_eq!(state["result"]["scope"], "object");
+    let rows = state["result"]["rights"].as_array().unwrap();
+    assert_eq!(rows.len(), count);
+    let right = rows.iter().find(|row| row["name"] == first_right).unwrap();
+    assert_eq!(right["declared"], false);
+    assert_eq!(right["editable"], true);
+    let request = root.join("request.json");
+    let run = |op, input: &serde_json::Value| {
+        fs::write(&request, input.to_string()).unwrap();
+        command(root, "en")
+            .args(["metadata", op])
+            .arg(&request)
+            .output()
+            .unwrap()
+    };
+    let mut args = json!({"schemaVersion":1,"objectId":id,"roleId":"role:Operator","snapshot":state["result"]["snapshot"],
+        "changes":[{"name":first_right,"enabled":true}]});
+    let preview = success(&run("role-rights-preview", &args));
+    assert_eq!(
+        preview["result"]["changes"],
+        json!([{"name":first_right,"before":null,"after":true}])
+    );
+    assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
+    args["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
+    let concurrent_xml = initial.replace("</Rights>", "<!-- changed -->\n</Rights>");
+    fs::write(&rights, &concurrent_xml).unwrap();
+    assert!(!run("role-rights-apply", &args).status.success());
+    assert_eq!(fs::read_to_string(&rights).unwrap(), concurrent_xml);
+    fs::write(&rights, initial).unwrap();
+    success(&run("role-rights-apply", &args));
+    assert_eq!(
+        fs::read_to_string(&rights).unwrap(),
+        initial.replace("</Rights>", &format!("<object><name>{kind}.TestSubject</name><right><name>{first_right}</name><value>true</value></right></object></Rights>"))
+    );
+    assert_eq!(
+        fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+        config
+    );
+}
+
+fn object_scope_fixture(
+    root: &std::path::Path,
+    kind: &str,
+    profile: &str,
+) -> (std::path::PathBuf, std::path::PathBuf, String, &'static str) {
+    const INITIAL: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
     let src = root.join("src");
     let rights = src.join("Roles/Operator/Ext/Rights.xml");
     fs::create_dir_all(rights.parent().unwrap()).unwrap();
@@ -429,62 +494,6 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
         fs::create_dir_all(&extent).unwrap();
         fs::write(extent.join("Content.xml"), r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20"><Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item></ExchangePlanContent>"#).unwrap();
     }
-    let initial = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Other</name><right><name>ThinClient</name><value>false</value></right></object></Rights>"#;
-    fs::write(&rights, initial).unwrap();
-    let read = |object: Option<&str>| {
-        let mut call = command(root, "en");
-        call.args(["metadata", "role-rights", "--role", "role:Operator"]);
-        if let Some(id) = object {
-            call.args(["--object", id]);
-        }
-        call.output().unwrap()
-    };
-    let directory = success(&read(None));
-    let objects = directory["result"]["objects"].as_array().unwrap();
-    let id = objects
-        .iter()
-        .find(|row| row["scope"] == "object" && row["kind"] == kind)
-        .unwrap()["id"]
-        .as_str()
-        .unwrap();
-    assert!(!read(Some(&format!("{id_kind}:Other"))).status.success());
-    let state = success(&read(Some(id)));
-    assert_eq!(state["result"]["scope"], "object");
-    let rows = state["result"]["rights"].as_array().unwrap();
-    assert_eq!(rows.len(), count);
-    let right = rows.iter().find(|row| row["name"] == first_right).unwrap();
-    assert_eq!(right["declared"], false);
-    assert_eq!(right["editable"], true);
-    let request = root.join("request.json");
-    let run = |op, input: &serde_json::Value| {
-        fs::write(&request, input.to_string()).unwrap();
-        command(root, "en")
-            .args(["metadata", op])
-            .arg(&request)
-            .output()
-            .unwrap()
-    };
-    let mut args = json!({"schemaVersion":1,"objectId":id,"roleId":"role:Operator","snapshot":state["result"]["snapshot"],
-        "changes":[{"name":first_right,"enabled":true}]});
-    let preview = success(&run("role-rights-preview", &args));
-    assert_eq!(
-        preview["result"]["changes"],
-        json!([{"name":first_right,"before":null,"after":true}])
-    );
-    assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
-    args["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
-    let stale = initial.replace("</Rights>", "<!-- changed -->\n</Rights>");
-    fs::write(&rights, &stale).unwrap();
-    assert!(!run("role-rights-apply", &args).status.success());
-    assert_eq!(fs::read_to_string(&rights).unwrap(), stale);
-    fs::write(&rights, initial).unwrap();
-    success(&run("role-rights-apply", &args));
-    assert_eq!(
-        fs::read_to_string(&rights).unwrap(),
-        initial.replace("</Rights>", &format!("<object><name>{kind}.TestSubject</name><right><name>{first_right}</name><value>true</value></right></object></Rights>"))
-    );
-    assert_eq!(
-        fs::read_to_string(src.join("Configuration.xml")).unwrap(),
-        config
-    );
+    fs::write(&rights, INITIAL).unwrap();
+    (src, rights, config, INITIAL)
 }

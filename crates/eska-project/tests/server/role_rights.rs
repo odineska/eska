@@ -1760,14 +1760,7 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
             let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
                 "objectId":format!("{id_kind}:Subject"),"roleId":"role:Operator"});
             let pair = client.request("metadata/roleRights", &args);
-            assert_eq!(pair["objects"][0]["kind"], kind);
-            assert_eq!(pair["scope"], "object");
-            assert_eq!(pair["writable"], supported);
-            let rows = pair["rights"].as_array().unwrap();
-            for name in ["Use", "View", "Read"] {
-                let item = rows.iter().find(|row| row["name"] == name).unwrap();
-                assert_eq!(item["editable"], supported && name != "Read");
-            }
+            assert_report_usage_rows(&pair, kind, supported);
             args["snapshot"] = pair["snapshot"].clone();
             for name in [
                 "Read",
@@ -1854,6 +1847,17 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
             );
             client.finish();
         }
+    }
+}
+
+fn assert_report_usage_rows(pair: &Value, kind: &str, supported: bool) {
+    assert_eq!(pair["objects"][0]["kind"], kind);
+    assert_eq!(pair["scope"], "object");
+    assert_eq!(pair["writable"], supported);
+    let rows = pair["rights"].as_array().unwrap();
+    for name in ["Use", "View", "Read"] {
+        let item = rows.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(item["editable"], supported && name != "Read");
     }
 }
 
@@ -3878,7 +3882,7 @@ fn check_recorder_subordinate(
         (&descriptor, register_xml),
         (&body, initial),
         (version, mode),
-        &change_period,
+        change_period,
     );
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["writable"], true);
@@ -5268,7 +5272,7 @@ fn assert_stock_source_profile_rejections(
         (
             body,
             initial,
-            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            initial.replace("<setForNewObjects>false", "<setForNewObjects>true"),
         ),
     ] {
         assert_stock_profile_read_only(client, args, body, initial, "Use", (path, old, &changed));
@@ -5498,7 +5502,7 @@ fn assert_stock_command_profile_rejections(
         (
             body,
             initial,
-            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            initial.replace("<setForNewObjects>false", "<setForNewObjects>true"),
         ),
     ] {
         assert_stock_profile_read_only(client, args, body, initial, "View", (path, old, &changed));
