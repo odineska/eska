@@ -6453,7 +6453,7 @@ fn role_rights_information_register_slice_totals_are_independent_in_four_8327_pr
 }
 
 #[test]
-fn role_rights_information_register_slice_totals_are_independent_in_both_854_profiles() {
+fn role_rights_information_register_slice_totals_are_independent_in_four_854_profiles() {
     check_information_register_slice_totals(
         "2.22",
         "8.5.4.2072",
@@ -6461,6 +6461,8 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_854_pro
         &[
             include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOff.xml"),
             include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOn.xml"),
+            include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceFirstOn.xml"),
+            include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceBothOn.xml"),
         ],
     );
 }
@@ -6530,10 +6532,7 @@ fn check_information_register_slice_totals(
         (
             &register,
             off_xml,
-            off_xml.replace(
-                FIRST,
-                &FIRST.replace("false", if version == "2.22" { "true" } else { "1" }),
-            ),
+            off_xml.replace(FIRST, &FIRST.replace("false", "1")),
             true,
         ),
         (&register, off_xml, off_xml.replace(FIRST, ""), true),

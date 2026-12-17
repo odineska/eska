@@ -1990,7 +1990,7 @@ fn explicit_information_register_profile(
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
     if matches!(version, "2.20" | "2.22")
         && descriptor_size <= 64 * 1024
-        && independent_day_slice_totals_profile(node, version)?
+        && independent_day_slice_totals_profile(node)?
     {
         return Ok(Some(DescriptorProfile::RegisterTotals));
     }
@@ -2036,10 +2036,7 @@ fn explicit_information_register_profile(
     Ok(None)
 }
 
-fn independent_day_slice_totals_profile(
-    node: Node<'_, '_>,
-    version: &str,
-) -> Result<bool, ObjectError> {
+fn independent_day_slice_totals_profile(node: Node<'_, '_>) -> Result<bool, ObjectError> {
     for (field, value) in [
         ("WriteMode", "Independent"),
         ("InformationRegisterPeriodicity", "Day"),
@@ -2055,7 +2052,7 @@ fn independent_day_slice_totals_profile(
         }
     }
     let first = exact_profile_property(node, "EnableTotalsSliceFirst", "false")?
-        || (version == "2.20" && exact_profile_property(node, "EnableTotalsSliceFirst", "true")?);
+        || exact_profile_property(node, "EnableTotalsSliceFirst", "true")?;
     Ok(first
         && (exact_profile_property(node, "EnableTotalsSliceLast", "false")?
             || exact_profile_property(node, "EnableTotalsSliceLast", "true")?))

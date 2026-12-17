@@ -234,13 +234,17 @@ Explorer и штатную обратную выгрузку XML, записан
 при явном `Read=false`, а после выключения отсутствовало в нативной выгрузке.
 Фактический доступ пользователя и работа итогов в клиенте не проверялись.
 
-Для Linux 8.3.27.2342 / XML 2.20 дополнительно подтверждены два штатных
-эталона с `EnableTotalsSliceFirst=true`: Last
-[выключен](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.20/SliceFirstOn.xml)
-или [включён](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.20/SliceBothOn.xml).
+Для каждой сборки независимо подтверждены два дополнительных штатных
+эталона с `EnableTotalsSliceFirst=true`: Last выключен или включён.
+Эталоны Linux XML 2.20: [выключен](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.20/SliceFirstOn.xml),
+[включён](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.20/SliceBothOn.xml);
+Windows XML 2.22: [выключен](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.22/SliceFirstOn.xml),
+[включён](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.22/SliceBothOn.xml).
 Сохраняются прежние требования к независимому «Дню», обоим режимам
 совместимости, Taxi и явному default-off. Ни один флаг итогов не записывается
-редактором прав. В XML 2.22 варианты First=true в данном профиле не открыты.
+редактором прав. Для First=true подтверждены штатная матрица и RPC на
+нативных эталонах; обратная выгрузка записанного ESKA XML и установленный
+Explorer проверяются отдельно.
 
 ## Права регистра накопления «Остатки» и «Обороты»
 
