@@ -179,8 +179,16 @@ impl Scope {
             ("Report" | "DataProcessor", false, _) => Self::UseObject,
             ("Subsystem", true, _) => Self::VerifiedSubsystem,
             ("Subsystem", false, _) => Self::Subsystem,
-            ("ChartOfAccounts" | "ChartOfCalculationTypes", true, true) => Self::VerifiedChart,
-            ("ChartOfAccounts" | "ChartOfCalculationTypes", _, _) => Self::Chart,
+            (
+                "ChartOfAccounts" | "ChartOfCalculationTypes" | "ChartOfCharacteristicTypes",
+                true,
+                true,
+            ) => Self::VerifiedChart,
+            (
+                "ChartOfAccounts" | "ChartOfCalculationTypes" | "ChartOfCharacteristicTypes",
+                _,
+                _,
+            ) => Self::Chart,
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
             ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
@@ -318,6 +326,7 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::CalculationRegister => Some("CalculationRegister"),
         MetadataKind::ChartOfAccounts => Some("ChartOfAccounts"),
         MetadataKind::ChartOfCalculationTypes => Some("ChartOfCalculationTypes"),
+        MetadataKind::ChartOfCharacteristicTypes => Some("ChartOfCharacteristicTypes"),
         MetadataKind::Report => Some("Report"),
         MetadataKind::DataProcessor => Some("DataProcessor"),
         MetadataKind::Subsystem => Some("Subsystem"),
@@ -1016,6 +1025,7 @@ enum DescriptorProfile {
     RecorderSubordinateInformationRegister,
     VerifiedAccumulationRegister,
     VerifiedSimpleChart,
+    SimpleCharacteristicChart,
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1036,7 +1046,7 @@ impl DescriptorProfile {
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
-            Self::RecorderSubordinateInformationRegister => (
+            Self::RecorderSubordinateInformationRegister | Self::SimpleCharacteristicChart => (
                 verified_platform
                     && version == "2.20"
                     && exact_platform_modes(root_node, "Version8_3_27").is_ok_and(|exact| exact),
@@ -1185,10 +1195,10 @@ fn verified_exchange_content(
     let mut fields = item
         .children()
         .filter(|child| !ignorable_profile_node(*child));
-    let member = exchange_field(fields.next()?, (EXT, "Metadata"))?.strip_prefix("Document.")?;
+    let member = profile_scalar(fields.next()?, (EXT, "Metadata"))?.strip_prefix("Document.")?;
     if member.is_empty()
         || member.contains('.')
-        || exchange_field(fields.next()?, (EXT, "AutoRecord"))? != "Deny"
+        || profile_scalar(fields.next()?, (EXT, "AutoRecord"))? != "Deny"
         || fields.next().is_some()
     {
         return None;
@@ -1197,7 +1207,7 @@ fn verified_exchange_content(
     Some(path)
 }
 
-fn exchange_field<'a>(node: Node<'a, '_>, tag: (&str, &str)) -> Option<&'a str> {
+fn profile_scalar<'a>(node: Node<'a, '_>, tag: (&str, &str)) -> Option<&'a str> {
     if !node.has_tag_name(tag) || node.attributes().len() != 0 {
         return None;
     }
@@ -1303,6 +1313,13 @@ fn verify_descriptor(
     {
         return Ok(DescriptorProfile::VerifiedAccumulationRegister);
     }
+    if tag == "ChartOfCharacteristicTypes" {
+        return Ok(if version == "2.20" && simple_characteristic_chart(node)? {
+            DescriptorProfile::SimpleCharacteristicChart
+        } else {
+            DescriptorProfile::Simple(false)
+        });
+    }
     if matches!(tag, "ChartOfAccounts" | "ChartOfCalculationTypes") {
         let eligible = exact_profile_property(node, "UseStandardCommands", "true")?
             && if tag == "ChartOfAccounts" {
@@ -1353,6 +1370,65 @@ fn verify_descriptor(
         }
         _ => false,
     }))
+}
+
+fn simple_characteristic_chart(node: Node<'_, '_>) -> Result<bool, ObjectError> {
+    let mut children = node
+        .children()
+        .filter(|child| child.is_element() && child.tag_name().name() == "ChildObjects");
+    let empty_children = children.next().is_some_and(|group| {
+        group.has_tag_name((MD, "ChildObjects"))
+            && group.attributes().len() == 0
+            && group.children().all(ignorable_profile_node)
+    }) && children.next().is_none();
+    Ok(empty_children
+        && exact_profile_property(node, "UseStandardCommands", "true")?
+        && exact_profile_property(node, "Hierarchical", "false")?
+        && empty_profile_fields(node, &["CharacteristicExtValues", "Characteristics"])
+        && profile_field(node, "Type").is_some_and(variable_string_type)
+        && exact_profile_property(node, "DataHistory", "DontUse")?
+        && exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        && exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?)
+}
+
+fn variable_string_type(node: Node<'_, '_>) -> bool {
+    const V8: &str = "http://v8.1c.ru/8.1/data/core";
+    const XS: &str = "http://www.w3.org/2001/XMLSchema";
+    let mut children = node
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    let (Some(kind), Some(qualifiers), None) = (children.next(), children.next(), children.next())
+    else {
+        return false;
+    };
+    let Some((prefix, local)) =
+        profile_scalar(kind, (V8, "Type")).and_then(|text| text.split_once(':'))
+    else {
+        return false;
+    };
+    if local != "string"
+        || kind.lookup_namespace_uri(Some(prefix)) != Some(XS)
+        || !qualifiers.has_tag_name((V8, "StringQualifiers"))
+        || qualifiers.attributes().len() != 0
+    {
+        return false;
+    }
+    let mut fields = qualifiers
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    fields
+        .next()
+        .and_then(|field| profile_scalar(field, (V8, "Length")))
+        == Some("0")
+        && fields
+            .next()
+            .and_then(|field| profile_scalar(field, (V8, "AllowedLength")))
+            == Some("Variable")
+        && fields.next().is_none()
 }
 
 fn explicit_information_register_profile(
