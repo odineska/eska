@@ -4515,16 +4515,49 @@ fn check_workflow_profile(
 
 #[test]
 fn constant_and_common_form_8327_are_independently_scoped() {
-    const CONSTANT: &str = include_str!("../fixtures/role-rights-constant-form-2.20/Constant.xml");
-    const COMMON: &str = include_str!("../fixtures/role-rights-constant-form-2.20/CommonForm.xml");
-    const FORM: &str = include_str!("../fixtures/role-rights-constant-form-2.20/Form.xml");
-    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Constant>ПробаКонстанты</Constant><CommonForm>ПробаОбщейФормы</CommonForm></ChildObjects></Configuration></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Constant.ПробаКонстанты</name><right><name>Read</name><value>false</value></right><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>CommonForm.ПробаОбщейФормы</name><right><name>View</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    constant_and_common_form_are_independently_scoped(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        (
+            include_str!("../fixtures/role-rights-constant-form-2.20/Constant.xml"),
+            include_str!("../fixtures/role-rights-constant-form-2.20/CommonForm.xml"),
+            include_str!("../fixtures/role-rights-constant-form-2.20/Form.xml"),
+        ),
+    );
+}
+
+#[test]
+fn constant_and_common_form_854_are_independently_scoped() {
+    constant_and_common_form_are_independently_scoped(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        (
+            include_str!("../fixtures/role-rights-constant-form-2.22/Constant.xml"),
+            include_str!("../fixtures/role-rights-constant-form-2.22/CommonForm.xml"),
+            include_str!("../fixtures/role-rights-constant-form-2.22/Form.xml"),
+        ),
+    );
+}
+
+fn constant_and_common_form_are_independently_scoped(
+    version: &str,
+    build: &str,
+    compatibility: &str,
+    (constant_xml, common_xml, form_xml): (&str, &str, &str),
+) {
+    let config_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Constant>ПробаКонстанты</Constant><CommonForm>ПробаОбщейФормы</CommonForm></ChildObjects></Configuration></MetaDataObject>"#
+    );
+    let old_rights = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Constant.ПробаКонстанты</name><right><name>Read</name><value>false</value></right><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>CommonForm.ПробаОбщейФормы</name><right><name>View</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+    );
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
-    let write = |path, text| {
+    let write = |path: &str, text: &str| {
         let path = src.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
@@ -4532,18 +4565,18 @@ fn constant_and_common_form_8327_are_independently_scoped() {
     };
     fs::write(
         root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let constant = write("Constants/ПробаКонстанты.xml", CONSTANT);
-    let common = write("CommonForms/ПробаОбщейФормы.xml", COMMON);
-    let form = write("CommonForms/ПробаОбщейФормы/Ext/Form.xml", FORM);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
-    let role_desc = write(
-        "Roles/Operator.xml",
-        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+    let config = write("Configuration.xml", &config_xml);
+    let constant = write("Constants/ПробаКонстанты.xml", constant_xml);
+    let common = write("CommonForms/ПробаОбщейФормы.xml", common_xml);
+    let form = write("CommonForms/ПробаОбщейФормы/Ext/Form.xml", form_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", &old_rights);
+    let role_desc_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
     );
+    let role_desc = write("Roles/Operator.xml", &role_desc_xml);
     let mut client = Client::new(&root, "ru");
     client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
     let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
@@ -4554,7 +4587,7 @@ fn constant_and_common_form_8327_are_independently_scoped() {
     nested["objectId"] = json!("catalog:Other/form:ПробаОбщейФормы");
     assert!(client.response("metadata/roleRights", &nested)["error"].is_object());
 
-    let mut rights = OLD.to_owned();
+    let mut rights = old_rights.to_owned();
     for (id, tag, allowed) in [
         (
             "constant:ПробаКонстанты",
@@ -4569,17 +4602,17 @@ fn constant_and_common_form_8327_are_independently_scoped() {
         let mut invalid_profiles = vec![
             (
                 &config,
-                CONFIG,
-                CONFIG.replace(
+                config_xml.as_str(),
+                config_xml.replace(
                     "<InterfaceCompatibilityMode>Taxi",
                     "<InterfaceCompatibilityMode>Version8_2",
                 ),
             ),
             (
                 &config,
-                CONFIG,
-                CONFIG.replace(
-                    "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+                config_xml.as_str(),
+                config_xml.replace(
+                    &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
                     "<ConfigurationExtensionCompatibilityMode>DontUse",
                 ),
             ),
@@ -4590,49 +4623,85 @@ fn constant_and_common_form_8327_are_independently_scoped() {
             ),
         ];
         if is_form {
+            if version == "2.22" {
+                const MODE: &str =
+                    "<UseInInterfaceCompatibilityMode>Any</UseInInterfaceCompatibilityMode>";
+                invalid_profiles.extend([
+                    (&common, common_xml, common_xml.replace(MODE, "")),
+                    (
+                        &common,
+                        common_xml,
+                        common_xml.replace(MODE, &MODE.replace("Any", "Taxi")),
+                    ),
+                    (
+                        &common,
+                        common_xml,
+                        common_xml.replace(
+                            MODE,
+                            &MODE
+                                .replace(
+                                    "UseInInterfaceCompatibilityMode",
+                                    "f:UseInInterfaceCompatibilityMode",
+                                )
+                                .replace(
+                                    "<f:UseInInterfaceCompatibilityMode>",
+                                    "<f:UseInInterfaceCompatibilityMode xmlns:f=\"urn:foreign\">",
+                                ),
+                        ),
+                    ),
+                ]);
+            }
             invalid_profiles.extend([
                 (
                     &common,
-                    COMMON,
-                    COMMON.replace("<FormType>Managed", "<FormType>Ordinary"),
+                    common_xml,
+                    common_xml.replace("<FormType>Managed", "<FormType>Ordinary"),
                 ),
                 (
                     &common,
-                    COMMON,
-                    COMMON.replace("MobilePlatformApplication", "Unknown"),
+                    common_xml,
+                    common_xml.replace("MobilePlatformApplication", "Unknown"),
                 ),
-                (&form, FORM, FORM.replace("xcf/logform", "xcf/other")),
-                (&form, FORM, format!("{FORM}{}", " ".repeat(64 * 1024))),
                 (
                     &form,
-                    FORM,
-                    FORM.replace("version=\"2.20\"", "version=\"2.22\""),
+                    form_xml,
+                    form_xml.replace("xcf/logform", "xcf/other"),
+                ),
+                (
+                    &form,
+                    form_xml,
+                    format!("{form_xml}{}", " ".repeat(64 * 1024)),
+                ),
+                (
+                    &form,
+                    form_xml,
+                    form_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
                 ),
             ]);
         } else {
             invalid_profiles.extend([
                 (
                     &constant,
-                    CONSTANT,
-                    CONSTANT.replace("<v8:Type>xs:string", "<v8:Type>xs:decimal"),
+                    constant_xml,
+                    constant_xml.replace("<v8:Type>xs:string", "<v8:Type>xs:decimal"),
                 ),
                 (
                     &constant,
-                    CONSTANT,
-                    CONSTANT.replace(
+                    constant_xml,
+                    constant_xml.replace(
                         "<DefaultForm/>",
                         "<DefaultForm>CommonForm.Форма</DefaultForm>",
                     ),
                 ),
                 (
                     &constant,
-                    CONSTANT,
-                    CONSTANT.replace("<PasswordMode>false", "<PasswordMode>true"),
+                    constant_xml,
+                    constant_xml.replace("<PasswordMode>false", "<PasswordMode>true"),
                 ),
                 (
                     &constant,
-                    CONSTANT,
-                    CONSTANT.replace("<DataHistory>DontUse", "<DataHistory>Use"),
+                    constant_xml,
+                    constant_xml.replace("<DataHistory>DontUse", "<DataHistory>Use"),
                 ),
             ]);
         }
@@ -4726,15 +4795,15 @@ fn constant_and_common_form_8327_are_independently_scoped() {
         );
         let plan = client.request("metadata/roleRightsPreview", &args);
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
-        let (stale_path, stale_text) = if is_form {
-            (&form, FORM)
-        } else {
-            (&constant, CONSTANT)
-        };
-        fs::write(stale_path, format!("{stale_text}\n")).unwrap();
-        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), rights);
-        fs::write(stale_path, stale_text).unwrap();
+        let target_xml = if is_form { common_xml } else { constant_xml };
+        for (stale_path, stale_text) in
+            std::iter::once((target, target_xml)).chain(is_form.then_some((&form, form_xml)))
+        {
+            fs::write(stale_path, format!("{stale_text}\n")).unwrap();
+            assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), rights);
+            fs::write(stale_path, stale_text).unwrap();
+        }
         let applied = client.request("metadata/roleRightsApply", &args);
         let written = applied["paths"].as_array().unwrap();
         assert_eq!(written.len(), 1);
@@ -4771,10 +4840,10 @@ fn constant_and_common_form_8327_are_independently_scoped() {
     assert!(rights.contains("<name>ReadDataHistory</name><value>false</value>"));
     assert!(!form.parent().unwrap().join("Form/Module.bsl").exists());
     for (path, original) in [
-        (config, CONFIG),
-        (common, COMMON),
-        (constant, CONSTANT),
-        (form, FORM),
+        (config, config_xml.as_str()),
+        (common, common_xml),
+        (constant, constant_xml),
+        (form, form_xml),
     ] {
         assert_eq!(fs::read_to_string(path).unwrap(), original);
     }

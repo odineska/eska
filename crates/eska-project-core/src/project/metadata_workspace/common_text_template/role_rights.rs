@@ -1094,18 +1094,13 @@ impl DescriptorProfile {
             | Self::VerifiedSimpleChart => (verified_platform, None),
             Self::SimpleCharacteristicChart
             | Self::WorkflowTask
+            | Self::SimpleConstant
             | Self::RecorderSubordinateInformationRegister => (
                 verified_platform && native_taxi_modes(root_node, version),
                 None,
             ),
-            Self::SimpleConstant => (
-                verified_platform && version == "2.20" && native_taxi_modes(root_node, version),
-                None,
-            ),
             Self::ManagedCommonForm
-                if verified_platform
-                    && version == "2.20"
-                    && native_taxi_modes(root_node, version) =>
+                if verified_platform && native_taxi_modes(root_node, version) =>
             {
                 let path = verified_common_form_body(inputs, root, object_desc, version);
                 (path.is_some(), path)
@@ -1463,7 +1458,9 @@ fn constant_or_common_form_profile(
     tag: &str,
     version: &str,
 ) -> Result<DescriptorProfile, ObjectError> {
-    if version != "2.20" || !exact_profile_property(node, "UseStandardCommands", "true")? {
+    if !matches!(version, "2.20" | "2.22")
+        || !exact_profile_property(node, "UseStandardCommands", "true")?
+    {
         return Ok(DescriptorProfile::Simple(false));
     }
     if tag == "Constant"
@@ -1482,6 +1479,8 @@ fn constant_or_common_form_profile(
     }
     if tag == "CommonForm"
         && exact_profile_property(node, "FormType", "Managed")?
+        && (version == "2.20"
+            || exact_profile_property(node, "UseInInterfaceCompatibilityMode", "Any")?)
         && profile_field(node, "UsePurposes").is_some_and(managed_application_purposes)
     {
         return Ok(DescriptorProfile::ManagedCommonForm);
@@ -1718,6 +1717,8 @@ fn verified_platform(
             | "ChartOfCharacteristicTypes"
             | "BusinessProcess"
             | "Task"
+            | "Constant"
+            | "CommonForm"
             | "ExchangePlan",
         ) => exact_platform_modes(root, "Version8_5_4"),
         _ => Ok(false),
