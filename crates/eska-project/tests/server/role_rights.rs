@@ -5037,16 +5037,40 @@ fn role_rights_monthly_information_register_requires_the_native_profile() {
 
 #[test]
 fn role_rights_external_source_only_edits_use_on_empty_native_root() {
-    const SOURCE: &str = include_str!("../fixtures/role-rights-external-root-2.20/Remote.xml");
-    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExternalDataSource>Remote</ExternalDataSource></ChildObjects></Configuration></MetaDataObject>"#;
-    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object><object><name>Catalog.Other</name><right><name>Read</name><value>true</value></right></object></Rights>"#;
+    check_external_source_rights(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-external-root-2.20/Remote.xml"),
+    );
+}
+
+#[test]
+fn role_rights_external_source_854_only_edits_use_on_empty_native_root() {
+    check_external_source_rights(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-external-root-2.22/Remote.xml"),
+    );
+}
+
+fn check_external_source_rights(version: &str, build: &str, compatibility: &str, source_xml: &str) {
+    let config_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExternalDataSource>Remote</ExternalDataSource></ChildObjects></Configuration></MetaDataObject>"#
+    );
+    let role_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
+    );
+    let old_rights = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object><object><name>Catalog.Other</name><right><name>Read</name><value>true</value></right></object></Rights>"#
+    );
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     fs::write(
         root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
     let src = root.join("src");
@@ -5056,10 +5080,10 @@ fn role_rights_external_source_only_edits_use_on_empty_native_root() {
         fs::write(&path, data).unwrap();
         path
     };
-    let config = write("Configuration.xml", CONFIG);
-    let role = write("Roles/Operator.xml", ROLE);
-    let source = write("ExternalDataSources/Remote.xml", SOURCE);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config = write("Configuration.xml", config_xml.as_str());
+    let role = write("Roles/Operator.xml", role_xml.as_str());
+    let source = write("ExternalDataSources/Remote.xml", source_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", old_rights.as_str());
 
     let mut client = Client::new(&root, "ru");
     client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
@@ -5085,55 +5109,55 @@ fn role_rights_external_source_only_edits_use_on_empty_native_root() {
     for (path, old, changed) in [
         (
             &source,
-            SOURCE,
-            SOURCE.replace(
+            source_xml,
+            source_xml.replace(
                 "<ChildObjects/>",
                 "<ChildObjects><Table>Nested</Table></ChildObjects>",
             ),
         ),
         (
             &source,
-            SOURCE,
-            SOURCE.replace("<ChildObjects/>", "<ChildObjects/><ChildObjects/>"),
+            source_xml,
+            source_xml.replace("<ChildObjects/>", "<ChildObjects/><ChildObjects/>"),
         ),
         (
             &source,
-            SOURCE,
-            SOURCE.replace("<Comment/>", "<ConnectionString/>"),
+            source_xml,
+            source_xml.replace("<Comment/>", "<ConnectionString/>"),
         ),
         (
             &source,
-            SOURCE,
-            SOURCE.replace("<Comment/>", "<Other xmlns='urn:unknown'/>"),
+            source_xml,
+            source_xml.replace("<Comment/>", "<Other xmlns='urn:unknown'/>"),
         ),
         (
             &source,
-            SOURCE,
-            SOURCE.replace(
+            source_xml,
+            source_xml.replace(
                 "<DataLockControlMode>Automatic",
                 "<DataLockControlMode>Managed",
             ),
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
                 "<ConfigurationExtensionCompatibilityMode>DontUse",
             ),
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
+            config_xml.as_str(),
+            config_xml.replace(
                 "<InterfaceCompatibilityMode>Taxi",
                 "<InterfaceCompatibilityMode>Version8_2",
             ),
         ),
         (
             &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            old_rights.as_str(),
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
         ),
     ] {
         assert_ne!(old, changed);
@@ -5146,10 +5170,20 @@ fn role_rights_external_source_only_edits_use_on_empty_native_root() {
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
         assert_eq!(
             fs::read_to_string(&body).unwrap(),
-            if path == &body { changed.as_str() } else { OLD }
+            if path == &body {
+                changed.as_str()
+            } else {
+                old_rights.as_str()
+            }
         );
         fs::write(path, old).unwrap();
     }
+    let mixed = source_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\"");
+    assert_ne!(mixed, source_xml);
+    fs::write(&source, mixed).unwrap();
+    assert!(client.response("metadata/roleRights", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights);
+    fs::write(&source, source_xml).unwrap();
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["writable"], true);
     assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
@@ -5173,12 +5207,12 @@ fn role_rights_external_source_only_edits_use_on_empty_native_root() {
         false
     );
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     fs::remove_dir(&source_dir).unwrap();
-    fs::write(&source, format!("{SOURCE}\n")).unwrap();
+    fs::write(&source, format!("{source_xml}\n")).unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
-    fs::write(&source, SOURCE).unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
+    fs::write(&source, source_xml).unwrap();
     let granted = client.request("metadata/roleRightsApply", &args);
     let paths = granted["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 1);
@@ -5189,7 +5223,7 @@ fn role_rights_external_source_only_edits_use_on_empty_native_root() {
     let added = "<object><name>ExternalDataSource.Remote</name><right><name>Use</name><value>true</value></right></object>";
     assert_eq!(
         fs::read_to_string(&body).unwrap(),
-        OLD.replace("</Rights>", &format!("{added}</Rights>"))
+        old_rights.replace("</Rights>", &format!("{added}</Rights>"))
     );
     args["generation"] = granted["generation"].clone();
     args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
@@ -5199,12 +5233,16 @@ fn role_rights_external_source_only_edits_use_on_empty_native_root() {
     client.request("metadata/roleRightsApply", &args);
     assert_eq!(
         fs::read_to_string(&body).unwrap(),
-        OLD.replace(
+        old_rights.replace(
             "</Rights>",
             &format!("{}</Rights>", added.replace("<value>true", "<value>false"))
         )
     );
-    for (path, old) in [(config, CONFIG), (role, ROLE), (source, SOURCE)] {
+    for (path, old) in [
+        (config, config_xml.as_str()),
+        (role, role_xml.as_str()),
+        (source, source_xml),
+    ] {
         assert_eq!(fs::read_to_string(path).unwrap(), old);
     }
     assert!(!source_dir.exists());

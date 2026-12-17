@@ -1115,7 +1115,6 @@ impl DescriptorProfile {
             Self::EmptyExternalSource => {
                 // Capture absence without listing or reading potential connection files.
                 let supported = verified_platform
-                    && version == "2.20"
                     && native_taxi_modes(root_node, version)
                     && inputs
                         .directory(root, &object_desc.with_extension(""))
@@ -1417,11 +1416,13 @@ fn verify_descriptor(
         return simple_account_or_calculation_chart(node, tag, version);
     }
     if tag == "ExternalDataSource" {
-        return Ok(if version == "2.20" && empty_external_source(node, name) {
-            DescriptorProfile::EmptyExternalSource
-        } else {
-            DescriptorProfile::Simple(false)
-        });
+        return Ok(
+            if matches!(version, "2.20" | "2.22") && empty_external_source(node, name) {
+                DescriptorProfile::EmptyExternalSource
+            } else {
+                DescriptorProfile::Simple(false)
+            },
+        );
     }
     if matches!(tag, "Constant" | "CommonForm") {
         return constant_or_common_form_profile(node, tag, version);
@@ -1808,6 +1809,7 @@ fn verified_platform(
             | "Document"
             | "Report"
             | "DataProcessor"
+            | "ExternalDataSource"
             | "InformationRegister"
             | "AccumulationRegister"
             | "AccountingRegister"
