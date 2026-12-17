@@ -2271,7 +2271,9 @@ fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
 fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers() {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
-    const STOCK_CHART: &str = include_str!("../fixtures/role-rights-accounting-2.22/Chart.xml");
+    const STOCK_ACCOUNTS: &str = include_str!("../fixtures/role-rights-accounting-2.22/Chart.xml");
+    const STOCK_CALCULATION: &str =
+        include_str!("../fixtures/role-rights-calculation-2.22/Chart.xml");
     let rules = [
         ("Read", &[][..]),
         ("Update", &["Read"][..]),
@@ -2322,25 +2324,19 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
             (extra, "2.20", "8.3.27.2342", MODES_83, true, false),
             (extra, "2.20", "8.5.4.2072", MODES_85, false, false),
             (extra, "2.22", "8.3.27.2342", MODES_83, false, false),
-            (
-                extra,
-                "2.22",
-                "8.5.4.2072",
-                MODES_85,
-                false,
-                kind == "ChartOfAccounts",
-            ),
+            (extra, "2.22", "8.5.4.2072", MODES_85, false, true),
             (changed, "2.22", "8.5.4.2072", MODES_85, false, false),
             (extra, "2.22", "8.5.4.2072", MODES_85, true, false),
             (extra, "2.22", "8.5.4.2072", MODES_83, false, false),
             (extra, "2.22", "8.5.4.2028", MODES_85, false, false),
         ] {
-            let native = version == "2.22" && kind == "ChartOfAccounts" && profile == extra;
-            let name = if native {
-                "ПробаСчетов"
+            let native = version == "2.22" && profile == extra;
+            let (stock_name, stock_chart) = if kind == "ChartOfAccounts" {
+                ("ПробаСчетов", STOCK_ACCOUNTS)
             } else {
-                "Plan"
+                ("ПробаВидовРасчета", STOCK_CALCULATION)
             };
+            let name = if native { stock_name } else { "Plan" };
             let dir = support::TestDir::new();
             let root = dir.0.join("rights");
             create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -2365,7 +2361,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
             fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
             let chart_path = src.join(folder).join(format!("{name}.xml"));
             let chart = if native {
-                STOCK_CHART.to_owned()
+                stock_chart.to_owned()
             } else {
                 xml(&format!(
                     r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>{name}</Name><UseStandardCommands>true</UseStandardCommands>{profile}</Properties></{kind}>"#
@@ -2487,11 +2483,22 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                 );
                 assert_eq!(fs::read_to_string(&body).unwrap(), rls);
                 fs::write(&body, &old).unwrap();
-                for wrong in [
+                let mut invalid_charts = vec![
                     chart.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
                     chart.replace("<UseStandardCommands>true</UseStandardCommands>", "<UseStandardCommands xmlns='urn:other'>true</UseStandardCommands>"),
                     chart.replace("<UseStandardCommands>true</UseStandardCommands>", "<UseStandardCommands>true</UseStandardCommands><UseStandardCommands>false</UseStandardCommands>"),
-                ] {
+                ];
+                if kind == "ChartOfCalculationTypes" {
+                    invalid_charts.extend([
+                        chart.replace(
+                            "<DependenceOnCalculationTypes>DontUse",
+                            "<DependenceOnCalculationTypes>DependsOn",
+                        ),
+                        chart.replace("<BaseCalculationTypes/>", ""),
+                    ]);
+                }
+                for wrong in invalid_charts {
+                    assert_ne!(wrong, chart);
                     fs::write(&chart_path, wrong).unwrap();
                     let read = client.request("metadata/roleRights", &args);
                     assert_eq!(read["writable"], false);
@@ -3144,7 +3151,7 @@ fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights(
         other["objectId"] = json!(format!("{chart_id}:{chart_name}"));
         assert_eq!(
             client.request("metadata/roleRights", &other)["writable"],
-            chart_tag == "ChartOfAccounts"
+            true
         );
         let mut invalid_profiles = vec![
             (
