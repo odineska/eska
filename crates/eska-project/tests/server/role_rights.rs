@@ -6436,3 +6436,245 @@ fn check_accumulation_totals(
     assert_eq!(fs::read_to_string(&body).unwrap(), old_rights);
     mixed.finish();
 }
+
+#[test]
+fn role_rights_information_register_slice_totals_are_independent_in_both_8327_profiles() {
+    const OFF: &str =
+        include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOff.xml");
+    const ON: &str = include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOn.xml");
+    const FIRST: &str = "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>";
+    const LAST: &str = "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>";
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister></ChildObjects></Configuration></MetaDataObject>"#;
+    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Read</name><value>false</value></right><right><name>TotalsControl</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let settings = root.join("eska.toml");
+    let src = root.join("src");
+    let write = |path: &str, data: &str| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    };
+    fs::write(
+        &settings,
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let config = write("Configuration.xml", CONFIG);
+    let role = write("Roles/Operator.xml", ROLE);
+    let register = write("InformationRegisters/ПробаПрав.xml", OFF);
+    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+
+    let mut client = Client::new(&root, "ru");
+    let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
+    let open_args = json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false});
+    client.request("initialize", &init);
+    let open = client.request("workspace/open", &open_args);
+    let identity = |open: &serde_json::Value| {
+        let p = &open["projects"][0];
+        json!({"sessionId":open["sessionId"],"projectId":p["projectId"],"generation":p["generation"],
+            "objectId":"information-register:ПробаПрав","roleId":"role:Operator"})
+    };
+    let mut args = identity(&open);
+    let rights = |state: &serde_json::Value| {
+        state["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["editable"] == true)
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let ordinary: std::collections::BTreeSet<_> =
+        ["Read", "Update", "View", "Edit"].map(str::to_owned).into();
+    for (path, old, changed, ordinary_retained) in [
+        (
+            &register,
+            OFF,
+            OFF.replace(FIRST, &FIRST.replace("false", "true")),
+            true,
+        ),
+        (&register, OFF, OFF.replace(LAST, ""), true),
+        (
+            &register,
+            OFF,
+            OFF.replace(LAST, &format!("{LAST}{LAST}")),
+            true,
+        ),
+        (
+            &register,
+            OFF,
+            OFF.replace(
+                LAST,
+                &LAST.replace(
+                    "<EnableTotalsSliceLast>",
+                    "<EnableTotalsSliceLast xmlns='urn:unknown'>",
+                ),
+            ),
+            true,
+        ),
+        (
+            &register,
+            OFF,
+            OFF.replace(
+                "<InformationRegisterPeriodicity>Day",
+                "<InformationRegisterPeriodicity>Nonperiodical",
+            ),
+            true,
+        ),
+        (
+            &register,
+            OFF,
+            OFF.replace(
+                "<InformationRegisterPeriodicity>Day",
+                "<InformationRegisterPeriodicity>Month",
+            ),
+            false,
+        ),
+        (
+            &register,
+            OFF,
+            OFF.replace("<WriteMode>Independent", "<WriteMode>RecorderSubordinate"),
+            false,
+        ),
+        (
+            &register,
+            OFF,
+            OFF.replace("<MainFilterOnPeriod>true", "<MainFilterOnPeriod>false"),
+            true,
+        ),
+        (
+            &register,
+            OFF,
+            OFF.replace("<DataHistory>DontUse", "<DataHistory>Use"),
+            true,
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+                "<ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+            true,
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+            true,
+        ),
+        (
+            &body,
+            OLD,
+            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            false,
+        ),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        let editable = rights(&state);
+        assert!(!editable.contains("TotalsControl"));
+        assert_eq!(editable == ordinary, ordinary_retained);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"TotalsControl","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            if path == &body { changed.as_str() } else { OLD }
+        );
+        fs::write(path, old).unwrap();
+    }
+
+    let mut extended = ordinary.clone();
+    extended.insert("TotalsControl".to_owned());
+    for (selected, alternate) in [(OFF, ON), (ON, OFF)] {
+        fs::write(&register, selected).unwrap();
+        let pair = client.request("metadata/roleRights", &args);
+        assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
+        assert_eq!(rights(&pair), extended);
+        args["snapshot"] = pair["snapshot"].clone();
+        for changes in [
+            json!([{"name":"TotalsControl","enabled":true}]),
+            json!([{"name":"TotalsControl","enabled":true},{"name":"Read","enabled":false}]),
+            json!([{"name":"Read","enabled":false},{"name":"TotalsControl","enabled":true}]),
+        ] {
+            args["changes"] = changes;
+            let plan = client.request("metadata/roleRightsPreview", &args);
+            assert_eq!(
+                plan["changes"],
+                json!([{"name":"TotalsControl","before":false,"after":true}])
+            );
+        }
+        args["changes"] = json!([{"name":"TotalsControl","enabled":true}]);
+        let plan = client.request("metadata/roleRightsPreview", &args);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        fs::write(&register, alternate).unwrap();
+        assert_eq!(
+            rights(&client.request("metadata/roleRights", &args)),
+            extended
+        );
+        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+        fs::write(&register, selected).unwrap();
+        let granted = client.request("metadata/roleRightsApply", &args);
+        let paths = granted["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), 1);
+        assert!(
+            std::path::Path::new(paths[0]["value"].as_str().unwrap())
+                .ends_with("Roles/Operator/Ext/Rights.xml")
+        );
+        let updated = OLD.replace(
+            "<name>TotalsControl</name><value>false",
+            "<name>TotalsControl</name><value>true",
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), updated);
+        args["generation"] = granted["generation"].clone();
+        args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+        args["changes"] = json!([{"name":"TotalsControl","enabled":false}]);
+        let plan = client.request("metadata/roleRightsPreview", &args);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let revoked = client.request("metadata/roleRightsApply", &args);
+        args["generation"] = revoked["generation"].clone();
+        assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+        assert_eq!(fs::read_to_string(&register).unwrap(), selected);
+    }
+    assert_eq!(fs::read_to_string(&config).unwrap(), CONFIG);
+    assert_eq!(fs::read_to_string(&role).unwrap(), ROLE);
+    client.finish();
+
+    fs::write(
+        settings,
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    for (path, old) in [
+        (&config, CONFIG),
+        (&role, ROLE),
+        (&register, ON),
+        (&body, OLD),
+    ] {
+        fs::write(
+            path,
+            old.replace("version=\"2.20\"", "version=\"2.22\"")
+                .replace("Version8_3_27", "Version8_5_4"),
+        )
+        .unwrap();
+    }
+    let mut windows = Client::new(&root, "ru");
+    windows.request("initialize", &init);
+    let open = windows.request("workspace/open", &open_args);
+    assert_eq!(
+        rights(&windows.request("metadata/roleRights", &identity(&open))),
+        ordinary
+    );
+    windows.finish();
+}

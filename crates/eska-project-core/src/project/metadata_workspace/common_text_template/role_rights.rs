@@ -73,7 +73,7 @@ const POSTING_RIGHTS: &[Rule] = &[
 ];
 // Same four separately tested rights for daily or nonperiodical independent information registers
 // and the verified accumulation, accounting, and calculation profiles in native XML 2.20.
-const ACCUMULATION_TOTALS_RIGHTS: &[Rule] = &[("TotalsControl", &[])];
+const TOTALS_CONTROL_RIGHTS: &[Rule] = &[("TotalsControl", &[])];
 const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
     ("Read", &[]),
     ("Update", &["Read"]),
@@ -150,7 +150,7 @@ enum Scope {
     CatalogInputByString,
     Register,
     VerifiedRegister,
-    AccumulationTotals,
+    RegisterTotals,
     UseObject,
     VerifiedUseObject,
     ExternalSource,
@@ -181,7 +181,7 @@ enum ExtraRules {
     None,
     ExchangeInteractive,
     DocumentInput,
-    AccumulationTotals,
+    RegisterTotals,
 }
 impl Scope {
     fn new(
@@ -193,10 +193,10 @@ impl Scope {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
             ("Configuration", false, _) => Self::Configuration,
-            ("AccumulationRegister", true, true)
-                if matches!(extra, ExtraRules::AccumulationTotals) =>
+            ("AccumulationRegister" | "InformationRegister", true, true)
+                if matches!(extra, ExtraRules::RegisterTotals) =>
             {
-                Self::AccumulationTotals
+                Self::RegisterTotals
             }
             (
                 "InformationRegister"
@@ -265,7 +265,7 @@ impl Scope {
                 | Self::CatalogInputByString,
                 false,
             ) => Self::Object,
-            (Self::VerifiedRegister | Self::AccumulationTotals, false) => Self::Register,
+            (Self::VerifiedRegister | Self::RegisterTotals, false) => Self::Register,
             (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedExternalSource, false) => Self::ExternalSource,
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
@@ -545,7 +545,7 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
         Scope::VerifiedExternalSource => [EXTERNAL_SOURCE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister | Scope::VerifiedConstant => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
-        Scope::AccumulationTotals => [VERIFIED_REGISTER_RIGHTS, ACCUMULATION_TOTALS_RIGHTS, &[]],
+        Scope::RegisterTotals => [VERIFIED_REGISTER_RIGHTS, TOTALS_CONTROL_RIGHTS, &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
     let document_input = matches!(p.scope, Scope::InputByStringDocument)
@@ -651,7 +651,7 @@ fn validate_dependencies(
         let verified = matches!(
             p.scope,
             Scope::VerifiedRegister
-                | Scope::AccumulationTotals
+                | Scope::RegisterTotals
                 | Scope::VerifiedUseObject
                 | Scope::VerifiedSubsystem
                 | Scope::VerifiedChart
@@ -1148,7 +1148,7 @@ enum DescriptorProfile {
     IndependentInformationRegister,
     RecorderSubordinateInformationRegister,
     VerifiedAccumulationRegister,
-    AccumulationTotals,
+    RegisterTotals,
     VerifiedSimpleChart,
     SimpleCharacteristicChart,
     Chart(TypedReference),
@@ -1177,7 +1177,7 @@ impl DescriptorProfile {
             | Self::InputByStringDocument
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
-            | Self::AccumulationTotals
+            | Self::RegisterTotals
             | Self::VerifiedSimpleChart => (verified_platform, None),
             Self::SimpleCharacteristicChart
             | Self::CatalogInputByString
@@ -1247,7 +1247,7 @@ fn select_scope(
 ) -> Result<(Scope, Option<PathBuf>), ObjectError> {
     let document_input = matches!(evidence, DescriptorProfile::InputByStringDocument)
         && native_taxi_modes(root_node, version);
-    let accumulation_totals = matches!(evidence, DescriptorProfile::AccumulationTotals)
+    let register_totals = matches!(evidence, DescriptorProfile::RegisterTotals)
         && native_taxi_modes(root_node, version);
     let (descriptor_profile, profile_path) = evidence.check(
         verified,
@@ -1265,8 +1265,8 @@ fn select_scope(
         ExtraRules::ExchangeInteractive
     } else if document_input {
         ExtraRules::DocumentInput
-    } else if accumulation_totals {
-        ExtraRules::AccumulationTotals
+    } else if register_totals {
+        ExtraRules::RegisterTotals
     } else {
         ExtraRules::None
     };
@@ -1520,7 +1520,7 @@ fn verify_descriptor(
         return Ok(profile);
     }
     if tag == "InformationRegister"
-        && let Some(profile) = explicit_information_register_profile(node, version)?
+        && let Some(profile) = explicit_information_register_profile(node, version, bytes.len())?
     {
         return Ok(profile);
     }
@@ -1572,7 +1572,7 @@ fn accumulation_register_profile(
         && exact_profile_property(node, "DataLockControlMode", "Managed")?
         && exact_profile_property(node, "UseStandardCommands", "true")?
     {
-        return Ok(Some(DescriptorProfile::AccumulationTotals));
+        return Ok(Some(DescriptorProfile::RegisterTotals));
     }
     Ok((version == "2.22"
         && (exact_profile_property(node, "RegisterType", "Balance")?
@@ -1986,7 +1986,14 @@ fn variable_string_type(node: Node<'_, '_>) -> bool {
 fn explicit_information_register_profile(
     node: Node<'_, '_>,
     version: &str,
+    descriptor_size: usize,
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
+    if version == "2.20"
+        && descriptor_size <= 64 * 1024
+        && independent_day_slice_totals_profile(node)?
+    {
+        return Ok(Some(DescriptorProfile::RegisterTotals));
+    }
     if matches!(version, "2.20" | "2.22")
         && exact_profile_property(node, "WriteMode", "RecorderSubordinate")?
         && (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
@@ -2027,6 +2034,28 @@ fn explicit_information_register_profile(
         return Ok(Some(DescriptorProfile::IndependentInformationRegister));
     }
     Ok(None)
+}
+
+fn independent_day_slice_totals_profile(node: Node<'_, '_>) -> Result<bool, ObjectError> {
+    for (field, value) in [
+        ("WriteMode", "Independent"),
+        ("InformationRegisterPeriodicity", "Day"),
+        ("UseStandardCommands", "true"),
+        ("MainFilterOnPeriod", "true"),
+        ("DataLockControlMode", "Managed"),
+        ("EnableTotalsSliceFirst", "false"),
+        ("DataHistory", "DontUse"),
+        ("UpdateDataHistoryImmediatelyAfterWrite", "false"),
+        ("ExecuteAfterWriteDataHistoryVersionProcessing", "false"),
+    ] {
+        if !exact_profile_property(node, field, value)? {
+            return Ok(false);
+        }
+    }
+    Ok(
+        exact_profile_property(node, "EnableTotalsSliceLast", "false")?
+            || exact_profile_property(node, "EnableTotalsSliceLast", "true")?,
+    )
 }
 
 fn posting_profile(node: Node<'_, '_>, version: &str) -> Result<bool, ObjectError> {
