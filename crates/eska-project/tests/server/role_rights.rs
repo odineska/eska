@@ -7641,3 +7641,50 @@ fn assert_role_relation_freshness(
     assert_eq!(failure["incomplete"][0]["reason"], "rightsInvalid");
     assert_eq!(fs::read_to_string(&reader).unwrap(), changed);
 }
+#[test]
+fn extension_creation_rpc_registers_a_role_without_assigning_any_rights() {
+    let stand = support::TestDir::new();
+    let source = stand.0.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        stand.0.join("eska.toml"),
+        "[project]\ntype='extension'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let file = source.join("Configuration.xml");
+    let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><NamePrefix>F_</NamePrefix></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    fs::write(&file, xml).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":120},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut ctx = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"]});
+    let schema = client.request("metadata/objectSchema", &ctx);
+    assert!(schema["kinds"].as_array().unwrap().contains(&json!("Role")));
+    assert_eq!(schema["namePrefix"], "F_");
+    let mut request = ctx.clone();
+    request["request"] = json!({"operation":"create","kind":"Role","name":"F_Review"});
+    let preview = client.request("metadata/previewObject", &request);
+    assert_eq!(preview["objectId"], "role:F_Review");
+    assert_eq!(preview["files"].as_array().unwrap().len(), 3);
+    assert_eq!(fs::read_to_string(&file).unwrap(), xml);
+    let payload = source.join("Roles/F_Review/Ext/Rights.xml");
+    assert!(!payload.exists());
+    ctx["prepared"] = preview["prepared"].clone();
+    let mut forged = ctx.clone();
+    forged["prepared"]["expectedOutputSnapshot"] = "wrong".into();
+    assert!(client.response("metadata/applyObject", &forged)["error"].is_object());
+    assert!(!payload.exists());
+    let applied = client.request("metadata/applyObject", &ctx);
+    assert_eq!(applied["objectId"], "role:F_Review");
+    let rights = fs::read_to_string(payload).unwrap();
+    assert!(rights.contains("<setForNewObjects>false</setForNewObjects>"));
+    assert!(!rights.contains("<object>") && !rights.contains("<right>"));
+    assert!(
+        fs::read_to_string(file)
+            .unwrap()
+            .contains("<Role>F_Review</Role>")
+    );
+    assert!(client.response("metadata/applyObject", &ctx)["error"].is_object());
+    client.finish();
+}

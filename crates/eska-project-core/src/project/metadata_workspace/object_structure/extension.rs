@@ -31,6 +31,7 @@ struct ExtensionProfile {
     prefix: String,
     compatibility: [u32; 3],
     own_resources_220: bool,
+    empty_role_220: bool,
 }
 
 impl ExtensionProfile {
@@ -47,6 +48,9 @@ impl ExtensionProfile {
         }
         if self.own_resources_220 {
             kinds.extend([MetadataKind::CommonModule, MetadataKind::CommonPicture]);
+        }
+        if self.empty_role_220 {
+            kinds.push(MetadataKind::Role);
         }
         kinds
     }
@@ -397,9 +401,14 @@ fn extension_profile(
     let own_resources_220 = document.root_element().attribute("version") == Some("2.20")
         && compatibility >= [8, 3, 11]
         && platform.is_none_or(|value| value.series_components() >= [8, 3, 11]);
+    let empty_role_220 = own_resources_220
+        && single("ConfigurationExtensionPurpose") == Some("Customization")
+        && single("ConfigurationExtensionCompatibilityMode") == Some("Version8_3_27")
+        && platform.is_some_and(|value| value.as_str() == "8.3.27.2342");
     Ok(ExtensionProfile {
         prefix: prefix.to_owned(),
         compatibility,
         own_resources_220,
+        empty_role_220,
     })
 }

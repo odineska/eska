@@ -13,6 +13,17 @@ use crate::project::{
 };
 use std::collections::BTreeMap;
 
+// Native 8.3.27.2342 emits these flags even for a role that has no object records.
+const EMPTY_EXTENSION_ROLE_RIGHTS_220: &str = concat!(
+    "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n",
+    "<Rights xmlns=\"http://v8.1c.ru/8.2/roles\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" ",
+    "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"Rights\" version=\"2.20\">\r\n",
+    "\t<setForNewObjects>false</setForNewObjects>\r\n",
+    "\t<setForAttributesByDefault>true</setForAttributesByDefault>\r\n",
+    "\t<independentRightsOfChildObjects>false</independentRightsOfChildObjects>\r\n",
+    "</Rights>"
+);
+
 #[derive(Clone, Copy)]
 pub(super) struct CreationData<'a> {
     pub identities: Option<&'a BTreeMap<String, String>>,
@@ -88,6 +99,15 @@ impl ProjectSession {
                         after: Some(bytes),
                     });
                 }
+            }
+            if kind == MetadataKind::Role && self.structural_extension() {
+                let rights = path.with_extension("").join("Ext/Rights.xml");
+                super::copying::ensure_absent(&root, inputs, &rights, &id)?;
+                plan.files.push(FileChange {
+                    path: rights,
+                    before: None,
+                    after: Some(EMPTY_EXTENSION_ROLE_RIGHTS_220.as_bytes().to_vec()),
+                });
             }
             if matches!(kind, MetadataKind::Form | MetadataKind::CommonForm) {
                 let payload = path.with_extension("").join("Ext/Form.xml");

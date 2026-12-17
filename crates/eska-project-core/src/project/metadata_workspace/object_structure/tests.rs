@@ -4167,3 +4167,105 @@ fn extension_own_common_picture_creates_descriptor_without_payload() {
             .is_none()
     );
 }
+
+#[test]
+fn extension_role_creation_requires_the_confirmed_empty_rights_profile() {
+    for (xml, compatibility, purpose, platform, allowed) in [
+        (
+            "2.20",
+            "Version8_3_27",
+            "Customization",
+            "8.3.27.2342",
+            true,
+        ),
+        (
+            "2.22",
+            "Version8_3_27",
+            "Customization",
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "2.20",
+            "Version8_3_26",
+            "Customization",
+            "8.3.27.2342",
+            false,
+        ),
+        ("2.20", "Version8_3_27", "AddOn", "8.3.27.2342", false),
+        (
+            "2.20",
+            "Version8_3_27",
+            "Customization",
+            "8.3.27.2325",
+            false,
+        ),
+        ("2.20", "Version8_3_27", "Customization", "8.3.27", false),
+    ] {
+        let stand = extension_stand(compatibility);
+        fs::write(
+            stand.0.join("eska.toml"),
+            format!("[project]\ntype='extension'\n[build]\nplatform_version='{platform}'\n"),
+        )
+        .unwrap();
+        let path = stand.source().join("Configuration.xml");
+        let original = fs::read_to_string(&path)
+            .unwrap()
+            .replace(r#"version="2.20""#, &format!(r#"version="{xml}""#))
+            .replace(">Customization<", &format!(">{purpose}<"));
+        fs::write(&path, &original).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        assert_eq!(
+            project
+                .object_schema(None)
+                .unwrap()
+                .kinds
+                .contains(&MetadataKind::Role),
+            allowed
+        );
+        let request = create_request(MetadataKind::Role, "F_Review", None);
+        if !allowed {
+            assert!(project.preview_object(&request).is_err());
+            assert!(!stand.source().join("Roles").exists());
+            continue;
+        }
+        assert!(
+            project
+                .preview_object(&create_request(MetadataKind::Role, "Review", None))
+                .is_err()
+        );
+        let rights = stand.source().join("Roles/F_Review/Ext/Rights.xml");
+        let descriptor = stand.source().join("Roles/F_Review.xml");
+        let plan = project.preview_object(&request).unwrap();
+        assert!(!rights.exists() && !descriptor.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        project.apply_object(&plan.prepared).unwrap();
+        let payload = fs::read_to_string(&rights).unwrap();
+        let parsed = roxmltree::Document::parse(&payload).unwrap();
+        let root = parsed.root_element();
+        assert_eq!(root.attribute("version"), Some("2.20"));
+        assert_eq!(
+            root.children()
+                .filter(roxmltree::Node::is_element)
+                .map(|node| (node.tag_name().name(), node.text()))
+                .collect::<Vec<_>>(),
+            [
+                ("setForNewObjects", Some("false")),
+                ("setForAttributesByDefault", Some("true")),
+                ("independentRightsOfChildObjects", Some("false")),
+            ]
+        );
+        assert!(
+            fs::read_to_string(&descriptor)
+                .unwrap()
+                .contains("<Name>F_Review</Name>")
+        );
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("<Role>F_Review</Role>")
+        );
+        assert!(project.apply_object(&plan.prepared).is_err());
+    }
+}
