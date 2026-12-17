@@ -212,6 +212,9 @@ impl Server {
     }
 
     fn authoring_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 119 {
+            capabilities["roleDirectRelations"] = json!(true);
+        }
         if self.client_minor >= 118 {
             capabilities["roleRestrictionEditing"] = json!(self.property_editing);
         }

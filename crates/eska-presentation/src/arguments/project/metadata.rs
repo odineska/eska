@@ -63,6 +63,8 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     RoleRights(RoleRightsArgs),
     #[command(disable_help_flag = true)]
+    RoleDirectRelations(RoleDirectRelationsArgs),
+    #[command(disable_help_flag = true)]
     RoleRightsPreview(InputArgs),
     #[command(disable_help_flag = true)]
     RoleRightsApply(InputArgs),
@@ -347,6 +349,16 @@ pub struct InspectArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RoleDirectRelationsArgs {
+    #[arg(long, required_unless_present = "role", conflicts_with = "role")]
+    pub object: Option<String>,
+    #[arg(long, required_unless_present = "object", conflicts_with = "object")]
+    pub role: Option<String>,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
 pub struct RoleRightsArgs {
     #[arg(long)]
     pub object: Option<String>,
@@ -448,6 +460,7 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "ws-reference",
         "common-picture",
         "role-rights",
+        "role-direct-relations",
         "role-rights-preview",
         "role-rights-apply",
         "role-restriction-preview",
@@ -533,6 +546,7 @@ fn is_role_command(name: &str) -> bool {
     matches!(
         name,
         "role-rights"
+            | "role-direct-relations"
             | "role-rights-preview"
             | "role-rights-apply"
             | "role-restriction-preview"
@@ -541,15 +555,18 @@ fn is_role_command(name: &str) -> bool {
 }
 
 fn localize_role_command(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
-    if name == "role-rights" {
-        command
+    if matches!(name, "role-rights" | "role-direct-relations") {
+        let command = command
             .mut_arg("object", |arg| {
                 arg.help(locale.text("metadata-role-object-help"))
             })
-            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")))
-            .mut_arg("restrictions", |arg| {
-                arg.help(locale.text("metadata-role-restrictions-help"))
-            })
+            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")));
+        if name == "role-direct-relations" {
+            return command;
+        }
+        command.mut_arg("restrictions", |arg| {
+            arg.help(locale.text("metadata-role-restrictions-help"))
+        })
     } else {
         command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
     }

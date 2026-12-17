@@ -694,3 +694,35 @@ fn cli_role_restrictions_reads_native_windows_xml_without_writes() {
         assert_eq!(fs::read(src.join(path)).unwrap(), text.as_bytes());
     }
 }
+
+#[test]
+fn cli_role_direct_relations_reads_explicit_false_rls_without_writes() {
+    let body = include_str!("../fixtures/role-restrictions-2.20/explicit-false.xml");
+    let (dir, parts) = cli_restriction_fixture(body);
+    let root = &dir.0;
+    let run = |args: &[&str]| {
+        command(root, "en")
+            .args(["metadata", "role-direct-relations"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let objects = success(&run(&["--role", "role:Operator"]));
+    assert_eq!(objects["result"]["complete"], true);
+    assert_eq!(objects["result"]["matches"][0]["id"], "document:Заявка");
+    let roles = success(&run(&["--object", "document:Заявка"]));
+    assert_eq!(roles["result"]["complete"], true);
+    assert_eq!(roles["result"]["matches"][0]["id"], "role:Operator");
+    assert!(!run(&[]).status.success());
+    assert!(
+        !run(&["--role", "role:Operator", "--object", "document:Заявка"])
+            .status
+            .success()
+    );
+    for (rel, text) in parts {
+        assert_eq!(
+            fs::read(root.join("src").join(rel)).unwrap(),
+            text.as_bytes()
+        );
+    }
+}

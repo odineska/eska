@@ -12,6 +12,8 @@ use std::{
     path::PathBuf,
 };
 
+mod direct_relations;
+pub use direct_relations::DirectRelations;
 mod condition_edit;
 pub use condition_edit::{RestrictionConditionChange, RestrictionConditionEdit};
 
@@ -308,7 +310,7 @@ impl TargetScope {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Choice {
     id: ObjectId,
     name: String,

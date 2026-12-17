@@ -86,6 +86,16 @@ impl MetadataHandler<'_> {
             MetadataCommand::XdtoTypes(_)
             | MetadataCommand::XdtoTypePreview(_)
             | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
+            MetadataCommand::RoleDirectRelations(args) => {
+                let id = |value: &Option<String>| {
+                    serde_json::from_value::<Option<ObjectId>>(json!(value))
+                        .map_err(|_| failure("invalid_request"))
+                };
+                project
+                    .role_direct_relations(id(&args.object)?.as_ref(), id(&args.role)?.as_ref())
+                    .map(|links| json!(links))
+                    .map_err(crate::ide::authoring::object_failure)
+            }
             command => {
                 resource_command(project, command).unwrap_or_else(|| self.execute_property(project))
             }

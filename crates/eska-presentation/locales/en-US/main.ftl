@@ -1531,6 +1531,7 @@ metadata-common-html-template-create-preview-about = Preview creation of a commo
 metadata-common-html-template-create-apply-about = Create a common HTML template from the reviewed plan
 metadata-template-language-help = Exact language code from the template manifest
 metadata-template-html-help = Local UTF-8 HTML file
+metadata-role-direct-relations-about = List directly declared rights for one role or object without calculating access.
 metadata-role-rights-about = Show roles, objects and explicit rights for the selected pair.
 metadata-role-restrictions-help = Show stored restrictions and templates for the selected pair without writing or evaluating access.
 metadata-role-rights-preview-about = Preview editing explicit rights without writing.

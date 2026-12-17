@@ -7423,3 +7423,221 @@ fn assert_windows_restriction_boundaries(
     }
     assert_eq!(fs::read_to_string(&fixture.body).unwrap(), write_shaped);
 }
+
+#[test]
+fn role_direct_relations_filter_declared_pairs_and_reports_incomplete() {
+    check_direct_relations("2.20", "8.3.27.2342", "Version8_3_27");
+    check_direct_relations("2.22", "8.5.4.2072", "Version8_5_4");
+}
+
+fn direct_relations_fixture(version: &str, build: &str, compatibility: &str) -> NativeRoleProfile {
+    let rights = |body: &str| {
+        format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>true</setForNewObjects>{body}</Rights>"#
+        )
+    };
+    let primary = rights(
+        r"<object><name>Configuration.Test</name><right><name>ThinClient</name><value>false</value></right></object>
+        <object><name>Catalog.People</name><right><name>Read</name><value>false</value><restrictionByCondition><condition>ГДЕ ИСТИНА</condition></restrictionByCondition></right></object>
+        <object><name>Catalog.Nothing</name><right><name>Posting</name><value>true</value></right><right><name>FutureRight</name><value>true</value></right></object>
+        <object><name>Catalog.Nothing.Attribute.Tag</name><right><name>View</name><value>true</value></right></object>",
+    );
+    let fixture = NativeRoleProfile::new(
+        version,
+        build,
+        compatibility,
+        "<Catalog>People</Catalog><Catalog>Nothing</Catalog><Role>Reader</Role><Role>Default</Role><Role>Unknown</Role><Role>Broken</Role><Role>Missing</Role><Role>Ambiguous</Role><Role>Ambiguous</Role><Role>NoDescriptor</Role><Role>TooLarge</Role>",
+        primary,
+    );
+    let descriptor = |kind, name, suffix: u8| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><{kind} uuid="22222222-2222-4222-8222-2222222222{suffix:02}"><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"#
+        )
+    };
+    for (i, name) in ["People", "Nothing"].iter().enumerate() {
+        write_role_profile_file(
+            &fixture.root,
+            &format!("Catalogs/{name}.xml"),
+            &descriptor("Catalog", name, u8::try_from(i + 10).unwrap()),
+        );
+    }
+    for (i, name) in [
+        "Reader",
+        "Default",
+        "Unknown",
+        "Broken",
+        "Missing",
+        "Ambiguous",
+        "TooLarge",
+    ]
+    .iter()
+    .enumerate()
+    {
+        write_role_profile_file(
+            &fixture.root,
+            &format!("Roles/{name}.xml"),
+            &descriptor("Role", name, u8::try_from(i + 20).unwrap()),
+        );
+    }
+    for (name, body) in [
+        (
+            "Reader",
+            rights(
+                r"<object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object>",
+            ),
+        ),
+        ("Default", rights("")),
+        (
+            "Unknown",
+            rights(
+                r"<object><name>Catalog.People</name><right><name>FutureRight</name><value>true</value></right></object><object><name>Catalog.People.Attribute.Sub</name><right><name>Read</name><value>true</value></right></object>",
+            ),
+        ),
+        ("Broken", "<broken>".to_owned()),
+        ("Ambiguous", rights("")),
+    ] {
+        write_role_profile_file(
+            &fixture.root,
+            &format!("Roles/{name}/Ext/Rights.xml"),
+            &body,
+        );
+    }
+    let large = write_role_profile_file(&fixture.root, "Roles/TooLarge/Ext/Rights.xml", "");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(large)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    fixture.write_rights();
+    fixture
+}
+
+fn direct_relation_context(root: &Path, minor: u32) -> (Client, Value) {
+    let mut client = Client::new(root, "ru");
+    let hello = client.request(
+        "initialize",
+        &json!({
+            "apiVersion":{"major":1,"minor":minor},"allowPropertyEdits":false,
+            "client":{"name":"direct-role-relations","version":"1"}
+        }),
+    );
+    assert_eq!(
+        hello["capabilities"]["roleDirectRelations"] == true,
+        minor >= 119
+    );
+    let open = client.request("workspace/open", &json!({
+        "start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+    }));
+    let project = &open["projects"][0];
+    let args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"]});
+    (client, args)
+}
+
+fn relation_ids(result: &Value, key: &str) -> Vec<String> {
+    result[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn check_direct_relations(version: &str, build: &str, compatibility: &str) {
+    let fixture = direct_relations_fixture(version, build, compatibility);
+    let (mut client, args) = direct_relation_context(&fixture.root, 119);
+    let mut role = args.clone();
+    role["roleId"] = json!("role:Operator");
+    let result = client.request("metadata/roleDirectRelations", &role);
+    assert_eq!(result["complete"], true);
+    assert_eq!(
+        relation_ids(&result, "matches"),
+        ["catalog:People", "configuration:Test"]
+    );
+    assert_eq!(result["matches"][1]["scope"], "configuration");
+    assert_eq!(result["truncated"], false);
+    let mut object = args.clone();
+    object["objectId"] = json!("catalog:People");
+    let result = client.request("metadata/roleDirectRelations", &object);
+    assert_eq!(result["complete"], false);
+    assert_eq!(result["truncated"], false);
+    assert_eq!(
+        relation_ids(&result, "matches"),
+        ["role:Operator", "role:Reader"]
+    );
+    let faults: Vec<_> = result["incomplete"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap(), row["reason"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        faults,
+        [
+            ("role:Ambiguous", "registryAmbiguous"),
+            ("role:Broken", "rightsInvalid"),
+            ("role:Missing", "rightsUnavailable"),
+            ("role:NoDescriptor", "descriptorUnavailable"),
+            ("role:TooLarge", "rightsUnavailable")
+        ]
+    );
+    assert_role_relation_freshness(&fixture, &mut client, &object, &role);
+    assert!(
+        client
+            .response("metadata/roleDirectRelations", &args)
+            .get("error")
+            .is_some()
+    );
+    object["roleId"] = json!("role:Reader");
+    assert!(
+        client
+            .response("metadata/roleDirectRelations", &object)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.body).unwrap(),
+        fixture.old_rights
+    );
+    client.finish();
+
+    let (mut legacy, mut old) = direct_relation_context(&fixture.root, 118);
+    old["roleId"] = json!("role:Operator");
+    assert_eq!(
+        legacy.response("metadata/roleDirectRelations", &old)["error"]["code"],
+        -32601
+    );
+    let plain = legacy.request("metadata/roleRights", &old);
+    assert!(plain["roles"].is_array() && plain.get("matches").is_none());
+    legacy.finish();
+}
+
+fn assert_role_relation_freshness(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    object: &Value,
+    role: &Value,
+) {
+    let reader = fixture
+        .body
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join("Reader/Ext/Rights.xml");
+    let raw = fs::read_to_string(&reader).unwrap();
+    let changed = raw.replace("Catalog.People", "Catalog.Nothing");
+    fs::write(&reader, &changed).unwrap();
+    let fresh = client.request("metadata/roleDirectRelations", object);
+    assert_eq!(relation_ids(&fresh, "matches"), ["role:Operator"]);
+    let mut nothing = object.clone();
+    nothing["objectId"] = json!("catalog:Nothing");
+    let added = client.request("metadata/roleDirectRelations", &nothing);
+    assert_eq!(relation_ids(&added, "matches"), ["role:Reader"]);
+    let mut broken = role.clone();
+    broken["roleId"] = json!("role:Broken");
+    let failure = client.request("metadata/roleDirectRelations", &broken);
+    assert_eq!(failure["complete"], false);
+    assert_eq!(failure["matches"], json!([]));
+    assert_eq!(failure["incomplete"][0]["reason"], "rightsInvalid");
+    assert_eq!(fs::read_to_string(&reader).unwrap(), changed);
+}

@@ -51,6 +51,7 @@ pub(super) fn is_method(method: &str) -> bool {
     matches!(
         method,
         "metadata/roleRights"
+            | "metadata/roleDirectRelations"
             | "metadata/roleRightsPreview"
             | "metadata/roleRightsApply"
             | "metadata/spreadsheetCell"
@@ -153,7 +154,7 @@ impl Server {
                 self.property_editing,
             )
         } else if role_method(method) || restriction_edit_method(method) {
-            check_pair_edit_access(self.property_editing, method == "metadata/roleRights")?;
+            check_pair_edit_access(self.property_editing, read_role_method(method))?;
             let context = (&self.labels, session.id.as_str());
             role_request(context, project, state, (method, args), events)
         } else if let Some(action) = super::resource_import::method(method) {
@@ -284,11 +285,19 @@ fn check_pair_edit_access(writable: bool, read_only_request: bool) -> Result<(),
     Ok(())
 }
 
-fn role_method(method: &str) -> bool {
+fn read_role_method(method: &str) -> bool {
     matches!(
         method,
-        "metadata/roleRights" | "metadata/roleRightsPreview" | "metadata/roleRightsApply"
+        "metadata/roleRights" | "metadata/roleDirectRelations"
     )
+}
+
+fn role_method(method: &str) -> bool {
+    read_role_method(method)
+        || matches!(
+            method,
+            "metadata/roleRightsPreview" | "metadata/roleRightsApply"
+        )
 }
 
 fn restriction_edit_method(method: &str) -> bool {
@@ -363,6 +372,7 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         "metadata/predefinedMoveTargets"
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
+        "metadata/roleDirectRelations" => 119,
         method if restriction_edit_method(method) => 118,
         "metadata/roleRights" if args["includeRestrictions"] == true => 117,
         method if role_method(method) => 86,
@@ -936,6 +946,12 @@ fn role_request(
         params::decode::<Option<ObjectId>>(&args["roleId"])?,
     );
     let fail = super::authoring::object_failure;
+    if method == "metadata/roleDirectRelations" {
+        return project
+            .role_direct_relations(ids.0.as_ref(), ids.1.as_ref())
+            .map(|result| json!(result))
+            .map_err(fail);
+    }
     if method == "metadata/roleRights" {
         let include = params::decode::<Option<bool>>(&args["includeRestrictions"])?;
         let read = if include == Some(true) {
