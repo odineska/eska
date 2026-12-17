@@ -1617,7 +1617,7 @@ fn linked_or_legacy_profile(
         && let Some(chart) = typed_reference(node, kind, key)?
     {
         let accounting_totals = tag == "AccountingRegister"
-            && version == "2.20"
+            && matches!(version, "2.20" | "2.22")
             && descriptor_size <= 64 * 1024
             && exact_profile_property(node, "Correspondence", "false")?
             && exact_profile_property(node, "UseStandardCommands", "true")?

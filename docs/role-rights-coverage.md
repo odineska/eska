@@ -315,18 +315,25 @@ Version8_5_4 соответственно, Taxi,
 
 ### Управление итогами регистра бухгалтерии
 
-Штатная Linux 1С 8.3.27.2342 / XML 2.20 отдельно подтвердила `TotalsControl`
-у собственного [регистра бухгалтерии](../crates/eska-project/tests/fixtures/role-rights-accounting-totals-2.20/Register.xml)
+Штатная 1С на Linux 8.3.27.2342 / XML 2.20 и Windows 8.5.4.2072 / XML 2.22
+независимо подтвердила `TotalsControl` у собственного регистра бухгалтерии
+(эталоны [2.20](../crates/eska-project/tests/fixtures/role-rights-accounting-totals-2.20/Register.xml)
+и [2.22](../crates/eska-project/tests/fixtures/role-rights-accounting-2.22/Register.xml))
 без корреспонденции. Профиль требует явных `UseStandardCommands=true`,
 `DataLockControlMode=Managed`, `EnableTotalsSplitting=false`,
-оба режима Version8_3_27, Taxi, явное `setForNewObjects=false` и ссылку на
-собственный зарегистрированный [план счетов](../crates/eska-project/tests/fixtures/role-rights-accounting-totals-2.20/Chart.xml).
+оба режима Version8_3_27 или Version8_5_4 соответственно, Taxi, явное
+`setForNewObjects=false` и ссылку на собственный зарегистрированный план
+счетов (эталоны [2.20](../crates/eska-project/tests/fixtures/role-rights-accounting-totals-2.20/Chart.xml)
+и [2.22](../crates/eska-project/tests/fixtures/role-rights-accounting-2.22/Chart.xml)).
 Право не требует `Read` и не выдаёт его. Снимок включает уже читаемый
 дескриптор плана счетов; несовпадение блокирует запись. Нативный эталон содержит
 зарегистрированный документ-регистратор; ESKA не читает его из редактора прав
 и не изменяет связанный план, регистратор или права других областей. Меняется
-только `Rights.xml`. Регистры с корреспонденцией, регистры расчёта и XML 2.22
-не получают это право из данного профиля; пересчёт не проверялся.
+только `Rights.xml`. Регистры с корреспонденцией, регистры расчёта и
+неподтверждённые версии не получают это право из данного профиля. Для XML
+2.22 подтверждены штатная матрица и RPC на нативном эталоне, обратная
+выгрузка записанного ESKA XML и установленный Explorer проверяются отдельно.
+Пересчёт не проверялся.
 
 ## Права собственных планов счетов и видов расчёта
 

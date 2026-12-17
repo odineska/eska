@@ -6737,14 +6737,47 @@ fn check_information_register_slice_totals(
 
 #[test]
 fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan() {
-    const REGISTER: &str =
-        include_str!("../fixtures/role-rights-accounting-totals-2.20/Register.xml");
-    const CHART: &str = include_str!("../fixtures/role-rights-accounting-totals-2.20/Chart.xml");
-    const RECORDER: &str =
-        include_str!("../fixtures/role-rights-accounting-totals-2.20/Recorder.xml");
-    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccountingRegister>ПробаБухгалтерии</AccountingRegister><ChartOfAccounts>ПробаСчетов</ChartOfAccounts><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#;
-    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>AccountingRegister.ПробаБухгалтерии</name><right><name>Read</name><value>false</value></right><right><name>TotalsControl</name><value>false</value></right></object><object><name>ChartOfAccounts.ПробаСчетов</name><right><name>TotalsControl</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>true</value></right></object></Rights>"#;
+    check_accounting_totals(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        (
+            include_str!("../fixtures/role-rights-accounting-totals-2.20/Register.xml"),
+            include_str!("../fixtures/role-rights-accounting-totals-2.20/Chart.xml"),
+            include_str!("../fixtures/role-rights-accounting-totals-2.20/Recorder.xml"),
+        ),
+    );
+}
+
+#[test]
+fn role_rights_accounting_totals_use_the_native_854_register_and_its_own_plan() {
+    check_accounting_totals(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        (
+            include_str!("../fixtures/role-rights-accounting-2.22/Register.xml"),
+            include_str!("../fixtures/role-rights-accounting-2.22/Chart.xml"),
+            include_str!("../fixtures/role-rights-accounting-2.22/Recorder.xml"),
+        ),
+    );
+}
+
+fn check_accounting_totals(
+    version: &str,
+    build: &str,
+    compatibility: &str,
+    (register_xml, chart_xml, recorder_xml): (&str, &str, &str),
+) {
+    let config_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccountingRegister>ПробаБухгалтерии</AccountingRegister><ChartOfAccounts>ПробаСчетов</ChartOfAccounts><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#
+    );
+    let role_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
+    );
+    let old_rights = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>AccountingRegister.ПробаБухгалтерии</name><right><name>Read</name><value>false</value></right><right><name>TotalsControl</name><value>false</value></right></object><object><name>ChartOfAccounts.ПробаСчетов</name><right><name>TotalsControl</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>true</value></right></object></Rights>"#
+    );
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -6758,15 +6791,15 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
     };
     fs::write(
         &settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let role = write("Roles/Operator.xml", ROLE);
-    let register = write("AccountingRegisters/ПробаБухгалтерии.xml", REGISTER);
-    let chart = write("ChartsOfAccounts/ПробаСчетов.xml", CHART);
-    let recorder = write("Documents/Заявка.xml", RECORDER);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config = write("Configuration.xml", config_xml.as_str());
+    let role = write("Roles/Operator.xml", role_xml.as_str());
+    let register = write("AccountingRegisters/ПробаБухгалтерии.xml", register_xml);
+    let chart = write("ChartsOfAccounts/ПробаСчетов.xml", chart_xml);
+    let recorder = write("Documents/Заявка.xml", recorder_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", old_rights.as_str());
 
     let mut client = Client::new(&root, "ru");
     let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
@@ -6793,14 +6826,14 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
     for (path, old, changed, ordinary_retained) in [
         (
             &register,
-            REGISTER,
-            REGISTER.replace("<Correspondence>false", "<Correspondence>true"),
+            register_xml,
+            register_xml.replace("<Correspondence>false", "<Correspondence>true"),
             false,
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace(
+            register_xml,
+            register_xml.replace(
                 "<EnableTotalsSplitting>false",
                 "<EnableTotalsSplitting>true",
             ),
@@ -6808,14 +6841,14 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
+            register_xml,
+            register_xml.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
             true,
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace(
+            register_xml,
+            register_xml.replace(
                 "<DataLockControlMode>Managed",
                 "<DataLockControlMode>Automatic",
             ),
@@ -6823,8 +6856,8 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace(
+            register_xml,
+            register_xml.replace(
                 "<ChartOfAccounts>ChartOfAccounts.",
                 "<ChartOfAccounts xmlns='urn:unknown'>ChartOfAccounts.",
             ),
@@ -6832,38 +6865,47 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace("ChartOfAccounts.ПробаСчетов", "ChartOfAccounts.Отсутствует"),
+            register_xml,
+            register_xml.replace("ChartOfAccounts.ПробаСчетов", "ChartOfAccounts.Отсутствует"),
             false,
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace("<ChartOfAccounts>ПробаСчетов</ChartOfAccounts>", ""),
+            config_xml.as_str(),
+            config_xml.replace("<ChartOfAccounts>ПробаСчетов</ChartOfAccounts>", ""),
             false,
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<CompatibilityMode>{compatibility}"),
+                "<CompatibilityMode>DontUse",
+            ),
+            false,
+        ),
+        (
+            &config,
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
                 "<ConfigurationExtensionCompatibilityMode>DontUse",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
+            config_xml.as_str(),
+            config_xml.replace(
                 "<InterfaceCompatibilityMode>Taxi",
                 "<InterfaceCompatibilityMode>Version8_2",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            old_rights.as_str(),
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
             false,
         ),
     ] {
@@ -6879,7 +6921,11 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
         assert_eq!(
             fs::read_to_string(&body).unwrap(),
-            if path == &body { changed.as_str() } else { OLD }
+            if path == &body {
+                changed.as_str()
+            } else {
+                old_rights.as_str()
+            }
         );
         fs::write(path, old).unwrap();
     }
@@ -6907,13 +6953,13 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
     args["changes"] = json!([{"name":"TotalsControl","enabled":true}]);
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    for (path, old) in [(&register, REGISTER), (&chart, CHART)] {
+    for (path, old) in [(&register, register_xml), (&chart, chart_xml)] {
         fs::write(path, format!("{old}\n")).unwrap();
         assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+        assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
         fs::write(path, old).unwrap();
     }
-    let touched_recorder = format!("{RECORDER}\n");
+    let touched_recorder = format!("{recorder_xml}\n");
     fs::write(&recorder, &touched_recorder).unwrap();
     let granted = client.request("metadata/roleRightsApply", &args);
     let paths = granted["paths"].as_array().unwrap();
@@ -6922,58 +6968,41 @@ fn role_rights_accounting_totals_use_the_native_8327_register_and_its_own_plan()
         std::path::Path::new(paths[0]["value"].as_str().unwrap())
             .ends_with("Roles/Operator/Ext/Rights.xml")
     );
-    let updated = OLD.replacen(
+    let updated = old_rights.replacen(
         "<name>TotalsControl</name><value>false",
         "<name>TotalsControl</name><value>true",
         1,
     );
     assert_eq!(fs::read_to_string(&body).unwrap(), updated);
     assert_eq!(fs::read_to_string(&recorder).unwrap(), touched_recorder);
-    fs::write(&recorder, RECORDER).unwrap();
+    fs::write(&recorder, recorder_xml).unwrap();
     args["generation"] = granted["generation"].clone();
     args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
     args["changes"] = json!([{"name":"TotalsControl","enabled":false}]);
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
     client.request("metadata/roleRightsApply", &args);
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&register, REGISTER),
-        (&chart, CHART),
-        (&recorder, RECORDER),
+        (&config, config_xml.as_str()),
+        (&role, role_xml.as_str()),
+        (&register, register_xml),
+        (&chart, chart_xml),
+        (&recorder, recorder_xml),
     ] {
         assert_eq!(fs::read_to_string(path).unwrap(), old);
     }
     client.finish();
 
     fs::write(
-        settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+        &register,
+        register_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
-    for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&register, REGISTER),
-        (&chart, CHART),
-        (&recorder, RECORDER),
-        (&body, OLD),
-    ] {
-        fs::write(
-            path,
-            old.replace("version=\"2.20\"", "version=\"2.22\"")
-                .replace("Version8_3_27", "Version8_5_4"),
-        )
-        .unwrap();
-    }
-    let mut windows = Client::new(&root, "ru");
-    windows.request("initialize", &init);
-    let open = windows.request("workspace/open", &open_args);
-    assert_eq!(
-        rights(&windows.request("metadata/roleRights", &identity(&open))),
-        ordinary
-    );
-    windows.finish();
+    let mut mixed = Client::new(&root, "ru");
+    mixed.request("initialize", &init);
+    let open = mixed.request("workspace/open", &open_args);
+    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights);
+    mixed.finish();
 }
