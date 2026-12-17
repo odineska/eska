@@ -1,7 +1,10 @@
 //! Public semantic events, completeness information and structured errors.
 
 use super::ChangeStage;
-use crate::{project::object_model::ObjectModelError, vcs::repository::Error as RepositoryError};
+use crate::{
+    project::{metadata_model::PropertyKey, object_model::ObjectModelError},
+    vcs::repository::Error as RepositoryError,
+};
 use gix::bstr::{BStr, BString, ByteSlice};
 use std::{fmt, path::PathBuf};
 
@@ -14,6 +17,15 @@ pub struct SemanticEvent {
     pub(super) member: Option<String>,
     pub(super) location: Option<SourceLocation>,
     pub(super) path: BString,
+    pub(super) presentation: EventPresentation,
+}
+
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum EventPresentation {
+    #[default]
+    Plain,
+    CoveredModule,
+    Properties(Vec<PropertyKey>),
 }
 
 impl SemanticEvent {
@@ -45,6 +57,21 @@ impl SemanticEvent {
     #[must_use]
     pub const fn location(&self) -> Option<SourceLocation> {
         self.location
+    }
+
+    /// Whether the module summary repeats a complete list of routine-only changes.
+    #[must_use]
+    pub const fn covered_module(&self) -> bool {
+        matches!(self.presentation, EventPresentation::CoveredModule)
+    }
+
+    /// Direct property keys changed on this object, if precisely identified.
+    #[must_use]
+    pub fn changed_properties(&self) -> &[PropertyKey] {
+        match &self.presentation {
+            EventPresentation::Properties(keys) => keys,
+            _ => &[],
+        }
     }
 
     /// Return the original project-relative source path.

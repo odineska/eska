@@ -17,17 +17,49 @@ pub(super) struct RoutineSnapshot {
     pub(super) column: usize,
 }
 
+type RoutineKey = (RoutineKind, String);
+
+#[derive(Default)]
+pub(super) struct ModuleSnapshot {
+    pub(super) routines: BTreeMap<RoutineKey, RoutineSnapshot>,
+    outside: Vec<(usize, String)>,
+    order: Vec<RoutineKey>,
+}
+
+impl ModuleSnapshot {
+    /// Do not hide global variables, annotations, preprocessor directives or routine reordering.
+    pub(super) fn has_same_uncovered_content(&self, other: &Self) -> bool {
+        self.outside == other.outside
+            && self
+                .order
+                .iter()
+                .filter(|key| other.routines.contains_key(*key))
+                .eq(other
+                    .order
+                    .iter()
+                    .filter(|key| self.routines.contains_key(*key)))
+    }
+}
+
+#[cfg(test)]
+fn parse_routines(contents: &[u8]) -> Option<BTreeMap<RoutineKey, RoutineSnapshot>> {
+    parse_module(contents).map(|module| module.routines)
+}
+
 /// Parse only unambiguous top-level BSL declarations and their complete bodies.
-pub(super) fn parse_routines(
-    contents: &[u8],
-) -> Option<BTreeMap<(RoutineKind, String), RoutineSnapshot>> {
+pub(super) fn parse_module(contents: &[u8]) -> Option<ModuleSnapshot> {
     let text = std::str::from_utf8(contents)
         .ok()?
         .trim_start_matches('\u{feff}');
     let mut lines = text.lines().enumerate();
-    let mut routines = BTreeMap::new();
+    let mut module = ModuleSnapshot::default();
     while let Some((line_index, line)) = lines.next() {
         let Some((kind, name, column)) = routine_declaration(line) else {
+            if !line.trim().is_empty() {
+                module
+                    .outside
+                    .push((module.order.len(), line.trim_end().to_owned()));
+            }
             continue;
         };
         let mut body = line.trim_end().to_owned();
@@ -40,7 +72,9 @@ pub(super) fn parse_routines(
             }
         }
         let key = (kind, name.to_lowercase());
-        if routines
+        module.order.push(key.clone());
+        if module
+            .routines
             .insert(
                 key,
                 RoutineSnapshot {
@@ -56,7 +90,7 @@ pub(super) fn parse_routines(
             return None;
         }
     }
-    Some(routines)
+    Some(module)
 }
 
 /// Recognize Russian and English BSL declaration keywords at the start of a line.

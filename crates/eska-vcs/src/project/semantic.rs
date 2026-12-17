@@ -27,7 +27,8 @@ use crate::vcs::{
 };
 use descriptor::{analyze_descriptor, descriptor_objects};
 use gix::bstr::{BStr, BString, ByteSlice};
-use routines::{RoutineKind, parse_routines};
+use model::EventPresentation;
+use routines::{RoutineKind, parse_module};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -328,24 +329,30 @@ fn analyze_snapshots(
     }
     let is_module = metadata::is_module_path(snapshot.source_path);
     if is_module {
-        emit(
-            events,
-            SemanticEventKind::ModuleChanged,
-            snapshot.stage,
-            object.clone(),
-            None,
-            snapshot.project_path.clone(),
-        );
-        if !analyze_routines(
+        let coverage = analyze_routines(
             snapshot.before,
             snapshot.after,
             snapshot.stage,
             &object,
             &snapshot.project_path,
             events,
-        ) {
+        );
+        if coverage.is_none() {
             record_fallback(fallbacks, SemanticFallbackReason::RoutineParse, snapshot);
         }
+        events.insert(SemanticEvent {
+            kind: SemanticEventKind::ModuleChanged,
+            stage: snapshot.stage,
+            object,
+            member: None,
+            location: None,
+            path: snapshot.project_path.clone(),
+            presentation: if coverage == Some(true) {
+                EventPresentation::CoveredModule
+            } else {
+                EventPresentation::Plain
+            },
+        });
     } else if object.metadata_type == "form" || is_form_artifact(snapshot.source_path) {
         emit(
             events,
@@ -450,17 +457,17 @@ fn analyze_routines(
     object: &SemanticObject,
     path: &BString,
     events: &mut BTreeSet<SemanticEvent>,
-) -> bool {
+) -> Option<bool> {
     let (Some(before), Some(after)) = (before, after) else {
-        return true;
+        return Some(false);
     };
-    let (Some(before), Some(after)) = (parse_routines(before), parse_routines(after)) else {
-        return false;
-    };
-    let mut keys: BTreeSet<_> = before.keys().cloned().collect();
-    keys.extend(after.keys().cloned());
+    let before = parse_module(before)?;
+    let after = parse_module(after)?;
+    let mut keys: BTreeSet<_> = before.routines.keys().cloned().collect();
+    keys.extend(after.routines.keys().cloned());
+    let mut precise = false;
     for key in keys {
-        let (kind, routine) = match (before.get(&key), after.get(&key)) {
+        let (kind, routine) = match (before.routines.get(&key), after.routines.get(&key)) {
             (None, Some(routine)) => (routine_event_kind(routine.kind, Change::Added), routine),
             (Some(routine), None) => (routine_event_kind(routine.kind, Change::Deleted), routine),
             (Some(previous), Some(current)) if previous.body != current.body => {
@@ -468,6 +475,7 @@ fn analyze_routines(
             }
             _ => continue,
         };
+        precise = true;
         emit_at(
             events,
             kind,
@@ -481,7 +489,7 @@ fn analyze_routines(
             path.clone(),
         );
     }
-    true
+    Some(precise && before.has_same_uncovered_content(&after))
 }
 
 /// Map a routine kind and lifecycle state to its stable event kind.
@@ -537,6 +545,7 @@ fn emit_at(
         member,
         location,
         path,
+        presentation: EventPresentation::Plain,
     });
 }
 

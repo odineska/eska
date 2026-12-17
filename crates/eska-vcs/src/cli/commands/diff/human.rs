@@ -13,13 +13,14 @@ use crate::{
         diff::{
             DisplayTarget, ProjectDiff, RevisionProjectDiff, WorkspaceDiff, WorkspaceRevisionDiff,
         },
+        metadata_model::{MetadataKind, PropertyKey},
         semantic::{self, SemanticDiff, SemanticEvent, SemanticEventKind},
     },
     vcs::status::Change,
 };
 use gix::bstr::ByteSlice;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, IsTerminal},
 };
 
@@ -478,8 +479,20 @@ pub(super) fn render_semantic_human(
     if diff.is_empty() {
         return localizer.text("diff-semantic-clean");
     }
-    let mut aggregated = std::collections::BTreeMap::new();
+    let mut aggregated = BTreeMap::new();
+    let detailed_properties: BTreeSet<_> = diff
+        .events()
+        .iter()
+        .filter(|event| event.kind() == SemanticEventKind::MetadataAttributeChanged)
+        .map(|event| (event.object().id(), event.stage(), event.path()))
+        .collect();
     for event in diff.events() {
+        if event.covered_module()
+            || event.kind() == SemanticEventKind::ObjectChanged
+                && detailed_properties.contains(&(event.object().id(), event.stage(), event.path()))
+        {
+            continue;
+        }
         let group = semantic_object_group(event.object().id()).to_owned();
         let object = render_semantic_object(event.object().id(), localizer);
         let target = semantic_event_target(event, &object, localizer);
@@ -490,18 +503,20 @@ pub(super) fn render_semantic_human(
                 target,
                 event.kind(),
                 event.location(),
+                event.changed_properties(),
             ))
             .and_modify(|stage: &mut SemanticHumanStage| stage.merge(event.stage()))
             .or_insert_with(|| SemanticHumanStage::from(event.stage()));
     }
     let mut groups: std::collections::BTreeMap<String, Vec<SemanticHumanChange>> =
         std::collections::BTreeMap::new();
-    for ((group, object, target, kind, location), stage) in aggregated {
+    for ((group, object, target, kind, location, properties), stage) in aggregated {
         groups.entry(group).or_default().push(SemanticHumanChange {
             object: object.to_owned(),
             target,
             location,
             kind,
+            properties: properties.to_vec(),
             stage,
         });
     }
@@ -567,6 +582,7 @@ struct SemanticHumanChange {
     target: String,
     location: Option<semantic::SourceLocation>,
     kind: SemanticEventKind,
+    properties: Vec<PropertyKey>,
     stage: SemanticHumanStage,
 }
 
@@ -620,7 +636,7 @@ fn append_semantic_event_groups(
             change.stage,
         ))
         .or_default()
-        .push(change.kind);
+        .push((change.kind, change.properties));
     }
     let mut rows: Vec<_> = rows.into_iter().collect();
     rows.sort_by_cached_key(|((status, object, _, location, stage), kinds)| {
@@ -631,12 +647,12 @@ fn append_semantic_event_groups(
             u8::from(
                 kinds
                     .iter()
-                    .all(|kind| semantic_event_kind_rank(*kind) == 3),
+                    .all(|(kind, _)| semantic_event_kind_rank(*kind) == 3),
             ),
             location_sort_key(*location),
             kinds
                 .iter()
-                .map(|kind| semantic_event_kind_rank(*kind))
+                .map(|(kind, _)| semantic_event_kind_rank(*kind))
                 .min()
                 .unwrap_or_default(),
             semantic_stage_rank(*stage),
@@ -644,15 +660,39 @@ fn append_semantic_event_groups(
     });
     let changes = rows
         .into_iter()
-        .map(|((_, _, target, _, stage), mut kinds)| {
-            kinds.sort_by_key(|kind| semantic_event_kind_rank(*kind));
-            let change = semantic_event_change(kinds[0]);
-            let mut details: Vec<_> = kinds
-                .iter()
-                .filter_map(|kind| semantic_detail_key(*kind))
-                .collect();
-            details.dedup();
-            let mut details: Vec<_> = details.into_iter().map(|key| localizer.text(key)).collect();
+        .map(|((_, object, target, _, stage), mut kinds)| {
+            kinds.sort_by_key(|(kind, _)| semantic_event_kind_rank(*kind));
+            let change = semantic_event_change(kinds[0].0);
+            let owner = object
+                .rsplit('/')
+                .next()
+                .and_then(|segment| segment.split(':').next())
+                .and_then(|key| {
+                    MetadataKind::ALL
+                        .iter()
+                        .copied()
+                        .find(|kind| kind.as_str() == key)
+                });
+            let mut details = Vec::new();
+            for (kind, properties) in kinds {
+                if kind == SemanticEventKind::MetadataAttributeChanged && !properties.is_empty() {
+                    let names = properties
+                        .iter()
+                        .map(|key| {
+                            localizer
+                                .property_caption(owner, key)
+                                .unwrap_or_else(|| key.name.clone())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    details.push(names);
+                } else if let Some(key) = semantic_detail_key(kind) {
+                    let label = localizer.text(key);
+                    if !details.contains(&label) {
+                        details.push(label);
+                    }
+                }
+            }
             if stage != SemanticHumanStage::Revision {
                 details.push(localizer.text(semantic_stage_key(stage)));
             }

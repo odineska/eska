@@ -1,13 +1,15 @@
 //! Designer XML descriptor parsing and structural property comparisons.
 
 use super::{
-    SemanticEvent, SemanticEventKind, SemanticFallback, SemanticFallbackReason, SemanticObject,
-    SnapshotChange, emit, fallback_object, record_fallback, semantic_object_from_path,
+    EventPresentation, SemanticEvent, SemanticEventKind, SemanticFallback, SemanticFallbackReason,
+    SemanticObject, SnapshotChange, emit, fallback_object, record_fallback,
+    semantic_object_from_path,
 };
 use crate::{
     project::{
         ProjectType,
         metadata::{self, MetadataPart, MetadataPath},
+        metadata_model::PropertyKey,
     },
     vcs::status::Change,
 };
@@ -71,6 +73,7 @@ pub(super) fn analyze_descriptor(
 pub(super) struct DescriptorObject {
     pub(super) object: SemanticObject,
     pub(super) properties: String,
+    property_nodes: BTreeMap<PropertyKey, Vec<String>>,
 }
 
 /// Emit precise lifecycle and property changes from two parsed descriptors.
@@ -109,14 +112,27 @@ fn compare_descriptor_objects(
                     None,
                     snapshot.project_path.clone(),
                 );
-                emit(
-                    events,
-                    SemanticEventKind::MetadataAttributeChanged,
-                    snapshot.stage,
-                    current.object.clone(),
-                    None,
-                    snapshot.project_path.clone(),
-                );
+                let keys: BTreeSet<_> = previous
+                    .property_nodes
+                    .keys()
+                    .chain(current.property_nodes.keys())
+                    .collect();
+                let changed = keys
+                    .into_iter()
+                    .filter(|key| {
+                        previous.property_nodes.get(*key) != current.property_nodes.get(*key)
+                    })
+                    .cloned()
+                    .collect();
+                events.insert(SemanticEvent {
+                    kind: SemanticEventKind::MetadataAttributeChanged,
+                    stage: snapshot.stage,
+                    object: current.object.clone(),
+                    member: None,
+                    location: None,
+                    path: snapshot.project_path.clone(),
+                    presentation: EventPresentation::Properties(changed),
+                });
                 if matches!(current.object.metadata_type, "form" | "common-form") {
                     emit(
                         events,
@@ -238,6 +254,7 @@ fn collect_descriptor_snapshots(
         DescriptorObject {
             object,
             properties: xml_signature(properties),
+            property_nodes: direct_property_nodes(properties),
         },
     );
     if let Some(children) = node
@@ -267,6 +284,24 @@ fn collect_descriptor_snapshots(
         }
     }
     Some(())
+}
+
+/// Keep expanded names and each occurrence to avoid conflating repeated or vendor properties.
+fn direct_property_nodes(
+    properties: roxmltree::Node<'_, '_>,
+) -> BTreeMap<PropertyKey, Vec<String>> {
+    let mut nodes = BTreeMap::<_, Vec<_>>::new();
+    for child in properties.children().filter(roxmltree::Node::is_element) {
+        let tag = child.tag_name();
+        nodes
+            .entry(PropertyKey {
+                namespace: tag.namespace().map(str::to_owned),
+                name: tag.name().to_owned(),
+            })
+            .or_default()
+            .push(xml_signature(child));
+    }
+    nodes
 }
 
 /// Build a formatting-independent signature of one XML subtree.

@@ -688,14 +688,14 @@ fn semantic_workspace_diff_reports_objects_modules_routines_forms_and_attributes
             "ru",
             "Семантические изменения",
             "ОбщийМодуль:",
-            "Изменены (3):",
+            "Изменены (2):",
             "    ✎ ОбщийМодуль.ОбщийМодуль1 — Процедура.Выполнить (1, 1)",
         ),
         (
             "en",
             "Semantic changes",
             "CommonModule:",
-            "Modified (3):",
+            "Modified (2):",
             "    ✎ CommonModule.ОбщийМодуль1 — Procedure.Выполнить (1, 1)",
         ),
     ] {
@@ -789,14 +789,12 @@ fn semantic_methods_follow_source_order() {
         let output = eska(&root, locale, &["diff", "--semantic"]);
         assert!(output.status.success(), "{output:?}");
         let text = String::from_utf8(output.stdout).expect("semantic human output");
-        let summary = text
-            .lines()
-            .find(|line| line.contains("[module;") || line.contains("[модуль;"))
-            .expect("module summary");
-        let summary = text.find(summary).expect("module summary position");
+        assert!(
+            !text.contains("[module;") && !text.contains("[модуль;"),
+            "{text}"
+        );
         let first = text.find(first).expect("first method in output");
         let second = text.find(second).expect("second method in output");
-        assert!(summary < first, "{text}");
         assert!(
             first < second,
             "methods do not follow source order:\n{text}"
@@ -1101,6 +1099,84 @@ fn diff_keeps_declared_objects_across_mixed_statuses() {
             assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
         }
     }
+}
+
+/// A registered child and its backing file are one row, not a parent plus a child.
+#[test]
+fn diff_only_names_the_child_for_a_pure_registration_edit() {
+    let (_fixture, root) = project();
+    let catalog = root.join("src/Catalogs/Products.xml");
+    let form = root.join("src/Catalogs/Products/Forms/Item.xml");
+    fs::create_dir_all(form.parent().unwrap()).unwrap();
+    let descriptor = semantic_object_descriptor("Catalog", "Products", "catalog");
+    fs::write(&catalog, &descriptor).unwrap();
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &["commit", "-m", "catalog before child registration"],
+    );
+    let registered = descriptor.replace(
+        "</Catalog>",
+        "<ChildObjects><Form>Item</Form></ChildObjects></Catalog>",
+    );
+    fs::write(&catalog, &registered).unwrap();
+    fs::write(&form, semantic_object_descriptor("Form", "Item", "item")).unwrap();
+    let workspace = eska(&root, "en", &["diff"]);
+    assert!(workspace.status.success(), "{workspace:?}");
+    let text = String::from_utf8_lossy(&workspace.stdout);
+    assert!(
+        text.contains("Untracked (1):\n    ? Catalog.Products.Form.Item"),
+        "{text}"
+    );
+    assert_eq!(text.matches("Catalog.Products").count(), 1, "{text}");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "registered child"]);
+    let revision = eska(&root, "en", &["diff", "HEAD~1"]);
+    assert!(revision.status.success(), "{revision:?}");
+    let text = String::from_utf8_lossy(&revision.stdout);
+    assert!(
+        text.contains("Added (1):\n    + Catalog.Products.Form.Item"),
+        "{text}"
+    );
+    assert_eq!(text.matches("Catalog.Products").count(), 1, "{text}");
+    fs::write(
+        &catalog,
+        registered.replace("</Name>", "</Name><Comment>Owner changed</Comment>"),
+    )
+    .unwrap();
+    let owner = eska(&root, "ru", &["diff", "--semantic"]);
+    assert!(owner.status.success(), "{owner:?}");
+    let text = String::from_utf8_lossy(&owner.stdout);
+    assert!(
+        text.contains("Справочник.Products [Комментарий; в рабочей копии]"),
+        "{text}"
+    );
+    assert!(!text.contains("[объект;"), "{text}");
+}
+
+/// Real module-scope changes must still remain alongside precise routine changes.
+#[test]
+fn semantic_diff_keeps_module_summary_for_global_changes() {
+    let (_fixture, root) = semantic_project_with_module(concat!(
+        "Перем Счётчик;\n",
+        "Процедура Выполнить()\n    Счётчик = 1;\nКонецПроцедуры\n",
+    ));
+    fs::write(
+        root.join("src/CommonModules/ОбщийМодуль1/Ext/Module.bsl"),
+        concat!(
+            "Перем Счётчик Экспорт;\n",
+            "Процедура Выполнить()\n    Счётчик = 2;\nКонецПроцедуры\n",
+        ),
+    )
+    .unwrap();
+    let output = eska(&root, "en", &["diff", "--semantic"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("CommonModule.ОбщийМодуль1 [module; in working tree]"),
+        "{text}"
+    );
+    assert!(text.contains("Procedure.Выполнить (2, 1)"), "{text}");
 }
 
 /// One malformed descriptor degrades only its exact path and preserves independent events.

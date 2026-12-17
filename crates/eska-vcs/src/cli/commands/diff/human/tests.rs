@@ -167,6 +167,7 @@ fn semantic_facets_share_one_row_per_status_and_target() {
         target: target.to_owned(),
         location: None,
         kind,
+        properties: Vec::new(),
         stage: SemanticHumanStage::Revision,
     })
     .collect();
@@ -197,6 +198,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Обмен — Процедура.Выполнить (4, 2)".to_owned(),
             location: Some(SourceLocation { line: 4, column: 2 }),
             kind: SemanticEventKind::MethodChanged,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Worktree,
         },
         SemanticHumanChange {
@@ -204,6 +206,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Обмен — Функция.Значение (9, 1)".to_owned(),
             location: Some(SourceLocation { line: 9, column: 1 }),
             kind: SemanticEventKind::FunctionChanged,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Worktree,
         },
         SemanticHumanChange {
@@ -211,6 +214,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Новый".to_owned(),
             location: None,
             kind: SemanticEventKind::ObjectAdded,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Index,
         },
     ];
@@ -241,6 +245,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Обмен — Процедура.Выполнить (4, 2)".to_owned(),
             location: Some(SourceLocation { line: 4, column: 2 }),
             kind: SemanticEventKind::MethodChanged,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Worktree,
         }],
         &super::TreeOrder::default(),
