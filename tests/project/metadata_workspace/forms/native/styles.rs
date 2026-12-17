@@ -485,17 +485,35 @@ fn native_style_own_rgb_updates_only_fallback_and_preserves_active_override() {
             })
             .unwrap();
         assert_eq!(field.value, "#008800");
-        for other in ["style-item:F_ProbeFont", "style-item:ProbeColor"] {
-            assert!(
-                !project
-                    .property_editing(&serde_json::from_value::<ObjectId>(other.into()).unwrap())
-                    .unwrap()
-                    .properties
-                    .fields
-                    .iter()
-                    .any(|field| field.path[0].key.name == "Value")
-            );
-        }
+        let font = project
+            .property_editing(
+                &serde_json::from_value::<ObjectId>("style-item:F_ProbeFont".into()).unwrap(),
+            )
+            .unwrap();
+        assert!(font.writable);
+        let font_value = font
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.path[0].key.name == "Value")
+            .unwrap();
+        assert!(matches!(
+            font_value.schema,
+            ScalarSchema::Text {
+                domain: Some(TextDomain::StyleFontHeight)
+            }
+        ));
+        assert!(
+            !project
+                .property_editing(
+                    &serde_json::from_value::<ObjectId>("style-item:ProbeColor".into()).unwrap()
+                )
+                .unwrap()
+                .properties
+                .fields
+                .iter()
+                .any(|field| field.path[0].key.name == "Value")
+        );
         assert!(
             project
                 .preview_property(
