@@ -7253,3 +7253,173 @@ fn assert_restriction_stale_denied(fixture: &NativeRoleProfile, client: &mut Cli
     }
     fs::write(&fixture.body, base).unwrap();
 }
+
+#[test]
+fn role_restrictions_reads_windows_854_but_never_enables_its_writer() {
+    let source = include_str!("../fixtures/role-restrictions-2.22/two-blocks.xml");
+    let fixture = NativeRoleProfile::new(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        "<Document>Заявка</Document>",
+        source.to_owned(),
+    );
+    let descriptor = include_str!("../fixtures/role-restrictions-2.22/Заявка.xml");
+    let doc = write_role_profile_file(&fixture.root, "Documents/Заявка.xml", descriptor);
+    fixture.write_rights();
+    let (mut client, mut args) = open_restriction_session(&fixture.root, 118, true);
+    let ordinary = client.request("metadata/roleRights", &args);
+    args["includeRestrictions"] = json!(true);
+    let mut result = client.request("metadata/roleRights", &args);
+    let detail = result
+        .as_object_mut()
+        .unwrap()
+        .remove("restrictions")
+        .unwrap();
+    assert_eq!(ordinary, result);
+    assert_eq!(detail["writable"], false);
+    assert_eq!(
+        detail["rights"][0]["blocks"],
+        json!([
+            {"fields":[],"condition":"ГДЕ ИСТИНА","unmodeledXml":false},
+            {"fields":["Ref"],"condition":"ГДЕ ЛОЖЬ","unmodeledXml":false}
+        ])
+    );
+    assert_windows_restriction_records(&fixture, &mut client, &args);
+    assert_windows_restriction_boundaries(&fixture, &mut client, &args, (&doc, descriptor));
+    client.finish();
+}
+
+fn assert_windows_restriction_records(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+) {
+    for (xml, enabled, fields, provenance) in [
+        (
+            include_str!("../fixtures/role-restrictions-2.22/two-fields.xml"),
+            true,
+            json!(["Number", "Ref"]),
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/fieldless.xml"),
+            true,
+            json!([]),
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/explicit-false.xml"),
+            false,
+            json!(["Number", "Ref"]),
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/local-template-call.xml"),
+            true,
+            json!([]),
+            Some("localDefinition"),
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/missing-call.xml"),
+            true,
+            json!([]),
+            Some("noLocalDefinition"),
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/missing.xml"),
+            true,
+            json!([]),
+            Some("noLocalDefinition"),
+        ),
+    ] {
+        fs::write(&fixture.body, xml).unwrap();
+        let data = client.request("metadata/roleRights", args);
+        let read = data["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "Read")
+            .unwrap();
+        assert_eq!(read["declared"], true);
+        assert_eq!(read["enabled"], enabled);
+        assert_eq!(read["editable"], false);
+        assert_eq!(read["restricted"], true);
+        let block = &data["restrictions"]["rights"][0]["blocks"][0];
+        assert_eq!(block["fields"], fields);
+        assert_eq!(
+            block["templateReference"]["provenance"].as_str(),
+            provenance
+        );
+        if provenance == Some("localDefinition") {
+            assert_eq!(data["restrictions"]["templates"][0]["name"], "ProbeRule");
+        }
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), xml);
+    }
+}
+
+fn assert_windows_restriction_boundaries(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+    (doc, descriptor): (&Path, &str),
+) {
+    // Match the exact structural writer gate from 2.20, so that the test can only reject
+    // because of the authoring-version check, not an unmatched sibling condition.
+    let write_shaped = fixture.old_rights.replace("ГДЕ ЛОЖЬ", "ГДЕ 1 = 1");
+    assert_ne!(write_shaped, fixture.old_rights);
+    for xml in [&fixture.old_rights, &write_shaped] {
+        fs::write(&fixture.body, xml).unwrap();
+        let read = client.request("metadata/roleRights", args);
+        let mut edit = args.clone();
+        edit["snapshot"] = read["snapshot"].clone();
+        edit["change"] = json!({"blockIndex":0,"before":"ГДЕ ИСТИНА","condition":"ГДЕ ЛОЖЬ"});
+        let preview = client.response("metadata/roleRestrictionPreview", &edit);
+        assert_eq!(
+            preview["error"]["data"]["details"]["reason"], "unsupported_role_restrictions_edit",
+            "{preview}"
+        );
+        edit["outputSnapshot"] = json!("invalid");
+        let applied = client.response("metadata/roleRestrictionApply", &edit);
+        assert_eq!(
+            applied["error"]["data"]["details"]["reason"], "unsupported_role_restrictions_edit",
+            "{applied}"
+        );
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), *xml);
+    }
+    for (path, old, updated) in [
+        (
+            fixture.body.as_path(),
+            write_shaped.as_str(),
+            write_shaped.replace("setForNewObjects>false", "setForNewObjects>true"),
+        ),
+        (
+            fixture.config.as_path(),
+            fixture.config_xml.as_str(),
+            fixture.config_xml.replace(
+                "ConfigurationExtensionCompatibilityMode>Version8_5_4",
+                "ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            doc,
+            descriptor,
+            descriptor.replace(
+                "<Name>Заявка</Name>",
+                "<Name>Заявка</Name><ObjectBelonging>Adopted</ObjectBelonging>",
+            ),
+        ),
+    ] {
+        assert_ne!(old, updated);
+        fs::write(path, &updated).unwrap();
+        assert!(
+            client
+                .response("metadata/roleRights", args)
+                .get("error")
+                .is_some()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), updated);
+        fs::write(path, old).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), write_shaped);
+}

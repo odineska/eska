@@ -627,3 +627,70 @@ fn cli_role_restriction_requires_an_exact_review_and_writes_only_rights_xml() {
         }
     }
 }
+
+#[test]
+fn cli_role_restrictions_reads_native_windows_xml_without_writes() {
+    let rights = include_str!("../fixtures/role-restrictions-2.22/explicit-false.xml");
+    let (dir, parts) = cli_restriction_fixture(rights);
+    let root = &dir.0;
+    let src = root.join("src");
+    let config = parts[0]
+        .1
+        .replace("2.20", "2.22")
+        .replace("Version8_3_27", "Version8_5_4");
+    let role = parts[1].1.replace("2.20", "2.22");
+    let document = include_str!("../fixtures/role-restrictions-2.22/Заявка.xml");
+    let manifest = root.join("eska.toml");
+    let version = "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n";
+    fs::write(&manifest, version).unwrap();
+    let files = [
+        (parts[0].0, config.as_str()),
+        (parts[1].0, role.as_str()),
+        (parts[2].0, document),
+        (parts[3].0, rights),
+    ];
+    for (path, text) in files {
+        fs::write(src.join(path), text).unwrap();
+    }
+    let run = |extended| {
+        let mut cmd = command(root, "en");
+        cmd.args([
+            "metadata",
+            "role-rights",
+            "--object",
+            "document:Заявка",
+            "--role",
+            "role:Operator",
+        ]);
+        if extended {
+            cmd.arg("--restrictions");
+        }
+        cmd.output().unwrap()
+    };
+    let old = success(&run(false));
+    let mut read = success(&run(true));
+    let detail = read["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("restrictions")
+        .unwrap();
+    assert_eq!(old, read);
+    assert_eq!(
+        detail["rights"][0]["blocks"][0]["fields"],
+        json!(["Number", "Ref"])
+    );
+    let denied = read["result"]["rights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Read")
+        .unwrap();
+    assert_eq!(denied["declared"], true);
+    assert_eq!(denied["enabled"], false);
+    fs::write(&manifest, version.replace("8.5.4.2072", "8.5.4.2028")).unwrap();
+    assert!(run(false).status.success());
+    assert!(!run(true).status.success());
+    for (path, text) in files {
+        assert_eq!(fs::read(src.join(path)).unwrap(), text.as_bytes());
+    }
+}

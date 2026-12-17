@@ -420,6 +420,27 @@ pub struct RoleEdit {
     changes: Vec<RightDelta>,
     pub paths: Vec<PathBuf>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestrictionProfile {
+    Xml220,
+    Xml222,
+}
+
+fn restriction_read_profile(
+    requested: bool,
+    root: Node<'_, '_>,
+    version: &str,
+) -> Option<RestrictionProfile> {
+    if !requested || !native_taxi_modes(root, version) {
+        return None;
+    }
+    match version {
+        "2.20" => Some(RestrictionProfile::Xml220),
+        "2.22" => Some(RestrictionProfile::Xml222),
+        _ => None,
+    }
+}
+
 struct Source {
     inputs: Inputs,
     paths: Vec<PathBuf>,
@@ -429,7 +450,7 @@ struct Source {
     version: String,
     writable: bool,
     explicit_only: bool,
-    restrictions_profile: bool,
+    restrictions_profile: Option<RestrictionProfile>,
     scope: Scope,
 }
 const fn bad() -> ObjectError {
@@ -1074,7 +1095,7 @@ impl ProjectSession {
             let doc = xml::document(text)?;
             let parsed = parse(doc.root_element(), &source)?;
             if include_restrictions {
-                if !source.restrictions_profile || !parsed.explicit_defaults {
+                if source.restrictions_profile.is_none() || !parsed.explicit_defaults {
                     return Err(invalid("rights", "unsupported_role_restrictions_profile"));
                 }
                 state.restrictions = Some(restriction_read(doc.root_element(), &parsed)?);
@@ -1233,6 +1254,7 @@ impl ProjectSession {
             (&object_desc, tag, &object_entry.name),
         )?;
         let verified = !extension && verified_platform(&current, root_node, (version, tag))?;
+        let want_restrictions = include_restrictions && verified && tag == "Document";
         let (scope, profile_path) = select_scope(
             evidence,
             verified,
@@ -1261,11 +1283,7 @@ impl ProjectSession {
             version: version.to_owned(),
             writable,
             explicit_only: extension,
-            restrictions_profile: include_restrictions
-                && verified
-                && tag == "Document"
-                && version == "2.20"
-                && native_taxi_modes(root_node, version),
+            restrictions_profile: restriction_read_profile(want_restrictions, root_node, version),
             scope,
         })
     }

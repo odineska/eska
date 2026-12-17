@@ -1,7 +1,7 @@
 use super::{
-    EditError, FileChange, Guard, Node, ObjectError, ObjectId, Parsed, ProjectSession, Source,
-    children, invalid, parse, restriction_payload, restriction_scalar, scalar, snapshot_bytes,
-    unique, xml,
+    EditError, FileChange, Guard, Node, ObjectError, ObjectId, Parsed, ProjectSession,
+    RestrictionProfile, Source, children, invalid, parse, restriction_payload, restriction_scalar,
+    scalar, snapshot_bytes, unique, xml,
 };
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, path::PathBuf};
@@ -111,7 +111,7 @@ fn replacement(
     text: &str,
     change: &RestrictionConditionChange,
 ) -> Result<(Vec<String>, String), ObjectError> {
-    if !source.restrictions_profile
+    if source.restrictions_profile != Some(RestrictionProfile::Xml220)
         || !parsed.explicit_defaults
         || change.block_index > 1
         || change.before == change.condition
