@@ -1,36 +1,47 @@
 use super::*;
+use std::path::PathBuf;
+
+fn role_test_fixture(
+    name: &str,
+    build: Option<&str>,
+) -> (support::TestDir, PathBuf, PathBuf, PathBuf) {
+    let dir = support::TestDir::new();
+    let root = dir.0.join(name);
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    if let Some(build) = build {
+        fs::write(
+            root.join("eska.toml"),
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
+        )
+        .unwrap();
+    }
+    let source = root.join("src");
+    let rights = source.join("Roles/Operator/Ext/Rights.xml");
+    fs::create_dir_all(rights.parent().unwrap()).unwrap();
+    (dir, root, source, rights)
+}
+
+fn refresh_role_review(client: &mut Client, args: &mut Value) {
+    args["snapshot"] = client.request("metadata/roleRights", args)["snapshot"].clone();
+}
+
+fn capture_role_preview(client: &mut Client, args: &mut Value) {
+    args["outputSnapshot"] =
+        client.request("metadata/roleRightsPreview", args)["outputSnapshot"].clone();
+}
+
+fn assert_only_operator_rights_written(output: &Value) {
+    let written = output["paths"].as_array().unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(
+        Path::new(written[0]["value"].as_str().unwrap()).ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+}
 
 #[test]
 fn role_rights_preserve_neighbors_and_review_exact_candidate() {
     for version in ["2.20", "2.22"] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("roles");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        fs::create_dir_all(body.parent().unwrap()).unwrap();
-        fs::create_dir_all(src.join("Catalogs")).unwrap();
-        let root_xml = format!(
-            "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration></MetaDataObject>"
-        );
-        fs::write(src.join("Configuration.xml"), &root_xml).unwrap();
-        let descriptor = |kind: &str, name: &str, id: &str| {
-            format!(
-                "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><{kind} uuid='{id}'><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"
-            )
-        };
-        fs::write(
-            src.join("Roles/Operator.xml"),
-            descriptor("Role", "Operator", "22222222-2222-4222-8222-222222222222"),
-        )
-        .unwrap();
-        let object = src.join("Catalogs/People.xml");
-        let object_xml = descriptor("Catalog", "People", "33333333-3333-4333-8333-333333333333");
-        fs::write(&object, &object_xml).unwrap();
-        let old = format!(
-            "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>false</value></right><right><name>Update</name><value>true</value><restriction><condition>Secret</condition></restriction></right></object>\r\n<!-- preserve -->\r\n</Rights>"
-        );
-        fs::write(&body, &old).unwrap();
+        let (_dir, root, body, object, object_xml, old) = role_review_fixture(version);
         for (minor, writable) in [(85, true), (86, false), (86, true)] {
             let mut client = Client::new(&root, "ru");
             let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"roles","version":"1"},"allowPropertyEdits":writable}));
@@ -76,40 +87,13 @@ fn role_rights_preserve_neighbors_and_review_exact_candidate() {
                 client.finish();
                 continue;
             }
-            // A restricted ordinary prerequisite cannot support new Edit.
-            args["changes"] =
-                json!([{"name":"View","enabled":true},{"name":"Edit","enabled":true}]);
-            let blocked = client.response("metadata/roleRightsPreview", &args);
-            assert_eq!(blocked["error"]["data"]["details"]["right"], "Edit");
-            assert_eq!(
-                blocked["error"]["data"]["details"]["missing"],
-                json!(["Update"])
+            assert_restricted_prerequisite_previews(
+                &mut client,
+                &mut args,
+                &body,
+                &old,
+                &state["snapshot"],
             );
-            assert_eq!(fs::read_to_string(&body).unwrap(), old);
-
-            // Preserve a previously granted ordinary right and allow an unrelated grant.
-            let existing = old
-                .replace(
-                    "<name>View</name><value>false",
-                    "<name>View</name><value>true",
-                )
-                .replacen(
-                    "</object>",
-                    "<right><name>Edit</name><value>true</value></right></object>",
-                    1,
-                );
-            fs::write(&body, &existing).unwrap();
-            args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
-            args["changes"] =
-                json!([{"name":"Edit","enabled":true},{"name":"Insert","enabled":true}]);
-            let unrelated = client.request("metadata/roleRightsPreview", &args);
-            assert_eq!(
-                unrelated["changes"],
-                json!([{"name":"Insert","before":null,"after":true}])
-            );
-            assert_eq!(fs::read_to_string(&body).unwrap(), existing);
-            fs::write(&body, &old).unwrap();
-            args["snapshot"] = state["snapshot"].clone();
             args["changes"] = json!([{"name":"Insert","enabled":false}]);
             let no_write = client.request("metadata/roleRightsPreview", &args);
             assert_eq!(no_write["changes"], json!([]));
@@ -156,6 +140,76 @@ fn role_rights_preserve_neighbors_and_review_exact_candidate() {
     }
 }
 
+fn role_review_fixture(
+    version: &str,
+) -> (support::TestDir, PathBuf, PathBuf, PathBuf, String, String) {
+    let (dir, root, src, body) = role_test_fixture("roles", None);
+    fs::create_dir_all(src.join("Catalogs")).unwrap();
+    let root_xml = format!(
+        "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration></MetaDataObject>"
+    );
+    fs::write(src.join("Configuration.xml"), &root_xml).unwrap();
+    let descriptor = |kind: &str, name: &str, id: &str| {
+        format!(
+            "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><{kind} uuid='{id}'><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"
+        )
+    };
+    fs::write(
+        src.join("Roles/Operator.xml"),
+        descriptor("Role", "Operator", "22222222-2222-4222-8222-222222222222"),
+    )
+    .unwrap();
+    let object = src.join("Catalogs/People.xml");
+    let object_xml = descriptor("Catalog", "People", "33333333-3333-4333-8333-333333333333");
+    fs::write(&object, &object_xml).unwrap();
+    let old = format!(
+        "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>false</value></right><right><name>Update</name><value>true</value><restriction><condition>Secret</condition></restriction></right></object>\r\n<!-- preserve -->\r\n</Rights>"
+    );
+    fs::write(&body, &old).unwrap();
+    (dir, root, body, object, object_xml, old)
+}
+
+fn assert_restricted_prerequisite_previews(
+    client: &mut Client,
+    args: &mut Value,
+    body: &Path,
+    old: &str,
+    snapshot: &Value,
+) {
+    // A restricted ordinary prerequisite cannot support new Edit.
+    args["changes"] = json!([{"name":"View","enabled":true},{"name":"Edit","enabled":true}]);
+    let blocked = client.response("metadata/roleRightsPreview", args);
+    assert_eq!(blocked["error"]["data"]["details"]["right"], "Edit");
+    assert_eq!(
+        blocked["error"]["data"]["details"]["missing"],
+        json!(["Update"])
+    );
+    assert_eq!(fs::read_to_string(body).unwrap(), old);
+
+    // Preserve a previously granted ordinary right and allow an unrelated grant.
+    let existing = old
+        .replace(
+            "<name>View</name><value>false",
+            "<name>View</name><value>true",
+        )
+        .replacen(
+            "</object>",
+            "<right><name>Edit</name><value>true</value></right></object>",
+            1,
+        );
+    fs::write(body, &existing).unwrap();
+    refresh_role_review(client, args);
+    args["changes"] = json!([{"name":"Edit","enabled":true},{"name":"Insert","enabled":true}]);
+    let unrelated = client.request("metadata/roleRightsPreview", args);
+    assert_eq!(
+        unrelated["changes"],
+        json!([{"name":"Insert","before":null,"after":true}])
+    );
+    assert_eq!(fs::read_to_string(body).unwrap(), existing);
+    fs::write(body, old).unwrap();
+    args["snapshot"] = snapshot.clone();
+}
+
 #[test]
 fn extension_220_role_only_edits_explicit_own_catalog_rights() {
     let dir = support::TestDir::new();
@@ -189,7 +243,7 @@ fn extension_220_role_only_edits_explicit_own_catalog_rights() {
     assert_eq!(state["rights"].as_array().unwrap().len(), 2);
     let restricted = old.replacen("</object>", "<right><name>Update</name><value>true</value><restriction><condition>Secret</condition></restriction></right><right><name>Edit</name><value>false</value></right></object>", 1);
     fs::write(&body, &restricted).unwrap();
-    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+    refresh_role_review(&mut client, &mut args);
     args["changes"] = json!([{"name":"Edit","enabled":true}]);
     let blocked = client.response("metadata/roleRightsPreview", &args);
     assert_eq!(
@@ -202,8 +256,7 @@ fn extension_220_role_only_edits_explicit_own_catalog_rights() {
     args["changes"] = json!([{"name":"Insert","enabled":true}]);
     assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
     args["changes"] = json!([{"name":"View","enabled":false}]);
-    args["outputSnapshot"] =
-        client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+    capture_role_preview(&mut client, &mut args);
     fs::write(
         &target,
         own.replace(
@@ -240,9 +293,176 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
 }
 
 fn check_deletion_rights(prerequisite: &str, advanced: &str) {
+    for (kind, version, build, modes, defaults, restricted, supported) in
+        DELETION_PROFILES.iter().copied()
+    {
+        let (_dir, root, src, body) = role_test_fixture("rights", build);
+        fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
+        let xml = |inner: &str| {
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
+            )
+        };
+        let config = xml(&format!(
+            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+        ));
+        fs::write(src.join("Configuration.xml"), &config).unwrap();
+        let object_descriptor = src.join(format!("{kind}s/Subject.xml"));
+        let posting_fields = if kind == "Document" && version == "2.22" {
+            "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>"
+        } else {
+            ""
+        };
+        let descriptor = xml(&format!(
+            r#"<{kind} uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Subject</Name>{posting_fields}</Properties></{kind}>"#
+        ));
+        fs::write(&object_descriptor, &descriptor).unwrap();
+        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+        let constraint = if restricted {
+            "<restriction><condition>Secret</condition></restriction>"
+        } else {
+            ""
+        };
+        let right =
+            |name, enabled| format!("<right><name>{name}</name><value>{enabled}</value></right>");
+        let old = format!(
+            "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name><right><name>Read</name><value>true</value>{constraint}</right>{}{}{}{}{}</object>\r\n<object><name>{kind}.Subject.Attribute.Note</name>{}</object>\r\n<object><name>Configuration.Test</name>{}</object><object><name>Subsystem.Module</name>{}</object>\r\n</Rights>",
+            right("Update", true),
+            right("View", true),
+            right("Edit", prerequisite != "Edit"),
+            right("Delete", false),
+            right(advanced, false),
+            right("Delete", true),
+            right("ThinClient", true),
+            right("View", true),
+        );
+        fs::write(&body, &old).unwrap();
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{}:Subject",kind.to_lowercase()),"roleId":"role:Operator"});
+        let state = client.request("metadata/roleRights", &args);
+        for name in [prerequisite, advanced] {
+            let item = state["rights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap();
+            assert_eq!(
+                item["editable"],
+                supported || name == "Edit",
+                "{kind} {version} {build:?} {defaults} {name}"
+            );
+            assert_eq!(item["declared"], true);
+        }
+        if version == "2.22" && supported {
+            let without_read =
+                ["Read", "Update", "View", "Edit"]
+                    .iter()
+                    .fold(old.clone(), |text, name| {
+                        text.replacen(
+                            &format!("<name>{name}</name><value>true"),
+                            &format!("<name>{name}</name><value>false"),
+                            1,
+                        )
+                    });
+            fs::write(&body, &without_read).unwrap();
+            refresh_role_review(&mut client, &mut args);
+            args["changes"] = json!([{"name":"Delete","enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert_eq!(blocked["error"]["data"]["details"]["right"], "Delete");
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!(["Read"])
+            );
+            assert_eq!(fs::read_to_string(&body).unwrap(), without_read);
+            fs::write(&body, &old).unwrap();
+            args["snapshot"] = state["snapshot"].clone();
+            if kind == "Document" {
+                assert!(
+                    !state["rights"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["name"] == "Posting" && row["editable"] == true)
+                );
+                args["changes"] = json!([{"name":"Posting","enabled":true}]);
+                assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            }
+        }
+        args["snapshot"] = state["snapshot"].clone();
+        args["changes"] = json!([{"name":advanced,"enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert!(blocked["error"].is_object());
+        if supported && !restricted {
+            assert_eq!(blocked["error"]["data"]["details"]["right"], advanced);
+            assert_eq!(
+                blocked["error"]["data"]["details"]["missing"],
+                json!([prerequisite])
+            );
+        }
+        args["changes"] =
+            json!([{"name":prerequisite,"enabled":true},{"name":advanced,"enabled":true}]);
+        if !supported || restricted {
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert!(blocked["error"].is_object());
+            if restricted {
+                assert_eq!(blocked["error"]["data"]["details"]["right"], prerequisite);
+                assert_eq!(
+                    blocked["error"]["data"]["details"]["missing"],
+                    json!(["Read"])
+                );
+            }
+            assert_eq!(fs::read_to_string(&body).unwrap(), old);
+            client.finish();
+            continue;
+        }
+        let preview = client.request("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            preview["changes"],
+            json!([
+                {"name":prerequisite,"before":false,"after":true},{"name":advanced,"before":false,"after":true}
+            ])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        args["outputSnapshot"] = preview["outputSnapshot"].clone();
+        fs::write(&object_descriptor, format!("{descriptor}<!-- stale -->")).unwrap();
+        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        fs::write(&object_descriptor, &descriptor).unwrap();
+        let result = client.request("metadata/roleRightsApply", &args);
+        let edited = old
+            .replace(&right(prerequisite, false), &right(prerequisite, true))
+            .replace(&right(advanced, false), &right(advanced, true));
+        assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+        args["generation"] = result["generation"].clone();
+        refresh_role_review(&mut client, &mut args);
+        args["changes"] = json!([{"name":prerequisite,"enabled":false}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(blocked["error"]["data"]["details"]["right"], advanced);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!([prerequisite])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), edited);
+        args["changes"] =
+            json!([{"name":prerequisite,"enabled":false},{"name":advanced,"enabled":false}]);
+        capture_role_preview(&mut client, &mut args);
+        client.request("metadata/roleRightsApply", &args);
+        assert_eq!(fs::read_to_string(&body).unwrap(), old);
+        assert_eq!(
+            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
+            config
+        );
+        client.finish();
+    }
+}
+
+const DELETION_PROFILES: &[(&str, &str, Option<&str>, &str, bool, bool, bool)] = {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
-    for (kind, version, build, modes, defaults, restricted, supported) in [
+    &[
         (
             "Catalog",
             "2.20",
@@ -352,198 +572,15 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
             false,
             false,
         ),
-    ] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        if let Some(build) = build {
-            fs::write(
-                root.join("eska.toml"),
-                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-            )
-            .unwrap();
-        }
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        fs::create_dir_all(body.parent().unwrap()).unwrap();
-        fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
-        let xml = |inner: &str| {
-            format!(
-                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
-            )
-        };
-        let config = xml(&format!(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
-        ));
-        fs::write(src.join("Configuration.xml"), &config).unwrap();
-        let object_descriptor = src.join(format!("{kind}s/Subject.xml"));
-        let posting_fields = if kind == "Document" && version == "2.22" {
-            "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>"
-        } else {
-            ""
-        };
-        let descriptor = xml(&format!(
-            r#"<{kind} uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Subject</Name>{posting_fields}</Properties></{kind}>"#
-        ));
-        fs::write(&object_descriptor, &descriptor).unwrap();
-        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-        let constraint = if restricted {
-            "<restriction><condition>Secret</condition></restriction>"
-        } else {
-            ""
-        };
-        let right =
-            |name, enabled| format!("<right><name>{name}</name><value>{enabled}</value></right>");
-        let old = format!(
-            "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='{version}'>\r\n<setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name><right><name>Read</name><value>true</value>{constraint}</right>{}{}{}{}{}</object>\r\n<object><name>{kind}.Subject.Attribute.Note</name>{}</object>\r\n<object><name>Configuration.Test</name>{}</object><object><name>Subsystem.Module</name>{}</object>\r\n</Rights>",
-            right("Update", true),
-            right("View", true),
-            right("Edit", prerequisite != "Edit"),
-            right("Delete", false),
-            right(advanced, false),
-            right("Delete", true),
-            right("ThinClient", true),
-            right("View", true),
-        );
-        fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-        let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-            "objectId":format!("{}:Subject",kind.to_lowercase()),"roleId":"role:Operator"});
-        let state = client.request("metadata/roleRights", &args);
-        for name in [prerequisite, advanced] {
-            let item = state["rights"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["name"] == name)
-                .unwrap();
-            assert_eq!(
-                item["editable"],
-                supported || name == "Edit",
-                "{kind} {version} {build:?} {defaults} {name}"
-            );
-            assert_eq!(item["declared"], true);
-        }
-        if version == "2.22" && supported {
-            let without_read =
-                ["Read", "Update", "View", "Edit"]
-                    .iter()
-                    .fold(old.clone(), |text, name| {
-                        text.replacen(
-                            &format!("<name>{name}</name><value>true"),
-                            &format!("<name>{name}</name><value>false"),
-                            1,
-                        )
-                    });
-            fs::write(&body, &without_read).unwrap();
-            args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
-            args["changes"] = json!([{"name":"Delete","enabled":true}]);
-            let blocked = client.response("metadata/roleRightsPreview", &args);
-            assert_eq!(blocked["error"]["data"]["details"]["right"], "Delete");
-            assert_eq!(
-                blocked["error"]["data"]["details"]["missing"],
-                json!(["Read"])
-            );
-            assert_eq!(fs::read_to_string(&body).unwrap(), without_read);
-            fs::write(&body, &old).unwrap();
-            args["snapshot"] = state["snapshot"].clone();
-            if kind == "Document" {
-                assert!(
-                    !state["rights"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|row| row["name"] == "Posting" && row["editable"] == true)
-                );
-                args["changes"] = json!([{"name":"Posting","enabled":true}]);
-                assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
-            }
-        }
-        args["snapshot"] = state["snapshot"].clone();
-        args["changes"] = json!([{"name":advanced,"enabled":true}]);
-        let blocked = client.response("metadata/roleRightsPreview", &args);
-        assert!(blocked["error"].is_object());
-        if supported && !restricted {
-            assert_eq!(blocked["error"]["data"]["details"]["right"], advanced);
-            assert_eq!(
-                blocked["error"]["data"]["details"]["missing"],
-                json!([prerequisite])
-            );
-        }
-        args["changes"] =
-            json!([{"name":prerequisite,"enabled":true},{"name":advanced,"enabled":true}]);
-        if !supported || restricted {
-            let blocked = client.response("metadata/roleRightsPreview", &args);
-            assert!(blocked["error"].is_object());
-            if restricted {
-                assert_eq!(blocked["error"]["data"]["details"]["right"], prerequisite);
-                assert_eq!(
-                    blocked["error"]["data"]["details"]["missing"],
-                    json!(["Read"])
-                );
-            }
-            assert_eq!(fs::read_to_string(&body).unwrap(), old);
-            client.finish();
-            continue;
-        }
-        let preview = client.request("metadata/roleRightsPreview", &args);
-        assert_eq!(
-            preview["changes"],
-            json!([
-                {"name":prerequisite,"before":false,"after":true},{"name":advanced,"before":false,"after":true}
-            ])
-        );
-        assert_eq!(fs::read_to_string(&body).unwrap(), old);
-        args["outputSnapshot"] = preview["outputSnapshot"].clone();
-        fs::write(&object_descriptor, format!("{descriptor}<!-- stale -->")).unwrap();
-        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), old);
-        fs::write(&object_descriptor, &descriptor).unwrap();
-        let result = client.request("metadata/roleRightsApply", &args);
-        let edited = old
-            .replace(&right(prerequisite, false), &right(prerequisite, true))
-            .replace(&right(advanced, false), &right(advanced, true));
-        assert_eq!(fs::read_to_string(&body).unwrap(), edited);
-        args["generation"] = result["generation"].clone();
-        args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
-        args["changes"] = json!([{"name":prerequisite,"enabled":false}]);
-        let blocked = client.response("metadata/roleRightsPreview", &args);
-        assert_eq!(blocked["error"]["data"]["details"]["right"], advanced);
-        assert_eq!(
-            blocked["error"]["data"]["details"]["missing"],
-            json!([prerequisite])
-        );
-        assert_eq!(fs::read_to_string(&body).unwrap(), edited);
-        args["changes"] =
-            json!([{"name":prerequisite,"enabled":false},{"name":advanced,"enabled":false}]);
-        args["outputSnapshot"] =
-            client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
-        client.request("metadata/roleRightsApply", &args);
-        assert_eq!(fs::read_to_string(&body).unwrap(), old);
-        assert_eq!(
-            fs::read_to_string(src.join("Configuration.xml")).unwrap(),
-            config
-        );
-        client.finish();
-    }
-}
+    ]
+};
 
 #[test]
+const POSTING_ALLOWED_POSTING: &str =
+    "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>";
+const POSTING_REGULAR_ONLY: &str =
+    "<Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting>";
 fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_values() {
-    const ALLOWED_POSTING: &str =
-        "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>";
-    const REGULAR_ONLY: &str = "<Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting>";
-    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
-    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
-    const DENY_POSTING: &str = "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
-    const MISSING_REALTIME: &str = "<Posting>Allow</Posting>";
-    const DUPLICATE_POSTING: &str =
-        "<Posting>Allow</Posting><Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
-    const WRONG_NAMESPACE: &str =
-        "<Posting>Allow</Posting><RealTimePosting xmlns='urn:unknown'>Allow</RealTimePosting>";
     let rights = [
         ("Posting", &["Read", "Update"][..]),
         ("UndoPosting", &["Read", "Update"][..]),
@@ -571,201 +608,10 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             &["Read", "Update", "View", "Edit"][..],
         ),
     ];
-    for (kind, version, build, profile, mode, defaults, supported) in [
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            ALLOWED_POSTING,
-            false,
-            true,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            REGULAR_ONLY,
-            false,
-            true,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            ALLOWED_POSTING,
-            true,
-            false,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            "",
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            DENY_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            MISSING_REALTIME,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            DUPLICATE_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Catalog",
-            "2.20",
-            Some("8.3.27.2342"),
-            MODES_83,
-            ALLOWED_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            ALLOWED_POSTING,
-            false,
-            true,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            REGULAR_ONLY,
-            false,
-            true,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            ALLOWED_POSTING,
-            true,
-            false,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            DENY_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            MISSING_REALTIME,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            DUPLICATE_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            WRONG_NAMESPACE,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_83,
-            ALLOWED_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Catalog",
-            "2.22",
-            Some("8.5.4.2072"),
-            MODES_85,
-            ALLOWED_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.20",
-            Some("8.5.4.2072"),
-            MODES_85,
-            ALLOWED_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.22",
-            Some("8.5.4.2028"),
-            MODES_85,
-            ALLOWED_POSTING,
-            false,
-            false,
-        ),
-        (
-            "Document",
-            "2.20",
-            None,
-            MODES_83,
-            ALLOWED_POSTING,
-            false,
-            false,
-        ),
-    ] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        if let Some(build) = build {
-            fs::write(
-                root.join("eska.toml"),
-                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-            )
-            .unwrap();
-        }
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        fs::create_dir_all(body.parent().unwrap()).unwrap();
+    for (kind, version, build, profile, mode, defaults, supported) in
+        POSTING_PROFILES.iter().copied()
+    {
+        let (_dir, root, src, body) = role_test_fixture("rights", build);
         fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
         let xml = |inner: &str| {
             format!(
@@ -796,9 +642,7 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             right("Read", true)
         );
         fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":format!("{}:Subject",kind.to_lowercase()),"roleId":"role:Operator"});
@@ -830,10 +674,10 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             );
             let preview = client.request("metadata/roleRightsPreview", &args);
             args["outputSnapshot"] = preview["outputSnapshot"].clone();
-            let other_mode = if mode == ALLOWED_POSTING {
-                REGULAR_ONLY
+            let other_mode = if mode == POSTING_ALLOWED_POSTING {
+                POSTING_REGULAR_ONLY
             } else {
-                ALLOWED_POSTING
+                POSTING_ALLOWED_POSTING
             };
             fs::write(&object_descriptor, descriptor.replace(mode, other_mode)).unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
@@ -845,7 +689,7 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             });
             assert_eq!(fs::read_to_string(&body).unwrap(), edited);
             args["generation"] = applied["generation"].clone();
-            args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+            refresh_role_review(&mut client, &mut args);
             let dep = deps.last().unwrap();
             args["changes"] = json!([{"name":dep,"enabled":false}]);
             assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
@@ -856,8 +700,7 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
                     .map(|name| json!({"name":name,"enabled":false}))
                     .collect::<Vec<_>>()
             );
-            args["outputSnapshot"] =
-                client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+            capture_role_preview(&mut client, &mut args);
             let reverted = client.request("metadata/roleRightsApply", &args);
             args["generation"] = reverted["generation"].clone();
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
@@ -902,67 +745,203 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
     }
 }
 
-#[test]
-fn configuration_rights_do_not_share_the_object_profile() {
+const POSTING_PROFILES: &[(&str, &str, Option<&str>, &str, &str, bool, bool)] = {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
-    for (version, build, modes, defaults, supported) in [
-        ("2.20", "8.3.27.2342", MODES_83.to_owned(), false, true),
-        ("2.20", "8.3.27.2342", MODES_83.to_owned(), true, false),
-        ("2.22", "8.3.27.2342", MODES_83.to_owned(), false, false),
-        ("2.20", "8.5.4.2072", MODES_85.to_owned(), false, false),
-        ("2.22", "8.5.4.2072", MODES_85.to_owned(), false, true),
-        ("2.22", "8.5.4.2072", MODES_85.to_owned(), true, false),
-        ("2.22", "8.5.4.2028", MODES_85.to_owned(), false, false),
-        ("2.22", "8.5.4.2072", MODES_83.to_owned(), false, false),
+    const DENY_POSTING: &str = "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
+    const MISSING_REALTIME: &str = "<Posting>Allow</Posting>";
+    const DUPLICATE_POSTING: &str =
+        "<Posting>Allow</Posting><Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
+    const WRONG_NAMESPACE: &str =
+        "<Posting>Allow</Posting><RealTimePosting xmlns='urn:unknown'>Allow</RealTimePosting>";
+    &[
         (
-            "2.22",
-            "8.5.4.2072",
-            MODES_85.replace(
-                "Version8_5_4</ConfigurationExtension",
-                "Version8_3_27</ConfigurationExtension",
-            ),
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            POSTING_ALLOWED_POSTING,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            POSTING_REGULAR_ONLY,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            POSTING_ALLOWED_POSTING,
+            true,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            "",
             false,
             false,
         ),
         (
-            "2.22",
-            "8.5.4.2072",
-            MODES_85.replace(">Taxi<", ">Version8_2<"),
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            DENY_POSTING,
             false,
             false,
         ),
         (
-            "2.22",
-            "8.5.4.2072",
-            MODES_85.replace(
-                "<InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>",
-                "",
-            ),
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            MISSING_REALTIME,
             false,
             false,
         ),
         (
-            "2.22",
-            "8.5.4.2072",
-            format!(
-                "{MODES_85}<InterfaceCompatibilityMode xmlns='urn:unknown'>Taxi</InterfaceCompatibilityMode>"
-            ),
+            "Document",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            DUPLICATE_POSTING,
             false,
             false,
         ),
-    ] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("global");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        fs::write(
-            root.join("eska.toml"),
-            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-        )
-        .unwrap();
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        (
+            "Catalog",
+            "2.20",
+            Some("8.3.27.2342"),
+            MODES_83,
+            POSTING_ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            POSTING_ALLOWED_POSTING,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            POSTING_REGULAR_ONLY,
+            false,
+            true,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            POSTING_ALLOWED_POSTING,
+            true,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            DENY_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            MISSING_REALTIME,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            DUPLICATE_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            WRONG_NAMESPACE,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_83,
+            POSTING_ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Catalog",
+            "2.22",
+            Some("8.5.4.2072"),
+            MODES_85,
+            POSTING_ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            Some("8.5.4.2072"),
+            MODES_85,
+            POSTING_ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.22",
+            Some("8.5.4.2028"),
+            MODES_85,
+            POSTING_ALLOWED_POSTING,
+            false,
+            false,
+        ),
+        (
+            "Document",
+            "2.20",
+            None,
+            MODES_83,
+            POSTING_ALLOWED_POSTING,
+            false,
+            false,
+        ),
+    ]
+};
+
+#[test]
+fn configuration_rights_do_not_share_the_object_profile() {
+    for (version, build, modes, defaults, supported) in configuration_profiles() {
+        let (_dir, root, src, body) = role_test_fixture("global", Some(build));
         fs::create_dir_all(src.join("Catalogs")).unwrap();
         let xml = |inner: &str| {
             format!(
@@ -986,9 +965,7 @@ fn configuration_rights_do_not_share_the_object_profile() {
             right("Read", true),
         );
         fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"roleId":"role:Operator"});
         let configuration = project["root"]["objectId"].clone();
@@ -1093,8 +1070,7 @@ fn configuration_rights_do_not_share_the_object_profile() {
             json!([{"name":"ThinClient","before":null,"after":true}])
         );
         args["changes"] = json!([{"name":"Administration","enabled":true},{"name":"DataAdministration","enabled":true}]);
-        args["outputSnapshot"] =
-            client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+        capture_role_preview(&mut client, &mut args);
         let mut wrong = args.clone();
         wrong["objectId"] = json!("catalog:People");
         wrong["snapshot"] = client.request("metadata/roleRights", &wrong)["snapshot"].clone();
@@ -1131,7 +1107,7 @@ fn configuration_rights_do_not_share_the_object_profile() {
             );
         assert_eq!(fs::read_to_string(&body).unwrap(), updated);
         args["generation"] = applied["generation"].clone();
-        args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+        refresh_role_review(&mut client, &mut args);
         args["changes"] = json!([{"name":"DataAdministration","enabled":false}]);
         let blocked = client.response("metadata/roleRightsPreview", &args);
         assert_eq!(
@@ -1151,226 +1127,69 @@ fn configuration_rights_do_not_share_the_object_profile() {
     }
 }
 
-#[test]
-fn role_rights_distinguish_information_register_profile_from_object_grants() {
-    const DAY: &str = "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>";
-    const NONPERIODICAL: &str =
-        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>";
-    const NONPERIODICAL_85: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>false</MainFilterOnPeriod>";
-    const NONPERIODICAL_WRONG_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>true</MainFilterOnPeriod>";
-    const NONPERIODICAL_FOREIGN_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod xmlns='urn:unknown'>false</MainFilterOnPeriod>";
-    const NONPERIODICAL_DUPLICATE_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>false</MainFilterOnPeriod><MainFilterOnPeriod>true</MainFilterOnPeriod>";
+fn configuration_profiles()
+-> impl IntoIterator<Item = (&'static str, &'static str, String, bool, bool)> {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
-    const DUPLICATE_DAY: &str = concat!(
-        "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>",
-        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>"
-    );
-    const MONTH: &str = "<InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>";
-    const FOREIGN: &str =
-        "<InformationRegisterPeriodicity xmlns='urn:unknown'>Day</InformationRegisterPeriodicity>";
-    for (mode, period, default_on, build, version, compatibility, supported) in [
+    [
+        ("2.20", "8.3.27.2342", MODES_83.to_owned(), false, true),
+        ("2.20", "8.3.27.2342", MODES_83.to_owned(), true, false),
+        ("2.22", "8.3.27.2342", MODES_83.to_owned(), false, false),
+        ("2.20", "8.5.4.2072", MODES_85.to_owned(), false, false),
+        ("2.22", "8.5.4.2072", MODES_85.to_owned(), false, true),
+        ("2.22", "8.5.4.2072", MODES_85.to_owned(), true, false),
+        ("2.22", "8.5.4.2028", MODES_85.to_owned(), false, false),
+        ("2.22", "8.5.4.2072", MODES_83.to_owned(), false, false),
         (
-            "Independent",
-            DAY,
-            false,
-            "8.3.27.2342",
-            "2.20",
-            MODES_83,
-            true,
-        ),
-        (
-            "Independent",
-            NONPERIODICAL,
-            false,
-            "8.3.27.2342",
-            "2.20",
-            MODES_83,
-            true,
-        ),
-        (
-            "Independent",
-            NONPERIODICAL,
-            true,
-            "8.3.27.2342",
-            "2.20",
-            MODES_83,
-            false,
-        ),
-        (
-            "Independent",
-            "",
-            false,
-            "8.3.27.2342",
-            "2.20",
-            MODES_83,
-            false,
-        ),
-        (
-            "Independent",
-            DUPLICATE_DAY,
-            false,
-            "8.3.27.2342",
-            "2.20",
-            MODES_83,
-            false,
-        ),
-        (
-            "Independent",
-            MONTH,
-            false,
-            "8.3.27.2342",
-            "2.20",
-            MODES_83,
-            false,
-        ),
-        (
-            "RecorderSubordinate",
-            NONPERIODICAL,
-            false,
-            "8.3.27.2342",
-            "2.20",
-            MODES_83,
-            false,
-        ),
-        (
-            "Independent",
-            NONPERIODICAL,
-            false,
-            "8.5.4.2072",
-            "2.20",
-            MODES_83,
-            false,
-        ),
-        (
-            "Independent",
-            DAY,
-            false,
-            "8.5.4.2072",
             "2.22",
-            MODES_85,
-            true,
-        ),
-        (
-            "Independent",
-            NONPERIODICAL_85,
-            false,
             "8.5.4.2072",
-            "2.22",
-            MODES_85,
-            true,
+            MODES_85.replace(
+                "Version8_5_4</ConfigurationExtension",
+                "Version8_3_27</ConfigurationExtension",
+            ),
+            false,
+            false,
         ),
         (
-            "Independent",
-            NONPERIODICAL_WRONG_FILTER,
-            false,
+            "2.22",
             "8.5.4.2072",
-            "2.22",
-            MODES_85,
+            MODES_85.replace(">Taxi<", ">Version8_2<"),
+            false,
             false,
         ),
         (
-            "Independent",
-            NONPERIODICAL_FOREIGN_FILTER,
-            false,
+            "2.22",
             "8.5.4.2072",
-            "2.22",
-            MODES_85,
+            MODES_85.replace(
+                "<InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>",
+                "",
+            ),
+            false,
             false,
         ),
         (
-            "Independent",
-            NONPERIODICAL_DUPLICATE_FILTER,
-            false,
+            "2.22",
             "8.5.4.2072",
-            "2.22",
-            MODES_85,
+            format!(
+                "{MODES_85}<InterfaceCompatibilityMode xmlns='urn:unknown'>Taxi</InterfaceCompatibilityMode>"
+            ),
+            false,
             false,
         ),
-        (
-            "RecorderSubordinate",
-            NONPERIODICAL_85,
-            false,
-            "8.5.4.2072",
-            "2.22",
-            MODES_85,
-            false,
-        ),
-        (
-            "Independent",
-            NONPERIODICAL,
-            false,
-            "8.5.4.2072",
-            "2.22",
-            MODES_85,
-            false,
-        ),
-        (
-            "RecorderSubordinate",
-            DAY,
-            false,
-            "8.5.4.2072",
-            "2.22",
-            MODES_85,
-            false,
-        ),
-        (
-            "Independent",
-            DAY,
-            true,
-            "8.5.4.2072",
-            "2.22",
-            MODES_85,
-            false,
-        ),
-        (
-            "Independent",
-            DAY,
-            false,
-            "8.5.4.2072",
-            "2.22",
-            MODES_83,
-            false,
-        ),
-        (
-            "Independent",
-            DAY,
-            false,
-            "8.5.4.2028",
-            "2.22",
-            MODES_85,
-            false,
-        ),
-        (
-            "Independent",
-            DUPLICATE_DAY,
-            false,
-            "8.5.4.2072",
-            "2.22",
-            MODES_85,
-            false,
-        ),
-        (
-            "Independent",
-            FOREIGN,
-            false,
-            "8.5.4.2072",
-            "2.22",
-            MODES_85,
-            false,
-        ),
-    ] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        fs::write(
-            root.join("eska.toml"),
-            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-        )
-        .unwrap();
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        fs::create_dir_all(body.parent().unwrap()).unwrap();
+    ]
+}
+
+#[test]
+const INFORMATION_REGISTER_DAY: &str =
+    "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>";
+const INFORMATION_REGISTER_NONPERIODICAL: &str =
+    "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>";
+const INFORMATION_REGISTER_NONPERIODICAL_85: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>false</MainFilterOnPeriod>";
+fn role_rights_distinguish_information_register_profile_from_object_grants() {
+    for (mode, period, default_on, build, version, compatibility, supported) in
+        INFORMATION_REGISTER_PROFILES.iter().copied()
+    {
+        let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
         fs::create_dir_all(src.join("InformationRegisters")).unwrap();
         let xml = |inner: &str| {
             format!(
@@ -1391,9 +1210,7 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
             r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{default_on}</setForNewObjects><object><name>InformationRegister.Daily</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Daily</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":"information-register:Daily","roleId":"role:Operator"});
@@ -1435,9 +1252,9 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
             let preview = client.request("metadata/roleRightsPreview", &args);
             args["outputSnapshot"] = preview["outputSnapshot"].clone();
             let switched = match (period, version) {
-                (DAY, "2.22") => NONPERIODICAL_85,
-                (DAY, _) => NONPERIODICAL,
-                _ => DAY,
+                (INFORMATION_REGISTER_DAY, "2.22") => INFORMATION_REGISTER_NONPERIODICAL_85,
+                (INFORMATION_REGISTER_DAY, _) => INFORMATION_REGISTER_NONPERIODICAL,
+                _ => INFORMATION_REGISTER_DAY,
             };
             fs::write(&descriptor_path, descriptor.replace(period, switched)).unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
@@ -1462,65 +1279,220 @@ fn role_rights_distinguish_information_register_profile_from_object_grants() {
     }
 }
 
-#[test]
-fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
-    const BALANCE: &str = "<RegisterType>Balance</RegisterType>";
-    const TURNOVERS: &str = "<RegisterType>Turnovers</RegisterType>";
+const INFORMATION_REGISTER_PROFILES: &[(&str, &str, bool, &str, &str, &str, bool)] = {
+    const NONPERIODICAL_WRONG_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>true</MainFilterOnPeriod>";
+    const NONPERIODICAL_FOREIGN_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod xmlns='urn:unknown'>false</MainFilterOnPeriod>";
+    const NONPERIODICAL_DUPLICATE_FILTER: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>false</MainFilterOnPeriod><MainFilterOnPeriod>true</MainFilterOnPeriod>";
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
-    const DUPLICATE: &str = concat!(
-        "<RegisterType>Balance</RegisterType>",
-        "<RegisterType>Turnovers</RegisterType>"
+    const DUPLICATE_DAY: &str = concat!(
+        "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>",
+        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>"
     );
-    const FOREIGN: &str = "<RegisterType xmlns='urn:unknown'>Balance</RegisterType>";
-    for (register_type, defaults, build, version, compatibility, supported) in [
-        (BALANCE, false, "8.3.27.2342", "2.20", MODES_83, true),
-        (BALANCE, true, "8.3.27.2342", "2.20", MODES_83, false),
-        (TURNOVERS, false, "8.3.27.2342", "2.20", MODES_83, true),
-        (TURNOVERS, true, "8.3.27.2342", "2.20", MODES_83, false),
-        (DUPLICATE, false, "8.3.27.2342", "2.20", MODES_83, false),
+    const MONTH: &str = "<InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>";
+    const FOREIGN: &str =
+        "<InformationRegisterPeriodicity xmlns='urn:unknown'>Day</InformationRegisterPeriodicity>";
+    &[
         (
-            "<RegisterType>Unsupported</RegisterType>",
+            "Independent",
+            INFORMATION_REGISTER_DAY,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            true,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_NONPERIODICAL,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            true,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_NONPERIODICAL,
+            true,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            "",
             false,
             "8.3.27.2342",
             "2.20",
             MODES_83,
             false,
         ),
-        ("", false, "8.3.27.2342", "2.20", MODES_83, false),
-        (BALANCE, false, "8.5.4.2072", "2.20", MODES_85, false),
-        (BALANCE, false, "8.5.4.2072", "2.22", MODES_85, true),
-        (TURNOVERS, false, "8.5.4.2072", "2.22", MODES_85, true),
-        (TURNOVERS, true, "8.5.4.2072", "2.22", MODES_85, false),
-        (TURNOVERS, false, "8.5.4.2072", "2.22", MODES_83, false),
-        (TURNOVERS, false, "8.5.4.2028", "2.22", MODES_85, false),
-        (TURNOVERS, false, "8.5.4.2072", "2.21", MODES_85, false),
         (
-            "<RegisterType>Other</RegisterType>",
+            "Independent",
+            DUPLICATE_DAY,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            MONTH,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "RecorderSubordinate",
+            INFORMATION_REGISTER_NONPERIODICAL,
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_NONPERIODICAL,
+            false,
+            "8.5.4.2072",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            true,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_NONPERIODICAL_85,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            true,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL_WRONG_FILTER,
             false,
             "8.5.4.2072",
             "2.22",
             MODES_85,
             false,
         ),
-        ("", false, "8.5.4.2072", "2.22", MODES_85, false),
-        (BALANCE, true, "8.5.4.2072", "2.22", MODES_85, false),
-        (FOREIGN, false, "8.5.4.2072", "2.22", MODES_85, false),
-        (DUPLICATE, false, "8.5.4.2072", "2.22", MODES_85, false),
-        (BALANCE, false, "8.5.4.2072", "2.22", MODES_83, false),
-        (BALANCE, false, "8.5.4.2028", "2.22", MODES_85, false),
-    ] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        fs::write(
-            root.join("eska.toml"),
-            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-        )
-        .unwrap();
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        (
+            "Independent",
+            NONPERIODICAL_FOREIGN_FILTER,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            NONPERIODICAL_DUPLICATE_FILTER,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "RecorderSubordinate",
+            INFORMATION_REGISTER_NONPERIODICAL_85,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_NONPERIODICAL,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "RecorderSubordinate",
+            INFORMATION_REGISTER_DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_DAY,
+            true,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_83,
+            false,
+        ),
+        (
+            "Independent",
+            INFORMATION_REGISTER_DAY,
+            false,
+            "8.5.4.2028",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            DUPLICATE_DAY,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        (
+            "Independent",
+            FOREIGN,
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+    ]
+};
+
+#[test]
+fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
+    const BALANCE: &str = "<RegisterType>Balance</RegisterType>";
+    const TURNOVERS: &str = "<RegisterType>Turnovers</RegisterType>";
+    for (register_type, defaults, build, version, compatibility, supported) in
+        accumulation_register_profiles(BALANCE, TURNOVERS)
+    {
+        let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
         fs::create_dir_all(src.join("AccumulationRegisters")).unwrap();
         let xml = |inner: &str| {
             format!(
@@ -1567,9 +1539,7 @@ fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
             r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>AccumulationRegister.{name}</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Stock</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":format!("accumulation-register:{name}"),"roleId":"role:Operator"});
@@ -1654,12 +1624,7 @@ fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
             fs::write(&descriptor_path, &descriptor).unwrap();
             let applied = client.request("metadata/roleRightsApply", &args);
-            let written = applied["paths"].as_array().unwrap();
-            assert_eq!(written.len(), 1);
-            assert!(
-                std::path::Path::new(written[0]["value"].as_str().unwrap())
-                    .ends_with("Roles/Operator/Ext/Rights.xml")
-            );
+            assert_only_operator_rights_written(&applied);
             let updated = fs::read_to_string(&body).unwrap();
             assert!(updated.contains("<name>Edit</name><value>true</value>"));
             assert!(updated.contains("<name>Update</name><value>true</value>"));
@@ -1686,6 +1651,65 @@ fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
     }
 }
 
+fn accumulation_register_profiles(
+    balance: &'static str,
+    turnovers: &'static str,
+) -> impl IntoIterator<
+    Item = (
+        &'static str,
+        bool,
+        &'static str,
+        &'static str,
+        &'static str,
+        bool,
+    ),
+> {
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    const DUPLICATE: &str = concat!(
+        "<RegisterType>Balance</RegisterType>",
+        "<RegisterType>Turnovers</RegisterType>"
+    );
+    const FOREIGN: &str = "<RegisterType xmlns='urn:unknown'>Balance</RegisterType>";
+    [
+        (balance, false, "8.3.27.2342", "2.20", MODES_83, true),
+        (balance, true, "8.3.27.2342", "2.20", MODES_83, false),
+        (turnovers, false, "8.3.27.2342", "2.20", MODES_83, true),
+        (turnovers, true, "8.3.27.2342", "2.20", MODES_83, false),
+        (DUPLICATE, false, "8.3.27.2342", "2.20", MODES_83, false),
+        (
+            "<RegisterType>Unsupported</RegisterType>",
+            false,
+            "8.3.27.2342",
+            "2.20",
+            MODES_83,
+            false,
+        ),
+        ("", false, "8.3.27.2342", "2.20", MODES_83, false),
+        (balance, false, "8.5.4.2072", "2.20", MODES_85, false),
+        (balance, false, "8.5.4.2072", "2.22", MODES_85, true),
+        (turnovers, false, "8.5.4.2072", "2.22", MODES_85, true),
+        (turnovers, true, "8.5.4.2072", "2.22", MODES_85, false),
+        (turnovers, false, "8.5.4.2072", "2.22", MODES_83, false),
+        (turnovers, false, "8.5.4.2028", "2.22", MODES_85, false),
+        (turnovers, false, "8.5.4.2072", "2.21", MODES_85, false),
+        (
+            "<RegisterType>Other</RegisterType>",
+            false,
+            "8.5.4.2072",
+            "2.22",
+            MODES_85,
+            false,
+        ),
+        ("", false, "8.5.4.2072", "2.22", MODES_85, false),
+        (balance, true, "8.5.4.2072", "2.22", MODES_85, false),
+        (FOREIGN, false, "8.5.4.2072", "2.22", MODES_85, false),
+        (DUPLICATE, false, "8.5.4.2072", "2.22", MODES_85, false),
+        (balance, false, "8.5.4.2072", "2.22", MODES_83, false),
+        (balance, false, "8.5.4.2028", "2.22", MODES_85, false),
+    ]
+}
+
 #[test]
 fn report_and_processor_roles_distinguish_use_from_object_and_configuration_rights() {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
@@ -1701,17 +1725,7 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
             ("2.22", "8.5.4.2072", MODES_83, false, false),
             ("2.22", "8.5.4.2028", MODES_85, false, false),
         ] {
-            let dir = support::TestDir::new();
-            let root = dir.0.join("rights");
-            create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-            fs::write(
-                root.join("eska.toml"),
-                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-            )
-            .unwrap();
-            let src = root.join("src");
-            let body = src.join("Roles/Operator/Ext/Rights.xml");
-            fs::create_dir_all(body.parent().unwrap()).unwrap();
+            let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
             fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
             let xml = |inner: &str| {
                 format!(
@@ -1741,9 +1755,7 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
                 right("Read", true),
             );
             fs::write(&body, &old).unwrap();
-            let mut client = Client::new(&root, "ru");
-            client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-            let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
             let project = &open["projects"][0];
             let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
                 "objectId":format!("{id_kind}:Subject"),"roleId":"role:Operator"});
@@ -1823,7 +1835,7 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
                     .replace(&right("View", false), &right("View", true));
                 assert_eq!(fs::read_to_string(&body).unwrap(), edited);
                 args["generation"] = applied["generation"].clone();
-                args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+                refresh_role_review(&mut client, &mut args);
                 args["changes"] = json!([{"name":"Use","enabled":false}]);
                 let blocked = client.response("metadata/roleRightsPreview", &args);
                 assert_eq!(blocked["error"]["data"]["details"]["right"], "View");
@@ -1858,17 +1870,7 @@ fn subsystem_visibility_does_not_grant_member_access_or_require_read() {
         } else {
             ("Orders", "Clients", "Request")
         };
-        let dir = support::TestDir::new();
-        let root = dir.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        fs::write(
-            root.join("eska.toml"),
-            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-        )
-        .unwrap();
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        fs::create_dir_all(body.parent().unwrap()).unwrap();
+        let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
         fs::create_dir_all(src.join("Subsystems")).unwrap();
         let xml = |inner: &str| {
             format!(
@@ -1919,9 +1921,7 @@ fn subsystem_visibility_does_not_grant_member_access_or_require_read() {
             r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{default_on}</setForNewObjects><object><name>Subsystem.{subsystem_name}</name><right><name>Read</name><value>false</value></right></object><object><name>Catalog.{catalog_name}</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":format!("subsystem:{subsystem_name}"),"roleId":"role:Operator"});
@@ -1995,12 +1995,7 @@ fn subsystem_visibility_does_not_grant_member_access_or_require_read() {
             assert_eq!(fs::read_to_string(&body).unwrap(), old);
             fs::write(&descriptor_path, &descriptor).unwrap();
             let applied = client.request("metadata/roleRightsApply", &args);
-            let written = applied["paths"].as_array().unwrap();
-            assert_eq!(written.len(), 1);
-            assert!(
-                std::path::Path::new(written[0]["value"].as_str().unwrap())
-                    .ends_with("Roles/Operator/Ext/Rights.xml")
-            );
+            assert_only_operator_rights_written(&applied);
             assert_eq!(
                 fs::read_to_string(&body).unwrap(),
                 old.replacen(
@@ -2153,17 +2148,7 @@ fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
                 false,
             ),
         ] {
-            let dir = support::TestDir::new();
-            let root = dir.0.join("rights");
-            create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-            fs::write(
-                root.join("eska.toml"),
-                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-            )
-            .unwrap();
-            let src = root.join("src");
-            let body = src.join("Roles/Operator/Ext/Rights.xml");
-            fs::create_dir_all(body.parent().unwrap()).unwrap();
+            let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
             fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
             fs::create_dir_all(src.join(chart_folder)).unwrap();
             let xml = |inner: &str| {
@@ -2195,9 +2180,7 @@ fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
                 r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Stock</name><right><name>Read</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>View</name><value>true</value></right><right><name>Insert</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Stock</name><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
             );
             fs::write(&body, &old).unwrap();
-            let mut client = Client::new(&root, "ru");
-            client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-            let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
             let project = &open["projects"][0];
             let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":format!("{id_kind}:Stock"),"roleId":"role:Operator"});
@@ -2336,17 +2319,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                 ("ПробаВидовРасчета", STOCK_CALCULATION)
             };
             let name = if native { stock_name } else { "Plan" };
-            let dir = support::TestDir::new();
-            let root = dir.0.join("rights");
-            create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-            fs::write(
-                root.join("eska.toml"),
-                format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-            )
-            .unwrap();
-            let src = root.join("src");
-            let body = src.join("Roles/Operator/Ext/Rights.xml");
-            fs::create_dir_all(body.parent().unwrap()).unwrap();
+            let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
             fs::create_dir_all(src.join(folder)).unwrap();
             let xml = |inner: &str| {
                 format!(
@@ -2386,9 +2359,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                 right("Output", true)
             );
             fs::write(&body, &old).unwrap();
-            let mut client = Client::new(&root, "ru");
-            client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-            let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
             let project = &open["projects"][0];
             let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
                 "objectId":format!("{id_kind}:{name}"),"roleId":"role:Operator"});
@@ -2428,34 +2399,27 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                         .map(|name| json!({"name":name,"enabled":true}))
                         .collect::<Vec<_>>()
                 );
-                args["outputSnapshot"] =
-                    client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+                capture_role_preview(&mut client, &mut args);
                 assert_eq!(fs::read_to_string(&body).unwrap(), old);
                 fs::write(&chart_path, format!("{chart}<!-- stale chart -->")).unwrap();
                 assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
                 assert_eq!(fs::read_to_string(&body).unwrap(), old);
                 fs::write(&chart_path, &chart).unwrap();
                 let result = client.request("metadata/roleRightsApply", &args);
-                let written = result["paths"].as_array().unwrap();
-                assert_eq!(written.len(), 1);
-                assert!(
-                    std::path::Path::new(written[0]["value"].as_str().unwrap())
-                        .ends_with("Roles/Operator/Ext/Rights.xml")
-                );
+                assert_only_operator_rights_written(&result);
                 let edited = complete.iter().fold(old.clone(), |text, name| {
                     text.replacen(&right(name, false), &right(name, true), 1)
                 });
                 assert_eq!(fs::read_to_string(&body).unwrap(), edited);
                 args["generation"] = result["generation"].clone();
-                args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+                refresh_role_review(&mut client, &mut args);
                 args["changes"] = json!(
                     complete
                         .iter()
                         .map(|name| json!({"name":name,"enabled":false}))
                         .collect::<Vec<_>>()
                 );
-                args["outputSnapshot"] =
-                    client.request("metadata/roleRightsPreview", &args)["outputSnapshot"].clone();
+                capture_role_preview(&mut client, &mut args);
                 args["generation"] =
                     client.request("metadata/roleRightsApply", &args)["generation"].clone();
                 assert_eq!(fs::read_to_string(&body).unwrap(), old);
@@ -2472,7 +2436,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                         text.replacen(&right(name, false), &right(name, true), 1)
                     });
                 fs::write(&body, &rls).unwrap();
-                args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+                refresh_role_review(&mut client, &mut args);
                 args["changes"] = json!([{"name":"InteractiveInsert","enabled":true}]);
                 let blocked = client.response("metadata/roleRightsPreview", &args);
                 assert_eq!(
@@ -2527,61 +2491,9 @@ fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
         r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Second</xr:Item>"#,
         r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Third</xr:Item>"#,
     );
-    for (content, registered, defaults, build, supported) in [
-        (MEMBER, true, false, "8.3.27.2342", true),
-        ("", true, false, "8.3.27.2342", false),
-        (BOTH, true, false, "8.3.27.2342", true),
-        (
-            concat!(
-                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
-                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
-            ),
-            true,
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (THREE, true, false, "8.3.27.2342", true),
-        (
-            r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member.Document.Nested</xr:Item>"#,
-            true,
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (
-            r#"<xr:Item xsi:type="xx:MDObjectRef">Document.Member</xr:Item>"#,
-            true,
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (
-            r#"<xx:Item xsi:type="xr:MDObjectRef">Document.Member</xx:Item>"#,
-            true,
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (MEMBER, false, false, "8.3.27.2342", false),
-        (MEMBER, true, true, "8.3.27.2342", false),
-        (MEMBER, true, false, "8.5.4.2072", false),
-    ] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        fs::write(
-            root.join("eska.toml"),
-            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-        )
-        .unwrap();
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
-        for folder in [
-            body.parent().unwrap().to_owned(),
-            src.join("DocumentJournals"),
-            src.join("Documents"),
-        ] {
+    for (content, registered, defaults, build, supported) in journal_profiles(MEMBER, BOTH, THREE) {
+        let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
+        for folder in [src.join("DocumentJournals"), src.join("Documents")] {
             fs::create_dir_all(folder).unwrap();
         }
         let xml = |inner: &str| {
@@ -2614,9 +2526,7 @@ fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
             r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>DocumentJournal.Log</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":"document-journal:Log","roleId":"role:Operator"});
@@ -2678,67 +2588,58 @@ fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
     }
 }
 
+fn journal_profiles(
+    member: &'static str,
+    both: &'static str,
+    three: &'static str,
+) -> impl IntoIterator<Item = (&'static str, bool, bool, &'static str, bool)> {
+    [
+        (member, true, false, "8.3.27.2342", true),
+        ("", true, false, "8.3.27.2342", false),
+        (both, true, false, "8.3.27.2342", true),
+        (
+            concat!(
+                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
+                r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item>"#,
+            ),
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (three, true, false, "8.3.27.2342", true),
+        (
+            r#"<xr:Item xsi:type="xr:MDObjectRef">Document.Member.Document.Nested</xr:Item>"#,
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            r#"<xr:Item xsi:type="xx:MDObjectRef">Document.Member</xr:Item>"#,
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            r#"<xx:Item xsi:type="xr:MDObjectRef">Document.Member</xx:Item>"#,
+            true,
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (member, false, false, "8.3.27.2342", false),
+        (member, true, true, "8.3.27.2342", false),
+        (member, true, false, "8.5.4.2072", false),
+    ]
+}
+
 #[test]
 fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants() {
-    const MEMBER: &str =
-        "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item>";
-    for (profile, content, defaults, build, supported) in [
-        ("false", MEMBER, false, "8.3.27.2342", true),
-        ("true", MEMBER, false, "8.3.27.2342", false),
-        ("false", MEMBER, true, "8.3.27.2342", false),
-        ("false", MEMBER, false, "8.5.4.2072", false),
-        ("false", "", false, "8.3.27.2342", false),
-        (
-            "false",
-            "<Item><Metadata>Document.Unknown</Metadata><AutoRecord>Deny</AutoRecord></Item>",
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (
-            "false",
-            "<Item><Metadata>Document.Member</Metadata><AutoRecord>Allow</AutoRecord></Item>",
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (
-            "false",
-            "<Item><Metadata>Document.Member</Metadata><AutoRecord xmlns='urn:foreign'>Deny</AutoRecord></Item>",
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (
-            "false",
-            "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord><AutoRecord>Deny</AutoRecord></Item>",
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-        (
-            "false",
-            concat!(
-                "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item>",
-                "<Item><Metadata>Document.Second</Metadata><AutoRecord>Deny</AutoRecord></Item>"
-            ),
-            false,
-            "8.3.27.2342",
-            false,
-        ),
-    ] {
-        let dir = support::TestDir::new();
-        let root = dir.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
-        fs::write(
-            root.join("eska.toml"),
-            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
-        )
-        .unwrap();
-        let src = root.join("src");
-        let body = src.join("Roles/Operator/Ext/Rights.xml");
+    for (profile, content, defaults, build, supported) in exchange_plan_profiles() {
+        let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
         for folder in [
-            body.parent().unwrap().to_owned(),
             src.join("ExchangePlans/Distribution/Ext"),
             src.join("Documents"),
         ] {
@@ -2774,9 +2675,7 @@ fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants()
             r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right><right><name>InteractiveDelete</name><value>true</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "objectId":"exchange-plan:Distribution","roleId":"role:Operator"});
@@ -2907,6 +2806,57 @@ fn role_proof_cli(root: &Path, subcommand: &str, path: Option<&Path>) -> Value {
         String::from_utf8_lossy(&output.stdout)
     );
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+}
+
+fn exchange_plan_profiles()
+-> impl IntoIterator<Item = (&'static str, &'static str, bool, &'static str, bool)> {
+    const MEMBER: &str =
+        "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item>";
+    [
+        ("false", MEMBER, false, "8.3.27.2342", true),
+        ("true", MEMBER, false, "8.3.27.2342", false),
+        ("false", MEMBER, true, "8.3.27.2342", false),
+        ("false", MEMBER, false, "8.5.4.2072", false),
+        ("false", "", false, "8.3.27.2342", false),
+        (
+            "false",
+            "<Item><Metadata>Document.Unknown</Metadata><AutoRecord>Deny</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            "<Item><Metadata>Document.Member</Metadata><AutoRecord>Allow</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            "<Item><Metadata>Document.Member</Metadata><AutoRecord xmlns='urn:foreign'>Deny</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord><AutoRecord>Deny</AutoRecord></Item>",
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+        (
+            "false",
+            concat!(
+                "<Item><Metadata>Document.Member</Metadata><AutoRecord>Deny</AutoRecord></Item>",
+                "<Item><Metadata>Document.Second</Metadata><AutoRecord>Deny</AutoRecord></Item>"
+            ),
+            false,
+            "8.3.27.2342",
+            false,
+        ),
+    ]
 }
 
 #[test]
