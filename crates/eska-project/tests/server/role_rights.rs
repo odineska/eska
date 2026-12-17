@@ -3130,7 +3130,90 @@ fn role_rights_proof_tracks_workspace_member_identity_without_session_tokens() {
     );
 }
 
+fn stock_role_project() -> (support::TestDir, std::path::PathBuf) {
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    (stand, root)
+}
+
+fn stock_xml_writer(src: &Path) -> impl Fn(&str, &str) -> std::path::PathBuf + '_ {
+    move |path, text| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+fn open_stock_role_session(root: &Path, object_id: &str) -> (Client, Value) {
+    let mut client = Client::new(root, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "objectId":object_id,"roleId":"role:Operator"});
+    (client, args)
+}
+
+// Invalid profiles must refuse a fresh preview and leave the role XML byte-exact.
+fn assert_stock_profile_read_only(
+    client: &mut Client,
+    args: &Value,
+    rights: &Path,
+    original_rights: &str,
+    permission: &str,
+    (path, old, changed): (&Path, &str, &str),
+) {
+    assert_ne!(old, changed);
+    fs::write(path, changed).unwrap();
+    let state = client.request("metadata/roleRights", args);
+    assert_eq!(state["writable"], false);
+    let mut attempt = args.clone();
+    attempt["snapshot"] = state["snapshot"].clone();
+    attempt["changes"] = json!([{"name":permission,"enabled":true}]);
+    assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+    assert_eq!(
+        fs::read_to_string(rights).unwrap(),
+        if path == rights {
+            changed
+        } else {
+            original_rights
+        }
+    );
+    fs::write(path, old).unwrap();
+}
+
+fn assert_stock_role_write_only(receipt: &Value) {
+    let written = receipt["paths"].as_array().unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(
+        Path::new(written[0]["value"].as_str().unwrap()).ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+}
+
+fn assert_stock_profile_paths<P: AsRef<Path>, const N: usize>(
+    pair: &Value,
+    src: &Path,
+    expected: [P; N],
+) {
+    let paths = pair["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), N);
+    for expected in expected {
+        let expected = expected.as_ref().strip_prefix(src).unwrap();
+        assert!(
+            paths
+                .iter()
+                .any(|entry| { Path::new(entry["value"].as_str().unwrap()).ends_with(expected) })
+        );
+    }
+}
+
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one native pair ties invalid chart and recorder descriptors to the exact stale-plan and rights-only write proofs"
+)]
 fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights() {
     for (
         register_tag,
@@ -3175,16 +3258,9 @@ fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights(
         let initial = &format!(
             r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>{register_tag}.{register_name}</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right><right><name>Update</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         )[..];
-        let stand = support::TestDir::new();
-        let root = stand.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_stand, root) = stock_role_project();
         let src = root.join("src");
-        let write = |path: &str, text: &str| {
-            let path = src.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, text).unwrap();
-            path
-        };
+        let write = stock_xml_writer(&src);
         fs::write(
             root.join("eska.toml"),
             "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
@@ -3202,12 +3278,8 @@ fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights(
             "Roles/Operator.xml",
             r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
         );
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-        let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":format!("{register_id}:{register_name}"),"roleId":"role:Operator"});
+        let (mut client, mut args) =
+            open_stock_role_session(&root, &format!("{register_id}:{register_name}"));
         let mut other = args.clone();
         other["objectId"] = json!(format!("{chart_id}:{chart_name}"));
         assert_eq!(
@@ -3271,36 +3343,28 @@ fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights(
                 .map(|(old, new)| (&descriptor, register_xml, register_xml.replace(old, new))),
         );
         for (path, old, changed) in invalid_profiles {
-            assert_ne!(old, changed);
-            fs::write(path, &changed).unwrap();
-            let state = client.request("metadata/roleRights", &args);
-            assert_eq!(state["writable"], false);
-            let mut attempt = args.clone();
-            attempt["snapshot"] = state["snapshot"].clone();
-            attempt["changes"] = json!([{"name":"Update","enabled":true}]);
-            assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-            assert_eq!(
-                fs::read_to_string(&body).unwrap(),
-                if path == &body { &changed } else { initial }
+            assert_stock_profile_read_only(
+                &mut client,
+                &args,
+                &body,
+                initial,
+                "Update",
+                (path, old, &changed),
             );
-            fs::write(path, old).unwrap();
         }
         let pair = client.request("metadata/roleRights", &args);
         assert_eq!(pair["writable"], true);
-        let paths = pair["paths"].as_array().unwrap();
-        assert_eq!(paths.len(), 5);
-        for expected in [
-            config.as_path(),
-            descriptor.as_path(),
-            chart.as_path(),
-            body.as_path(),
-            src.join("Roles/Operator.xml").as_path(),
-        ] {
-            assert!(paths.iter().any(|entry| {
-                std::path::Path::new(entry["value"].as_str().unwrap())
-                    .ends_with(expected.strip_prefix(&src).unwrap())
-            }));
-        }
+        assert_stock_profile_paths(
+            &pair,
+            &src,
+            [
+                config.as_path(),
+                descriptor.as_path(),
+                chart.as_path(),
+                body.as_path(),
+                src.join("Roles/Operator.xml").as_path(),
+            ],
+        );
         args["snapshot"] = pair["snapshot"].clone();
         args["changes"] = json!([{"name":"Edit","enabled":true}]);
         let blocked = client.response("metadata/roleRightsPreview", &args);
@@ -3316,12 +3380,7 @@ fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights(
         assert_eq!(fs::read_to_string(&body).unwrap(), initial);
         fs::write(&chart, chart_xml).unwrap();
         let applied = client.request("metadata/roleRightsApply", &args);
-        let written = applied["paths"].as_array().unwrap();
-        assert_eq!(written.len(), 1);
-        assert!(
-            std::path::Path::new(written[0]["value"].as_str().unwrap())
-                .ends_with("Roles/Operator/Ext/Rights.xml")
-        );
+        assert_stock_role_write_only(&applied);
         let rights = fs::read_to_string(&body).unwrap();
         assert!(rights.contains("<name>Edit</name><value>true</value>"));
         assert_eq!(
@@ -3353,16 +3412,9 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
     const SECOND: &str = "Document.ПробаОбычногоПроведения";
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><DocumentJournal>ЖурналЗаявок</DocumentJournal><Document>Заявка</Document><Document>ПробаОбычногоПроведения</Document></ChildObjects></Configuration></MetaDataObject>"#;
     const INITIAL: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>DocumentJournal.ЖурналЗаявок</name><right><name>Read</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     let src = root.join("src");
-    let write = |path, text| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     fs::write(
         root.join("eska.toml"),
         "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
@@ -3377,71 +3429,16 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
     );
 
     // Registry declarations suffice. Member descriptor files are deliberately absent.
-    let mut client = Client::new(&root, "ru");
-    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":"document-journal:ЖурналЗаявок","roleId":"role:Operator"});
+    let (mut client, mut args) = open_stock_role_session(&root, "document-journal:ЖурналЗаявок");
 
-    for (path, old, changed) in [
-        (
-            &config,
-            CONFIG,
-            CONFIG.replace("<Document>Заявка</Document>", ""),
-        ),
-        (
-            &config,
-            CONFIG,
-            CONFIG.replace(
-                "<Document>Заявка</Document>",
-                "<Document>Заявка</Document><Document>Заявка</Document>",
-            ),
-        ),
-        (
-            &config,
-            CONFIG,
-            CONFIG.replace(
-                "<InterfaceCompatibilityMode>Taxi",
-                "<InterfaceCompatibilityMode>Version8_2",
-            ),
-        ),
-        (&descriptor, JOURNAL, JOURNAL.replace(SECOND, FIRST)),
-        (
-            &descriptor,
-            JOURNAL,
-            JOURNAL.replace(SECOND, "Document.Unknown"),
-        ),
-        (
-            &descriptor,
-            JOURNAL,
-            JOURNAL.replace("xsi:type=\"xr:MDObjectRef\"", "xsi:type=\"xs:string\""),
-        ),
-        (
-            &descriptor,
-            JOURNAL,
-            JOURNAL.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
-        ),
-        (
-            &body,
-            INITIAL,
-            INITIAL.replace("<setForNewObjects>false", "<setForNewObjects>true"),
-        ),
-    ] {
-        assert_ne!(old, changed);
-        fs::write(path, &changed).unwrap();
-        let state = client.request("metadata/roleRights", &args);
-        assert_eq!(state["writable"], false);
-        let mut attempt = args.clone();
-        attempt["snapshot"] = state["snapshot"].clone();
-        attempt["changes"] = json!([{"name":"Read","enabled":true}]);
-        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(
-            fs::read_to_string(&body).unwrap(),
-            if path == &body { &changed } else { INITIAL }
-        );
-        fs::write(path, old).unwrap();
-    }
+    assert_stock_journal_profile_rejections(
+        &mut client,
+        &args,
+        (&config, CONFIG),
+        (&descriptor, JOURNAL),
+        (&body, INITIAL),
+        (FIRST, SECOND),
+    );
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["writable"], true);
     assert_eq!(
@@ -3453,14 +3450,7 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
             .collect::<Vec<_>>(),
         ["Read", "View"]
     );
-    let paths = pair["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 4);
-    for expected in [&config, &descriptor, &role_desc, &body] {
-        assert!(paths.iter().any(|entry| {
-            std::path::Path::new(entry["value"].as_str().unwrap())
-                .ends_with(expected.strip_prefix(&src).unwrap())
-        }));
-    }
+    assert_stock_profile_paths(&pair, &src, [&config, &descriptor, &role_desc, &body]);
     args["snapshot"] = pair["snapshot"].clone();
     for right in ["Use", "Update", "Edit", "Insert"] {
         args["changes"] = json!([{"name":right,"enabled":true}]);
@@ -3491,12 +3481,7 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
     }
     fs::write(&descriptor, JOURNAL).unwrap();
     let applied = client.request("metadata/roleRightsApply", &args);
-    let written = applied["paths"].as_array().unwrap();
-    assert_eq!(written.len(), 1);
-    assert!(
-        std::path::Path::new(written[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
-    );
+    assert_stock_role_write_only(&applied);
     let rights = fs::read_to_string(&body).unwrap();
     assert!(rights.contains("<name>View</name><value>true</value>"));
     assert_eq!(
@@ -3511,6 +3496,62 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
     assert_eq!(fs::read_to_string(config).unwrap(), CONFIG);
     assert_eq!(fs::read_to_string(descriptor).unwrap(), JOURNAL);
     client.finish();
+}
+
+fn assert_stock_journal_profile_rejections(
+    client: &mut Client,
+    args: &Value,
+    (config, configuration_xml): (&Path, &str),
+    (descriptor, journal_xml): (&Path, &str),
+    (body, initial): (&Path, &str),
+    (first, second): (&str, &str),
+) {
+    for (path, old, changed) in [
+        (
+            config,
+            configuration_xml,
+            configuration_xml.replace("<Document>Заявка</Document>", ""),
+        ),
+        (
+            config,
+            configuration_xml,
+            configuration_xml.replace(
+                "<Document>Заявка</Document>",
+                "<Document>Заявка</Document><Document>Заявка</Document>",
+            ),
+        ),
+        (
+            config,
+            configuration_xml,
+            configuration_xml.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (descriptor, journal_xml, journal_xml.replace(second, first)),
+        (
+            descriptor,
+            journal_xml,
+            journal_xml.replace(second, "Document.Unknown"),
+        ),
+        (
+            descriptor,
+            journal_xml,
+            journal_xml.replace("xsi:type=\"xr:MDObjectRef\"", "xsi:type=\"xs:string\""),
+        ),
+        (
+            descriptor,
+            journal_xml,
+            journal_xml.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
+        ),
+        (
+            body,
+            initial,
+            initial.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_stock_profile_read_only(client, args, body, initial, "Read", (path, old, &changed));
+    }
 }
 
 #[test]
@@ -3531,6 +3572,10 @@ fn exchange_verified_profiles_check_dependencies_on_stock_content() {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "explicit dependencies, stale content, successful grant, and restricted rollback share one evolving role snapshot"
+)]
 fn check_exchange_stock(
     version: &str,
     build: &str,
@@ -3540,16 +3585,9 @@ fn check_exchange_stock(
 ) {
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExchangePlan>ПробаПлана</ExchangePlan><Document>Заявка</Document><Document>Вторая</Document></ChildObjects></Configuration></MetaDataObject>"#;
     const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>ExchangePlan.ПробаПлана</name><right><name>Read</name><value>false</value></right><right><name>InteractiveDelete</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#;
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     let src = root.join("src");
-    let write = |path: &str, text: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     fs::write(
         root.join("eska.toml"),
         format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
@@ -3567,12 +3605,7 @@ fn check_exchange_stock(
         "Roles/Operator.xml",
         &r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#.replace("2.22", version),
     );
-    let mut client = Client::new(&root, "ru");
-    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":"exchange-plan:ПробаПлана","roleId":"role:Operator"});
+    let (mut client, mut args) = open_stock_role_session(&root, "exchange-plan:ПробаПлана");
     for (path, old, changed) in [
         (&config, config_xml, config_xml.replace("<Document>Заявка</Document>", "")),
         (&descriptor, plan_xml, plan_xml.replace("<DistributedInfoBase>false", "<DistributedInfoBase>true")),
@@ -3585,16 +3618,7 @@ fn check_exchange_stock(
         (&content, content_xml, format!("{content_xml}{}", " ".repeat(64 * 1024))),
         (&body, initial, initial.replace("<setForNewObjects>false", "<setForNewObjects>true")),
     ] {
-        assert_ne!(old, changed);
-        fs::write(path, &changed).unwrap();
-        let state = client.request("metadata/roleRights", &args);
-        assert_eq!(state["writable"], false);
-        let mut attempt = args.clone();
-        attempt["snapshot"] = state["snapshot"].clone();
-        attempt["changes"] = json!([{"name":"Read","enabled":true}]);
-        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { initial });
-        fs::write(path, old).unwrap();
+        assert_stock_profile_read_only(&mut client, &args, &body, initial, "Read", (path, old, &changed));
     }
     for changed in [
         config_xml.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2"),
@@ -3620,14 +3644,11 @@ fn check_exchange_stock(
         .unwrap();
     assert_eq!(interactive["editable"], true);
     assert_eq!(interactive["declared"], true);
-    let paths = pair["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 5);
-    for expected in [&config, &descriptor, &content, &role_desc, &body] {
-        assert!(paths.iter().any(|entry| {
-            std::path::Path::new(entry["value"].as_str().unwrap())
-                .ends_with(expected.strip_prefix(&src).unwrap())
-        }));
-    }
+    assert_stock_profile_paths(
+        &pair,
+        &src,
+        [&config, &descriptor, &content, &role_desc, &body],
+    );
     args["snapshot"] = pair["snapshot"].clone();
     for right in ["Use", "Write", "Posting"] {
         args["changes"] = json!([{"name":right,"enabled":true}]);
@@ -3704,12 +3725,7 @@ fn check_exchange_stock(
     assert_eq!(fs::read_to_string(&body).unwrap(), initial);
     fs::write(&content, content_xml).unwrap();
     let applied = client.request("metadata/roleRightsApply", &args);
-    let written = applied["paths"].as_array().unwrap();
-    assert_eq!(written.len(), 1);
-    assert!(
-        std::path::Path::new(written[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
-    );
+    assert_stock_role_write_only(&applied);
     let updated = fs::read_to_string(&body).unwrap();
     for right in all {
         assert!(updated.contains(&format!("<name>{right}</name><value>true</value>")));
@@ -3823,16 +3839,9 @@ fn check_recorder_subordinate(
 ) {
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#;
     const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>true</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     let src = root.join("src");
-    let write = |path: &str, text: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     fs::write(
         root.join("eska.toml"),
         format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
@@ -3850,47 +3859,27 @@ fn check_recorder_subordinate(
         "Roles/Operator.xml",
         &r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#.replace("2.20", version),
     );
-    let mut client = Client::new(&root, "ru");
-    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":"information-register:ПробаПрав","roleId":"role:Operator"});
+    let (mut client, mut args) = open_stock_role_session(&root, "information-register:ПробаПрав");
     let period = if register_xml.contains("<InformationRegisterPeriodicity>Day") {
         "Day"
     } else {
         "Nonperiodical"
     };
-    let unsupported_period = if version == "2.20" { "Day" } else { "Month" };
-    let change_period = |new_period| {
+    let change_period = |new_period: &str| {
         register_xml.replace(
             &format!("<InformationRegisterPeriodicity>{period}<"),
             &format!("<InformationRegisterPeriodicity>{new_period}<"),
         )
     };
-    for (path, old, changed) in [
-        (&config, config_xml, config_xml.replace(&format!("<CompatibilityMode>{mode}"), "<CompatibilityMode>DontUse")),
-        (&config, config_xml, config_xml.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
-        (&config, config_xml, config_xml.replace(&format!("<ConfigurationExtensionCompatibilityMode>{mode}</ConfigurationExtensionCompatibilityMode>"), "")),
-        (&descriptor, register_xml, change_period(unsupported_period)),
-        (&descriptor, register_xml, register_xml.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true")),
-        (&descriptor, register_xml, register_xml.replace("<DataHistory>DontUse", "<DataHistory>Use")),
-        (&descriptor, register_xml, register_xml.replace("<UpdateDataHistoryImmediatelyAfterWrite>false", "<UpdateDataHistoryImmediatelyAfterWrite>true")),
-        (&descriptor, register_xml, register_xml.replace("<ExecuteAfterWriteDataHistoryVersionProcessing>false", "<ExecuteAfterWriteDataHistoryVersionProcessing>true")),
-        (&descriptor, register_xml, register_xml.replace("<WriteMode>", "<WriteMode xmlns='urn:unknown'>")),
-        (&body, initial, initial.replace("<setForNewObjects>false", "<setForNewObjects>true")),
-    ] {
-        assert_ne!(old, changed);
-        fs::write(path, &changed).unwrap();
-        let state = client.request("metadata/roleRights", &args);
-        assert_eq!(state["writable"], false);
-        let mut attempt = args.clone();
-        attempt["snapshot"] = state["snapshot"].clone();
-        attempt["changes"] = json!([{"name":"Update","enabled":true}]);
-        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { initial });
-        fs::write(path, old).unwrap();
-    }
+    assert_stock_recorder_profile_rejections(
+        &mut client,
+        &args,
+        (&config, config_xml),
+        (&descriptor, register_xml),
+        (&body, initial),
+        (version, mode),
+        &change_period,
+    );
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["writable"], true);
     let rows = pair["rights"].as_array().unwrap();
@@ -3909,14 +3898,7 @@ fn check_recorder_subordinate(
         .unwrap();
     assert_eq!(history["editable"], false);
     assert_eq!(history["declared"], true);
-    let paths = pair["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 4);
-    for expected in [&config, &descriptor, &role_desc, &body] {
-        assert!(paths.iter().any(|entry| {
-            std::path::Path::new(entry["value"].as_str().unwrap())
-                .ends_with(expected.strip_prefix(&src).unwrap())
-        }));
-    }
+    assert_stock_profile_paths(&pair, &src, [&config, &descriptor, &role_desc, &body]);
     args["snapshot"] = pair["snapshot"].clone();
     for right in ["Insert", "Delete", "Write", "ReadDataHistory"] {
         args["changes"] = json!([{"name":right,"enabled":right != "ReadDataHistory"}]);
@@ -3931,43 +3913,61 @@ fn check_recorder_subordinate(
     args["changes"] = json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    fs::write(
-        &descriptor,
-        register_xml.replace("<WriteMode>RecorderSubordinate", "<WriteMode>Independent"),
-    )
-    .unwrap();
-    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), initial);
-    fs::write(&descriptor, register_xml).unwrap();
-    fs::write(
-        &config,
-        config_xml.replace("<InformationRegister>ПробаПрав</InformationRegister>", ""),
-    )
-    .unwrap();
-    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), initial);
-    fs::write(&config, config_xml).unwrap();
-    if version == "2.22" {
-        let other_period = if period == "Day" {
-            "Nonperiodical"
-        } else {
-            "Day"
-        };
-        fs::write(&descriptor, change_period(other_period)).unwrap();
-        let other = client.request("metadata/roleRights", &args);
-        assert_eq!(other["writable"], true);
-        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), initial);
-        fs::write(&descriptor, register_xml).unwrap();
-    }
-    let applied = client.request("metadata/roleRightsApply", &args);
-    let written = applied["paths"].as_array().unwrap();
-    assert_eq!(written.len(), 1);
-    assert!(
-        std::path::Path::new(written[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
+    assert_recorder_stale_plan_rejected(
+        &mut client,
+        &args,
+        (&config, config_xml),
+        (&descriptor, register_xml),
+        (&body, initial),
+        version,
+        (period, change_period),
     );
-    let updated = fs::read_to_string(&body).unwrap();
+    assert_recorder_write_preserves_history(&mut client, &args, &body, initial);
+    for (path, bytes) in [
+        (config, config_xml),
+        (descriptor, register_xml),
+        (recorder, recorder_xml),
+    ] {
+        assert_eq!(fs::read_to_string(path).unwrap(), bytes);
+    }
+    client.finish();
+}
+
+fn assert_stock_recorder_profile_rejections(
+    client: &mut Client,
+    args: &Value,
+    (config, config_xml): (&Path, &str),
+    (descriptor, register_xml): (&Path, &str),
+    (body, initial): (&Path, &str),
+    (version, mode): (&str, &str),
+    change_period: impl Fn(&str) -> String,
+) {
+    let unsupported_period = if version == "2.20" { "Day" } else { "Month" };
+    for (path, old, changed) in [
+        (config, config_xml, config_xml.replace(&format!("<CompatibilityMode>{mode}"), "<CompatibilityMode>DontUse")),
+        (config, config_xml, config_xml.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
+        (config, config_xml, config_xml.replace(&format!("<ConfigurationExtensionCompatibilityMode>{mode}</ConfigurationExtensionCompatibilityMode>"), "")),
+        (descriptor, register_xml, change_period(unsupported_period)),
+        (descriptor, register_xml, register_xml.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true")),
+        (descriptor, register_xml, register_xml.replace("<DataHistory>DontUse", "<DataHistory>Use")),
+        (descriptor, register_xml, register_xml.replace("<UpdateDataHistoryImmediatelyAfterWrite>false", "<UpdateDataHistoryImmediatelyAfterWrite>true")),
+        (descriptor, register_xml, register_xml.replace("<ExecuteAfterWriteDataHistoryVersionProcessing>false", "<ExecuteAfterWriteDataHistoryVersionProcessing>true")),
+        (descriptor, register_xml, register_xml.replace("<WriteMode>", "<WriteMode xmlns='urn:unknown'>")),
+        (body, initial, initial.replace("<setForNewObjects>false", "<setForNewObjects>true")),
+    ] {
+        assert_stock_profile_read_only(client, args, body, initial, "Update", (path, old, &changed));
+    }
+}
+
+fn assert_recorder_write_preserves_history(
+    client: &mut Client,
+    args: &Value,
+    body: &Path,
+    initial: &str,
+) {
+    let applied = client.request("metadata/roleRightsApply", args);
+    assert_stock_role_write_only(&applied);
+    let updated = fs::read_to_string(body).unwrap();
     assert!(updated.contains("<name>Edit</name><value>true</value>"));
     assert!(updated.contains("<name>Update</name><value>true</value>"));
     assert!(updated.contains("<right><name>ReadDataHistory</name><value>true</value></right>"));
@@ -3981,14 +3981,46 @@ fn check_recorder_subordinate(
             .unwrap()
             .1
     );
-    for (path, bytes) in [
-        (config, config_xml),
-        (descriptor, register_xml),
-        (recorder, recorder_xml),
-    ] {
-        assert_eq!(fs::read_to_string(path).unwrap(), bytes);
+}
+
+fn assert_recorder_stale_plan_rejected(
+    client: &mut Client,
+    args: &Value,
+    (config, config_xml): (&Path, &str),
+    (descriptor, register_xml): (&Path, &str),
+    (body, initial): (&Path, &str),
+    version: &str,
+    (period, change_period): (&str, impl Fn(&str) -> String),
+) {
+    fs::write(
+        descriptor,
+        register_xml.replace("<WriteMode>RecorderSubordinate", "<WriteMode>Independent"),
+    )
+    .unwrap();
+    assert!(client.response("metadata/roleRightsApply", args)["error"].is_object());
+    assert_eq!(fs::read_to_string(body).unwrap(), initial);
+    fs::write(descriptor, register_xml).unwrap();
+    fs::write(
+        config,
+        config_xml.replace("<InformationRegister>ПробаПрав</InformationRegister>", ""),
+    )
+    .unwrap();
+    assert!(client.response("metadata/roleRightsApply", args)["error"].is_object());
+    assert_eq!(fs::read_to_string(body).unwrap(), initial);
+    fs::write(config, config_xml).unwrap();
+    if version == "2.22" {
+        let other_period = if period == "Day" {
+            "Nonperiodical"
+        } else {
+            "Day"
+        };
+        fs::write(descriptor, change_period(other_period)).unwrap();
+        let other = client.request("metadata/roleRights", args);
+        assert_eq!(other["writable"], true);
+        assert!(client.response("metadata/roleRightsApply", args)["error"].is_object());
+        assert_eq!(fs::read_to_string(body).unwrap(), initial);
+        fs::write(descriptor, register_xml).unwrap();
     }
-    client.finish();
 }
 
 #[test]
@@ -4007,19 +4039,16 @@ fn characteristic_chart_checks_both_native_platform_profiles_and_all_rights() {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the invalid descriptor matrix and the complete dependency graph share the same exact platform fixture"
+)]
 fn check_characteristic_chart(version: &str, build: &str, mode: &str, chart_xml: &str) {
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ChartOfCharacteristicTypes>ПробаХарактеристик</ChartOfCharacteristicTypes></ChildObjects></Configuration></MetaDataObject>"#;
     const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>ChartOfCharacteristicTypes.ПробаХарактеристик</name><right><name>Read</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Other</name><right><name>Read</name><value>true</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     let src = root.join("src");
-    let write = |path: &str, text: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     fs::write(
         root.join("eska.toml"),
         format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
@@ -4039,12 +4068,8 @@ fn check_characteristic_chart(version: &str, build: &str, mode: &str, chart_xml:
         "Roles/Operator.xml",
         &r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#.replace("2.20", version),
     );
-    let mut client = Client::new(&root, "ru");
-    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":"chart-of-characteristic-types:ПробаХарактеристик","roleId":"role:Operator"});
+    let (mut client, mut args) =
+        open_stock_role_session(&root, "chart-of-characteristic-types:ПробаХарактеристик");
     for (path, old, changed) in [
         (
             &config,
@@ -4149,33 +4174,21 @@ fn check_characteristic_chart(version: &str, build: &str, mode: &str, chart_xml:
             initial.replace("<setForNewObjects>false", "<setForNewObjects>true"),
         ),
     ] {
-        assert_ne!(old, changed);
-        fs::write(path, &changed).unwrap();
-        let fallback = client.request("metadata/roleRights", &args);
-        assert_eq!(fallback["writable"], false);
-        let mut attempt = args.clone();
-        attempt["snapshot"] = fallback["snapshot"].clone();
-        attempt["changes"] = json!([{"name":"Read","enabled":true}]);
-        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(
-            fs::read_to_string(&body).unwrap(),
-            if path == &body { &changed } else { initial }
+        assert_stock_profile_read_only(
+            &mut client,
+            &args,
+            &body,
+            initial,
+            "Read",
+            (path, old, &changed),
         );
-        fs::write(path, old).unwrap();
     }
 
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["writable"], true);
     assert_eq!(pair["scope"], "object");
     assert_eq!(pair["objects"][0]["kind"], "ChartOfCharacteristicTypes");
-    let paths = pair["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 4);
-    for expected in [&config, &chart, &role_desc, &body] {
-        assert!(paths.iter().any(|entry| {
-            std::path::Path::new(entry["value"].as_str().unwrap())
-                .ends_with(expected.strip_prefix(&src).unwrap())
-        }));
-    }
+    assert_stock_profile_paths(&pair, &src, [&config, &chart, &role_desc, &body]);
     args["snapshot"] = pair["snapshot"].clone();
     for right in ["Use", "Write", "Posting", "ReadDataHistory"] {
         args["changes"] = json!([{"name":right,"enabled":true}]);
@@ -4241,12 +4254,7 @@ fn check_characteristic_chart(version: &str, build: &str, mode: &str, chart_xml:
     assert_eq!(fs::read_to_string(&body).unwrap(), initial);
     fs::write(&chart, chart_xml).unwrap();
     let applied = client.request("metadata/roleRightsApply", &args);
-    let written = applied["paths"].as_array().unwrap();
-    assert_eq!(written.len(), 1);
-    assert!(
-        std::path::Path::new(written[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
-    );
+    assert_stock_role_write_only(&applied);
     let updated = fs::read_to_string(&body).unwrap();
     for right in all {
         assert!(updated.contains(&format!("<name>{right}</name><value>true</value>")));
@@ -4279,6 +4287,10 @@ fn workflow_native_profiles_check_links_and_separate_start_from_task_execution()
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "linked and independent process/task cases must compare both role scopes before and after the same atomic write"
+)]
 fn check_workflow_profile(
     version: &str,
     build: &str,
@@ -4308,16 +4320,9 @@ fn check_workflow_profile(
                 "InteractiveStart",
             )
         };
-        let stand = support::TestDir::new();
-        let root = stand.0.join("rights");
-        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_stand, root) = stock_role_project();
         let src = root.join("src");
-        let write = |path: &str, text: &str| {
-            let path = src.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, text).unwrap();
-            path
-        };
+        let write = stock_xml_writer(&src);
         fs::write(
             root.join("eska.toml"),
             format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
@@ -4349,12 +4354,7 @@ fn check_workflow_profile(
                 r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
             ),
         );
-        let mut client = Client::new(&root, "ru");
-        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-        let project = &open["projects"][0];
-        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-            "objectId":format!("{id}:{name}"),"roleId":"role:Operator"});
+        let (mut client, mut args) = open_stock_role_session(&root, &format!("{id}:{name}"));
         let mut invalid_profiles = vec![
             (
                 &config,
@@ -4437,23 +4437,14 @@ fn check_workflow_profile(
             ]);
         }
         for (path, old, changed) in invalid_profiles {
-            assert_ne!(old, changed);
-            fs::write(path, &changed).unwrap();
-            let state = client.request("metadata/roleRights", &args);
-            assert_eq!(state["writable"], false);
-            let mut attempt = args.clone();
-            attempt["snapshot"] = state["snapshot"].clone();
-            attempt["changes"] = json!([{"name":"Read","enabled":true}]);
-            assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-            assert_eq!(
-                fs::read_to_string(&body).unwrap(),
-                if path == &body {
-                    changed.as_str()
-                } else {
-                    initial.as_str()
-                }
+            assert_stock_profile_read_only(
+                &mut client,
+                &args,
+                &body,
+                initial.as_str(),
+                "Read",
+                (path, old, &changed),
             );
-            fs::write(path, old).unwrap();
         }
         let pair = client.request("metadata/roleRights", &args);
         assert_eq!(pair["writable"], true);
@@ -4599,6 +4590,10 @@ fn constant_and_common_form_854_are_independently_scoped() {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the two paired scopes share snapshots; isolation is asserted after each invalid-profile, stale-plan and write transition"
+)]
 fn constant_and_common_form_are_independently_scoped(
     version: &str,
     build: &str,
@@ -4611,16 +4606,9 @@ fn constant_and_common_form_are_independently_scoped(
     let old_rights = format!(
         r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Constant.ПробаКонстанты</name><right><name>Read</name><value>false</value></right><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>CommonForm.ПробаОбщейФормы</name><right><name>View</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
     );
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     let src = root.join("src");
-    let write = |path: &str, text: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     fs::write(
         root.join("eska.toml"),
         format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
@@ -4635,12 +4623,7 @@ fn constant_and_common_form_are_independently_scoped(
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
     );
     let role_desc = write("Roles/Operator.xml", &role_desc_xml);
-    let mut client = Client::new(&root, "ru");
-    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":"constant:ПробаКонстанты","roleId":"role:Operator"});
+    let (mut client, mut args) = open_stock_role_session(&root, "constant:ПробаКонстанты");
     let mut nested = args.clone();
     nested["objectId"] = json!("catalog:Other/form:ПробаОбщейФормы");
     assert!(client.response("metadata/roleRights", &nested)["error"].is_object());
@@ -4764,23 +4747,14 @@ fn constant_and_common_form_are_independently_scoped(
             ]);
         }
         for (path, old, changed) in invalid_profiles {
-            assert_ne!(old, changed);
-            fs::write(path, &changed).unwrap();
-            let state = client.request("metadata/roleRights", &args);
-            assert_eq!(state["writable"], false);
-            let mut attempt = args.clone();
-            attempt["snapshot"] = state["snapshot"].clone();
-            attempt["changes"] = json!([{"name":"View","enabled":true}]);
-            assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-            assert_eq!(
-                fs::read_to_string(&body).unwrap(),
-                if path == &body {
-                    changed.as_str()
-                } else {
-                    rights.as_str()
-                }
+            assert_stock_profile_read_only(
+                &mut client,
+                &args,
+                &body,
+                rights.as_str(),
+                "View",
+                (path, old, &changed),
             );
-            fs::write(path, old).unwrap();
         }
         let pair = client.request("metadata/roleRights", &args);
         assert_eq!(pair["writable"], true);
@@ -4863,12 +4837,7 @@ fn constant_and_common_form_are_independently_scoped(
             fs::write(stale_path, stale_text).unwrap();
         }
         let applied = client.request("metadata/roleRightsApply", &args);
-        let written = applied["paths"].as_array().unwrap();
-        assert_eq!(written.len(), 1);
-        assert!(
-            std::path::Path::new(written[0]["value"].as_str().unwrap())
-                .ends_with("Roles/Operator/Ext/Rights.xml")
-        );
+        assert_stock_role_write_only(&applied);
         let updated = fs::read_to_string(&body).unwrap();
         let (left, metadata) = if is_form {
             (
@@ -4919,117 +4888,29 @@ fn role_rights_monthly_information_register_requires_the_native_profile() {
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister></ChildObjects></Configuration></MetaDataObject>"#;
     const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
     const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>true</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     fs::write(
         root.join("eska.toml"),
         "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
     )
     .unwrap();
     let src = root.join("src");
-    let write = |path: &str, data: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, data).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     let config = write("Configuration.xml", CONFIG);
     let role = write("Roles/Operator.xml", ROLE);
     let descriptor = write("InformationRegisters/ПробаПрав.xml", REGISTER);
     let body = write("Roles/Operator/Ext/Rights.xml", OLD);
 
-    let mut client = Client::new(&root, "ru");
-    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":format!("information-register:{OBJECT}"),"roleId":"role:Operator"});
-    for (path, old, changed) in [
-        (&descriptor, REGISTER, REGISTER.replace(FILTER, "")),
-        (
-            &descriptor,
-            REGISTER,
-            REGISTER.replace(FILTER, &FILTER.replace("true", "false")),
-        ),
-        (
-            &descriptor,
-            REGISTER,
-            REGISTER.replace(FILTER, &format!("{FILTER}{FILTER}")),
-        ),
-        (
-            &descriptor,
-            REGISTER,
-            REGISTER.replace(
-                FILTER,
-                &FILTER.replace(
-                    "<MainFilterOnPeriod>",
-                    "<MainFilterOnPeriod xmlns='urn:unknown'>",
-                ),
-            ),
-        ),
-        (
-            &descriptor,
-            REGISTER,
-            REGISTER.replace(HISTORY, &HISTORY.replace("DontUse", "Use")),
-        ),
-        (
-            &descriptor,
-            REGISTER,
-            REGISTER.replace("<WriteMode>Independent", "<WriteMode>RecorderSubordinate"),
-        ),
-        (
-            &descriptor,
-            REGISTER,
-            REGISTER.replace(
-                "<UpdateDataHistoryImmediatelyAfterWrite>false",
-                "<UpdateDataHistoryImmediatelyAfterWrite>true",
-            ),
-        ),
-        (
-            &descriptor,
-            REGISTER,
-            REGISTER.replace(
-                "<ExecuteAfterWriteDataHistoryVersionProcessing>false",
-                "<ExecuteAfterWriteDataHistoryVersionProcessing>true",
-            ),
-        ),
-        (
-            &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_5_4",
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
-            ),
-        ),
-        (
-            &config,
-            CONFIG,
-            CONFIG.replace(
-                "<InterfaceCompatibilityMode>Taxi",
-                "<InterfaceCompatibilityMode>Version8_2",
-            ),
-        ),
-        (
-            &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
-        ),
-    ] {
-        assert_ne!(old, changed);
-        fs::write(path, &changed).unwrap();
-        let state = client.request("metadata/roleRights", &args);
-        assert_eq!(state["writable"], false);
-        let mut attempt = args.clone();
-        attempt["snapshot"] = state["snapshot"].clone();
-        attempt["changes"] = json!([{"name":"Read","enabled":true}]);
-        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(
-            fs::read_to_string(&body).unwrap(),
-            if path == &body { changed.as_str() } else { OLD }
-        );
-        fs::write(path, old).unwrap();
-    }
+    let (mut client, mut args) =
+        open_stock_role_session(&root, &format!("information-register:{OBJECT}"));
+    assert_monthly_register_profile_rejections(
+        &mut client,
+        &args,
+        (&config, CONFIG),
+        (&descriptor, REGISTER),
+        (&body, OLD),
+        (FILTER, HISTORY),
+    );
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["writable"], true);
     assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
@@ -5071,12 +4952,7 @@ fn role_rights_monthly_information_register_requires_the_native_profile() {
     assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
     fs::write(&descriptor, REGISTER).unwrap();
     let applied = client.request("metadata/roleRightsApply", &args);
-    let paths = applied["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 1);
-    assert!(
-        std::path::Path::new(paths[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
-    );
+    assert_stock_role_write_only(&applied);
     let new = fs::read_to_string(&body).unwrap();
     for name in edited {
         assert!(new.contains(&format!("<name>{name}</name><value>true</value>")));
@@ -5091,6 +4967,89 @@ fn role_rights_monthly_information_register_requires_the_native_profile() {
         assert_eq!(fs::read_to_string(path).unwrap(), old);
     }
     client.finish();
+}
+
+fn assert_monthly_register_profile_rejections(
+    client: &mut Client,
+    args: &Value,
+    (config, configuration_xml): (&Path, &str),
+    (descriptor, register_xml): (&Path, &str),
+    (body, initial): (&Path, &str),
+    (filter, history): (&str, &str),
+) {
+    for (path, old, changed) in [
+        (descriptor, register_xml, register_xml.replace(filter, "")),
+        (
+            descriptor,
+            register_xml,
+            register_xml.replace(filter, &filter.replace("true", "false")),
+        ),
+        (
+            descriptor,
+            register_xml,
+            register_xml.replace(filter, &format!("{filter}{filter}")),
+        ),
+        (
+            descriptor,
+            register_xml,
+            register_xml.replace(
+                filter,
+                &filter.replace(
+                    "<MainFilterOnPeriod>",
+                    "<MainFilterOnPeriod xmlns='urn:unknown'>",
+                ),
+            ),
+        ),
+        (
+            descriptor,
+            register_xml,
+            register_xml.replace(history, &history.replace("DontUse", "Use")),
+        ),
+        (
+            descriptor,
+            register_xml,
+            register_xml.replace("<WriteMode>Independent", "<WriteMode>RecorderSubordinate"),
+        ),
+        (
+            descriptor,
+            register_xml,
+            register_xml.replace(
+                "<UpdateDataHistoryImmediatelyAfterWrite>false",
+                "<UpdateDataHistoryImmediatelyAfterWrite>true",
+            ),
+        ),
+        (
+            descriptor,
+            register_xml,
+            register_xml.replace(
+                "<ExecuteAfterWriteDataHistoryVersionProcessing>false",
+                "<ExecuteAfterWriteDataHistoryVersionProcessing>true",
+            ),
+        ),
+        (
+            config,
+            configuration_xml,
+            configuration_xml.replace(
+                "<ConfigurationExtensionCompatibilityMode>Version8_5_4",
+                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            ),
+        ),
+        (
+            config,
+            configuration_xml,
+            configuration_xml.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (
+            body,
+            initial,
+            initial.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_stock_profile_read_only(client, args, body, initial, "Read", (path, old, &changed));
+    }
 }
 
 #[test]
@@ -5113,6 +5072,54 @@ fn role_rights_external_source_854_only_edits_use_on_empty_native_root() {
     );
 }
 
+// Check both granting and explicitly clearing without changing neighboring declarations.
+fn apply_stock_role_roundtrip(
+    client: &mut Client,
+    args: &mut Value,
+    body: &Path,
+    old_rights: &str,
+    name: &str,
+    added: &str,
+) -> String {
+    let granted = client.request("metadata/roleRightsApply", args);
+    assert_stock_role_write_only(&granted);
+    assert_eq!(
+        fs::read_to_string(body).unwrap(),
+        old_rights.replace("</Rights>", &format!("{added}</Rights>"))
+    );
+    args["generation"] = granted["generation"].clone();
+    args["snapshot"] = client.request("metadata/roleRights", args)["snapshot"].clone();
+    args["changes"] = json!([{"name":name,"enabled":false}]);
+    let plan = client.request("metadata/roleRightsPreview", args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    client.request("metadata/roleRightsApply", args);
+    let cleared = old_rights.replace(
+        "</Rights>",
+        &format!("{}</Rights>", added.replace("<value>true", "<value>false")),
+    );
+    assert_eq!(fs::read_to_string(body).unwrap(), cleared);
+    cleared
+}
+
+fn stock_single_right_snapshot(
+    client: &mut Client,
+    args: &Value,
+    name: &str,
+    require_absent: bool,
+) -> Value {
+    let pair = client.request("metadata/roleRights", args);
+    assert_eq!(pair["writable"], true);
+    assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
+    let rows = pair["rights"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], name);
+    assert_eq!(rows[0]["editable"], true);
+    if require_absent {
+        assert_eq!(rows[0]["declared"], false);
+    }
+    pair["snapshot"].clone()
+}
+
 fn check_external_source_rights(version: &str, build: &str, compatibility: &str, source_xml: &str) {
     let config_xml = format!(
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExternalDataSource>Remote</ExternalDataSource></ChildObjects></Configuration></MetaDataObject>"#
@@ -5123,32 +5130,20 @@ fn check_external_source_rights(version: &str, build: &str, compatibility: &str,
     let old_rights = format!(
         r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object><object><name>Catalog.Other</name><right><name>Read</name><value>true</value></right></object></Rights>"#
     );
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     fs::write(
         root.join("eska.toml"),
         format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
     let src = root.join("src");
-    let write = |path: &str, data: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, data).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     let config = write("Configuration.xml", config_xml.as_str());
     let role = write("Roles/Operator.xml", role_xml.as_str());
     let source = write("ExternalDataSources/Remote.xml", source_xml);
     let body = write("Roles/Operator/Ext/Rights.xml", old_rights.as_str());
 
-    let mut client = Client::new(&root, "ru");
-    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":"external-data-source:Remote","roleId":"role:Operator"});
+    let (mut client, mut args) = open_stock_role_session(&root, "external-data-source:Remote");
     let mut directory_args = args.clone();
     directory_args.as_object_mut().unwrap().remove("objectId");
     let directory = client.request("metadata/roleRights", &directory_args);
@@ -5164,93 +5159,16 @@ fn check_external_source_rights(version: &str, build: &str, compatibility: &str,
     let mut nested = args.clone();
     nested["objectId"] = json!("external-data-source:Remote/external-data-table:Nested");
     assert!(client.response("metadata/roleRights", &nested)["error"].is_object());
-    for (path, old, changed) in [
-        (
-            &source,
-            source_xml,
-            source_xml.replace(
-                "<ChildObjects/>",
-                "<ChildObjects><Table>Nested</Table></ChildObjects>",
-            ),
-        ),
-        (
-            &source,
-            source_xml,
-            source_xml.replace("<ChildObjects/>", "<ChildObjects/><ChildObjects/>"),
-        ),
-        (
-            &source,
-            source_xml,
-            source_xml.replace("<Comment/>", "<ConnectionString/>"),
-        ),
-        (
-            &source,
-            source_xml,
-            source_xml.replace("<Comment/>", "<Other xmlns='urn:unknown'/>"),
-        ),
-        (
-            &source,
-            source_xml,
-            source_xml.replace(
-                "<DataLockControlMode>Automatic",
-                "<DataLockControlMode>Managed",
-            ),
-        ),
-        (
-            &config,
-            config_xml.as_str(),
-            config_xml.replace(
-                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
-                "<ConfigurationExtensionCompatibilityMode>DontUse",
-            ),
-        ),
-        (
-            &config,
-            config_xml.as_str(),
-            config_xml.replace(
-                "<InterfaceCompatibilityMode>Taxi",
-                "<InterfaceCompatibilityMode>Version8_2",
-            ),
-        ),
-        (
-            &body,
-            old_rights.as_str(),
-            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
-        ),
-    ] {
-        assert_ne!(old, changed);
-        fs::write(path, &changed).unwrap();
-        let state = client.request("metadata/roleRights", &args);
-        assert_eq!(state["writable"], false);
-        let mut attempt = args.clone();
-        attempt["snapshot"] = state["snapshot"].clone();
-        attempt["changes"] = json!([{"name":"Use","enabled":true}]);
-        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(
-            fs::read_to_string(&body).unwrap(),
-            if path == &body {
-                changed.as_str()
-            } else {
-                old_rights.as_str()
-            }
-        );
-        fs::write(path, old).unwrap();
-    }
-    let mixed = source_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\"");
-    assert_ne!(mixed, source_xml);
-    fs::write(&source, mixed).unwrap();
-    assert!(client.response("metadata/roleRights", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights);
-    fs::write(&source, source_xml).unwrap();
-    let pair = client.request("metadata/roleRights", &args);
-    assert_eq!(pair["writable"], true);
-    assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
-    let rows = pair["rights"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["name"], "Use");
-    assert_eq!(rows[0]["editable"], true);
-    assert_eq!(rows[0]["declared"], false);
-    args["snapshot"] = pair["snapshot"].clone();
+    assert_stock_source_profile_rejections(
+        &mut client,
+        &args,
+        (&config, &config_xml),
+        (&source, source_xml),
+        (&body, &old_rights),
+        version,
+        compatibility,
+    );
+    args["snapshot"] = stock_single_right_snapshot(&mut client, &args, "Use", true);
     for right in ["Read", "View", "Edit", "Write", "Output"] {
         args["changes"] = json!([{"name":right,"enabled":true}]);
         assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
@@ -5271,30 +5189,13 @@ fn check_external_source_rights(version: &str, build: &str, compatibility: &str,
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
     assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     fs::write(&source, source_xml).unwrap();
-    let granted = client.request("metadata/roleRightsApply", &args);
-    let paths = granted["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 1);
-    assert!(
-        std::path::Path::new(paths[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
-    );
-    let added = "<object><name>ExternalDataSource.Remote</name><right><name>Use</name><value>true</value></right></object>";
-    assert_eq!(
-        fs::read_to_string(&body).unwrap(),
-        old_rights.replace("</Rights>", &format!("{added}</Rights>"))
-    );
-    args["generation"] = granted["generation"].clone();
-    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
-    args["changes"] = json!([{"name":"Use","enabled":false}]);
-    let plan = client.request("metadata/roleRightsPreview", &args);
-    args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    client.request("metadata/roleRightsApply", &args);
-    assert_eq!(
-        fs::read_to_string(&body).unwrap(),
-        old_rights.replace(
-            "</Rights>",
-            &format!("{}</Rights>", added.replace("<value>true", "<value>false"))
-        )
+    apply_stock_role_roundtrip(
+        &mut client,
+        &mut args,
+        &body,
+        &old_rights,
+        "Use",
+        "<object><name>ExternalDataSource.Remote</name><right><name>Use</name><value>true</value></right></object>",
     );
     for (path, old) in [
         (config, config_xml.as_str()),
@@ -5305,6 +5206,79 @@ fn check_external_source_rights(version: &str, build: &str, compatibility: &str,
     }
     assert!(!source_dir.exists());
     client.finish();
+}
+
+fn assert_stock_source_profile_rejections(
+    client: &mut Client,
+    args: &Value,
+    (config, config_xml): (&Path, &str),
+    (source, source_xml): (&Path, &str),
+    (body, initial): (&Path, &str),
+    version: &str,
+    compatibility: &str,
+) {
+    for (path, old, changed) in [
+        (
+            source,
+            source_xml,
+            source_xml.replace(
+                "<ChildObjects/>",
+                "<ChildObjects><Table>Nested</Table></ChildObjects>",
+            ),
+        ),
+        (
+            source,
+            source_xml,
+            source_xml.replace("<ChildObjects/>", "<ChildObjects/><ChildObjects/>"),
+        ),
+        (
+            source,
+            source_xml,
+            source_xml.replace("<Comment/>", "<ConnectionString/>"),
+        ),
+        (
+            source,
+            source_xml,
+            source_xml.replace("<Comment/>", "<Other xmlns='urn:unknown'/>"),
+        ),
+        (
+            source,
+            source_xml,
+            source_xml.replace(
+                "<DataLockControlMode>Automatic",
+                "<DataLockControlMode>Managed",
+            ),
+        ),
+        (
+            config,
+            config_xml,
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
+                "<ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            config,
+            config_xml,
+            config_xml.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (
+            body,
+            initial,
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_stock_profile_read_only(client, args, body, initial, "Use", (path, old, &changed));
+    }
+    let mixed = source_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\"");
+    assert_ne!(mixed, source_xml);
+    fs::write(source, mixed).unwrap();
+    assert!(client.response("metadata/roleRights", args)["error"].is_object());
+    assert_eq!(fs::read_to_string(body).unwrap(), initial);
+    fs::write(source, source_xml).unwrap();
 }
 
 #[test]
@@ -5327,6 +5301,22 @@ fn role_rights_common_command_only_edits_view_in_the_native_854_scope() {
     );
 }
 
+fn assert_stock_mixed_role_session_refuses(
+    root: &Path,
+    init: &Value,
+    open_args: &Value,
+    identity: impl Fn(&Value) -> Value,
+    body: &Path,
+    cleared: &str,
+) {
+    let mut mixed = Client::new(root, "ru");
+    mixed.request("initialize", init);
+    let open = mixed.request("workspace/open", open_args);
+    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
+    assert_eq!(fs::read_to_string(body).unwrap(), cleared);
+    mixed.finish();
+}
+
 fn check_common_command_rights(version: &str, build: &str, compatibility: &str, command_xml: &str) {
     let config_xml = format!(
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><CommonCommand>ProbeCommand</CommonCommand></ChildObjects></Configuration></MetaDataObject>"#
@@ -5337,17 +5327,10 @@ fn check_common_command_rights(version: &str, build: &str, compatibility: &str, 
     let old_rights = format!(
         r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object><object><name>CommonForm.Other</name><right><name>View</name><value>true</value></right></object></Rights>"#
     );
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     let settings = root.join("eska.toml");
     let src = root.join("src");
-    let write = |path: &str, data: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, data).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     fs::write(
         &settings,
         format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
@@ -5388,108 +5371,15 @@ fn check_common_command_rights(version: &str, build: &str, compatibility: &str, 
     let mut nested = args.clone();
     nested["objectId"] = json!("catalog:Other/command:ProbeCommand");
     assert!(client.response("metadata/roleRights", &nested)["error"].is_object());
-    for (path, old, changed) in [
-        (
-            &command,
-            command_xml,
-            command_xml.replace(
-                "<CommandParameterType/>",
-                "<CommandParameterType>String</CommandParameterType>",
-            ),
-        ),
-        (
-            &command,
-            command_xml,
-            command_xml.replace(
-                "<CommandParameterType/>",
-                "<CommandParameterType/><CommandParameterType/>",
-            ),
-        ),
-        (
-            &command,
-            command_xml,
-            command_xml.replace(
-                "<Group>FormCommandBarImportant",
-                "<Group>NavigationPanelImportant",
-            ),
-        ),
-        (
-            &command,
-            command_xml,
-            command_xml.replace("<Representation>Auto", "<Representation>Picture"),
-        ),
-        (
-            &command,
-            command_xml,
-            command_xml.replace("<ModifiesData>false", "<ModifiesData>true"),
-        ),
-        (
-            &command,
-            command_xml,
-            command_xml.replace(
-                "<ParameterUseMode>Single",
-                "<ParameterUseMode xmlns='urn:unknown'>Single",
-            ),
-        ),
-        (
-            &config,
-            config_xml.as_str(),
-            config_xml.replace(
-                &format!("<CompatibilityMode>{compatibility}"),
-                "<CompatibilityMode>DontUse",
-            ),
-        ),
-        (
-            &config,
-            config_xml.as_str(),
-            config_xml.replace(
-                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
-                "<ConfigurationExtensionCompatibilityMode>DontUse",
-            ),
-        ),
-        (
-            &config,
-            config_xml.as_str(),
-            config_xml.replace(
-                "<InterfaceCompatibilityMode>Taxi",
-                "<InterfaceCompatibilityMode>Version8_2",
-            ),
-        ),
-        (
-            &body,
-            old_rights.as_str(),
-            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
-        ),
-    ] {
-        assert_ne!(old, changed);
-        fs::write(path, &changed).unwrap();
-        let state = client.request("metadata/roleRights", &args);
-        assert_eq!(state["writable"], false);
-        let mut attempt = args.clone();
-        attempt["snapshot"] = state["snapshot"].clone();
-        attempt["changes"] = json!([{"name":"View","enabled":true}]);
-        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(
-            fs::read_to_string(&body).unwrap(),
-            if path == &body {
-                changed.as_str()
-            } else {
-                old_rights.as_str()
-            }
-        );
-        fs::write(path, old).unwrap();
-    }
-    fs::write(&command, format!("{command_xml}{}", " ".repeat(64 * 1024))).unwrap();
-    assert!(client.response("metadata/roleRights", &args)["error"].is_object());
-    fs::write(&command, command_xml).unwrap();
-    let pair = client.request("metadata/roleRights", &args);
-    assert_eq!(pair["writable"], true);
-    assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
-    let rows = pair["rights"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["name"], "View");
-    assert_eq!(rows[0]["editable"], true);
-    args["snapshot"] = pair["snapshot"].clone();
+    assert_stock_command_profile_rejections(
+        &mut client,
+        &args,
+        (&config, &config_xml),
+        (&command, command_xml),
+        (&body, &old_rights),
+        compatibility,
+    );
+    args["snapshot"] = stock_single_right_snapshot(&mut client, &args, "View", false);
     for right in ["Use", "Read", "Execute", "Output"] {
         args["changes"] = json!([{"name":right,"enabled":true}]);
         assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
@@ -5504,29 +5394,14 @@ fn check_common_command_rights(version: &str, build: &str, compatibility: &str, 
 
     let module_text = "// Изменение модуля не относится к сохранению прав\n";
     fs::write(&module, module_text).unwrap();
-    let granted = client.request("metadata/roleRightsApply", &args);
-    let paths = granted["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 1);
-    assert!(
-        std::path::Path::new(paths[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
+    let cleared = apply_stock_role_roundtrip(
+        &mut client,
+        &mut args,
+        &body,
+        &old_rights,
+        "View",
+        "<object><name>CommonCommand.ProbeCommand</name><right><name>View</name><value>true</value></right></object>",
     );
-    let added = "<object><name>CommonCommand.ProbeCommand</name><right><name>View</name><value>true</value></right></object>";
-    assert_eq!(
-        fs::read_to_string(&body).unwrap(),
-        old_rights.replace("</Rights>", &format!("{added}</Rights>"))
-    );
-    args["generation"] = granted["generation"].clone();
-    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
-    args["changes"] = json!([{"name":"View","enabled":false}]);
-    let plan = client.request("metadata/roleRightsPreview", &args);
-    args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    client.request("metadata/roleRightsApply", &args);
-    let cleared = old_rights.replace(
-        "</Rights>",
-        &format!("{}</Rights>", added.replace("<value>true", "<value>false")),
-    );
-    assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
     for (path, old) in [
         (&config, config_xml.as_str()),
         (&role, role_xml.as_str()),
@@ -5542,12 +5417,95 @@ fn check_common_command_rights(version: &str, build: &str, compatibility: &str, 
         command_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
-    let mut mixed = Client::new(&root, "ru");
-    mixed.request("initialize", &init);
-    let open = mixed.request("workspace/open", &open_args);
-    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
-    mixed.finish();
+    assert_stock_mixed_role_session_refuses(&root, &init, &open_args, identity, &body, &cleared);
+}
+
+fn assert_stock_command_profile_rejections(
+    client: &mut Client,
+    args: &Value,
+    (config, config_xml): (&Path, &str),
+    (command, command_xml): (&Path, &str),
+    (body, initial): (&Path, &str),
+    compatibility: &str,
+) {
+    for (path, old, changed) in [
+        (
+            command,
+            command_xml,
+            command_xml.replace(
+                "<CommandParameterType/>",
+                "<CommandParameterType>String</CommandParameterType>",
+            ),
+        ),
+        (
+            command,
+            command_xml,
+            command_xml.replace(
+                "<CommandParameterType/>",
+                "<CommandParameterType/><CommandParameterType/>",
+            ),
+        ),
+        (
+            command,
+            command_xml,
+            command_xml.replace(
+                "<Group>FormCommandBarImportant",
+                "<Group>NavigationPanelImportant",
+            ),
+        ),
+        (
+            command,
+            command_xml,
+            command_xml.replace("<Representation>Auto", "<Representation>Picture"),
+        ),
+        (
+            command,
+            command_xml,
+            command_xml.replace("<ModifiesData>false", "<ModifiesData>true"),
+        ),
+        (
+            command,
+            command_xml,
+            command_xml.replace(
+                "<ParameterUseMode>Single",
+                "<ParameterUseMode xmlns='urn:unknown'>Single",
+            ),
+        ),
+        (
+            config,
+            config_xml,
+            config_xml.replace(
+                &format!("<CompatibilityMode>{compatibility}"),
+                "<CompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            config,
+            config_xml,
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
+                "<ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            config,
+            config_xml,
+            config_xml.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (
+            body,
+            initial,
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_stock_profile_read_only(client, args, body, initial, "View", (path, old, &changed));
+    }
+    fs::write(command, format!("{command_xml}{}", " ".repeat(64 * 1024))).unwrap();
+    assert!(client.response("metadata/roleRights", args)["error"].is_object());
+    fs::write(command, command_xml).unwrap();
 }
 
 #[test]
@@ -5570,6 +5528,10 @@ fn role_rights_catalog_input_by_string_requires_the_native_854_profile() {
     );
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the fallback profiles preserve their existing declarations and then the original role is restored for the exact apply and undo proof"
+)]
 fn check_catalog_input_by_string(
     version: &str,
     build: &str,
@@ -5589,17 +5551,10 @@ fn check_catalog_input_by_string(
     let old_rights = format!(
         r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Catalog.Клиенты</name><right><name>InputByString</name><value>false</value></right></object><object><name>Document.Other</name><right><name>InputByString</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
     );
-    let stand = support::TestDir::new();
-    let root = stand.0.join("rights");
-    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_stand, root) = stock_role_project();
     let settings = root.join("eska.toml");
     let src = root.join("src");
-    let write = |path: &str, data: &str| {
-        let path = src.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, data).unwrap();
-        path
-    };
+    let write = stock_xml_writer(&src);
     fs::write(
         &settings,
         format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
@@ -5834,12 +5789,7 @@ fn check_catalog_input_by_string(
     assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     fs::write(&catalog, catalog_xml).unwrap();
     let granted = client.request("metadata/roleRightsApply", &args);
-    let paths = granted["paths"].as_array().unwrap();
-    assert_eq!(paths.len(), 1);
-    assert!(
-        std::path::Path::new(paths[0]["value"].as_str().unwrap())
-            .ends_with("Roles/Operator/Ext/Rights.xml")
-    );
+    assert_stock_role_write_only(&granted);
     let updated = fs::read_to_string(&body).unwrap();
     let marker = "<object><name>Document.Other";
     assert_eq!(
@@ -5886,12 +5836,7 @@ fn check_catalog_input_by_string(
         catalog_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
-    let mut mixed = Client::new(&root, "ru");
-    mixed.request("initialize", &init);
-    let open = mixed.request("workspace/open", &open_args);
-    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
-    mixed.finish();
+    assert_stock_mixed_role_session_refuses(&root, &init, &open_args, identity, &body, &cleared);
 }
 
 #[test]
