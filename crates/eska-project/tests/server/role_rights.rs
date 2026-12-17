@@ -5248,3 +5248,226 @@ fn check_external_source_rights(version: &str, build: &str, compatibility: &str,
     assert!(!source_dir.exists());
     client.finish();
 }
+
+#[test]
+fn role_rights_common_command_only_edits_view_in_the_native_8327_scope() {
+    const COMMAND: &str =
+        include_str!("../fixtures/role-rights-common-command-2.20/ProbeCommand.xml");
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><CommonCommand>ProbeCommand</CommonCommand></ChildObjects></Configuration></MetaDataObject>"#;
+    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object><object><name>CommonForm.Other</name><right><name>View</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let settings = root.join("eska.toml");
+    let src = root.join("src");
+    let write = |path: &str, data: &str| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    };
+    fs::write(
+        &settings,
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let config = write("Configuration.xml", CONFIG);
+    let role = write("Roles/Operator.xml", ROLE);
+    let command = write("CommonCommands/ProbeCommand.xml", COMMAND);
+    let module = write(
+        "CommonCommands/ProbeCommand/Ext/CommandModule.bsl",
+        "// Не исполняется\n",
+    );
+    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+
+    let mut client = Client::new(&root, "ru");
+    let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
+    client.request("initialize", &init);
+    let open_args = json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false});
+    let open = client.request("workspace/open", &open_args);
+    let identity = |open: &serde_json::Value| {
+        let p = &open["projects"][0];
+        json!({"sessionId":open["sessionId"],"projectId":p["projectId"],"generation":p["generation"],
+            "objectId":"common-command:ProbeCommand","roleId":"role:Operator"})
+    };
+    let mut args = identity(&open);
+    let mut directory_args = args.clone();
+    directory_args.as_object_mut().unwrap().remove("objectId");
+    let directory = client.request("metadata/roleRights", &directory_args);
+    assert!(
+        directory["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "common-command:ProbeCommand"
+                && entry["kind"] == "CommonCommand"
+                && entry["scope"] == "object")
+    );
+    let mut nested = args.clone();
+    nested["objectId"] = json!("catalog:Other/command:ProbeCommand");
+    assert!(client.response("metadata/roleRights", &nested)["error"].is_object());
+    for (path, old, changed) in [
+        (
+            &command,
+            COMMAND,
+            COMMAND.replace(
+                "<CommandParameterType/>",
+                "<CommandParameterType>String</CommandParameterType>",
+            ),
+        ),
+        (
+            &command,
+            COMMAND,
+            COMMAND.replace(
+                "<CommandParameterType/>",
+                "<CommandParameterType/><CommandParameterType/>",
+            ),
+        ),
+        (
+            &command,
+            COMMAND,
+            COMMAND.replace(
+                "<Group>FormCommandBarImportant",
+                "<Group>NavigationPanelImportant",
+            ),
+        ),
+        (
+            &command,
+            COMMAND,
+            COMMAND.replace("<Representation>Auto", "<Representation>Picture"),
+        ),
+        (
+            &command,
+            COMMAND,
+            COMMAND.replace("<ModifiesData>false", "<ModifiesData>true"),
+        ),
+        (
+            &command,
+            COMMAND,
+            COMMAND.replace(
+                "<ParameterUseMode>Single",
+                "<ParameterUseMode xmlns='urn:unknown'>Single",
+            ),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+                "<ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (
+            &body,
+            OLD,
+            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(state["writable"], false);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"View","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            if path == &body { changed.as_str() } else { OLD }
+        );
+        fs::write(path, old).unwrap();
+    }
+    fs::write(&command, format!("{COMMAND}{}", " ".repeat(64 * 1024))).unwrap();
+    assert!(client.response("metadata/roleRights", &args)["error"].is_object());
+    fs::write(&command, COMMAND).unwrap();
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["writable"], true);
+    assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
+    let rows = pair["rights"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "View");
+    assert_eq!(rows[0]["editable"], true);
+    args["snapshot"] = pair["snapshot"].clone();
+    for right in ["Use", "Read", "Execute", "Output"] {
+        args["changes"] = json!([{"name":right,"enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    }
+    args["changes"] = json!([{"name":"View","enabled":true}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    fs::write(&command, format!("{COMMAND}\n")).unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    fs::write(&command, COMMAND).unwrap();
+
+    let module_text = "// Изменение модуля не относится к сохранению прав\n";
+    fs::write(&module, module_text).unwrap();
+    let granted = client.request("metadata/roleRightsApply", &args);
+    let paths = granted["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    assert!(
+        std::path::Path::new(paths[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let added = "<object><name>CommonCommand.ProbeCommand</name><right><name>View</name><value>true</value></right></object>";
+    assert_eq!(
+        fs::read_to_string(&body).unwrap(),
+        OLD.replace("</Rights>", &format!("{added}</Rights>"))
+    );
+    args["generation"] = granted["generation"].clone();
+    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+    args["changes"] = json!([{"name":"View","enabled":false}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    client.request("metadata/roleRightsApply", &args);
+    let cleared = OLD.replace(
+        "</Rights>",
+        &format!("{}</Rights>", added.replace("<value>true", "<value>false")),
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
+    for (path, old) in [
+        (&config, CONFIG),
+        (&role, ROLE),
+        (&command, COMMAND),
+        (&module, module_text),
+    ] {
+        assert_eq!(fs::read_to_string(path).unwrap(), old);
+    }
+    client.finish();
+
+    fs::write(
+        settings,
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    for (path, old) in [
+        (&config, CONFIG),
+        (&role, ROLE),
+        (&command, COMMAND),
+        (&body, &cleared),
+    ] {
+        fs::write(
+            path,
+            old.replace("version=\"2.20\"", "version=\"2.22\"")
+                .replace("Version8_3_27", "Version8_5_4"),
+        )
+        .unwrap();
+    }
+    let mut windows = Client::new(&root, "ru");
+    windows.request("initialize", &init);
+    let open = windows.request("workspace/open", &open_args);
+    assert_eq!(
+        windows.request("metadata/roleRights", &identity(&open))["writable"],
+        false
+    );
+    windows.finish();
+}

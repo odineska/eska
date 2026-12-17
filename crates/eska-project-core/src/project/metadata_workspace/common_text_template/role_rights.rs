@@ -161,6 +161,8 @@ enum Scope {
     VerifiedConstant,
     CommonForm,
     VerifiedCommonForm,
+    CommonCommand,
+    VerifiedCommonCommand,
     Journal,
     VerifiedJournal,
     ExchangePlan,
@@ -218,6 +220,8 @@ impl Scope {
             ("Constant", _, _) => Self::Constant,
             ("CommonForm", true, true) => Self::VerifiedCommonForm,
             ("CommonForm", _, _) => Self::CommonForm,
+            ("CommonCommand", true, true) => Self::VerifiedCommonCommand,
+            ("CommonCommand", _, _) => Self::CommonCommand,
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
             ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
@@ -242,6 +246,7 @@ impl Scope {
             (Self::VerifiedTask, false) => Self::Task,
             (Self::VerifiedConstant, false) => Self::Constant,
             (Self::VerifiedCommonForm, false) => Self::CommonForm,
+            (Self::VerifiedCommonCommand, false) => Self::CommonCommand,
             (Self::VerifiedJournal, false) => Self::Journal,
             (Self::VerifiedExchangePlan { .. }, false) => Self::ExchangePlan,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
@@ -365,6 +370,7 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::Task => Some("Task"),
         MetadataKind::Constant => Some("Constant"),
         MetadataKind::CommonForm => Some("CommonForm"),
+        MetadataKind::CommonCommand => Some("CommonCommand"),
         MetadataKind::Report => Some("Report"),
         MetadataKind::DataProcessor => Some("DataProcessor"),
         MetadataKind::ExternalDataSource => Some("ExternalDataSource"),
@@ -471,9 +477,12 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         | Scope::Task
         | Scope::Constant
         | Scope::CommonForm
+        | Scope::CommonCommand
         | Scope::Journal
         | Scope::ExchangePlan => [&[], &[], &[]],
-        Scope::VerifiedSubsystem | Scope::VerifiedCommonForm => [VISIBILITY_RIGHTS, &[], &[]],
+        Scope::VerifiedSubsystem | Scope::VerifiedCommonForm | Scope::VerifiedCommonCommand => {
+            [VISIBILITY_RIGHTS, &[], &[]]
+        }
         Scope::VerifiedChart | Scope::VerifiedExchangePlan { interactive: true } => {
             [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, &[]]
         }
@@ -1085,6 +1094,7 @@ enum DescriptorProfile {
     WorkflowTask,
     SimpleConstant,
     ManagedCommonForm,
+    SimpleCommonCommand,
     EmptyExternalSource,
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1110,6 +1120,10 @@ impl DescriptorProfile {
             | Self::SimpleConstant
             | Self::RecorderSubordinateInformationRegister => (
                 verified_platform && native_taxi_modes(root_node, version),
+                None,
+            ),
+            Self::SimpleCommonCommand => (
+                verified_platform && version == "2.20" && native_taxi_modes(root_node, version),
                 None,
             ),
             Self::EmptyExternalSource => {
@@ -1354,6 +1368,20 @@ fn verified_reference(
     Some((descriptor.path, profile))
 }
 
+fn read_rights_descriptor(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    path: &std::path::Path,
+    tag: &str,
+) -> Result<Vec<u8>, ObjectError> {
+    if tag == "CommonCommand" {
+        return Ok(inputs
+            .read_with_limit(root, path, 64 * 1024)?
+            .ok_or(EditError::Conflict)?);
+    }
+    inputs.required(root, path)
+}
+
 fn verify_descriptor(
     inputs: &mut Inputs,
     root: &std::path::Path,
@@ -1362,7 +1390,7 @@ fn verify_descriptor(
     name: &str,
     version: &str,
 ) -> Result<DescriptorProfile, ObjectError> {
-    let bytes = inputs.required(root, path)?;
+    let bytes = read_rights_descriptor(inputs, root, path, tag)?;
     let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
     if doc.root_element().attribute("version") != Some(version) {
         return Err(bad());
@@ -1424,8 +1452,8 @@ fn verify_descriptor(
             },
         );
     }
-    if matches!(tag, "Constant" | "CommonForm") {
-        return constant_or_common_form_profile(node, tag, version);
+    if matches!(tag, "Constant" | "CommonForm" | "CommonCommand") {
+        return constant_or_common_item_profile(node, tag, version);
     }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
@@ -1543,11 +1571,14 @@ fn simple_account_or_calculation_chart(
     })
 }
 
-fn constant_or_common_form_profile(
+fn constant_or_common_item_profile(
     node: Node<'_, '_>,
     tag: &str,
     version: &str,
 ) -> Result<DescriptorProfile, ObjectError> {
+    if tag == "CommonCommand" {
+        return common_command_profile(node, version);
+    }
     if !matches!(version, "2.20" | "2.22")
         || !exact_profile_property(node, "UseStandardCommands", "true")?
     {
@@ -1576,6 +1607,37 @@ fn constant_or_common_form_profile(
         return Ok(DescriptorProfile::ManagedCommonForm);
     }
     Ok(DescriptorProfile::Simple(false))
+}
+
+fn common_command_profile(
+    node: Node<'_, '_>,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    let mut parts = node
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    if version != "2.20"
+        || !empty_profile_fields(node, &["CommandParameterType"])
+        || !parts.next().is_some_and(|child| {
+            child.has_tag_name((MD, "Properties")) && child.attributes().len() == 0
+        })
+        || parts.next().is_some()
+    {
+        return Ok(DescriptorProfile::Simple(false));
+    }
+    for (field, value) in [
+        ("Group", "FormCommandBarImportant"),
+        ("Representation", "Auto"),
+        ("IncludeHelpInContents", "false"),
+        ("ParameterUseMode", "Single"),
+        ("ModifiesData", "false"),
+        ("OnMainServerUnavalableBehavior", "Auto"),
+    ] {
+        if !exact_profile_property(node, field, value)? {
+            return Ok(DescriptorProfile::Simple(false));
+        }
+    }
+    Ok(DescriptorProfile::SimpleCommonCommand)
 }
 
 fn managed_application_purposes(node: Node<'_, '_>) -> bool {
