@@ -41,6 +41,8 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
 ];
+// Native Catalog XML 2.20, with canonical same-owner input fields.
+const CATALOG_INPUT_RIGHTS: &[Rule] = &[("InputByString", &["Read", "View"])];
 // Native XML 2.20 and 2.22 Document: Posting=Allow, RealTimePosting=Allow or Deny.
 const POSTING_RIGHTS: &[Rule] = &[
     ("Posting", &["Read", "Update"]),
@@ -143,6 +145,7 @@ enum Scope {
     Object,
     Deletion,
     PostingDocument,
+    CatalogInputByString,
     Register,
     VerifiedRegister,
     UseObject,
@@ -229,6 +232,7 @@ impl Scope {
             },
             ("ExchangePlan", _, _) => Self::ExchangePlan,
             ("Document", true, true) => Self::PostingDocument,
+            ("Catalog", true, true) => Self::CatalogInputByString,
             (_, true, _) => Self::Deletion,
             (_, false, _) => Self::Object,
         }
@@ -236,7 +240,9 @@ impl Scope {
 
     const fn explicit_defaults(self, enabled: bool) -> Self {
         match (self, enabled) {
-            (Self::Deletion | Self::PostingDocument, false) => Self::Object,
+            (Self::Deletion | Self::PostingDocument | Self::CatalogInputByString, false) => {
+                Self::Object
+            }
             (Self::VerifiedRegister, false) => Self::Register,
             (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedExternalSource, false) => Self::ExternalSource,
@@ -467,6 +473,7 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::Object => [ALLOWED, &[], &[]],
         Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
         Scope::PostingDocument => [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS],
+        Scope::CatalogInputByString => [ALLOWED, DELETE_RIGHTS, CATALOG_INPUT_RIGHTS],
         Scope::Configuration
         | Scope::Register
         | Scope::UseObject
@@ -1084,6 +1091,7 @@ fn verify_targets(
 enum DescriptorProfile {
     Simple(bool),
     PostingDocument,
+    CatalogInputByString,
     IndependentInformationRegister,
     RecorderSubordinateInformationRegister,
     VerifiedAccumulationRegister,
@@ -1116,6 +1124,7 @@ impl DescriptorProfile {
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
             Self::SimpleCharacteristicChart
+            | Self::CatalogInputByString
             | Self::WorkflowTask
             | Self::SimpleConstant
             | Self::SimpleCommonCommand
@@ -1410,8 +1419,10 @@ fn verify_descriptor(
     {
         return Ok(DescriptorProfile::ExchangeContent);
     }
-    if tag == "Document" && posting_profile(node, version)? {
-        return Ok(DescriptorProfile::PostingDocument);
+    if let Some(profile) =
+        ordinary_document_or_catalog_profile(node, tag, name, (version, bytes.len()))?
+    {
+        return Ok(profile);
     }
     if tag == "InformationRegister"
         && let Some(profile) = explicit_information_register_profile(node, version)?
@@ -1452,6 +1463,13 @@ fn verify_descriptor(
     if matches!(tag, "Constant" | "CommonForm" | "CommonCommand") {
         return constant_or_common_item_profile(node, tag, version);
     }
+    linked_or_legacy_profile(node, tag)
+}
+
+fn linked_or_legacy_profile(
+    node: Node<'_, '_>,
+    tag: &str,
+) -> Result<DescriptorProfile, ObjectError> {
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
             Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
@@ -1486,6 +1504,52 @@ fn verify_descriptor(
         }
         _ => false,
     }))
+}
+
+fn ordinary_document_or_catalog_profile(
+    node: Node<'_, '_>,
+    tag: &str,
+    name: &str,
+    (version, descriptor_size): (&str, usize),
+) -> Result<Option<DescriptorProfile>, ObjectError> {
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    if tag == "Document" && posting_profile(node, version)? {
+        return Ok(Some(DescriptorProfile::PostingDocument));
+    }
+    // Reuse the descriptor projection already loaded and parsed by role_rights.
+    // In particular a large Catalog remains eligible for all previous rights.
+    if tag != "Catalog" || version != "2.20" || descriptor_size > 64 * 1024 {
+        return Ok(None);
+    }
+    let Some(input) = profile_field(node, "InputByString") else {
+        return Ok(None);
+    };
+    let mut fields = input
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    for field in ["Description", "Code"] {
+        let expected = format!("Catalog.{name}.StandardAttribute.{field}");
+        if fields
+            .next()
+            .and_then(|item| profile_scalar(item, (XR, "Field")))
+            != Some(expected.as_str())
+        {
+            return Ok(None);
+        }
+    }
+    if fields.next().is_some() {
+        return Ok(None);
+    }
+    for (field, value) in [
+        ("SearchStringModeOnInputByString", "Begin"),
+        ("FullTextSearchOnInputByString", "DontUse"),
+        ("ChoiceDataGetModeOnInputByString", "Directly"),
+    ] {
+        if !exact_profile_property(node, field, value)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(DescriptorProfile::CatalogInputByString))
 }
 
 fn empty_external_source(node: Node<'_, '_>, name: &str) -> bool {

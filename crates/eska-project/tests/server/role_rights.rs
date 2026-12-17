@@ -5491,3 +5491,253 @@ fn check_common_command_rights(version: &str, build: &str, compatibility: &str, 
     assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
     mixed.finish();
 }
+
+#[test]
+fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
+    const CATALOG: &str =
+        include_str!("../fixtures/role-rights-catalog-input-string-2.20/Клиенты.xml");
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>Клиенты</Catalog><Document>Other</Document></ChildObjects></Configuration></MetaDataObject>"#;
+    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
+    const DOCUMENT: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Document uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Other</Name><Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting></Properties></Document></MetaDataObject>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.Клиенты</name><right><name>InputByString</name><value>false</value></right></object><object><name>Document.Other</name><right><name>InputByString</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let settings = root.join("eska.toml");
+    let src = root.join("src");
+    let write = |path: &str, data: &str| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    };
+    fs::write(
+        &settings,
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let config = write("Configuration.xml", CONFIG);
+    let role = write("Roles/Operator.xml", ROLE);
+    let catalog = write("Catalogs/Клиенты.xml", CATALOG);
+    let document = write("Documents/Other.xml", DOCUMENT);
+    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+
+    let mut client = Client::new(&root, "ru");
+    let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
+    let open_args = json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false});
+    client.request("initialize", &init);
+    let open = client.request("workspace/open", &open_args);
+    let identity = |open: &serde_json::Value| {
+        let p = &open["projects"][0];
+        json!({"sessionId":open["sessionId"],"projectId":p["projectId"],"generation":p["generation"],
+            "objectId":"catalog:Клиенты","roleId":"role:Operator"})
+    };
+    let mut args = identity(&open);
+    let view = |state: &serde_json::Value, name: &str| {
+        state["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()["editable"]
+            .clone()
+    };
+    let mut doc_args = args.clone();
+    doc_args["objectId"] = json!("document:Other");
+    let doc_pair = client.request("metadata/roleRights", &doc_args);
+    assert_eq!(view(&doc_pair, "InputByString"), false);
+    assert_eq!(view(&doc_pair, "Posting"), true);
+    for (path, old, changed, deletion_editable) in [
+        (
+            &catalog,
+            CATALOG,
+            CATALOG.replace("StandardAttribute.Description", "StandardAttribute.Code"),
+            true,
+        ),
+        (
+            &catalog,
+            CATALOG,
+            CATALOG.replace(
+                "Catalog.Клиенты.StandardAttribute.Code",
+                "Catalog.Other.StandardAttribute.Code",
+            ),
+            true,
+        ),
+        (
+            &catalog,
+            CATALOG,
+            CATALOG.replace("<xr:Field>", "<xr:Field xmlns:xr='urn:unknown'>"),
+            true,
+        ),
+        (
+            &catalog,
+            CATALOG,
+            CATALOG.replace("OnInputByString>Begin", "OnInputByString>AnyPart"),
+            true,
+        ),
+        (
+            &catalog,
+            CATALOG,
+            CATALOG.replace("OnInputByString>DontUse", "OnInputByString>Use"),
+            true,
+        ),
+        (
+            &catalog,
+            CATALOG,
+            CATALOG.replace("OnInputByString>Directly", "OnInputByString>Background"),
+            true,
+        ),
+        (
+            &catalog,
+            CATALOG,
+            format!("{CATALOG}{}", " ".repeat(64 * 1024)),
+            true,
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+                "<ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+            true,
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+            true,
+        ),
+        (
+            &body,
+            OLD,
+            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            false,
+        ),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(view(&state, "InputByString"), false);
+        assert_eq!(
+            state["rights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == "Delete" && row["editable"] == true),
+            deletion_editable
+        );
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"InputByString","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            if path == &body { changed.as_str() } else { OLD }
+        );
+        fs::write(path, old).unwrap();
+    }
+
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
+    assert_eq!(view(&pair, "InputByString"), true);
+    args["snapshot"] = pair["snapshot"].clone();
+    args["changes"] = json!([{"name":"InputByString","enabled":true}]);
+    let reject = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        reject["error"]["data"]["details"]["missing"],
+        json!(["Read", "View"])
+    );
+    for prerequisite in ["Read", "View"] {
+        let enabled_other = if prerequisite == "Read" {
+            "View"
+        } else {
+            "Read"
+        };
+        let mut changes = [
+            json!({"name":"InputByString","enabled":true}),
+            json!({"name":prerequisite,"enabled":false}),
+            json!({"name":enabled_other,"enabled":true}),
+        ];
+        for _ in 0..2 {
+            args["changes"] = json!(changes);
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+            changes.reverse();
+        }
+    }
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    args["changes"] =
+        json!(["Read", "View", "InputByString"].map(|name| json!({"name":name,"enabled":true})));
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    fs::write(&catalog, format!("{CATALOG}\n")).unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    fs::write(&catalog, CATALOG).unwrap();
+    let granted = client.request("metadata/roleRightsApply", &args);
+    let paths = granted["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    assert!(
+        std::path::Path::new(paths[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let updated = fs::read_to_string(&body).unwrap();
+    let marker = "<object><name>Document.Other";
+    assert_eq!(
+        updated.split_once(marker).unwrap().1,
+        OLD.split_once(marker).unwrap().1
+    );
+    args["generation"] = granted["generation"].clone();
+    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+    for changes in [
+        json!([{"name":"View","enabled":false}]),
+        json!([{"name":"Read","enabled":false},{"name":"View","enabled":false}]),
+    ] {
+        args["changes"] = changes;
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["right"],
+            "InputByString"
+        );
+    }
+    assert_eq!(fs::read_to_string(&body).unwrap(), updated);
+    for (path, old) in [
+        (&config, CONFIG),
+        (&role, ROLE),
+        (&catalog, CATALOG),
+        (&document, DOCUMENT),
+    ] {
+        assert_eq!(fs::read_to_string(path).unwrap(), old);
+    }
+    client.finish();
+
+    fs::write(
+        settings,
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    for (path, old) in [
+        (&config, CONFIG),
+        (&role, ROLE),
+        (&catalog, CATALOG),
+        (&document, DOCUMENT),
+        (&body, &updated),
+    ] {
+        fs::write(
+            path,
+            old.replace("version=\"2.20\"", "version=\"2.22\"")
+                .replace("Version8_3_27", "Version8_5_4"),
+        )
+        .unwrap();
+    }
+    let mut windows = Client::new(&root, "ru");
+    windows.request("initialize", &init);
+    let open = windows.request("workspace/open", &open_args);
+    let state = windows.request("metadata/roleRights", &identity(&open));
+    assert_eq!(view(&state, "InputByString"), false);
+    assert_eq!(view(&state, "Delete"), true);
+    windows.finish();
+}
