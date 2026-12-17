@@ -1297,6 +1297,10 @@ fn profile_field<'a, 'i>(node: Node<'a, 'i>, key: &str) -> Option<Node<'a, 'i>> 
     let properties = node
         .children()
         .find(|child| child.has_tag_name((MD, "Properties")))?;
+    field_in_properties(properties, key)
+}
+
+fn field_in_properties<'a, 'i>(properties: Node<'a, 'i>, key: &str) -> Option<Node<'a, 'i>> {
     let mut fields = properties
         .children()
         .filter(|child| child.is_element() && child.tag_name().name() == key);
@@ -1305,8 +1309,24 @@ fn profile_field<'a, 'i>(node: Node<'a, 'i>, key: &str) -> Option<Node<'a, 'i>> 
         .then_some(field)
 }
 
+fn exact_profile_value<'a>(node: Node<'a, '_>, key: &str) -> Result<Option<&'a str>, ObjectError> {
+    let mut properties = node
+        .children()
+        .filter(|child| child.has_tag_name((MD, "Properties")));
+    let Some(field) = properties
+        .next()
+        .and_then(|props| field_in_properties(props, key))
+    else {
+        return Ok(None);
+    };
+    if properties.next().is_some() {
+        return Err(EditError::InvalidXml.into());
+    }
+    Ok(profile_scalar(field, (MD, key)).and_then(|_| field.text().map(str::trim)))
+}
+
 fn exact_profile_property(node: Node<'_, '_>, key: &str, value: &str) -> Result<bool, ObjectError> {
-    Ok(profile_field(node, key).is_some() && exact_property(node, key, value)?)
+    Ok(exact_profile_value(node, key)? == Some(value))
 }
 
 fn empty_profile_fields(node: Node<'_, '_>, keys: &[&str]) -> bool {
@@ -1575,20 +1595,23 @@ fn accumulation_register_profile(
     version: &str,
     descriptor_size: usize,
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
-    if matches!(version, "2.20" | "2.22")
-        && descriptor_size <= 64 * 1024
-        && (exact_profile_property(node, "RegisterType", "Balance")?
-            || exact_profile_property(node, "RegisterType", "Turnovers")?)
+    if !matches!(version, "2.20" | "2.22") || (version == "2.20" && descriptor_size > 64 * 1024) {
+        return Ok(None);
+    }
+    if !matches!(
+        exact_profile_value(node, "RegisterType")?,
+        Some("Balance" | "Turnovers")
+    ) {
+        return Ok(None);
+    }
+    if descriptor_size <= 64 * 1024
         && exact_profile_property(node, "EnableTotalsSplitting", "true")?
         && exact_profile_property(node, "DataLockControlMode", "Managed")?
         && exact_profile_property(node, "UseStandardCommands", "true")?
     {
         return Ok(Some(DescriptorProfile::RegisterTotals));
     }
-    Ok((version == "2.22"
-        && (exact_profile_property(node, "RegisterType", "Balance")?
-            || exact_profile_property(node, "RegisterType", "Turnovers")?))
-    .then_some(DescriptorProfile::VerifiedAccumulationRegister))
+    Ok((version == "2.22").then_some(DescriptorProfile::VerifiedAccumulationRegister))
 }
 
 fn linked_or_legacy_profile(
@@ -2073,11 +2096,13 @@ fn independent_day_slice_totals_profile(node: Node<'_, '_>) -> Result<bool, Obje
             return Ok(false);
         }
     }
-    let first = exact_profile_property(node, "EnableTotalsSliceFirst", "false")?
-        || exact_profile_property(node, "EnableTotalsSliceFirst", "true")?;
-    Ok(first
-        && (exact_profile_property(node, "EnableTotalsSliceLast", "false")?
-            || exact_profile_property(node, "EnableTotalsSliceLast", "true")?))
+    Ok(matches!(
+        exact_profile_value(node, "EnableTotalsSliceFirst")?,
+        Some("false" | "true")
+    ) && matches!(
+        exact_profile_value(node, "EnableTotalsSliceLast")?,
+        Some("false" | "true")
+    ))
 }
 
 fn posting_profile(node: Node<'_, '_>, version: &str) -> Result<bool, ObjectError> {
@@ -2168,6 +2193,47 @@ fn own_name(name: &str, prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_profile_value_preserves_scalar_and_duplicate_guards() {
+        for (fields, extra, expected) in [
+            ("<Mode> Turnovers </Mode>", "", Ok(Some("Turnovers"))),
+            ("<Mode><!--vendor-->Balance</Mode>", "", Ok(None)),
+            ("<Mode>Balance<!--vendor-->Turnovers</Mode>", "", Ok(None)),
+            ("<Mode>Balance</Mode><Mode>Balance</Mode>", "", Ok(None)),
+            (
+                "<Mode>Balance</Mode><Mode xmlns='urn:other'>Balance</Mode>",
+                "",
+                Ok(None),
+            ),
+            ("<Mode x='1'>Balance</Mode>", "", Ok(None)),
+            ("<Mode><Nested/>Balance</Mode>", "", Ok(None)),
+            (
+                "",
+                "<Properties><Mode>Balance</Mode></Properties>",
+                Ok(None),
+            ),
+            ("<Mode>Balance</Mode>", "<Properties/>", Err(())),
+        ] {
+            let text =
+                format!("<Target xmlns='{MD}'><Properties>{fields}</Properties>{extra}</Target>");
+            let doc = xml::document(&text).unwrap();
+            let node = doc.root_element();
+            assert_eq!(exact_profile_value(node, "Mode").map_err(|_| ()), expected);
+            for value in ["Balance", "Turnovers"] {
+                let prior = (|| {
+                    Ok::<_, ObjectError>(
+                        profile_field(node, "Mode").is_some()
+                            && exact_property(node, "Mode", value)?,
+                    )
+                })();
+                assert_eq!(
+                    exact_profile_property(node, "Mode", value).map_err(|_| ()),
+                    prior.map_err(|_| ())
+                );
+            }
+        }
+    }
 
     #[test]
     fn journal_registration_rechecks_exact_requested_declarations_without_early_exit() {
