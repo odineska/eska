@@ -422,14 +422,35 @@ struct Parsed<'a, 'i> {
     explicit_defaults: bool,
     scope: Scope,
 }
+// Only the canonical explicit default-off declaration admits new grants and
+// verified rule families. Already declared legacy base rows remain separate.
+fn canonical_default_off(root: Node<'_, '_>) -> Result<bool, ObjectError> {
+    let mut default = None;
+    let mut foreign = false;
+    for node in root
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "setForNewObjects")
+    {
+        if node.has_tag_name((NS, "setForNewObjects")) {
+            if default.replace(node).is_some() {
+                return Err(bad());
+            }
+        } else {
+            foreign = true;
+        }
+    }
+    let Some(default) = default else {
+        return Ok(false);
+    };
+    Ok(scalar(default)? == "false" && !foreign && default.attributes().len() == 0)
+}
 fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, ObjectError> {
     if !root.has_tag_name((NS, "Rights"))
         || root.attribute("version") != Some(source.version.as_str())
     {
         return Err(bad());
     }
-    let default = unique(root, "setForNewObjects")?.map(scalar).transpose()?;
-    let explicit_defaults = !source.explicit_only && default == Some("false");
+    let explicit_defaults = canonical_default_off(root)? && !source.explicit_only;
     let mut object = None;
     for node in children(root, "object") {
         let name = scalar(unique(node, "name")?.ok_or_else(bad)?)?;

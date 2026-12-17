@@ -5684,6 +5684,53 @@ fn check_catalog_input_by_string(
         fs::write(path, old).unwrap();
     }
 
+    const DEFAULT_OFF: &str = "<setForNewObjects>false</setForNewObjects>";
+    let with_legacy = old_rights.replacen(
+        "<name>Catalog.Клиенты</name>",
+        "<name>Catalog.Клиенты</name><right><name>Read</name><value>true</value></right>",
+        1,
+    );
+    for malformed in [
+        r#"<setForNewObjects audit="synthetic">false</setForNewObjects>"#,
+        r#"<setForNewObjects>false</setForNewObjects><x:setForNewObjects xmlns:x="urn:foreign">true</x:setForNewObjects>"#,
+        r#"<x:setForNewObjects xmlns:x="urn:foreign">false</x:setForNewObjects>"#,
+        "",
+    ] {
+        let changed = with_legacy.replace(DEFAULT_OFF, malformed);
+        fs::write(&body, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(view(&state, "InputByString"), false);
+        assert_eq!(view(&state, "Read"), true);
+        assert!(
+            state["rights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["name"] != "View")
+        );
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"View","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        attempt["changes"] = json!([{"name":"InputByString","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), changed);
+        // Existing legacy Read can still be previewed; this is not a new grant.
+        attempt["changes"] = json!([{"name":"Read","enabled":false}]);
+        let unchanged = client.request("metadata/roleRightsPreview", &attempt);
+        assert_eq!(unchanged["changed"], true);
+        assert_eq!(fs::read_to_string(&body).unwrap(), changed);
+    }
+    for malformed in [
+        "<setForNewObjects>false</setForNewObjects><setForNewObjects>true</setForNewObjects>",
+        "<setForNewObjects><child/>false</setForNewObjects>",
+    ] {
+        let changed = old_rights.replace(DEFAULT_OFF, malformed);
+        fs::write(&body, &changed).unwrap();
+        assert!(client.response("metadata/roleRights", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), changed);
+    }
+    fs::write(&body, &old_rights).unwrap();
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
     assert_eq!(view(&pair, "InputByString"), true);
@@ -5716,6 +5763,14 @@ fn check_catalog_input_by_string(
         json!(["Read", "View", "InputByString"].map(|name| json!({"name":name,"enabled":true})));
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let malformed = old_rights.replace(
+        DEFAULT_OFF,
+        r#"<setForNewObjects audit="synthetic">false</setForNewObjects>"#,
+    );
+    fs::write(&body, &malformed).unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), malformed);
+    fs::write(&body, &old_rights).unwrap();
     fs::write(&catalog, format!("{catalog_xml}\n")).unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
     assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
