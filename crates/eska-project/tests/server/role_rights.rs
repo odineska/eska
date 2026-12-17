@@ -292,6 +292,10 @@ fn deletion_rights_require_the_verified_profile_and_explicit_dependencies() {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The dependency grant, stale rejection, revoke ordering and exact restoration share one review session."
+)]
 fn check_deletion_rights(prerequisite: &str, advanced: &str) {
     for (kind, version, build, modes, defaults, restricted, supported) in
         DELETION_PROFILES.iter().copied()
@@ -459,7 +463,17 @@ fn check_deletion_rights(prerequisite: &str, advanced: &str) {
     }
 }
 
-const DELETION_PROFILES: &[(&str, &str, Option<&str>, &str, bool, bool, bool)] = {
+type DeletionProfile = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    bool,
+    bool,
+    bool,
+);
+
+const DELETION_PROFILES: &[DeletionProfile] = {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
     &[
@@ -575,11 +589,16 @@ const DELETION_PROFILES: &[(&str, &str, Option<&str>, &str, bool, bool, bool)] =
     ]
 };
 
-#[test]
 const POSTING_ALLOWED_POSTING: &str =
     "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>";
 const POSTING_REGULAR_ONLY: &str =
     "<Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting>";
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Each native posting action keeps its profile change, prerequisite refusal and restoration in one revision flow."
+)]
 fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_values() {
     let rights = [
         ("Posting", &["Read", "Update"][..]),
@@ -745,7 +764,17 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
     }
 }
 
-const POSTING_PROFILES: &[(&str, &str, Option<&str>, &str, &str, bool, bool)] = {
+type PostingProfile = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    &'static str,
+    bool,
+    bool,
+);
+
+const POSTING_PROFILES: &[PostingProfile] = {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
     const DENY_POSTING: &str = "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
@@ -939,6 +968,10 @@ const POSTING_PROFILES: &[(&str, &str, Option<&str>, &str, &str, bool, bool)] = 
 };
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The same role session exercises configuration and object scope isolation, aliasing and proof rejection."
+)]
 fn configuration_rights_do_not_share_the_object_profile() {
     for (version, build, modes, defaults, supported) in configuration_profiles() {
         let (_dir, root, src, body) = role_test_fixture("global", Some(build));
@@ -1179,12 +1212,13 @@ fn configuration_profiles()
     ]
 }
 
-#[test]
 const INFORMATION_REGISTER_DAY: &str =
     "<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>";
 const INFORMATION_REGISTER_NONPERIODICAL: &str =
     "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>";
 const INFORMATION_REGISTER_NONPERIODICAL_85: &str = "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><MainFilterOnPeriod>false</MainFilterOnPeriod>";
+
+#[test]
 fn role_rights_distinguish_information_register_profile_from_object_grants() {
     for (mode, period, default_on, build, version, compatibility, supported) in
         INFORMATION_REGISTER_PROFILES.iter().copied()
@@ -1486,6 +1520,10 @@ const INFORMATION_REGISTER_PROFILES: &[(&str, &str, bool, &str, &str, &str, bool
 };
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Switching between admissible register profiles must invalidate the captured review in the same session."
+)]
 fn accumulation_rights_are_scoped_to_native_balance_and_turnovers() {
     const BALANCE: &str = "<RegisterType>Balance</RegisterType>";
     const TURNOVERS: &str = "<RegisterType>Turnovers</RegisterType>";
@@ -1712,49 +1750,11 @@ fn accumulation_register_profiles(
 
 #[test]
 fn report_and_processor_roles_distinguish_use_from_object_and_configuration_rights() {
-    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
-    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
     for (kind, id_kind) in [("Report", "report"), ("DataProcessor", "data-processor")] {
-        for (version, build, modes, defaults, supported) in [
-            ("2.20", "8.3.27.2342", MODES_83, false, true),
-            ("2.20", "8.3.27.2342", MODES_83, true, false),
-            ("2.20", "8.5.4.2072", MODES_85, false, false),
-            ("2.22", "8.3.27.2342", MODES_83, false, false),
-            ("2.22", "8.5.4.2072", MODES_85, false, true),
-            ("2.22", "8.5.4.2072", MODES_85, true, false),
-            ("2.22", "8.5.4.2072", MODES_83, false, false),
-            ("2.22", "8.5.4.2028", MODES_85, false, false),
-        ] {
+        for (version, build, modes, defaults, supported) in report_usage_profiles() {
             let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
-            fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
-            let xml = |inner: &str| {
-                format!(
-                    r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
-                )
-            };
-            let config = xml(&format!(
-                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
-            ));
-            fs::write(src.join("Configuration.xml"), &config).unwrap();
-            fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-            let descriptor_path = src.join(format!("{kind}s/Subject.xml"));
-            let descriptor = xml(&format!(
-                r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Subject</Name></Properties></{kind}>"#
-            ));
-            fs::write(&descriptor_path, &descriptor).unwrap();
-            let right = |name, enabled| {
-                format!("<right><name>{name}</name><value>{enabled}</value></right>")
-            };
-            let old = format!(
-                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name>{}{}{}</object><object><name>Configuration.Test</name>{}{}</object><object><name>Catalog.People</name>{}</object></Rights>"#,
-                right("Use", false),
-                right("View", false),
-                right("Read", false),
-                right("InteractiveOpenExtReports", true),
-                right("InteractiveOpenExtDataProcessors", true),
-                right("Read", true),
-            );
-            fs::write(&body, &old).unwrap();
+            let (config, descriptor_path, descriptor, old) =
+                report_usage_rights_fixture(&src, &body, (kind, version, modes, defaults));
             let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
             let project = &open["projects"][0];
             let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
@@ -1789,9 +1789,9 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
                 let absent = old.replace(
                     &format!(
                         "<object><name>{kind}.Subject</name>{}{}{}</object>",
-                        right("Use", false),
-                        right("View", false),
-                        right("Read", false)
+                        explicit_role_right("Use", false),
+                        explicit_role_right("View", false),
+                        explicit_role_right("Read", false)
                     ),
                     "",
                 );
@@ -1831,8 +1831,14 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
                 fs::write(&descriptor_path, &descriptor).unwrap();
                 let applied = client.request("metadata/roleRightsApply", &args);
                 let edited = old
-                    .replace(&right("Use", false), &right("Use", true))
-                    .replace(&right("View", false), &right("View", true));
+                    .replace(
+                        &explicit_role_right("Use", false),
+                        &explicit_role_right("Use", true),
+                    )
+                    .replace(
+                        &explicit_role_right("View", false),
+                        &explicit_role_right("View", true),
+                    );
                 assert_eq!(fs::read_to_string(&body).unwrap(), edited);
                 args["generation"] = applied["generation"].clone();
                 refresh_role_review(&mut client, &mut args);
@@ -1851,7 +1857,65 @@ fn report_and_processor_roles_distinguish_use_from_object_and_configuration_righ
     }
 }
 
+fn report_usage_profiles()
+-> impl IntoIterator<Item = (&'static str, &'static str, &'static str, bool, bool)> {
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    [
+        ("2.20", "8.3.27.2342", MODES_83, false, true),
+        ("2.20", "8.3.27.2342", MODES_83, true, false),
+        ("2.20", "8.5.4.2072", MODES_85, false, false),
+        ("2.22", "8.3.27.2342", MODES_83, false, false),
+        ("2.22", "8.5.4.2072", MODES_85, false, true),
+        ("2.22", "8.5.4.2072", MODES_85, true, false),
+        ("2.22", "8.5.4.2072", MODES_83, false, false),
+        ("2.22", "8.5.4.2028", MODES_85, false, false),
+    ]
+}
+
+fn explicit_role_right(name: &str, enabled: bool) -> String {
+    format!("<right><name>{name}</name><value>{enabled}</value></right>")
+}
+
+fn report_usage_rights_fixture(
+    src: &Path,
+    body: &Path,
+    (kind, version, modes, defaults): (&str, &str, &str, bool),
+) -> (String, PathBuf, String, String) {
+    fs::create_dir_all(src.join(format!("{kind}s"))).unwrap();
+    let xml = |inner: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}">{inner}</MetaDataObject>"#
+        )
+    };
+    let config = xml(&format!(
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><{kind}>Subject</{kind}></ChildObjects></Configuration>"#
+    ));
+    fs::write(src.join("Configuration.xml"), &config).unwrap();
+    fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+    let descriptor_path = src.join(format!("{kind}s/Subject.xml"));
+    let descriptor = xml(&format!(
+        r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Subject</Name></Properties></{kind}>"#
+    ));
+    fs::write(&descriptor_path, &descriptor).unwrap();
+    let old = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name>{}{}{}</object><object><name>Configuration.Test</name>{}{}</object><object><name>Catalog.People</name>{}</object></Rights>"#,
+        explicit_role_right("Use", false),
+        explicit_role_right("View", false),
+        explicit_role_right("Read", false),
+        explicit_role_right("InteractiveOpenExtReports", true),
+        explicit_role_right("InteractiveOpenExtDataProcessors", true),
+        explicit_role_right("Read", true),
+    );
+    fs::write(body, &old).unwrap();
+    (config, descriptor_path, descriptor, old)
+}
+
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The shared session compares the captured membership, stale rejection and unchanged member XML."
+)]
 fn subsystem_visibility_does_not_grant_member_access_or_require_read() {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
@@ -2021,6 +2085,10 @@ fn subsystem_visibility_does_not_grant_member_access_or_require_read() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The register and chart are intentionally mutated and restored around the same checked review."
+)]
 fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
     const ACCOUNT: &str = "<Correspondence>false</Correspondence><ChartOfAccounts>ChartOfAccounts.Plan</ChartOfAccounts>";
     const CALC: &str = "<Periodicity>Month</Periodicity><ActionPeriod>false</ActionPeriod><BasePeriod>false</BasePeriod><Schedule/><ScheduleValue/><ScheduleDate/><ChartOfCalculationTypes>ChartOfCalculationTypes.Plan</ChartOfCalculationTypes>";
@@ -2250,6 +2318,10 @@ fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The scenario compares dependency changes, restricted and stale states in one role and chart revision."
+)]
 fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers() {
     const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
     const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
@@ -2493,39 +2565,8 @@ fn journal_rights_validate_exact_membership_and_never_grant_document_rights() {
     );
     for (content, registered, defaults, build, supported) in journal_profiles(MEMBER, BOTH, THREE) {
         let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
-        for folder in [src.join("DocumentJournals"), src.join("Documents")] {
-            fs::create_dir_all(folder).unwrap();
-        }
-        let xml = |inner: &str| {
-            format!(
-                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xx="urn:foreign" version="2.20">{inner}</MetaDataObject>"#
-            )
-        };
-        let member_registration = if registered {
-            "<Document>Member</Document><Document>Second</Document><Document>Third</Document>"
-        } else {
-            ""
-        };
-        let config = xml(&format!(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><DocumentJournal>Log</DocumentJournal>{member_registration}</ChildObjects></Configuration>"#
-        ));
-        fs::write(src.join("Configuration.xml"), &config).unwrap();
-        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-        let journal_path = src.join("DocumentJournals/Log.xml");
-        let journal = xml(&format!(
-            r#"<DocumentJournal uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Log</Name><UseStandardCommands>true</UseStandardCommands><RegisteredDocuments>{content}</RegisteredDocuments></Properties></DocumentJournal>"#
-        ));
-        fs::write(&journal_path, &journal).unwrap();
-        let member_path = src.join("Documents/Member.xml");
-        let member = xml(
-            r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#,
-        );
-        fs::write(&member_path, &member).unwrap();
-        fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
-        let old = format!(
-            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>DocumentJournal.Log</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
-        );
-        fs::write(&body, &old).unwrap();
+        let (config, journal_path, journal, member_path, member, old) =
+            journal_rights_fixture(&src, &body, (content, registered, defaults));
         let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
@@ -2635,46 +2676,53 @@ fn journal_profiles(
     ]
 }
 
+fn journal_rights_fixture(
+    src: &Path,
+    body: &Path,
+    (content, registered, defaults): (&str, bool, bool),
+) -> (String, PathBuf, String, PathBuf, String, String) {
+    for folder in [src.join("DocumentJournals"), src.join("Documents")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let xml = |inner: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xx="urn:foreign" version="2.20">{inner}</MetaDataObject>"#
+        )
+    };
+    let member_registration = if registered {
+        "<Document>Member</Document><Document>Second</Document><Document>Third</Document>"
+    } else {
+        ""
+    };
+    let config = xml(&format!(
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><DocumentJournal>Log</DocumentJournal>{member_registration}</ChildObjects></Configuration>"#
+    ));
+    fs::write(src.join("Configuration.xml"), &config).unwrap();
+    fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+    let journal_path = src.join("DocumentJournals/Log.xml");
+    let journal = xml(&format!(
+        r#"<DocumentJournal uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Log</Name><UseStandardCommands>true</UseStandardCommands><RegisteredDocuments>{content}</RegisteredDocuments></Properties></DocumentJournal>"#
+    ));
+    fs::write(&journal_path, &journal).unwrap();
+    let member_path = src.join("Documents/Member.xml");
+    let member = xml(
+        r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#,
+    );
+    fs::write(&member_path, &member).unwrap();
+    fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
+    let old = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>DocumentJournal.Log</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+    );
+    fs::write(body, &old).unwrap();
+    (config, journal_path, journal, member_path, member, old)
+}
+
 #[test]
 fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants() {
     for (profile, content, defaults, build, supported) in exchange_plan_profiles() {
         let (_dir, root, src, body) = role_test_fixture("rights", Some(build));
-        for folder in [
-            src.join("ExchangePlans/Distribution/Ext"),
-            src.join("Documents"),
-        ] {
-            fs::create_dir_all(folder).unwrap();
-        }
-        let xml = |inner: &str| {
-            format!(
-                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
-            )
-        };
-        let config = xml(
-            r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExchangePlan>Distribution</ExchangePlan><Document>Member</Document><Document>Second</Document></ChildObjects></Configuration>"#,
-        );
-        fs::write(src.join("Configuration.xml"), &config).unwrap();
-        fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-        let plan_path = src.join("ExchangePlans/Distribution.xml");
-        let plan = xml(&format!(
-            r#"<ExchangePlan uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Distribution</Name><DistributedInfoBase>{profile}</DistributedInfoBase><IncludeConfigurationExtensions>false</IncludeConfigurationExtensions><UseStandardCommands>false</UseStandardCommands></Properties></ExchangePlan>"#
-        ));
-        fs::write(&plan_path, &plan).unwrap();
-        let content_path = src.join("ExchangePlans/Distribution/Ext/Content.xml");
-        let plan_content = format!(
-            r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">{content}</ExchangePlanContent>"#
-        );
-        fs::write(&content_path, &plan_content).unwrap();
-        let member_path = src.join("Documents/Member.xml");
-        let member = xml(
-            r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#,
-        );
-        fs::write(&member_path, &member).unwrap();
-        fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
-        let old = format!(
-            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right><right><name>InteractiveDelete</name><value>true</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
-        );
-        fs::write(&body, &old).unwrap();
+        let (config, plan_path, plan, content_path, plan_content, member_path, member, old) =
+            exchange_plan_rights_fixture(&src, &body, (profile, content, defaults));
         let (mut client, open) = role_proof_open(&root, &json!({"kind":"current"}));
         let project = &open["projects"][0];
         let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
@@ -2857,6 +2905,68 @@ fn exchange_plan_profiles()
             false,
         ),
     ]
+}
+
+fn exchange_plan_rights_fixture(
+    src: &Path,
+    body: &Path,
+    (profile, content, defaults): (&str, &str, bool),
+) -> (
+    String,
+    PathBuf,
+    String,
+    PathBuf,
+    String,
+    PathBuf,
+    String,
+    String,
+) {
+    for folder in [
+        src.join("ExchangePlans/Distribution/Ext"),
+        src.join("Documents"),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let xml = |inner: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{inner}</MetaDataObject>"#
+        )
+    };
+    let config = xml(
+        r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExchangePlan>Distribution</ExchangePlan><Document>Member</Document><Document>Second</Document></ChildObjects></Configuration>"#,
+    );
+    fs::write(src.join("Configuration.xml"), &config).unwrap();
+    fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
+    let plan_path = src.join("ExchangePlans/Distribution.xml");
+    let plan = xml(&format!(
+        r#"<ExchangePlan uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Distribution</Name><DistributedInfoBase>{profile}</DistributedInfoBase><IncludeConfigurationExtensions>false</IncludeConfigurationExtensions><UseStandardCommands>false</UseStandardCommands></Properties></ExchangePlan>"#
+    ));
+    fs::write(&plan_path, &plan).unwrap();
+    let content_path = src.join("ExchangePlans/Distribution/Ext/Content.xml");
+    let plan_content = format!(
+        r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">{content}</ExchangePlanContent>"#
+    );
+    fs::write(&content_path, &plan_content).unwrap();
+    let member_path = src.join("Documents/Member.xml");
+    let member = xml(
+        r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#,
+    );
+    fs::write(&member_path, &member).unwrap();
+    fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
+    let old = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right><right><name>InteractiveDelete</name><value>true</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
+    );
+    fs::write(body, &old).unwrap();
+    (
+        config,
+        plan_path,
+        plan,
+        content_path,
+        plan_content,
+        member_path,
+        member,
+        old,
+    )
 }
 
 #[test]
