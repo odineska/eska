@@ -227,14 +227,14 @@ fn human_and_raw_modes_report_file_states() {
         (
             "ru",
             "Изменения файлов",
-            "Изменены — рабочая копия (1):\n    ✎ src/module.bsl",
-            "Не отслеживаются — рабочая копия (1):\n    ? src/new.bsl",
+            "Изменены (1):\n    ✎ src/module.bsl [рабочая копия]",
+            "Не отслеживаются (1):\n    ? src/new.bsl [рабочая копия]",
         ),
         (
             "en",
             "File changes",
-            "Modified — working tree (1):\n    ✎ src/module.bsl",
-            "Untracked — working tree (1):\n    ? src/new.bsl",
+            "Modified (1):\n    ✎ src/module.bsl [working tree]",
+            "Untracked (1):\n    ? src/new.bsl [working tree]",
         ),
     ] {
         let output = eska(&root, locale, &["diff"]);
@@ -688,14 +688,14 @@ fn semantic_workspace_diff_reports_objects_modules_routines_forms_and_attributes
             "ru",
             "Семантические изменения",
             "ОбщийМодуль:",
-            "Изменён метод — в рабочей копии (2):",
+            "Изменены (3):",
             "    ✎ ОбщийМодуль.ОбщийМодуль1 — Процедура.Выполнить (1, 1)",
         ),
         (
             "en",
             "Semantic changes",
             "CommonModule:",
-            "Method changed — in working tree (2):",
+            "Modified (3):",
             "    ✎ CommonModule.ОбщийМодуль1 — Procedure.Выполнить (1, 1)",
         ),
     ] {
@@ -740,13 +740,13 @@ fn semantic_method_lifecycle_reports_declaration_kind_and_coordinates() {
     for (locale, added, removed) in [
         (
             "ru",
-            "Добавлен метод — в рабочей копии (1):\n    + ОбщийМодуль.ОбщийМодуль1 — Процедура.Добавить (4, 3)",
-            "Удалён метод — в рабочей копии (1):\n    − ОбщийМодуль.ОбщийМодуль1 — Функция.ПолучитьЗначение (4, 1)",
+            "Добавлены (1):\n    + ОбщийМодуль.ОбщийМодуль1 — Процедура.Добавить (4, 3)",
+            "Удалены (1):\n    − ОбщийМодуль.ОбщийМодуль1 — Функция.ПолучитьЗначение (4, 1)",
         ),
         (
             "en",
-            "Method added — in working tree (1):\n    + CommonModule.ОбщийМодуль1 — Procedure.Добавить (4, 3)",
-            "Method removed — in working tree (1):\n    − CommonModule.ОбщийМодуль1 — Function.ПолучитьЗначение (4, 1)",
+            "Added (1):\n    + CommonModule.ОбщийМодуль1 — Procedure.Добавить (4, 3)",
+            "Deleted (1):\n    − CommonModule.ОбщийМодуль1 — Function.ПолучитьЗначение (4, 1)",
         ),
     ] {
         let output = eska(&root, locale, &["diff", "--semantic"]);
@@ -789,8 +789,14 @@ fn semantic_methods_follow_source_order() {
         let output = eska(&root, locale, &["diff", "--semantic"]);
         assert!(output.status.success(), "{output:?}");
         let text = String::from_utf8(output.stdout).expect("semantic human output");
+        let summary = text
+            .lines()
+            .find(|line| line.contains("[module;") || line.contains("[модуль;"))
+            .expect("module summary");
+        let summary = text.find(summary).expect("module summary position");
         let first = text.find(first).expect("first method in output");
         let second = text.find(second).expect("second method in output");
+        assert!(summary < first, "{text}");
         assert!(
             first < second,
             "methods do not follow source order:\n{text}"
@@ -798,7 +804,7 @@ fn semantic_methods_follow_source_order() {
     }
 }
 
-/// Equal index/worktree events share one compact human subgroup without changing JSON events.
+/// Equal index/worktree events share one human row without changing JSON events.
 #[test]
 fn semantic_human_combines_identical_index_and_worktree_events() {
     let (_fixture, root) = semantic_project();
@@ -822,7 +828,7 @@ fn semantic_human_combines_identical_index_and_worktree_events() {
     assert!(human.status.success(), "{human:?}");
     let text = String::from_utf8(human.stdout).expect("semantic human output");
     assert!(
-        text.contains("Изменён метод — в индексе и рабочей копии (1):"),
+        text.contains("Процедура.Выполнить (1, 1) [в индексе и рабочей копии]"),
         "{text}"
     );
 
@@ -1034,28 +1040,66 @@ fn diff_keeps_declared_objects_across_mixed_statuses() {
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "mixed changes"]);
     configuration(&["Alpha", "Zulu", "New"]);
-    for args in [
-        vec!["diff", "develop"],
-        vec!["diff", "develop", "--semantic"],
-    ] {
-        let output = eska(&root, "en", &args);
-        assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8(output.stdout).expect("human output");
-        let positions = [
+    for (locale, root_title, kind, child, statuses) in [
+        (
+            "ru",
+            "Конфигурация:",
+            "Документ",
+            "Форма",
+            ["Удалены (", "Добавлены (", "Изменены ("],
+        ),
+        (
+            "en",
             "Configuration:",
-            "Document.Zulu",
-            "Document.Zulu.Form.Second",
-            "Document.Zulu.Form.First",
-            "Document.New",
-            "Document.Alpha",
-            "Document.OldZ",
-            "Document.OldA",
-        ]
-        .map(|label| {
-            text.find(label)
-                .unwrap_or_else(|| panic!("Missing {label} in {text}"))
-        });
-        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+            "Document",
+            "Form",
+            ["Deleted (", "Added (", "Modified ("],
+        ),
+    ] {
+        for args in [
+            vec!["diff", "develop"],
+            vec!["diff", "develop", "--semantic"],
+        ] {
+            let output = eska(&root, locale, &args);
+            assert!(output.status.success(), "{output:?}");
+            let text = String::from_utf8(output.stdout).expect("human output");
+            let documents = text
+                .split_once(&format!("{kind}:\n"))
+                .expect("document group")
+                .1;
+            for status in statuses {
+                assert_eq!(documents.matches(status).count(), 1, "{documents}");
+            }
+            let labels = [
+                root_title.to_owned(),
+                statuses[0].to_owned(),
+                format!("{kind}.OldZ"),
+                format!("{kind}.OldA"),
+                statuses[1].to_owned(),
+                format!("{kind}.New"),
+                statuses[2].to_owned(),
+                format!("{kind}.Zulu"),
+                format!("{kind}.Zulu.{child}.Second"),
+                format!("{kind}.Zulu.{child}.First"),
+                format!("{kind}.Alpha"),
+            ];
+            let positions = labels
+                .iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    let (offset, search) = if i == 0 {
+                        (0, text.as_str())
+                    } else {
+                        (text.len() - documents.len(), documents)
+                    };
+                    offset
+                        + search
+                            .find(label)
+                            .unwrap_or_else(|| panic!("Missing {label} in {text}"))
+                })
+                .collect::<Vec<_>>();
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+        }
     }
 }
 
@@ -1204,8 +1248,8 @@ fn semantic_revision_diff_has_a_separate_versioned_comparison() {
     );
 
     for (locale, expected) in [
-        ("ru", "Изменён метод — между Git-ревизиями (2):"),
-        ("en", "Method changed — between Git revisions (2):"),
+        ("ru", "Семантические изменения — между Git-ревизиями:"),
+        ("en", "Semantic changes — between Git revisions:"),
     ] {
         let output = eska(&root, locale, &["diff", "HEAD~1", "HEAD", "--semantic"]);
         assert!(output.status.success(), "{output:?}");
