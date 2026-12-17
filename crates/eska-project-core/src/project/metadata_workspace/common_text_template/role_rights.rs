@@ -1988,7 +1988,7 @@ fn explicit_information_register_profile(
     version: &str,
     descriptor_size: usize,
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
-    if version == "2.20"
+    if matches!(version, "2.20" | "2.22")
         && descriptor_size <= 64 * 1024
         && independent_day_slice_totals_profile(node)?
     {

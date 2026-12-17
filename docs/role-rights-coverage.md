@@ -215,18 +215,23 @@ ESKA не сканирует документы, не проверяет и не
 
 ### Управление итогами срезов независимого регистра сведений
 
-Linux 1С 8.3.27.2342 / XML 2.20 штатно сохраняет `TotalsControl` у собственного
+Штатная 1С на Linux 8.3.27.2342 / XML 2.20 и Windows 8.5.4.2072 / XML 2.22
+сохраняет `TotalsControl` у собственного
 независимого регистра «День» в двух точных профилях: `EnableTotalsSliceFirst=false`,
 `EnableTotalsSliceLast` [выключено](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.20/SliceLastOff.xml)
-или [включено](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.20/SliceLastOn.xml).
+или [включено](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.20/SliceLastOn.xml)
+(эталоны XML 2.22: [выключено](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.22/SliceLastOff.xml),
+[включено](../crates/eska-project/tests/fixtures/role-rights-info-slice-totals-2.22/SliceLastOn.xml)).
 Стандартные команды и отбор по периоду включены, блокировки `Managed`, история
-и оба её дополнительных признака отключены. Нужны оба режима Version8_3_27,
-Taxi и явное `setForNewObjects=false`. Право независимо от `Read` и не выдаёт
+и оба её дополнительных признака отключены. Нужны оба режима Version8_3_27 или
+Version8_5_4 соответственно, Taxi и явное `setForNewObjects=false`. Право независимо от `Read` и не выдаёт
 другие права. Изменение любого из флагов среза после предпросмотра, даже между
 двумя проверенными состояниями, требует нового предпросмотра. Меняется только
 `Rights.xml`. Сохранение объявления при отключённых итогах не доказывает
 работу итогов; пересчёт и выполнение не проверялись. Другие периоды, режимы
-записи и XML 2.22 не получают это право из данного профиля.
+записи и неподтверждённые версии не получают это право из данного профиля.
+Для XML 2.22 пройдены штатная матрица и RPC на нативных эталонах; обратная
+выгрузка записанного ESKA XML и установленный Explorer проверяются отдельно.
 
 ## Права регистра накопления «Остатки» и «Обороты»
 

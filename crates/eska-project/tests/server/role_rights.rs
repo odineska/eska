@@ -6439,14 +6439,44 @@ fn check_accumulation_totals(
 
 #[test]
 fn role_rights_information_register_slice_totals_are_independent_in_both_8327_profiles() {
-    const OFF: &str =
-        include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOff.xml");
-    const ON: &str = include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOn.xml");
+    check_information_register_slice_totals(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOff.xml"),
+        include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOn.xml"),
+    );
+}
+
+#[test]
+fn role_rights_information_register_slice_totals_are_independent_in_both_854_profiles() {
+    check_information_register_slice_totals(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOff.xml"),
+        include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOn.xml"),
+    );
+}
+
+fn check_information_register_slice_totals(
+    version: &str,
+    build: &str,
+    compatibility: &str,
+    off_xml: &str,
+    on_xml: &str,
+) {
     const FIRST: &str = "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>";
     const LAST: &str = "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>";
-    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister></ChildObjects></Configuration></MetaDataObject>"#;
-    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Read</name><value>false</value></right><right><name>TotalsControl</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    let config_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister></ChildObjects></Configuration></MetaDataObject>"#
+    );
+    let role_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
+    );
+    let old_rights = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Read</name><value>false</value></right><right><name>TotalsControl</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+    );
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -6460,13 +6490,13 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_8327_pr
     };
     fs::write(
         &settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let role = write("Roles/Operator.xml", ROLE);
-    let register = write("InformationRegisters/ПробаПрав.xml", OFF);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config = write("Configuration.xml", config_xml.as_str());
+    let role = write("Roles/Operator.xml", role_xml.as_str());
+    let register = write("InformationRegisters/ПробаПрав.xml", off_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", old_rights.as_str());
 
     let mut client = Client::new(&root, "ru");
     let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
@@ -6493,21 +6523,21 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_8327_pr
     for (path, old, changed, ordinary_retained) in [
         (
             &register,
-            OFF,
-            OFF.replace(FIRST, &FIRST.replace("false", "true")),
+            off_xml,
+            off_xml.replace(FIRST, &FIRST.replace("false", "true")),
             true,
         ),
-        (&register, OFF, OFF.replace(LAST, ""), true),
+        (&register, off_xml, off_xml.replace(LAST, ""), true),
         (
             &register,
-            OFF,
-            OFF.replace(LAST, &format!("{LAST}{LAST}")),
+            off_xml,
+            off_xml.replace(LAST, &format!("{LAST}{LAST}")),
             true,
         ),
         (
             &register,
-            OFF,
-            OFF.replace(
+            off_xml,
+            off_xml.replace(
                 LAST,
                 &LAST.replace(
                     "<EnableTotalsSliceLast>",
@@ -6518,62 +6548,71 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_8327_pr
         ),
         (
             &register,
-            OFF,
-            OFF.replace(
+            off_xml,
+            off_xml.replace(
                 "<InformationRegisterPeriodicity>Day",
                 "<InformationRegisterPeriodicity>Nonperiodical",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &register,
-            OFF,
-            OFF.replace(
+            off_xml,
+            off_xml.replace(
                 "<InformationRegisterPeriodicity>Day",
                 "<InformationRegisterPeriodicity>Month",
             ),
+            version == "2.22",
+        ),
+        (
+            &register,
+            off_xml,
+            off_xml.replace("<WriteMode>Independent", "<WriteMode>RecorderSubordinate"),
             false,
         ),
         (
             &register,
-            OFF,
-            OFF.replace("<WriteMode>Independent", "<WriteMode>RecorderSubordinate"),
-            false,
-        ),
-        (
-            &register,
-            OFF,
-            OFF.replace("<MainFilterOnPeriod>true", "<MainFilterOnPeriod>false"),
+            off_xml,
+            off_xml.replace("<MainFilterOnPeriod>true", "<MainFilterOnPeriod>false"),
             true,
         ),
         (
             &register,
-            OFF,
-            OFF.replace("<DataHistory>DontUse", "<DataHistory>Use"),
+            off_xml,
+            off_xml.replace("<DataHistory>DontUse", "<DataHistory>Use"),
             true,
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<CompatibilityMode>{compatibility}"),
+                "<CompatibilityMode>DontUse",
+            ),
+            false,
+        ),
+        (
+            &config,
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
                 "<ConfigurationExtensionCompatibilityMode>DontUse",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
+            config_xml.as_str(),
+            config_xml.replace(
                 "<InterfaceCompatibilityMode>Taxi",
                 "<InterfaceCompatibilityMode>Version8_2",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            old_rights.as_str(),
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
             false,
         ),
     ] {
@@ -6589,14 +6628,18 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_8327_pr
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
         assert_eq!(
             fs::read_to_string(&body).unwrap(),
-            if path == &body { changed.as_str() } else { OLD }
+            if path == &body {
+                changed.as_str()
+            } else {
+                old_rights.as_str()
+            }
         );
         fs::write(path, old).unwrap();
     }
 
     let mut extended = ordinary.clone();
     extended.insert("TotalsControl".to_owned());
-    for (selected, alternate) in [(OFF, ON), (ON, OFF)] {
+    for (selected, alternate) in [(off_xml, on_xml), (on_xml, off_xml)] {
         fs::write(&register, selected).unwrap();
         let pair = client.request("metadata/roleRights", &args);
         assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
@@ -6623,7 +6666,7 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_8327_pr
             extended
         );
         assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+        assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
         fs::write(&register, selected).unwrap();
         let granted = client.request("metadata/roleRightsApply", &args);
         let paths = granted["paths"].as_array().unwrap();
@@ -6632,7 +6675,7 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_8327_pr
             std::path::Path::new(paths[0]["value"].as_str().unwrap())
                 .ends_with("Roles/Operator/Ext/Rights.xml")
         );
-        let updated = OLD.replace(
+        let updated = old_rights.replace(
             "<name>TotalsControl</name><value>false",
             "<name>TotalsControl</name><value>true",
         );
@@ -6644,37 +6687,22 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_8327_pr
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
         let revoked = client.request("metadata/roleRightsApply", &args);
         args["generation"] = revoked["generation"].clone();
-        assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+        assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
         assert_eq!(fs::read_to_string(&register).unwrap(), selected);
     }
-    assert_eq!(fs::read_to_string(&config).unwrap(), CONFIG);
-    assert_eq!(fs::read_to_string(&role).unwrap(), ROLE);
+    assert_eq!(fs::read_to_string(&config).unwrap(), config_xml.as_str());
+    assert_eq!(fs::read_to_string(&role).unwrap(), role_xml.as_str());
     client.finish();
 
     fs::write(
-        settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+        &register,
+        on_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
-    for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&register, ON),
-        (&body, OLD),
-    ] {
-        fs::write(
-            path,
-            old.replace("version=\"2.20\"", "version=\"2.22\"")
-                .replace("Version8_3_27", "Version8_5_4"),
-        )
-        .unwrap();
-    }
-    let mut windows = Client::new(&root, "ru");
-    windows.request("initialize", &init);
-    let open = windows.request("workspace/open", &open_args);
-    assert_eq!(
-        rights(&windows.request("metadata/roleRights", &identity(&open))),
-        ordinary
-    );
-    windows.finish();
+    let mut mixed = Client::new(&root, "ru");
+    mixed.request("initialize", &init);
+    let open = mixed.request("workspace/open", &open_args);
+    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights);
+    mixed.finish();
 }
