@@ -1,11 +1,16 @@
 use super::{
-    EditError, FileChange, Guard, Inputs, MetadataKind, ObjectError, ObjectId, ProjectSession,
+    EditError, FileChange, Guard, Inputs, MD, MetadataKind, ObjectError, ObjectId, ProjectSession,
     ProjectType, WorkspaceError, exact_property, invalid, reject_adopted, snapshot_bytes,
     sole_object, verify_registration, xml,
 };
+use crate::project::metadata_model::{NodeId, ProjectScope};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::PathBuf,
+};
 
 const NS: &str = "http://v8.1c.ru/8.2/roles";
 const ALLOWED: &[(&str, &[&str])] = &[
@@ -16,13 +21,298 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("Edit", &["Read", "View", "Update"]),
     ("InteractiveInsert", &["Read", "View", "Insert"]),
 ];
+// Verified for Catalog and Document on XML 2.20 (8.3.27.2342) and XML 2.22 (8.5.4.2072).
+const DELETE_RIGHTS: &[(&str, &[&str])] = &[
+    ("Delete", &["Read"]),
+    (
+        "InteractiveDelete",
+        &["Read", "Update", "Delete", "View", "Edit"],
+    ),
+    (
+        "InteractiveSetDeletionMark",
+        &["Read", "Update", "View", "Edit"],
+    ),
+    (
+        "InteractiveClearDeletionMark",
+        &["Read", "Update", "View", "Edit"],
+    ),
+    (
+        "InteractiveDeleteMarked",
+        &["Read", "Update", "Delete", "View", "Edit"],
+    ),
+];
+// Independently verified Catalog and Document profiles, with canonical same-owner input fields.
+const INPUT_BY_STRING_RIGHTS: &[Rule] = &[("InputByString", &["Read", "View"])];
+// Native XML 2.20 and 2.22 Document: Posting=Allow, RealTimePosting=Allow or Deny.
+const POSTING_RIGHTS: &[Rule] = &[
+    ("Posting", &["Read", "Update"]),
+    ("UndoPosting", &["Read", "Update"]),
+    (
+        "InteractivePosting",
+        &["Read", "Update", "View", "Edit", "Posting"],
+    ),
+    (
+        "InteractivePostingRegular",
+        &[
+            "Read",
+            "Update",
+            "View",
+            "Edit",
+            "Posting",
+            "InteractivePosting",
+        ],
+    ),
+    (
+        "InteractiveUndoPosting",
+        &["Read", "Update", "View", "Edit", "UndoPosting"],
+    ),
+    (
+        "InteractiveChangeOfPosted",
+        &["Read", "Update", "View", "Edit"],
+    ),
+];
+// Same four separately tested rights for daily or nonperiodical independent information registers
+// and the verified accumulation, accounting, and calculation profiles in native XML 2.20.
+const TOTALS_CONTROL_RIGHTS: &[Rule] = &[("TotalsControl", &[])];
+const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
+    ("Read", &[]),
+    ("Update", &["Read"]),
+    ("View", &["Read"]),
+    ("Edit", &["Read", "Update", "View"]),
+];
+// Native own Report and DataProcessor, not external processors or reports.
+const EXTERNAL_SOURCE_RIGHTS: &[Rule] = &[("Use", &[])];
+const USE_RIGHTS: &[Rule] = &[("Use", &[]), ("View", &["Use"])];
+// Subsystem visibility never implies member access; a common form only has View.
+const VISIBILITY_RIGHTS: &[Rule] = &[("View", &[])];
+// Own simple charts and independently verified exchange plans have stricter InteractiveInsert.
+const STRICT_INSERT_RIGHTS: &[Rule] = &[
+    ("Read", &[]),
+    ("Update", &["Read"]),
+    ("View", &["Read"]),
+    ("Insert", &["Read"]),
+    ("Edit", &["Read", "Update", "View"]),
+    (
+        "InteractiveInsert",
+        &["Read", "Insert", "Update", "View", "Edit"],
+    ),
+];
+const PROCESS_RIGHTS: &[Rule] = &[
+    ("Start", &["Read", "Update"]),
+    ("InteractiveStart", &["Read", "Update", "Start"]),
+];
+const TASK_RIGHTS: &[Rule] = &[
+    ("Execute", &["Read", "Update"]),
+    ("InteractiveExecute", &["Read", "Update", "Execute"]),
+];
+const JOURNAL_RIGHTS: &[Rule] = &[("Read", &[]), ("View", &["Read"])];
+const EXCHANGE_PLAN_RIGHTS: &[Rule] = &[
+    ("Read", &[]),
+    ("View", &["Read"]),
+    ("Update", &["Read"]),
+    ("Insert", &["Read"]),
+    ("Delete", &["Read"]),
+    ("Edit", &["Read", "Update", "View"]),
+];
+// A separately verified Configuration scope; these names are not valid object grants.
+const CONFIGURATION_RIGHTS: &[(&str, &[&str])] = &[
+    ("ActiveUsers", &[]),
+    ("AnalyticsSystemClient", &[]),
+    ("Administration", &["DataAdministration"]),
+    ("Automation", &[]),
+    ("ConfigurationExtensionsAdministration", &[]),
+    ("DataAdministration", &[]),
+    ("EventLog", &[]),
+    ("ExclusiveMode", &[]),
+    ("ExternalConnection", &[]),
+    ("InteractiveOpenExtDataProcessors", &[]),
+    ("InteractiveOpenExtReports", &[]),
+    ("MainWindowModeEmbeddedWorkplace", &[]),
+    ("MainWindowModeFullscreenWorkplace", &[]),
+    ("MainWindowModeKiosk", &[]),
+    ("MainWindowModeNormal", &[]),
+    ("MainWindowModeWorkplace", &[]),
+    ("MobileClient", &[]),
+    ("Output", &[]),
+    ("SaveUserData", &[]),
+    ("TechnicalSpecialistMode", &[]),
+    ("ThickClient", &[]),
+    ("ThinClient", &[]),
+    ("UpdateDataBaseConfiguration", &[]),
+    ("WebClient", &[]),
+];
+#[derive(Clone, Copy)]
+enum Scope {
+    Object,
+    Deletion,
+    PostingDocument,
+    InputByStringDocument,
+    CatalogInputByString,
+    Register,
+    VerifiedRegister,
+    RegisterTotals,
+    UseObject,
+    VerifiedUseObject,
+    ExternalSource,
+    VerifiedExternalSource,
+    Subsystem,
+    VerifiedSubsystem,
+    Chart,
+    VerifiedChart,
+    BusinessProcess,
+    VerifiedBusinessProcess,
+    Task,
+    VerifiedTask,
+    Constant,
+    VerifiedConstant,
+    CommonForm,
+    VerifiedCommonForm,
+    CommonCommand,
+    VerifiedCommonCommand,
+    Journal,
+    VerifiedJournal,
+    ExchangePlan,
+    VerifiedExchangePlan { interactive: bool },
+    Configuration,
+    VerifiedConfiguration,
+}
+#[derive(Clone, Copy)]
+enum ExtraRules {
+    None,
+    ExchangeInteractive,
+    DocumentInput,
+    RegisterTotals,
+}
+impl Scope {
+    fn new(
+        tag: &str,
+        verified: bool,
+        verified_descriptor_profile: bool,
+        extra: ExtraRules,
+    ) -> Self {
+        match (tag, verified, verified_descriptor_profile) {
+            ("Configuration", true, _) => Self::VerifiedConfiguration,
+            ("Configuration", false, _) => Self::Configuration,
+            ("AccumulationRegister" | "InformationRegister" | "AccountingRegister", true, true)
+                if matches!(extra, ExtraRules::RegisterTotals) =>
+            {
+                Self::RegisterTotals
+            }
+            (
+                "InformationRegister"
+                | "AccumulationRegister"
+                | "AccountingRegister"
+                | "CalculationRegister",
+                true,
+                true,
+            ) => Self::VerifiedRegister,
+            (
+                "InformationRegister"
+                | "AccumulationRegister"
+                | "AccountingRegister"
+                | "CalculationRegister",
+                _,
+                _,
+            ) => Self::Register,
+            ("ExternalDataSource", true, true) => Self::VerifiedExternalSource,
+            ("ExternalDataSource", _, _) => Self::ExternalSource,
+            ("Report" | "DataProcessor", true, _) => Self::VerifiedUseObject,
+            ("Report" | "DataProcessor", false, _) => Self::UseObject,
+            ("Subsystem", true, _) => Self::VerifiedSubsystem,
+            ("Subsystem", false, _) => Self::Subsystem,
+            (
+                "ChartOfAccounts" | "ChartOfCalculationTypes" | "ChartOfCharacteristicTypes",
+                true,
+                true,
+            ) => Self::VerifiedChart,
+            (
+                "ChartOfAccounts" | "ChartOfCalculationTypes" | "ChartOfCharacteristicTypes",
+                _,
+                _,
+            ) => Self::Chart,
+            ("BusinessProcess", true, true) => Self::VerifiedBusinessProcess,
+            ("BusinessProcess", _, _) => Self::BusinessProcess,
+            ("Task", true, true) => Self::VerifiedTask,
+            ("Task", _, _) => Self::Task,
+            ("Constant", true, true) => Self::VerifiedConstant,
+            ("Constant", _, _) => Self::Constant,
+            ("CommonForm", true, true) => Self::VerifiedCommonForm,
+            ("CommonForm", _, _) => Self::CommonForm,
+            ("CommonCommand", true, true) => Self::VerifiedCommonCommand,
+            ("CommonCommand", _, _) => Self::CommonCommand,
+            ("DocumentJournal", true, true) => Self::VerifiedJournal,
+            ("DocumentJournal", _, _) => Self::Journal,
+            ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
+                interactive: matches!(extra, ExtraRules::ExchangeInteractive),
+            },
+            ("ExchangePlan", _, _) => Self::ExchangePlan,
+            ("Document", true, true) if matches!(extra, ExtraRules::DocumentInput) => {
+                Self::InputByStringDocument
+            }
+            ("Document", true, true) => Self::PostingDocument,
+            ("Catalog", true, true) => Self::CatalogInputByString,
+            (_, true, _) => Self::Deletion,
+            (_, false, _) => Self::Object,
+        }
+    }
+
+    const fn explicit_defaults(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (
+                Self::Deletion
+                | Self::PostingDocument
+                | Self::InputByStringDocument
+                | Self::CatalogInputByString,
+                false,
+            ) => Self::Object,
+            (Self::VerifiedRegister | Self::RegisterTotals, false) => Self::Register,
+            (Self::VerifiedUseObject, false) => Self::UseObject,
+            (Self::VerifiedExternalSource, false) => Self::ExternalSource,
+            (Self::VerifiedSubsystem, false) => Self::Subsystem,
+            (Self::VerifiedChart, false) => Self::Chart,
+            (Self::VerifiedBusinessProcess, false) => Self::BusinessProcess,
+            (Self::VerifiedTask, false) => Self::Task,
+            (Self::VerifiedConstant, false) => Self::Constant,
+            (Self::VerifiedCommonForm, false) => Self::CommonForm,
+            (Self::VerifiedCommonCommand, false) => Self::CommonCommand,
+            (Self::VerifiedJournal, false) => Self::Journal,
+            (Self::VerifiedExchangePlan { .. }, false) => Self::ExchangePlan,
+            (Self::VerifiedConfiguration, false) => Self::Configuration,
+            _ => self,
+        }
+    }
+
+    const fn is_configuration(self) -> bool {
+        matches!(self, Self::Configuration | Self::VerifiedConfiguration)
+    }
+}
+type Rule = (&'static str, &'static [&'static str]);
 const LIMIT: u64 = 8 * 1024 * 1024;
 type Pair<'a> = (&'a ObjectId, &'a ObjectId);
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TargetScope {
+    Object,
+    Configuration,
+}
+impl TargetScope {
+    const fn from_kind(kind: MetadataKind) -> Self {
+        match kind {
+            MetadataKind::Configuration => Self::Configuration,
+            _ => Self::Object,
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct Choice {
     id: ObjectId,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<TargetScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,9 +320,17 @@ pub struct Right {
     object_id: ObjectId,
     role_id: ObjectId,
     name: String,
-    enabled: bool,
+    #[serde(flatten)]
+    declaration: Declaration,
     restricted: bool,
     editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<&'static str>,
+}
+#[derive(Serialize)]
+struct Declaration {
+    enabled: bool,
+    declared: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +341,8 @@ pub struct RoleRights {
     objects: Vec<Choice>,
     roles: Vec<Choice>,
     rights: Vec<Right>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<TargetScope>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -52,10 +352,18 @@ pub struct RoleChange {
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RightDelta {
+    name: String,
+    before: Option<bool>,
+    after: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoleEdit {
     snapshot: String,
     output_snapshot: String,
     changed: bool,
+    changes: Vec<RightDelta>,
     pub paths: Vec<PathBuf>,
 }
 struct Source {
@@ -67,14 +375,34 @@ struct Source {
     version: String,
     writable: bool,
     explicit_only: bool,
+    scope: Scope,
 }
 const fn bad() -> ObjectError {
     invalid("rights", "unsupported_role_rights")
 }
 const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
     match kind {
+        MetadataKind::Configuration => Some("Configuration"),
         MetadataKind::Catalog => Some("Catalog"),
         MetadataKind::Document => Some("Document"),
+        MetadataKind::DocumentJournal => Some("DocumentJournal"),
+        MetadataKind::ExchangePlan => Some("ExchangePlan"),
+        MetadataKind::InformationRegister => Some("InformationRegister"),
+        MetadataKind::AccumulationRegister => Some("AccumulationRegister"),
+        MetadataKind::AccountingRegister => Some("AccountingRegister"),
+        MetadataKind::CalculationRegister => Some("CalculationRegister"),
+        MetadataKind::ChartOfAccounts => Some("ChartOfAccounts"),
+        MetadataKind::ChartOfCalculationTypes => Some("ChartOfCalculationTypes"),
+        MetadataKind::ChartOfCharacteristicTypes => Some("ChartOfCharacteristicTypes"),
+        MetadataKind::BusinessProcess => Some("BusinessProcess"),
+        MetadataKind::Task => Some("Task"),
+        MetadataKind::Constant => Some("Constant"),
+        MetadataKind::CommonForm => Some("CommonForm"),
+        MetadataKind::CommonCommand => Some("CommonCommand"),
+        MetadataKind::Report => Some("Report"),
+        MetadataKind::DataProcessor => Some("DataProcessor"),
+        MetadataKind::ExternalDataSource => Some("ExternalDataSource"),
+        MetadataKind::Subsystem => Some("Subsystem"),
         _ => None,
     }
 }
@@ -114,6 +442,29 @@ struct Parsed<'a, 'i> {
     object: Option<Node<'a, 'i>>,
     facts: BTreeMap<&'a str, Fact<'a, 'i>>,
     explicit_defaults: bool,
+    scope: Scope,
+}
+// Only the canonical explicit default-off declaration admits new grants and
+// verified rule families. Already declared legacy base rows remain separate.
+fn canonical_default_off(root: Node<'_, '_>) -> Result<bool, ObjectError> {
+    let mut default = None;
+    let mut foreign = false;
+    for node in root
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "setForNewObjects")
+    {
+        if node.has_tag_name((NS, "setForNewObjects")) {
+            if default.replace(node).is_some() {
+                return Err(bad());
+            }
+        } else {
+            foreign = true;
+        }
+    }
+    let Some(default) = default else {
+        return Ok(false);
+    };
+    Ok(scalar(default)? == "false" && !foreign && default.attributes().len() == 0)
 }
 fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, ObjectError> {
     if !root.has_tag_name((NS, "Rights"))
@@ -121,8 +472,7 @@ fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, 
     {
         return Err(bad());
     }
-    let default = unique(root, "setForNewObjects")?.map(scalar).transpose()?;
-    let explicit_defaults = !source.explicit_only && default == Some("false");
+    let explicit_defaults = canonical_default_off(root)? && !source.explicit_only;
     let mut object = None;
     for node in children(root, "object") {
         let name = scalar(unique(node, "name")?.ok_or_else(bad)?)?;
@@ -158,13 +508,88 @@ fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, 
         object,
         facts,
         explicit_defaults,
+        scope: source.scope.explicit_defaults(explicit_defaults),
     })
 }
+fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    let sections: [&[Rule]; 3] = match p.scope {
+        Scope::Object => [ALLOWED, &[], &[]],
+        Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
+        Scope::PostingDocument | Scope::InputByStringDocument => {
+            [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS]
+        }
+        Scope::CatalogInputByString => [ALLOWED, DELETE_RIGHTS, INPUT_BY_STRING_RIGHTS],
+        Scope::Configuration
+        | Scope::Register
+        | Scope::UseObject
+        | Scope::ExternalSource
+        | Scope::Subsystem
+        | Scope::Chart
+        | Scope::BusinessProcess
+        | Scope::Task
+        | Scope::Constant
+        | Scope::CommonForm
+        | Scope::CommonCommand
+        | Scope::Journal
+        | Scope::ExchangePlan => [&[], &[], &[]],
+        Scope::VerifiedSubsystem | Scope::VerifiedCommonForm | Scope::VerifiedCommonCommand => {
+            [VISIBILITY_RIGHTS, &[], &[]]
+        }
+        Scope::VerifiedChart | Scope::VerifiedExchangePlan { interactive: true } => {
+            [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, &[]]
+        }
+        Scope::VerifiedBusinessProcess => [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, PROCESS_RIGHTS],
+        Scope::VerifiedTask => [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, TASK_RIGHTS],
+        Scope::VerifiedJournal => [JOURNAL_RIGHTS, &[], &[]],
+        Scope::VerifiedExchangePlan { interactive: false } => [EXCHANGE_PLAN_RIGHTS, &[], &[]],
+        Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
+        Scope::VerifiedExternalSource => [EXTERNAL_SOURCE_RIGHTS, &[], &[]],
+        Scope::VerifiedRegister | Scope::VerifiedConstant => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
+        Scope::RegisterTotals => [VERIFIED_REGISTER_RIGHTS, TOTALS_CONTROL_RIGHTS, &[]],
+        Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
+    };
+    let document_input = matches!(p.scope, Scope::InputByStringDocument)
+        .then_some(INPUT_BY_STRING_RIGHTS)
+        .into_iter()
+        .flatten();
+    sections
+        .into_iter()
+        .flatten()
+        .chain(document_input)
+        .copied()
+}
+
 fn editable(name: &str, p: &Parsed<'_, '_>) -> bool {
-    ALLOWED.iter().any(|(right, _)| *right == name)
+    rules(p).any(|(right, _)| right == name)
+        // Do not write a second representation alongside the legacy alias.
+        && !(p.scope.is_configuration() && name == "TechnicalSpecialistMode" && p.facts.contains_key("AllFunctionsMode"))
         && p.facts
             .get(name)
             .map_or(p.explicit_defaults, |f| !f.restricted)
+}
+fn configuration_category(name: &str) -> Option<&'static str> {
+    if !CONFIGURATION_RIGHTS.iter().any(|(right, _)| *right == name) {
+        return None;
+    }
+    Some(match name {
+        "AnalyticsSystemClient"
+        | "Automation"
+        | "ExternalConnection"
+        | "MobileClient"
+        | "ThickClient"
+        | "ThinClient"
+        | "WebClient" => "clients",
+        "InteractiveOpenExtDataProcessors"
+        | "InteractiveOpenExtReports"
+        | "MainWindowModeEmbeddedWorkplace"
+        | "MainWindowModeFullscreenWorkplace"
+        | "MainWindowModeKiosk"
+        | "MainWindowModeNormal"
+        | "MainWindowModeWorkplace"
+        | "Output"
+        | "SaveUserData" => "interaction",
+        _ => "administration",
+    })
 }
 fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
     let names: std::collections::BTreeSet<_> = p
@@ -172,32 +597,126 @@ fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
         .keys()
         .copied()
         .chain(
-            ALLOWED
-                .iter()
-                .map(|(name, _)| *name)
+            rules(p)
+                .map(|(name, _)| name)
                 .filter(|name| p.explicit_defaults || p.facts.contains_key(name)),
         )
         .collect();
     names
         .into_iter()
+        .filter(|name| {
+            !p.scope.is_configuration()
+                || match *name {
+                    "AllFunctionsMode" => !p.facts.contains_key("TechnicalSpecialistMode"),
+                    "TechnicalSpecialistMode" => {
+                        !p.facts.contains_key("AllFunctionsMode")
+                            || p.facts.contains_key("TechnicalSpecialistMode")
+                    }
+                    _ => true,
+                }
+        })
         .map(|name| Right {
             object_id: object.clone(),
             role_id: role.clone(),
             name: name.to_owned(),
-            enabled: p.facts.get(name).is_some_and(|f| f.enabled),
+            declaration: Declaration {
+                enabled: p.facts.get(name).is_some_and(|f| f.enabled),
+                declared: p.facts.contains_key(name),
+            },
             restricted: p.facts.get(name).is_some_and(|f| f.restricted),
             editable: editable(name, p),
+            category: p
+                .scope
+                .is_configuration()
+                .then(|| configuration_category(name))
+                .flatten(),
         })
         .collect()
 }
+fn validate_dependencies(
+    p: &Parsed<'_, '_>,
+    overrides: &BTreeMap<&str, bool>,
+) -> Result<(), ObjectError> {
+    let enabled = |name: &str| {
+        overrides
+            .get(name)
+            .copied()
+            .or_else(|| p.facts.get(name).map(|f| f.enabled))
+            .unwrap_or(false)
+    };
+    for (name, deps) in rules(p) {
+        if !enabled(name) {
+            continue;
+        }
+        let verified = matches!(
+            p.scope,
+            Scope::VerifiedRegister
+                | Scope::RegisterTotals
+                | Scope::VerifiedUseObject
+                | Scope::VerifiedSubsystem
+                | Scope::VerifiedChart
+                | Scope::VerifiedBusinessProcess
+                | Scope::VerifiedTask
+                | Scope::VerifiedConstant
+                | Scope::VerifiedCommonForm
+                | Scope::VerifiedJournal
+                | Scope::VerifiedExchangePlan { .. }
+        ) || !ALLOWED.iter().any(|(right, _)| *right == name);
+        if !verified && deps.iter().any(|dep| !enabled(dep)) {
+            return Err(invalid("rights", "role_right_dependencies"));
+        }
+        let granting =
+            overrides.get(name) == Some(&true) && !p.facts.get(name).is_some_and(|f| f.enabled);
+        let affected =
+            overrides.contains_key(name) || deps.iter().any(|dep| overrides.contains_key(dep));
+        if granting || (verified && affected) {
+            let missing = deps
+                .iter()
+                .copied()
+                .filter(|dep| {
+                    !enabled(dep) || (granting && p.facts.get(dep).is_some_and(|f| f.restricted))
+                })
+                .collect::<Vec<_>>();
+            if !missing.is_empty() {
+                return Err(ObjectError::RoleRightDependencies {
+                    right: name,
+                    missing,
+                });
+            }
+        }
+    }
+    // Do not remove base grants while native dependencies outside our known set are enabled.
+    if overrides.iter().any(|(name, enabled)| {
+        !enabled
+            && p.facts.get(name).is_some_and(|fact| fact.enabled)
+            && (p.scope.is_configuration()
+                || ["Read", "Update", "Insert", "View", "Delete", "Edit"].contains(name)
+                || (matches!(
+                    p.scope,
+                    Scope::VerifiedUseObject | Scope::VerifiedExternalSource
+                ) && *name == "Use")
+                || (matches!(
+                    p.scope,
+                    Scope::PostingDocument | Scope::InputByStringDocument
+                ) && ["Posting", "UndoPosting", "InteractivePosting"].contains(name)))
+    }) && p
+        .facts
+        .iter()
+        .any(|(name, f)| f.enabled && !rules(p).any(|(known, _)| known == *name))
+    {
+        return Err(invalid("rights", "role_right_dependencies_unknown"));
+    }
+    Ok(())
+}
+
 fn update(
     text: &str,
     root: Node<'_, '_>,
     p: &Parsed<'_, '_>,
     source: &Source,
     changes: &[RoleChange],
-) -> Result<String, ObjectError> {
-    if changes.is_empty() || changes.len() > ALLOWED.len() {
+) -> Result<(String, Vec<RightDelta>), ObjectError> {
+    if changes.is_empty() || changes.len() > rules(p).count() {
         return Err(bad());
     }
     let mut overrides = BTreeMap::new();
@@ -210,31 +729,9 @@ fn update(
             return Err(bad());
         }
     }
-    let enabled = |name: &str| {
-        overrides
-            .get(name)
-            .copied()
-            .or_else(|| p.facts.get(name).map(|f| f.enabled))
-            .unwrap_or(false)
-    };
-    for &(name, deps) in ALLOWED {
-        if enabled(name) && deps.iter().any(|dep| !enabled(dep)) {
-            return Err(invalid("rights", "role_right_dependencies"));
-        }
-    }
-    // Do not remove base grants while native dependencies outside our known set are enabled.
-    if ["Read", "Update", "Insert", "View"]
-        .into_iter()
-        .any(|name| {
-            overrides.get(name) == Some(&false) && p.facts.get(name).is_some_and(|f| f.enabled)
-        })
-        && p.facts
-            .iter()
-            .any(|(name, f)| f.enabled && !ALLOWED.iter().any(|(known, _)| known == name))
-    {
-        return Err(invalid("rights", "role_right_dependencies_unknown"));
-    }
+    validate_dependencies(p, &overrides)?;
     let mut edits = Vec::new();
+    let mut delta = Vec::new();
     let mut added = String::new();
     for (name, enabled) in overrides {
         if let Some(f) = p.facts.get(name) {
@@ -248,7 +745,17 @@ fn update(
                 return Err(bad());
             }
             edits.push((start, end, enabled.to_string()));
+            delta.push(RightDelta {
+                name: name.to_owned(),
+                before: Some(f.enabled),
+                after: enabled,
+            });
         } else if enabled {
+            delta.push(RightDelta {
+                name: name.to_owned(),
+                before: None,
+                after: true,
+            });
             write!(
                 added,
                 "<right><name>{name}</name><value>true</value></right>"
@@ -295,7 +802,7 @@ fn update(
     if out.len() as u64 > LIMIT {
         return Err(bad());
     }
-    Ok(out)
+    Ok((out, delta))
 }
 
 impl ProjectSession {
@@ -323,6 +830,8 @@ impl ProjectSession {
         let choice = |entry: &super::super::ObjectSummary| Choice {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            scope: (entry.kind != MetadataKind::Role).then(|| TargetScope::from_kind(entry.kind)),
+            kind: kind_tag(entry.kind),
         };
         let objects = self
             .objects
@@ -330,6 +839,8 @@ impl ProjectSession {
             .filter(|o| {
                 o.parent.is_none()
                     && kind_tag(o.kind).is_some()
+                    && (o.kind != MetadataKind::Configuration
+                        || self.root() == &NodeId::Object(o.id.clone()))
                     && (prefix.is_none() || o.kind == MetadataKind::Catalog)
                     && matching_prefix(o)
                     && object.is_none_or(|id| id == &o.id)
@@ -354,14 +865,21 @@ impl ProjectSession {
             objects,
             roles,
             rights: Vec::new(),
+            scope: None,
         };
         if let (Some(object), Some(role)) = (object, role) {
             let source = self.role_source((object, role))?;
             let text = std::str::from_utf8(&source.bytes).map_err(|_| bad())?;
             let doc = xml::document(text)?;
-            state.rights = display(&parse(doc.root_element(), &source)?, (object, role));
+            let parsed = parse(doc.root_element(), &source)?;
+            state.rights = display(&parsed, (object, role));
+            state.scope = Some(if source.scope.is_configuration() {
+                TargetScope::Configuration
+            } else {
+                TargetScope::Object
+            });
             state.snapshot = source.snapshot;
-            state.writable = source.writable;
+            state.writable = source.writable && rules(&parsed).next().is_some();
             state.paths = source.paths;
         }
         Ok(state)
@@ -386,7 +904,7 @@ impl ProjectSession {
         }
         let source = self.role_source((object, role))?;
         if snapshot != source.snapshot {
-            return Err(EditError::Conflict.into());
+            return Err(ObjectError::RoleRightsReviewRequired);
         }
         if !source.writable {
             return Err(EditError::ReadOnly.into());
@@ -394,10 +912,14 @@ impl ProjectSession {
         let text = std::str::from_utf8(&source.bytes).map_err(|_| bad())?;
         let doc = xml::document(text)?;
         let root = doc.root_element();
-        let next = update(text, root, &parse(root, &source)?, &source, requested)?;
+        let parsed = parse(root, &source)?;
+        if rules(&parsed).next().is_none() {
+            return Err(EditError::ReadOnly.into());
+        }
+        let (next, delta) = update(text, root, &parsed, &source, requested)?;
         let out = snapshot_bytes(
             &serde_json::to_vec(&(
-                "role-rights",
+                "role-rights:review:v2",
                 object,
                 role,
                 snapshot,
@@ -406,7 +928,7 @@ impl ProjectSession {
             .map_err(|_| EditError::InvalidValue)?,
         );
         if output.is_some_and(|output| output != out) {
-            return Err(EditError::Conflict.into());
+            return Err(ObjectError::RoleRightsReviewRequired);
         }
         let changed = next != text;
         if let Some(guard) = guard
@@ -416,7 +938,7 @@ impl ProjectSession {
                 &guard,
                 &source.inputs,
                 FileChange {
-                    path: source.paths[3].clone(),
+                    path: source.paths.last().ok_or_else(bad)?.clone(),
                     before: Some(source.bytes),
                     after: Some(next.into_bytes()),
                 },
@@ -426,8 +948,9 @@ impl ProjectSession {
             snapshot: source.snapshot,
             output_snapshot: out,
             changed,
+            changes: delta,
             paths: if changed {
-                vec![source.paths[3].clone()]
+                vec![source.paths.last().ok_or_else(bad)?.clone()]
             } else {
                 Vec::new()
             },
@@ -445,25 +968,26 @@ impl ProjectSession {
         ) {
             return Err(bad());
         }
-        let object_entry = current.reveal_declared_object(object)?;
+        let configuration = current.root() == &NodeId::Object(object.clone());
+        if extension && configuration {
+            return Err(EditError::ReadOnly.into());
+        }
+        let object_entry = if configuration {
+            current.object(object)?.clone()
+        } else {
+            current.reveal_declared_object(object)?
+        };
         let role_entry = current.reveal_declared_object(role)?;
         let tag = kind_tag(object_entry.kind).ok_or_else(bad)?;
-        if role_entry.kind != MetadataKind::Role
+        if configuration != (object_entry.kind == MetadataKind::Configuration)
+            || role_entry.kind != MetadataKind::Role
             || role_entry.parent.is_some()
             || object_entry.parent.is_some()
         {
             return Err(bad());
         }
-        let descriptor = |id: &ObjectId| {
-            current
-                .source
-                .object_descriptor(id)
-                .map_err(WorkspaceError::Source)?
-                .map(|s| s.path)
-                .ok_or_else(bad)
-        };
-        let object_desc = descriptor(object)?;
-        let role_desc = descriptor(role)?;
+        let object_desc = declared_descriptor(&current, object)?;
+        let role_desc = declared_descriptor(&current, role)?;
         let root_desc = current.source.descriptor().to_owned();
         let path = role_desc.with_extension("").join("Ext/Rights.xml");
         let root_path = current.project().source().to_owned();
@@ -489,45 +1013,1263 @@ impl ProjectSession {
             .attribute("version")
             .filter(|version| matches!(*version, "2.20" | "2.22"))
             .ok_or_else(bad)?;
-        for (desc, tag, name) in [
-            (&role_desc, "Role", &role_entry.name),
+        let evidence = verify_targets(
+            &mut inputs,
+            root,
+            root_node,
+            version,
+            (&role_desc, &role_entry.name),
             (&object_desc, tag, &object_entry.name),
-        ] {
-            verify_registration(root_node, "Configuration", tag, name)?;
-            let bytes = inputs.required(root, desc)?;
-            let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
-            if doc.root_element().attribute("version") != Some(version) {
-                return Err(bad());
-            }
-            let node = sole_object(doc.root_element(), tag)?;
-            if !exact_property(node, "Name", name)? {
-                return Err(EditError::Conflict.into());
-            }
-            reject_adopted(node)?;
-        }
+        )?;
+        let verified = !extension && verified_platform(&current, root_node, (version, tag))?;
+        let (scope, profile_path) = select_scope(
+            evidence,
+            verified,
+            root_node,
+            &current,
+            &mut inputs,
+            (root, tag, version, &object_desc),
+        )?;
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
-        let writable = current.can_edit(role, &role_desc)?
-            && current.can_edit(role, &path)?
-            && !std::fs::metadata(root.join(&path))
-                .map_err(EditError::Io)?
-                .permissions()
-                .readonly();
-        let snapshot = inputs.snapshot(&("role-rights", object, role))?;
+        let writable = rights_writable(&mut current, root, role, (&role_desc, &path))?;
+        let snapshot = role_revision(&current, &inputs, (object, role))?;
         Ok(Source {
             inputs,
-            paths: vec![root_desc, object_desc, role_desc, path],
+            paths: source_paths(
+                root_desc,
+                (!configuration).then_some(object_desc),
+                role_desc,
+                profile_path,
+                path,
+            ),
             bytes,
             snapshot,
             object_name: format!("{tag}.{}", object_entry.name),
             version: version.to_owned(),
             writable,
             explicit_only: extension,
+            scope,
         })
     }
 }
 
+// This local proof is intentionally checkout-bound but shared by CLI and RPC.
+fn role_revision(
+    current: &ProjectSession,
+    inputs: &Inputs,
+    (object, role): Pair<'_>,
+) -> Result<String, ObjectError> {
+    let identity = |path| {
+        std::fs::canonicalize(path)
+            .map_err(|_| invalid("snapshot", "role_rights_project_identity_unavailable"))
+    };
+    let root = identity(current.project().root())?;
+    let source = identity(current.project().source())?;
+    let member = match current.scope() {
+        ProjectScope::Standalone => None,
+        ProjectScope::Member(name) => Some(name.as_str()),
+    };
+    inputs.snapshot(&(
+        "role-rights:revision:v2",
+        root.as_os_str().as_encoded_bytes(),
+        source.as_os_str().as_encoded_bytes(),
+        member,
+        object,
+        role,
+    ))
+}
+
+fn declared_descriptor(current: &ProjectSession, id: &ObjectId) -> Result<PathBuf, ObjectError> {
+    current
+        .source
+        .object_descriptor(id)
+        .map_err(WorkspaceError::Source)?
+        .map(|location| location.path)
+        .ok_or_else(bad)
+}
+
+fn rights_writable(
+    current: &mut ProjectSession,
+    root: &std::path::Path,
+    role: &ObjectId,
+    (role_desc, path): (&std::path::Path, &std::path::Path),
+) -> Result<bool, ObjectError> {
+    Ok(current.can_edit(role, role_desc)?
+        && current.can_edit(role, path)?
+        && !std::fs::metadata(root.join(path))
+            .map_err(EditError::Io)?
+            .permissions()
+            .readonly())
+}
+
+fn source_paths(
+    root: PathBuf,
+    object: Option<PathBuf>,
+    role: PathBuf,
+    profile: Option<PathBuf>,
+    rights: PathBuf,
+) -> Vec<PathBuf> {
+    [Some(root), object, Some(role), profile, Some(rights)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn verify_targets(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    root_node: Node<'_, '_>,
+    version: &str,
+    (role, role_name): (&std::path::Path, &str),
+    (object, tag, name): (&std::path::Path, &str, &str),
+) -> Result<DescriptorProfile, ObjectError> {
+    verify_registration(root_node, "Configuration", "Role", role_name)?;
+    verify_descriptor(inputs, root, role, "Role", role_name, version)?;
+    if tag == "Configuration" {
+        let node = sole_object(root_node, "Configuration")?;
+        if !exact_property(node, "Name", name)? {
+            return Err(EditError::Conflict.into());
+        }
+        reject_adopted(node)?;
+        Ok(DescriptorProfile::Simple(false))
+    } else {
+        verify_registration(root_node, "Configuration", tag, name)?;
+        verify_descriptor(inputs, root, object, tag, name, version)
+    }
+}
+
+enum DescriptorProfile {
+    Simple(bool),
+    PostingDocument,
+    InputByStringDocument,
+    CatalogInputByString,
+    IndependentInformationRegister,
+    RecorderSubordinateInformationRegister,
+    VerifiedAccumulationRegister,
+    RegisterTotals,
+    VerifiedSimpleChart,
+    SimpleCharacteristicChart,
+    Chart {
+        reference: TypedReference,
+        accounting_totals: bool,
+    },
+    BusinessProcess(TypedReference),
+    WorkflowTask,
+    SimpleConstant,
+    ManagedCommonForm,
+    SimpleCommonCommand,
+    EmptyExternalSource,
+    JournalMembers(BTreeSet<String>),
+    ExchangeContent,
+}
+
+impl DescriptorProfile {
+    fn check(
+        self,
+        verified_platform: bool,
+        root_node: Node<'_, '_>,
+        current: &ProjectSession,
+        inputs: &mut Inputs,
+        (root, version, object_desc): (&std::path::Path, &str, &std::path::Path),
+    ) -> (bool, Option<PathBuf>) {
+        match self {
+            // These have separate native matrices for the applicable platforms.
+            Self::PostingDocument
+            | Self::InputByStringDocument
+            | Self::IndependentInformationRegister
+            | Self::VerifiedAccumulationRegister
+            | Self::RegisterTotals
+            | Self::VerifiedSimpleChart => (verified_platform, None),
+            Self::SimpleCharacteristicChart
+            | Self::CatalogInputByString
+            | Self::WorkflowTask
+            | Self::SimpleConstant
+            | Self::SimpleCommonCommand
+            | Self::RecorderSubordinateInformationRegister => (
+                verified_platform && native_taxi_modes(root_node, version),
+                None,
+            ),
+            Self::EmptyExternalSource => {
+                // Capture absence without listing or reading potential connection files.
+                let supported = verified_platform
+                    && native_taxi_modes(root_node, version)
+                    && inputs
+                        .directory(root, &object_desc.with_extension(""))
+                        .is_ok_and(|exists| !exists);
+                (supported, None)
+            }
+            Self::ManagedCommonForm
+                if verified_platform && native_taxi_modes(root_node, version) =>
+            {
+                let path = verified_common_form_body(inputs, root, object_desc, version);
+                (path.is_some(), path)
+            }
+            // The platform allowlist applies to the register. Referencing a chart
+            // captures its identity and does not enable its own rights editor.
+            Self::Chart {
+                reference: chart, ..
+            } if verified_platform => {
+                let path = verified_reference(root_node, current, inputs, root, &chart, version)
+                    .map(|(path, _)| path);
+                (path.is_some(), path)
+            }
+            Self::BusinessProcess(task)
+                if verified_platform && native_taxi_modes(root_node, version) =>
+            {
+                let path = verified_reference(root_node, current, inputs, root, &task, version)
+                    .filter(|(_, profile)| matches!(profile, Self::WorkflowTask))
+                    .map(|(path, _)| path);
+                (path.is_some(), path)
+            }
+            Self::JournalMembers(members) => (
+                verified_platform && journal_registration(root_node, &members).is_ok(),
+                None,
+            ),
+            Self::ExchangeContent if verified_platform => {
+                let path = verified_exchange_content(root_node, inputs, root, object_desc, version);
+                (path.is_some(), path)
+            }
+            // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
+            _ if version != "2.20" => (false, None),
+            Self::Simple(profile) => (profile, None),
+            Self::Chart { .. }
+            | Self::BusinessProcess(_)
+            | Self::ExchangeContent
+            | Self::ManagedCommonForm => (false, None),
+        }
+    }
+}
+
+fn select_scope(
+    evidence: DescriptorProfile,
+    verified: bool,
+    root_node: Node<'_, '_>,
+    current: &ProjectSession,
+    inputs: &mut Inputs,
+    (root, tag, version, object_desc): (&std::path::Path, &str, &str, &std::path::Path),
+) -> Result<(Scope, Option<PathBuf>), ObjectError> {
+    let document_input = matches!(evidence, DescriptorProfile::InputByStringDocument)
+        && native_taxi_modes(root_node, version);
+    let register_totals = matches!(
+        evidence,
+        DescriptorProfile::RegisterTotals
+            | DescriptorProfile::Chart {
+                accounting_totals: true,
+                ..
+            }
+    ) && native_taxi_modes(root_node, version);
+    let (descriptor_profile, profile_path) = evidence.check(
+        verified,
+        root_node,
+        current,
+        inputs,
+        (root, version, object_desc),
+    );
+    // Preserve the six ordinary rights on previously admitted XML 2.20 modes.
+    let extra = if tag == "ExchangePlan"
+        && verified
+        && descriptor_profile
+        && (version == "2.22" || exact_platform_modes(root_node, "Version8_3_27")?)
+    {
+        ExtraRules::ExchangeInteractive
+    } else if document_input {
+        ExtraRules::DocumentInput
+    } else if register_totals {
+        ExtraRules::RegisterTotals
+    } else {
+        ExtraRules::None
+    };
+    Ok((
+        Scope::new(tag, verified, descriptor_profile, extra),
+        profile_path,
+    ))
+}
+
+struct TypedReference {
+    kind: MetadataKind,
+    tag: &'static str,
+    name: String,
+}
+
+fn profile_field<'a, 'i>(node: Node<'a, 'i>, key: &str) -> Option<Node<'a, 'i>> {
+    let properties = node
+        .children()
+        .find(|child| child.has_tag_name((MD, "Properties")))?;
+    field_in_properties(properties, key)
+}
+
+fn field_in_properties<'a, 'i>(properties: Node<'a, 'i>, key: &str) -> Option<Node<'a, 'i>> {
+    let mut fields = properties
+        .children()
+        .filter(|child| child.is_element() && child.tag_name().name() == key);
+    let field = fields.next()?;
+    (fields.next().is_none() && field.has_tag_name((MD, key)) && field.attributes().len() == 0)
+        .then_some(field)
+}
+
+fn exact_profile_value<'a>(node: Node<'a, '_>, key: &str) -> Result<Option<&'a str>, ObjectError> {
+    let mut properties = node
+        .children()
+        .filter(|child| child.has_tag_name((MD, "Properties")));
+    let Some(field) = properties
+        .next()
+        .and_then(|props| field_in_properties(props, key))
+    else {
+        return Ok(None);
+    };
+    if properties.next().is_some() {
+        return Err(EditError::InvalidXml.into());
+    }
+    Ok(profile_scalar(field, (MD, key)).and_then(|_| field.text().map(str::trim)))
+}
+
+fn exact_profile_property(node: Node<'_, '_>, key: &str, value: &str) -> Result<bool, ObjectError> {
+    Ok(exact_profile_value(node, key)? == Some(value))
+}
+
+fn empty_profile_fields(node: Node<'_, '_>, keys: &[&str]) -> bool {
+    keys.iter().all(|key| {
+        profile_field(node, key).is_some_and(|field| field.children().all(ignorable_profile_node))
+    })
+}
+
+fn ignorable_profile_node(node: Node<'_, '_>) -> bool {
+    node.is_comment() || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
+}
+
+// Match only requested declarations in one pass over the already captured root.
+fn journal_registration(root: Node<'_, '_>, members: &BTreeSet<String>) -> Result<(), ObjectError> {
+    let owner = sole_object(root, "Configuration")?;
+    let mut collections = owner
+        .children()
+        .filter(|node| node.has_tag_name((MD, "ChildObjects")));
+    let collection = collections.next().ok_or(EditError::Conflict)?;
+    if collections.next().is_some() {
+        return Err(EditError::Conflict.into());
+    }
+    let mut confirmed = BTreeSet::new();
+    for declaration in collection
+        .children()
+        .filter(|node| node.has_tag_name((MD, "Document")))
+    {
+        if let Some(name) = declaration
+            .text()
+            .map(str::trim)
+            .filter(|name| members.contains(*name))
+            && (!super::is_scalar_xml(declaration) || !confirmed.insert(name))
+        {
+            return Err(EditError::Conflict.into());
+        }
+    }
+    if confirmed.len() != members.len() {
+        return Err(EditError::Conflict.into());
+    }
+    Ok(())
+}
+
+// Native cases cover journals with one and two registered documents.
+fn journal_members(node: Node<'_, '_>) -> Option<BTreeSet<String>> {
+    let membership = profile_field(node, "RegisteredDocuments")?;
+    let mut members = BTreeSet::new();
+    for item in membership
+        .children()
+        .filter(|child| !ignorable_profile_node(*child))
+    {
+        if !members.insert(journal_member(item)?) {
+            return None;
+        }
+    }
+    (!members.is_empty()).then_some(members)
+}
+
+fn journal_member(item: Node<'_, '_>) -> Option<String> {
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+    if !item.has_tag_name((XR, "Item")) || item.attributes().len() != 1 {
+        return None;
+    }
+    let (prefix, local) = item.attribute((XSI, "type"))?.split_once(':')?;
+    if local != "MDObjectRef" || item.lookup_namespace_uri(Some(prefix)) != Some(XR) {
+        return None;
+    }
+    let mut text = item.children().filter(|child| !child.is_comment());
+    let value = text.next().filter(Node::is_text)?.text()?.trim();
+    let name = value.strip_prefix("Document.")?;
+    (text.next().is_none() && !name.is_empty() && !name.contains('.')).then(|| name.to_owned())
+}
+
+fn verified_exchange_content(
+    configuration: Node<'_, '_>,
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    descriptor: &std::path::Path,
+    version: &str,
+) -> Option<PathBuf> {
+    const EXT: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
+    let path = descriptor.with_extension("").join("Ext/Content.xml");
+    let bytes = inputs.read_with_limit(root, &path, 64 * 1024).ok()??;
+    let doc = xml::document(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let content = doc.root_element();
+    if !content.has_tag_name((EXT, "ExchangePlanContent"))
+        || content.attributes().len() != 1
+        || content.attribute("version") != Some(version)
+    {
+        return None;
+    }
+    let mut items = content
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    let item = items.next()?;
+    if items.next().is_some() || !item.has_tag_name((EXT, "Item")) || item.attributes().len() != 0 {
+        return None;
+    }
+    let mut fields = item
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    let member = profile_scalar(fields.next()?, (EXT, "Metadata"))?.strip_prefix("Document.")?;
+    if member.is_empty()
+        || member.contains('.')
+        || profile_scalar(fields.next()?, (EXT, "AutoRecord"))? != "Deny"
+        || fields.next().is_some()
+    {
+        return None;
+    }
+    verify_registration(configuration, "Configuration", "Document", member).ok()?;
+    Some(path)
+}
+
+fn profile_scalar<'a>(node: Node<'a, '_>, tag: (&str, &str)) -> Option<&'a str> {
+    if !node.has_tag_name(tag) || node.attributes().len() != 0 {
+        return None;
+    }
+    let mut text = node.children().filter(|child| !child.is_comment());
+    let value = text.next().filter(Node::is_text)?.text()?.trim();
+    text.next().is_none().then_some(value)
+}
+
+fn typed_reference(
+    node: Node<'_, '_>,
+    kind: MetadataKind,
+    key: &'static str,
+) -> Result<Option<TypedReference>, ObjectError> {
+    let Some(value) = profile_field(node, key)
+        .and_then(|field| field.text())
+        .map(str::trim)
+    else {
+        return Ok(None);
+    };
+    let Some((prefix, name)) = value.split_once('.') else {
+        return Ok(None);
+    };
+    Ok((prefix == key
+        && !name.is_empty()
+        && !name.contains('.')
+        && exact_property(node, key, value)?)
+    .then(|| TypedReference {
+        kind,
+        tag: key,
+        name: name.to_owned(),
+    }))
+}
+
+fn verified_reference(
+    root_node: Node<'_, '_>,
+    current: &ProjectSession,
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    reference: &TypedReference,
+    version: &str,
+) -> Option<(PathBuf, DescriptorProfile)> {
+    verify_registration(root_node, "Configuration", reference.tag, &reference.name).ok()?;
+    let id = ObjectId::from_parts(None, reference.kind.as_str(), &reference.name);
+    let descriptor = current.source.object_descriptor(&id).ok()??;
+    if !descriptor.inline.is_empty() {
+        return None;
+    }
+    let profile = verify_descriptor(
+        inputs,
+        root,
+        &descriptor.path,
+        reference.tag,
+        &reference.name,
+        version,
+    )
+    .ok()?;
+    Some((descriptor.path, profile))
+}
+
+fn read_rights_descriptor(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    path: &std::path::Path,
+    tag: &str,
+) -> Result<Vec<u8>, ObjectError> {
+    if tag == "CommonCommand" {
+        return Ok(inputs
+            .read_with_limit(root, path, 64 * 1024)?
+            .ok_or(EditError::Conflict)?);
+    }
+    inputs.required(root, path)
+}
+
+fn verify_descriptor(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    path: &std::path::Path,
+    tag: &str,
+    name: &str,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    let bytes = read_rights_descriptor(inputs, root, path, tag)?;
+    let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
+    if doc.root_element().attribute("version") != Some(version) {
+        return Err(bad());
+    }
+    let node = sole_object(doc.root_element(), tag)?;
+    if !exact_property(node, "Name", name)? {
+        return Err(EditError::Conflict.into());
+    }
+    reject_adopted(node)?;
+    if tag == "DocumentJournal"
+        && exact_profile_property(node, "UseStandardCommands", "true")?
+        && let Some(members) = journal_members(node)
+    {
+        return Ok(DescriptorProfile::JournalMembers(members));
+    }
+    if tag == "ExchangePlan"
+        && exact_profile_property(node, "DistributedInfoBase", "false")?
+        && exact_profile_property(node, "IncludeConfigurationExtensions", "false")?
+        && exact_profile_property(node, "UseStandardCommands", "false")?
+    {
+        return Ok(DescriptorProfile::ExchangeContent);
+    }
+    if let Some(profile) =
+        ordinary_document_or_catalog_profile(node, tag, name, (version, bytes.len()))?
+    {
+        return Ok(profile);
+    }
+    if tag == "InformationRegister"
+        && let Some(profile) = explicit_information_register_profile(node, version, bytes.len())?
+    {
+        return Ok(profile);
+    }
+    if tag == "AccumulationRegister"
+        && let Some(profile) = accumulation_register_profile(node, version, bytes.len())?
+    {
+        return Ok(profile);
+    }
+    if matches!(tag, "BusinessProcess" | "Task") {
+        return workflow_descriptor(node, tag, version);
+    }
+    if tag == "ChartOfCharacteristicTypes" {
+        return Ok(
+            if matches!(version, "2.20" | "2.22") && simple_characteristic_chart(node)? {
+                DescriptorProfile::SimpleCharacteristicChart
+            } else {
+                DescriptorProfile::Simple(false)
+            },
+        );
+    }
+    if matches!(tag, "ChartOfAccounts" | "ChartOfCalculationTypes") {
+        return simple_account_or_calculation_chart(node, tag, version);
+    }
+    if tag == "ExternalDataSource" {
+        return Ok(
+            if matches!(version, "2.20" | "2.22") && empty_external_source(node, name) {
+                DescriptorProfile::EmptyExternalSource
+            } else {
+                DescriptorProfile::Simple(false)
+            },
+        );
+    }
+    if matches!(tag, "Constant" | "CommonForm" | "CommonCommand") {
+        return constant_or_common_item_profile(node, tag, version);
+    }
+    linked_or_legacy_profile(node, tag, (version, bytes.len()))
+}
+
+fn accumulation_register_profile(
+    node: Node<'_, '_>,
+    version: &str,
+    descriptor_size: usize,
+) -> Result<Option<DescriptorProfile>, ObjectError> {
+    if !matches!(version, "2.20" | "2.22") || (version == "2.20" && descriptor_size > 64 * 1024) {
+        return Ok(None);
+    }
+    if !matches!(
+        exact_profile_value(node, "RegisterType")?,
+        Some("Balance" | "Turnovers")
+    ) {
+        return Ok(None);
+    }
+    if descriptor_size <= 64 * 1024
+        && exact_profile_property(node, "EnableTotalsSplitting", "true")?
+        && exact_profile_property(node, "DataLockControlMode", "Managed")?
+        && exact_profile_property(node, "UseStandardCommands", "true")?
+    {
+        return Ok(Some(DescriptorProfile::RegisterTotals));
+    }
+    Ok((version == "2.22").then_some(DescriptorProfile::VerifiedAccumulationRegister))
+}
+
+fn linked_or_legacy_profile(
+    node: Node<'_, '_>,
+    tag: &str,
+    (version, descriptor_size): (&str, usize),
+) -> Result<DescriptorProfile, ObjectError> {
+    let chart = match tag {
+        "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
+            Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
+        }
+        "CalculationRegister"
+            if exact_profile_property(node, "Periodicity", "Month")?
+                && exact_profile_property(node, "ActionPeriod", "false")?
+                && exact_profile_property(node, "BasePeriod", "false")?
+                && empty_profile_fields(node, &["Schedule", "ScheduleValue", "ScheduleDate"]) =>
+        {
+            Some((
+                MetadataKind::ChartOfCalculationTypes,
+                "ChartOfCalculationTypes",
+            ))
+        }
+        _ => None,
+    };
+    if let Some((kind, key)) = chart
+        && let Some(chart) = typed_reference(node, kind, key)?
+    {
+        let accounting_totals = tag == "AccountingRegister"
+            && matches!(version, "2.20" | "2.22")
+            && descriptor_size <= 64 * 1024
+            && exact_profile_property(node, "Correspondence", "false")?
+            && exact_profile_property(node, "UseStandardCommands", "true")?
+            && exact_profile_property(node, "DataLockControlMode", "Managed")?
+            && exact_profile_property(node, "EnableTotalsSplitting", "false")?;
+        return Ok(DescriptorProfile::Chart {
+            reference: chart,
+            accounting_totals,
+        });
+    }
+    Ok(DescriptorProfile::Simple(match tag {
+        "InformationRegister" => {
+            exact_property(node, "WriteMode", "Independent")?
+                && (exact_property(node, "InformationRegisterPeriodicity", "Day")?
+                    || exact_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?)
+        }
+        "AccumulationRegister" => {
+            exact_property(node, "RegisterType", "Balance")?
+                || exact_property(node, "RegisterType", "Turnovers")?
+        }
+        _ => false,
+    }))
+}
+
+fn ordinary_document_or_catalog_profile(
+    node: Node<'_, '_>,
+    tag: &str,
+    name: &str,
+    (version, descriptor_size): (&str, usize),
+) -> Result<Option<DescriptorProfile>, ObjectError> {
+    // Reuse the descriptor projection already loaded and parsed by role_rights.
+    // Large objects remain eligible for all previous rights.
+    let bounded = descriptor_size <= 64 * 1024;
+    if tag == "Document" && posting_profile(node, version)? {
+        let input = matches!(version, "2.20" | "2.22")
+            && bounded
+            && exact_profile_property(node, "Posting", "Allow")?
+            && exact_profile_property(node, "RealTimePosting", "Deny")?
+            && exact_profile_property(node, "CreateOnInput", "Use")?
+            && input_by_string_fields(node, tag, name, &["Number"])?;
+        return Ok(Some(if input {
+            DescriptorProfile::InputByStringDocument
+        } else {
+            DescriptorProfile::PostingDocument
+        }));
+    }
+    Ok((tag == "Catalog"
+        && matches!(version, "2.20" | "2.22")
+        && bounded
+        && input_by_string_fields(node, tag, name, &["Description", "Code"])?)
+    .then_some(DescriptorProfile::CatalogInputByString))
+}
+
+fn input_by_string_fields(
+    node: Node<'_, '_>,
+    tag: &str,
+    name: &str,
+    expected_fields: &[&str],
+) -> Result<bool, ObjectError> {
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    let Some(input) = profile_field(node, "InputByString") else {
+        return Ok(false);
+    };
+    let mut fields = input
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    for field in expected_fields {
+        let expected = format!("{tag}.{name}.StandardAttribute.{field}");
+        if fields
+            .next()
+            .and_then(|item| profile_scalar(item, (XR, "Field")))
+            != Some(expected.as_str())
+        {
+            return Ok(false);
+        }
+    }
+    if fields.next().is_some() {
+        return Ok(false);
+    }
+    for (field, value) in [
+        ("SearchStringModeOnInputByString", "Begin"),
+        ("FullTextSearchOnInputByString", "DontUse"),
+        ("ChoiceDataGetModeOnInputByString", "Directly"),
+    ] {
+        if !exact_profile_property(node, field, value)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn empty_external_source(node: Node<'_, '_>, name: &str) -> bool {
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    fn children<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+        node.children()
+            .filter(|child| !ignorable_profile_node(*child))
+    }
+    let mut parts = children(node);
+    let (Some(info), Some(props), Some(contents), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if !info.has_tag_name((MD, "InternalInfo"))
+        || !props.has_tag_name((MD, "Properties"))
+        || !contents.has_tag_name((MD, "ChildObjects"))
+        || [info, props, contents]
+            .iter()
+            .any(|part| part.attributes().len() != 0)
+        || children(contents).next().is_some()
+    {
+        return false;
+    }
+
+    let mut generated = children(info);
+    for category in ["Manager", "TablesManager", "CubesManager"] {
+        let Some(entry) = generated.next() else {
+            return false;
+        };
+        if !entry.has_tag_name((XR, "GeneratedType"))
+            || entry.attributes().len() != 2
+            || entry.attribute("category") != Some(category)
+            || entry.attribute("name") != Some(&format!("ExternalDataSource{category}.{name}"))
+        {
+            return false;
+        }
+        let mut ids = children(entry);
+        for id in ["TypeId", "ValueId"] {
+            if ids
+                .next()
+                .and_then(|field| profile_scalar(field, (XR, id)))
+                .is_none_or(|value| !xml::valid_uuid(value))
+            {
+                return false;
+            }
+        }
+        if ids.next().is_some() {
+            return false;
+        }
+    }
+    generated.next().is_none()
+        && children(props).count() == 4
+        && profile_field(node, "Name").and_then(|field| profile_scalar(field, (MD, "Name")))
+            == Some(name)
+        && empty_profile_fields(node, &["Synonym", "Comment"])
+        && profile_field(node, "DataLockControlMode")
+            .and_then(|field| profile_scalar(field, (MD, "DataLockControlMode")))
+            == Some("Automatic")
+}
+
+fn simple_account_or_calculation_chart(
+    node: Node<'_, '_>,
+    tag: &str,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    let eligible = exact_profile_property(node, "UseStandardCommands", "true")?
+        && if tag == "ChartOfAccounts" {
+            exact_profile_property(node, "MaxExtDimensionCount", "0")?
+                && empty_profile_fields(node, &["ExtDimensionTypes"])
+        } else {
+            exact_profile_property(node, "DependenceOnCalculationTypes", "DontUse")?
+                && exact_profile_property(node, "ActionPeriodUse", "false")?
+                && empty_profile_fields(node, &["BaseCalculationTypes"])
+        };
+    Ok(if version == "2.22" && eligible {
+        DescriptorProfile::VerifiedSimpleChart
+    } else {
+        DescriptorProfile::Simple(eligible)
+    })
+}
+
+fn constant_or_common_item_profile(
+    node: Node<'_, '_>,
+    tag: &str,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    if tag == "CommonCommand" {
+        return common_command_profile(node, version);
+    }
+    if !matches!(version, "2.20" | "2.22")
+        || !exact_profile_property(node, "UseStandardCommands", "true")?
+    {
+        return Ok(DescriptorProfile::Simple(false));
+    }
+    if tag == "Constant"
+        && profile_field(node, "Type").is_some_and(variable_string_type)
+        && empty_profile_fields(node, &["DefaultForm"])
+        && exact_profile_property(node, "PasswordMode", "false")?
+        && exact_profile_property(node, "DataHistory", "DontUse")?
+        && exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        && exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?
+    {
+        return Ok(DescriptorProfile::SimpleConstant);
+    }
+    if tag == "CommonForm"
+        && exact_profile_property(node, "FormType", "Managed")?
+        && (version == "2.20"
+            || exact_profile_property(node, "UseInInterfaceCompatibilityMode", "Any")?)
+        && profile_field(node, "UsePurposes").is_some_and(managed_application_purposes)
+    {
+        return Ok(DescriptorProfile::ManagedCommonForm);
+    }
+    Ok(DescriptorProfile::Simple(false))
+}
+
+fn common_command_profile(
+    node: Node<'_, '_>,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    let mut parts = node
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    if !matches!(version, "2.20" | "2.22")
+        || !empty_profile_fields(node, &["CommandParameterType"])
+        || !parts.next().is_some_and(|child| {
+            child.has_tag_name((MD, "Properties")) && child.attributes().len() == 0
+        })
+        || parts.next().is_some()
+    {
+        return Ok(DescriptorProfile::Simple(false));
+    }
+    for (field, value) in [
+        ("Group", "FormCommandBarImportant"),
+        ("Representation", "Auto"),
+        ("IncludeHelpInContents", "false"),
+        ("ParameterUseMode", "Single"),
+        ("ModifiesData", "false"),
+        ("OnMainServerUnavalableBehavior", "Auto"),
+    ] {
+        if !exact_profile_property(node, field, value)? {
+            return Ok(DescriptorProfile::Simple(false));
+        }
+    }
+    Ok(DescriptorProfile::SimpleCommonCommand)
+}
+
+fn managed_application_purposes(node: Node<'_, '_>) -> bool {
+    const V8: &str = "http://v8.1c.ru/8.1/data/core";
+    const APP: &str = "http://v8.1c.ru/8.2/managed-application/core";
+    const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+    let mut choices = node
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    for label in ["PlatformApplication", "MobilePlatformApplication"] {
+        let Some(choice) = choices.next() else {
+            return false;
+        };
+        let Some((prefix, local)) = choice
+            .attribute((XSI, "type"))
+            .and_then(|value| value.split_once(':'))
+        else {
+            return false;
+        };
+        if !choice.has_tag_name((V8, "Value"))
+            || choice.attributes().len() != 1
+            || local != "ApplicationUsePurpose"
+            || choice.lookup_namespace_uri(Some(prefix)) != Some(APP)
+            || !super::is_scalar_xml(choice)
+            || choice.text().map(str::trim) != Some(label)
+        {
+            return false;
+        }
+    }
+    choices.next().is_none()
+}
+
+fn verified_common_form_body(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    descriptor: &std::path::Path,
+    version: &str,
+) -> Option<PathBuf> {
+    const LOGFORM: &str = "http://v8.1c.ru/8.3/xcf/logform";
+    let path = descriptor.with_extension("").join("Ext/Form.xml");
+    let bytes = inputs.read_with_limit(root, &path, 64 * 1024).ok()??;
+    let document = xml::document(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let form = document.root_element();
+    (form.has_tag_name((LOGFORM, "Form")) && form.attribute("version") == Some(version))
+        .then_some(path)
+}
+
+fn workflow_descriptor(
+    node: Node<'_, '_>,
+    tag: &str,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    if !matches!(version, "2.20" | "2.22")
+        || !empty_child_objects(node)
+        || !empty_profile_fields(node, &["Characteristics", "BasedOn"])
+        || !exact_profile_property(node, "UseStandardCommands", "true")?
+        || !exact_profile_property(node, "NumberType", "String")?
+        || !exact_profile_property(node, "NumberAllowedLength", "Variable")?
+        || !exact_profile_property(node, "DataHistory", "DontUse")?
+        || !exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        || !exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?
+    {
+        return Ok(DescriptorProfile::Simple(false));
+    }
+    if tag == "BusinessProcess"
+        && exact_profile_property(node, "NumberPeriodicity", "Nonperiodical")?
+        && exact_profile_property(node, "CreateTaskInPrivilegedMode", "true")?
+        && let Some(task) = typed_reference(node, MetadataKind::Task, "Task")?
+    {
+        return Ok(DescriptorProfile::BusinessProcess(task));
+    }
+    if tag == "Task"
+        && exact_profile_property(node, "TaskNumberAutoPrefix", "DontUse")?
+        && empty_profile_fields(
+            node,
+            &["Addressing", "MainAddressingAttribute", "CurrentPerformer"],
+        )
+    {
+        return Ok(DescriptorProfile::WorkflowTask);
+    }
+    Ok(DescriptorProfile::Simple(false))
+}
+
+fn empty_child_objects(node: Node<'_, '_>) -> bool {
+    let mut children = node
+        .children()
+        .filter(|child| child.is_element() && child.tag_name().name() == "ChildObjects");
+    children.next().is_some_and(|group| {
+        group.has_tag_name((MD, "ChildObjects"))
+            && group.attributes().len() == 0
+            && group.children().all(ignorable_profile_node)
+    }) && children.next().is_none()
+}
+
+fn simple_characteristic_chart(node: Node<'_, '_>) -> Result<bool, ObjectError> {
+    Ok(empty_child_objects(node)
+        && exact_profile_property(node, "UseStandardCommands", "true")?
+        && exact_profile_property(node, "Hierarchical", "false")?
+        && empty_profile_fields(node, &["CharacteristicExtValues", "Characteristics"])
+        && profile_field(node, "Type").is_some_and(variable_string_type)
+        && exact_profile_property(node, "DataHistory", "DontUse")?
+        && exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        && exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?)
+}
+
+fn variable_string_type(node: Node<'_, '_>) -> bool {
+    const V8: &str = "http://v8.1c.ru/8.1/data/core";
+    const XS: &str = "http://www.w3.org/2001/XMLSchema";
+    let mut children = node
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    let (Some(kind), Some(qualifiers), None) = (children.next(), children.next(), children.next())
+    else {
+        return false;
+    };
+    let Some((prefix, local)) =
+        profile_scalar(kind, (V8, "Type")).and_then(|text| text.split_once(':'))
+    else {
+        return false;
+    };
+    if local != "string"
+        || kind.lookup_namespace_uri(Some(prefix)) != Some(XS)
+        || !qualifiers.has_tag_name((V8, "StringQualifiers"))
+        || qualifiers.attributes().len() != 0
+    {
+        return false;
+    }
+    let mut fields = qualifiers
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    fields
+        .next()
+        .and_then(|field| profile_scalar(field, (V8, "Length")))
+        == Some("0")
+        && fields
+            .next()
+            .and_then(|field| profile_scalar(field, (V8, "AllowedLength")))
+            == Some("Variable")
+        && fields.next().is_none()
+}
+
+fn explicit_information_register_profile(
+    node: Node<'_, '_>,
+    version: &str,
+    descriptor_size: usize,
+) -> Result<Option<DescriptorProfile>, ObjectError> {
+    if matches!(version, "2.20" | "2.22")
+        && descriptor_size <= 64 * 1024
+        && independent_day_slice_totals_profile(node)?
+    {
+        return Ok(Some(DescriptorProfile::RegisterTotals));
+    }
+    if matches!(version, "2.20" | "2.22")
+        && exact_profile_property(node, "WriteMode", "RecorderSubordinate")?
+        && (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
+            || (version == "2.22"
+                && exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?))
+        && exact_profile_property(node, "MainFilterOnPeriod", "false")?
+        && exact_profile_property(node, "DataHistory", "DontUse")?
+        && exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        && exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?
+    {
+        return Ok(Some(
+            DescriptorProfile::RecorderSubordinateInformationRegister,
+        ));
+    }
+    if version == "2.22"
+        && exact_profile_property(node, "WriteMode", "Independent")?
+        && (exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?
+            || (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
+                && exact_profile_property(node, "MainFilterOnPeriod", "false")?)
+            || (exact_profile_property(node, "InformationRegisterPeriodicity", "Month")?
+                && exact_profile_property(node, "MainFilterOnPeriod", "true")?
+                && exact_profile_property(node, "DataHistory", "DontUse")?
+                && exact_profile_property(
+                    node,
+                    "UpdateDataHistoryImmediatelyAfterWrite",
+                    "false",
+                )?
+                && exact_profile_property(
+                    node,
+                    "ExecuteAfterWriteDataHistoryVersionProcessing",
+                    "false",
+                )?))
+    {
+        return Ok(Some(DescriptorProfile::IndependentInformationRegister));
+    }
+    Ok(None)
+}
+
+fn independent_day_slice_totals_profile(node: Node<'_, '_>) -> Result<bool, ObjectError> {
+    for (field, value) in [
+        ("WriteMode", "Independent"),
+        ("InformationRegisterPeriodicity", "Day"),
+        ("UseStandardCommands", "true"),
+        ("MainFilterOnPeriod", "true"),
+        ("DataLockControlMode", "Managed"),
+        ("DataHistory", "DontUse"),
+        ("UpdateDataHistoryImmediatelyAfterWrite", "false"),
+        ("ExecuteAfterWriteDataHistoryVersionProcessing", "false"),
+    ] {
+        if !exact_profile_property(node, field, value)? {
+            return Ok(false);
+        }
+    }
+    Ok(matches!(
+        exact_profile_value(node, "EnableTotalsSliceFirst")?,
+        Some("false" | "true")
+    ) && matches!(
+        exact_profile_value(node, "EnableTotalsSliceLast")?,
+        Some("false" | "true")
+    ))
+}
+
+fn posting_profile(node: Node<'_, '_>, version: &str) -> Result<bool, ObjectError> {
+    let property = if version == "2.22" {
+        exact_profile_property
+    } else {
+        exact_property
+    };
+    Ok(property(node, "Posting", "Allow")?
+        && (property(node, "RealTimePosting", "Allow")?
+            || property(node, "RealTimePosting", "Deny")?))
+}
+
+fn verified_platform(
+    project: &ProjectSession,
+    root: Node<'_, '_>,
+    (version, tag): (&str, &str),
+) -> Result<bool, ObjectError> {
+    let Some(build) = project
+        .project()
+        .configuration()
+        .build_settings()
+        .platform_version()
+    else {
+        return Ok(false);
+    };
+    match (build.as_str(), version, tag) {
+        ("8.3.27.2342", "2.20", _) => exact_property(
+            sole_object(root, "Configuration")?,
+            "CompatibilityMode",
+            "Version8_3_27",
+        ),
+        (
+            "8.5.4.2072",
+            "2.22",
+            "Configuration"
+            | "Catalog"
+            | "Document"
+            | "Report"
+            | "DataProcessor"
+            | "ExternalDataSource"
+            | "InformationRegister"
+            | "AccumulationRegister"
+            | "AccountingRegister"
+            | "CalculationRegister"
+            | "Subsystem"
+            | "DocumentJournal"
+            | "ChartOfAccounts"
+            | "ChartOfCalculationTypes"
+            | "ChartOfCharacteristicTypes"
+            | "BusinessProcess"
+            | "Task"
+            | "Constant"
+            | "CommonForm"
+            | "CommonCommand"
+            | "ExchangePlan",
+        ) => exact_platform_modes(root, "Version8_5_4"),
+        _ => Ok(false),
+    }
+}
+
+// XML 2.22 already requires exact Taxi modes in verified_platform.
+fn native_taxi_modes(root: Node<'_, '_>, version: &str) -> bool {
+    match version {
+        "2.20" => exact_platform_modes(root, "Version8_3_27").is_ok_and(|exact| exact),
+        "2.22" => true,
+        _ => false,
+    }
+}
+
+fn exact_platform_modes(root: Node<'_, '_>, compatibility: &str) -> Result<bool, ObjectError> {
+    let config = sole_object(root, "Configuration")?;
+    Ok(
+        exact_profile_property(config, "CompatibilityMode", compatibility)?
+            && exact_profile_property(
+                config,
+                "ConfigurationExtensionCompatibilityMode",
+                compatibility,
+            )?
+            && exact_profile_property(config, "InterfaceCompatibilityMode", "Taxi")?,
+    )
+}
+
 fn own_name(name: &str, prefix: &str) -> bool {
     name.starts_with(prefix) && name != prefix
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_profile_value_preserves_scalar_and_duplicate_guards() {
+        for (fields, extra, expected) in [
+            ("<Mode> Turnovers </Mode>", "", Ok(Some("Turnovers"))),
+            ("<Mode><!--vendor-->Balance</Mode>", "", Ok(None)),
+            ("<Mode>Balance<!--vendor-->Turnovers</Mode>", "", Ok(None)),
+            ("<Mode>Balance</Mode><Mode>Balance</Mode>", "", Ok(None)),
+            (
+                "<Mode>Balance</Mode><Mode xmlns='urn:other'>Balance</Mode>",
+                "",
+                Ok(None),
+            ),
+            ("<Mode x='1'>Balance</Mode>", "", Ok(None)),
+            ("<Mode><Nested/>Balance</Mode>", "", Ok(None)),
+            (
+                "",
+                "<Properties><Mode>Balance</Mode></Properties>",
+                Ok(None),
+            ),
+            ("<Mode>Balance</Mode>", "<Properties/>", Err(())),
+        ] {
+            let text =
+                format!("<Target xmlns='{MD}'><Properties>{fields}</Properties>{extra}</Target>");
+            let doc = xml::document(&text).unwrap();
+            let node = doc.root_element();
+            assert_eq!(exact_profile_value(node, "Mode").map_err(|_| ()), expected);
+            for value in ["Balance", "Turnovers"] {
+                let prior = (|| {
+                    Ok::<_, ObjectError>(
+                        profile_field(node, "Mode").is_some()
+                            && exact_property(node, "Mode", value)?,
+                    )
+                })();
+                assert_eq!(
+                    exact_profile_property(node, "Mode", value).map_err(|_| ()),
+                    prior.map_err(|_| ())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn journal_registration_rechecks_exact_requested_declarations_without_early_exit() {
+        let members = ["First".to_owned(), "Second".to_owned()]
+            .into_iter()
+            .collect();
+        for (collections, valid) in [
+            (
+                "<ChildObjects><Document>Second</Document><Document>First</Document><Document>Other</Document><Document>Other</Document></ChildObjects>",
+                true,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document>First</Document><Document>First</Document></ChildObjects>",
+                false,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document xmlns='urn:other'>First</Document></ChildObjects>",
+                false,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document>First<Unexpected/></Document></ChildObjects>",
+                false,
+            ),
+            (
+                "<ChildObjects><Document>Second</Document><Document>First</Document></ChildObjects><ChildObjects/>",
+                false,
+            ),
+        ] {
+            let text = format!(
+                "<MetaDataObject xmlns='{MD}'><Configuration>{collections}</Configuration></MetaDataObject>"
+            );
+            let doc = xml::document(&text).unwrap();
+            assert_eq!(
+                journal_registration(doc.root_element(), &members).is_ok(),
+                valid
+            );
+        }
+    }
 }

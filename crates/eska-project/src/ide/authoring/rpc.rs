@@ -22,6 +22,14 @@ pub(in crate::ide) fn query(
     args: &Value,
 ) -> Result<Value, Value> {
     match method {
+        "metadata/documentFormWizard" => {
+            let owner: ObjectId = params::decode(&args["owner"])?;
+            let preset = params::decode(&args["preset"])?;
+            project
+                .document_form_wizard(&owner, preset)
+                .map(|state| json!(state))
+                .map_err(super::object_failure)
+        }
         "metadata/objectSchema" => {
             let parent: Option<ObjectId> = args
                 .get("parent")

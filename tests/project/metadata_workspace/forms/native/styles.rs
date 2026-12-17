@@ -441,3 +441,266 @@ fn style_reference_cycle_across_layers_is_bounded_and_keeps_sources_unchanged() 
     );
     assert_eq!(bytes(&directory.0), before);
 }
+
+#[test]
+fn native_style_own_rgb_updates_only_fallback_and_preserves_active_override() {
+    use eska_project_core::project::{
+        metadata_edit::{PropertyChange, ScalarSchema, TextDomain},
+        metadata_model::ObjectId,
+    };
+    let source_bytes = |path: &Path| {
+        let mut snapshot = bytes(path);
+        // The descriptor writer keeps its project-wide lease outside Designer sources.
+        snapshot.remove(Path::new("first/.eska/metadata/write.lock"));
+        snapshot
+    };
+    let matrix = style_matrix();
+    for (case_id, visible_change) in [
+        ("styles-owned-items", true),
+        ("styles-active-own-items", false),
+    ] {
+        let case = matrix["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["id"] == case_id)
+            .unwrap();
+        let (directory, mut workspace, node) = setup_style(case);
+        let before = source_bytes(&directory.0);
+        let project = style_project(&mut workspace, "first");
+        let id = serde_json::from_value::<ObjectId>("style-item:F_ProbeColor".into()).unwrap();
+        let state = project.property_editing(&id).unwrap();
+        assert!(state.writable);
+        let field = state
+            .properties
+            .fields
+            .iter()
+            .find(|field| {
+                matches!(
+                    field.schema,
+                    ScalarSchema::Text {
+                        domain: Some(TextDomain::StyleRgb)
+                    }
+                )
+            })
+            .unwrap();
+        assert_eq!(field.value, "#008800");
+        assert_non_rgb_style_item_boundaries(project);
+        assert!(
+            project
+                .preview_property(
+                    &id,
+                    &state.properties.snapshot,
+                    None,
+                    &field.path,
+                    &PropertyChange::Text {
+                        value: "web:DarkOrange".into()
+                    }
+                )
+                .is_err()
+        );
+        let change = PropertyChange::Text {
+            value: "#007700".into(),
+        };
+        project
+            .preview_property(&id, &state.properties.snapshot, None, &field.path, &change)
+            .unwrap();
+        assert_eq!(source_bytes(&directory.0), before);
+        project
+            .update_property(&id, &state.properties.snapshot, None, &field.path, &change)
+            .unwrap();
+
+        let path = PathBuf::from("first/src/StyleItems/F_ProbeColor.xml");
+        let mut expected = before.clone();
+        let source = String::from_utf8(expected[&path].clone()).unwrap();
+        expected.insert(
+            path,
+            source
+                .replace(">#008800</Value>", ">#007700</Value>")
+                .into_bytes(),
+        );
+        assert_eq!(source_bytes(&directory.0), expected);
+        assert!(
+            project
+                .update_property(&id, &state.properties.snapshot, None, &field.path, &change)
+                .is_err()
+        );
+        let mut appearance = case.clone();
+        if visible_change {
+            appearance["expected"]["color"]["value"] = "#007700".into();
+        }
+        let preview = project
+            .form_preview(&node, Some("native"), FormPreviewInput::default(), None)
+            .unwrap();
+        assert_style(&appearance, &preview);
+
+        let edited = project.property_editing(&id).unwrap();
+        project
+            .undo_property(&id, &edited.properties.snapshot, None, true)
+            .unwrap();
+        assert_eq!(source_bytes(&directory.0), before);
+    }
+}
+
+fn assert_non_rgb_style_item_boundaries(
+    project: &mut crate::backend::project::metadata_workspace::ProjectSession,
+) {
+    use eska_project_core::project::{
+        metadata_edit::{ScalarSchema, TextDomain},
+        metadata_model::ObjectId,
+    };
+    let font = project
+        .property_editing(
+            &serde_json::from_value::<ObjectId>("style-item:F_ProbeFont".into()).unwrap(),
+        )
+        .unwrap();
+    assert!(font.writable);
+    let font_value = font
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key.name == "Value")
+        .unwrap();
+    assert!(matches!(
+        font_value.schema,
+        ScalarSchema::Text {
+            domain: Some(TextDomain::StyleFontHeight)
+        }
+    ));
+    assert!(
+        !project
+            .property_editing(
+                &serde_json::from_value::<ObjectId>("style-item:ProbeColor".into()).unwrap()
+            )
+            .unwrap()
+            .properties
+            .fields
+            .iter()
+            .any(|field| field.path[0].key.name == "Value")
+    );
+}
+
+#[test]
+fn native_style_edit_own_override_keeps_fallback_and_other_items() {
+    use eska_project_core::project::metadata_model::ObjectId;
+    let matrix = style_matrix();
+    let case = matrix["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "styles-active-own-items")
+        .unwrap();
+    let (directory, mut workspace, form) = setup_style(case);
+    let read = || {
+        let mut snapshot = bytes(&directory.0);
+        snapshot.retain(|path, _| !path.components().any(|part| part.as_os_str() == ".eska"));
+        snapshot
+    };
+    let original = read();
+    let style_id = serde_json::from_value::<ObjectId>("style:F_ReportStyle".into()).unwrap();
+    let id = |name| {
+        serde_json::from_value::<ObjectId>(Value::String(format!("style-item:{name}"))).unwrap()
+    };
+    let item = id("F_ProbeColor");
+    let project = style_project(&mut workspace, "first");
+    for name in ["ProbeColor", "ProbeFont", "F_ProbeFont", "Missing"] {
+        assert!(
+            project.style_color_override(&style_id, &id(name)).is_err(),
+            "{name}"
+        );
+    }
+    let initial = project.style_color_override(&style_id, &item).unwrap();
+    assert!(initial.writable);
+    assert_eq!(initial.value, "#FF00FF");
+    assert!(
+        project
+            .edit_style_color_override(&style_id, &item, &initial.snapshot, "web:Red", None)
+            .is_err()
+    );
+    let preview = project
+        .edit_style_color_override(&style_id, &item, &initial.snapshot, "#CC22EE", None)
+        .unwrap();
+    assert_eq!(
+        preview.paths,
+        [PathBuf::from("Styles/F_ReportStyle/Ext/Style.xml")]
+    );
+    assert!(preview.changed);
+    assert_eq!(original, read());
+    assert!(
+        project
+            .edit_style_color_override(
+                &style_id,
+                &item,
+                &initial.snapshot,
+                "#007700",
+                Some(&preview.output_snapshot)
+            )
+            .is_err()
+    );
+    project
+        .edit_style_color_override(
+            &style_id,
+            &item,
+            &initial.snapshot,
+            "#CC22EE",
+            Some(&preview.output_snapshot),
+        )
+        .unwrap();
+    assert!(
+        project
+            .edit_style_color_override(
+                &style_id,
+                &item,
+                &initial.snapshot,
+                "#CC22EE",
+                Some(&preview.output_snapshot)
+            )
+            .is_err()
+    );
+    assert_native_override_only(
+        &original,
+        &read(),
+        &PathBuf::from("first/src").join(&preview.paths[0]),
+    );
+    let mut changed = case.clone();
+    changed["expected"]["color"]["value"] = "#cc22ee".into();
+    let appearance = project
+        .form_preview(&form, Some("native"), FormPreviewInput::default(), None)
+        .unwrap();
+    assert_style(&changed, &appearance);
+    let updated = project.style_color_override(&style_id, &item).unwrap();
+    let revert = project
+        .edit_style_color_override(&style_id, &item, &updated.snapshot, "#FF00FF", None)
+        .unwrap();
+    project
+        .edit_style_color_override(
+            &style_id,
+            &item,
+            &updated.snapshot,
+            "#FF00FF",
+            Some(&revert.output_snapshot),
+        )
+        .unwrap();
+    assert_eq!(original, read());
+}
+
+fn assert_native_override_only(
+    original: &BTreeMap<PathBuf, Vec<u8>>,
+    actual: &BTreeMap<PathBuf, Vec<u8>>,
+    path: &Path,
+) {
+    let mut expected = original.clone();
+    let previous = String::from_utf8(expected[path].clone()).unwrap();
+    expected.insert(
+        path.to_owned(),
+        previous
+            .replace("<Color>#FF00FF</Color>", "<Color>#CC22EE</Color>")
+            .into_bytes(),
+    );
+    let unexpected: Vec<_> = expected
+        .keys()
+        .chain(actual.keys())
+        .filter(|path| expected.get(*path) != actual.get(*path))
+        .collect();
+    assert!(unexpected.is_empty(), "unexpected paths: {unexpected:?}");
+}

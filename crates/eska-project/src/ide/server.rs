@@ -212,6 +212,12 @@ impl Server {
     }
 
     fn authoring_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 116 {
+            capabilities["styleColorOverrides"] = json!(true);
+        }
+        if self.client_minor >= 115 {
+            capabilities["styleColorOverride"] = json!(self.property_editing);
+        }
         if self.client_minor >= 48 {
             capabilities["metadataCreation"] = json!({
                 "schemaVersion":1,"enabled":self.property_editing,
@@ -315,6 +321,9 @@ impl Server {
             result["capabilities"]["sourceLabels"] = json!(true);
         }
         self.authoring_capabilities(&mut result["capabilities"]);
+        if self.client_minor >= 114 {
+            result["capabilities"]["documentFormWizard"] = json!(self.property_editing);
+        }
         if self.client_minor >= 25 {
             result["capabilities"]["supportObjects"] = json!(true);
         }

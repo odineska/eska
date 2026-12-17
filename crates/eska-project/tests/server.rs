@@ -329,3 +329,6 @@ mod role_rights;
 
 #[path = "server/external_html_template.rs"]
 mod external_html_template;
+
+#[path = "server/style_color.rs"]
+mod style_color;

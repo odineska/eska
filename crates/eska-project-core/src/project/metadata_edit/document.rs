@@ -73,6 +73,8 @@ pub struct EditingDocument<'a> {
     pub id: &'a ObjectId,
     pub parent: Option<ObjectId>,
     pub predefined: bool,
+    /// Registration and extension ownership gate typed style scalars (RGB and font height).
+    pub own_style_scalars: bool,
     pub profile: EditingProfile,
 }
 
@@ -161,6 +163,7 @@ impl EditingDocument<'_> {
             ));
         }
         append_external_table_fields(properties, &mut fields);
+        append_optional_scalars(properties, &mut fields);
         append_external_root_field(properties, self.id, &mut fields, &mut read_only_properties);
         for rule in type_rules.into_iter().filter(|rule| {
             !properties
@@ -335,6 +338,16 @@ impl EditingDocument<'_> {
                 super::reference_lists::replace(self.input, node, domain, values)?
             }
             PropertyChange::Text { value }
+                if matches!(
+                    field.schema,
+                    ScalarSchema::Text {
+                        domain: Some(super::TextDomain::StyleFontHeight)
+                    }
+                ) =>
+            {
+                super::style_font_height::replace(self.input, node, value)?
+            }
+            PropertyChange::Text { value }
                 if matches!(field.schema, ScalarSchema::Decimal { nullable: true }) =>
             {
                 super::values::replace_bound(self.input, node, value)?
@@ -426,7 +439,8 @@ impl EditingDocument<'_> {
                 super::reference_lists::insert(self.input, properties, rule, values)?
             }
             PropertyChange::Text { value }
-                if schema::external_table_scalar(&step.key.name, properties).is_some() =>
+                if missing_registered_scalar(&step.key.name, properties).is_some()
+                    || schema::external_table_scalar(&step.key.name, properties).is_some() =>
             {
                 if value.is_empty() {
                     EditPlan::from_replacements(self.input, Vec::new())?
@@ -471,7 +485,30 @@ impl EditingDocument<'_> {
         step: &FieldStep,
         fields: &mut Vec<EditableField>,
     ) {
-        if node.has_tag_name((schema::MD, "Type")) && queue_qualifier_profile(class).is_some() {
+        if self.own_style_scalars && node.has_tag_name((schema::MD, "Value")) {
+            let style_field = schema::style_rgb_schema(node)
+                .map(|schema| (schema, node.text().unwrap_or_default()))
+                .or_else(|| {
+                    super::style_font_height::height(self.input, node).map(|height| {
+                        (
+                            ScalarSchema::Text {
+                                domain: Some(super::TextDomain::StyleFontHeight),
+                            },
+                            height.value(),
+                        )
+                    })
+                });
+            if let Some((schema, value)) = style_field {
+                fields.push(EditableField {
+                    path: vec![step.clone()],
+                    value: value.to_owned(),
+                    schema,
+                    language: None,
+                });
+            }
+        } else if node.has_tag_name((schema::MD, "Type"))
+            && queue_qualifier_profile(class).is_some()
+        {
             self.visit_queue_type(class, properties, node, step, fields);
         } else {
             let kind = schema::field_type(class, node, true, self.profile);
@@ -679,6 +716,14 @@ fn queue_qualifiers<'a, 'i>(
         .then_some((group, editable))
 }
 
+fn append_optional_scalars(properties: Node<'_, '_>, fields: &mut Vec<EditableField>) {
+    for name in OPTIONAL_REGISTERED_SCALARS {
+        if let Some(schema) = missing_registered_scalar(name, properties) {
+            fields.push(container_field(name, schema));
+        }
+    }
+}
+
 fn append_external_root_field(
     properties: Node<'_, '_>,
     id: &ObjectId,
@@ -702,6 +747,40 @@ fn append_external_table_fields(properties: Node<'_, '_>, fields: &mut Vec<Edita
         {
             fields.push(container_field(property, schema));
         }
+    }
+}
+
+const OPTIONAL_REGISTERED_SCALARS: [&str; 3] = [
+    "DefaultObjectForm",
+    "DefaultListForm",
+    "IncludeInCommandInterface",
+];
+
+/// Native optional scalar properties omitted in the clean object templates.
+fn missing_registered_scalar(name: &str, properties: Node<'_, '_>) -> Option<ScalarSchema> {
+    let owner = properties.parent_element()?;
+    let root = owner.parent_element()?;
+    if !properties.has_tag_name((schema::MD, "Properties"))
+        || !root.has_tag_name((schema::MD, "MetaDataObject"))
+        || !matches!(root.attribute("version"), Some("2.20" | "2.21" | "2.22"))
+        || properties
+            .children()
+            .any(|node| node.has_tag_name((schema::MD, name)))
+    {
+        return None;
+    }
+    match name {
+        "DefaultObjectForm" | "DefaultListForm" if owner.has_tag_name((schema::MD, "Document")) => {
+            Some(ScalarSchema::Reference {
+                domain: "DocumentForm".to_owned(),
+                nullable: true,
+                reference_type: None,
+            })
+        }
+        "IncludeInCommandInterface" if owner.has_tag_name((schema::MD, "Subsystem")) => {
+            Some(ScalarSchema::Boolean)
+        }
+        _ => None,
     }
 }
 

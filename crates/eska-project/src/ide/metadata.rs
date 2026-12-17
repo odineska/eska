@@ -10,7 +10,7 @@ use eska_project_core::project::{
     configurator::TreeOptions,
     metadata_model::{NodeId, ObjectId},
     metadata_workspace::{
-        ProjectSession, SpreadsheetCellCursor,
+        ProjectSession, SpreadsheetCellCursor, WorkspaceError,
         search::{IndexFailure, SearchOptions},
     },
 };
@@ -27,6 +27,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/undoProperty"
                 | "metadata/renameApply"
                 | "metadata/roleRightsApply"
+                | "metadata/styleColorOverrideApply"
                 | "metadata/spreadsheetCellApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
@@ -40,7 +41,7 @@ pub(super) fn writes(method: &str) -> bool {
 
 /// Recognize request-only methods before validating metadata parameters.
 pub(super) fn is_method(method: &str) -> bool {
-    if super::resource_import::method(method).is_some() {
+    if style_color_method(method) || super::resource_import::method(method).is_some() {
         return true;
     }
     matches!(
@@ -75,6 +76,7 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/creationSchema"
             | "metadata/previewCreate"
             | "metadata/create"
+            | "metadata/documentFormWizard"
             | "metadata/objectSchema"
             | "metadata/previewObject"
             | "metadata/applyObject"
@@ -136,14 +138,20 @@ impl Server {
             .workspace
             .project_mut(&state.scope)
             .map_err(|failure| errors::workspace(&failure))?;
-        let result = if role_method(method) {
-            if method != "metadata/roleRights" && !self.property_editing {
-                return Err(domain(
-                    "property_read_only",
-                    json!({"reason":"client_read_only"}),
-                ));
-            }
-            role_request(project, state, &session.id, method, args, events)
+        let result = if style_color_method(method) {
+            style_color_request(
+                project,
+                state,
+                &session.id,
+                method,
+                args,
+                events,
+                self.property_editing,
+            )
+        } else if role_method(method) {
+            check_pair_edit_access(self.property_editing, method == "metadata/roleRights")?;
+            let context = (&self.labels, session.id.as_str());
+            role_request(context, project, state, (method, args), events)
         } else if let Some(action) = super::resource_import::method(method) {
             let access = check_resource_access(
                 self.property_editing,
@@ -192,10 +200,7 @@ impl Server {
                     self.client_minor,
                     self.property_editing,
                 );
-                result["sessionId"] = json!(session.id);
-                result["projectId"] = json!(state.id);
-                result["generation"] = json!(project.generation().to_string());
-                result["eventSequence"] = json!(state.event.to_string());
+                attach_context(&mut result, &session.id, state, project.generation());
                 Ok(result)
             })
             .map_err(|mut failure| {
@@ -207,6 +212,13 @@ impl Server {
                 failure
             })
     }
+}
+
+fn attach_context(result: &mut Value, session_id: &str, state: &ProjectState, generation: u64) {
+    result["sessionId"] = json!(session_id);
+    result["projectId"] = json!(state.id);
+    result["generation"] = json!(generation.to_string());
+    result["eventSequence"] = json!(state.event.to_string());
 }
 
 fn style_items(
@@ -258,6 +270,16 @@ fn check_resource_access(
     }
 }
 
+fn check_pair_edit_access(writable: bool, read_only_request: bool) -> Result<(), Value> {
+    if !writable && !read_only_request {
+        return Err(domain(
+            "property_read_only",
+            json!({"reason":"client_read_only"}),
+        ));
+    }
+    Ok(())
+}
+
 fn role_method(method: &str) -> bool {
     matches!(
         method,
@@ -265,10 +287,21 @@ fn role_method(method: &str) -> bool {
     )
 }
 
+fn style_color_method(method: &str) -> bool {
+    matches!(
+        method,
+        "metadata/styleColorOverride"
+            | "metadata/styleColorOverrides"
+            | "metadata/styleColorOverridePreview"
+            | "metadata/styleColorOverrideApply"
+    )
+}
+
 fn has_writable_field(method: &str) -> bool {
     matches!(
         method,
         "metadata/roleRights"
+            | "metadata/styleColorOverride"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/externalSpreadsheetCell"
@@ -294,6 +327,15 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/documentFormWizard" => 114,
+        "metadata/styleColorOverrides" => 116,
+        method if style_color_method(method) => 115,
+        "metadata/previewObject" | "metadata/applyObject"
+            if args["request"]["operation"] == "create-document-form"
+                || args["prepared"]["request"]["operation"] == "create-document-form" =>
+        {
+            114
+        }
         "metadata/objectSchema"
         | "metadata/previewObject"
         | "metadata/applyObject"
@@ -561,6 +603,9 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
 }
 
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    if method == "metadata/documentFormWizard" && !writable {
+        result["supported"] = json!(false);
+    }
     if minor < 59 || !writable {
         let nodes = match method {
             "metadata/previewFormEdit" => result
@@ -715,6 +760,7 @@ fn metadata_request(
         }
         "metadata/create" => super::creation::apply(session, state, project, args, events),
         "metadata/objectSchema"
+        | "metadata/documentFormWizard"
         | "metadata/previewObject"
         | "metadata/formEditSchema"
         | "metadata/formEditHistory"
@@ -797,12 +843,78 @@ pub fn spreadsheet_cell(
     Ok(result)
 }
 
-fn role_request(
+fn style_color_request(
     project: &mut ProjectSession,
     state: &mut ProjectState,
     session: &str,
     method: &str,
     args: &Value,
+    events: &mut Vec<Value>,
+    writable: bool,
+) -> Result<Value, Value> {
+    check_metadata_request(project, state, method, args)?;
+    check_pair_edit_access(
+        writable,
+        matches!(
+            method,
+            "metadata/styleColorOverride" | "metadata/styleColorOverrides"
+        ),
+    )?;
+    let style: ObjectId = params::decode(&args["styleId"])?;
+    let fail = super::authoring::object_failure;
+    if method == "metadata/styleColorOverrides" {
+        let mut items = project.style_override_rows(&style).map_err(fail)?;
+        if !writable {
+            for row in &mut items {
+                row.writable = false;
+            }
+        }
+        return Ok(json!({"items":items}));
+    }
+    let item: ObjectId = params::decode(&args["itemId"])?;
+    if method == "metadata/styleColorOverride" {
+        let read = project.style_color_override(&style, &item).map_err(fail)?;
+        let mut result = json!(read);
+        result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
+        return Ok(result);
+    }
+    let text = |key| args[key].as_str().ok_or_else(|| error(-32602));
+    let output = if method == "metadata/styleColorOverrideApply" {
+        if state.event == u64::MAX {
+            return Err(domain("generation_exhausted", json!({})));
+        }
+        Some(text("outputSnapshot")?)
+    } else {
+        None
+    };
+    let generation = project.generation();
+    let result = project
+        .edit_style_color_override(&style, &item, text("snapshot")?, text("value")?, output)
+        .map_err(fail);
+    let committed = result
+        .as_ref()
+        .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");
+    if generation != project.generation() || committed {
+        state.refresh = result.is_err();
+        let affected = if committed {
+            Value::Null
+        } else {
+            json!([style])
+        };
+        changed(session, state, project, affected, events)?;
+        Server::progress_event(session, state, project, events);
+    }
+    let edit = result?;
+    let mut result = json!(edit);
+    result["paths"] = json!(edit.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
+    Ok(result)
+}
+
+fn role_request(
+    (labels, session): (&dto::Labels, &str),
+    project: &mut ProjectSession,
+    state: &mut ProjectState,
+    (method, args): (&str, &Value),
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
@@ -815,7 +927,7 @@ fn role_request(
         let read = project
             .role_rights(ids.0.as_ref(), ids.1.as_ref())
             .map_err(fail)?;
-        let mut result = json!(read);
+        let mut result = super::authoring::role_rights_result(labels, &read);
         result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
         return Ok(result);
     }
@@ -1034,14 +1146,24 @@ fn reveal_source(
     Ok(json!({"source":dto::source(&navigation.source),"nodes":nodes}))
 }
 
-/// Reuse visible ancestry before asking the lazy index to reveal an unloaded object.
+/// Reuse visible and indexed ancestry, then walk declarations when an invalidation
+/// temporarily removes a known exact identity from the lazy index.
 fn reveal_ancestry(project: &mut ProjectSession, id: &ObjectId) -> Result<Vec<NodeId>, Value> {
     if let Ok(ancestry) = project.ancestry(&NodeId::Object(id.clone())) {
         return Ok(ancestry);
     }
-    project
-        .reveal_indexed_object(id)
-        .map_err(|failure| errors::workspace(&failure))
+    match project.reveal_indexed_object(id) {
+        Ok(ancestry) => Ok(ancestry),
+        Err(failure @ WorkspaceError::UnknownObject(_)) => {
+            if project.reveal_declared_object(id).is_err() {
+                return Err(errors::workspace(&failure));
+            }
+            project
+                .ancestry(&NodeId::Object(id.clone()))
+                .map_err(|failure| errors::workspace(&failure))
+        }
+        Err(failure) => Err(errors::workspace(&failure)),
+    }
 }
 
 /// Mutations publish an ordered invalidation once; clients must never replay them after a lost reply.

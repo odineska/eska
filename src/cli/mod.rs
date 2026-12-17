@@ -18,6 +18,14 @@ pub fn run() -> ExitCode {
     {
         return code;
     }
+    // Tools returns locale-independent JSON. Avoid loading all localization and help text
+    // on every successful machine invocation, retaining ordinary localized help and errors.
+    if args.iter().skip(1).any(|arg| arg == "tools")
+        && let Some(cli) = Cli::parse_machine(&args)
+        && let Some(commands::Commands::Tools(tools)) = cli.command.as_ref()
+    {
+        return tools.run(&cli.project_dir);
+    }
     let cli_locale = args::bootstrap_lang(&args);
     let locale = resolve_locale_from_environment(cli_locale.as_deref());
     let localizer = match Localizer::try_new(locale) {
@@ -34,9 +42,11 @@ pub fn run() -> ExitCode {
 impl Cli {
     /// Runs the selected command, or validates a project, in the UI locale.
     pub fn run(&self, localizer: &Localizer) -> ExitCode {
-        if let Err(code) = eska_presentation::components::verify_installation("eska", localizer) {
-            return code;
-        }
-        commands::run(self.command.as_ref(), localizer, &self.process_args)
+        commands::run(
+            self.command.as_ref(),
+            localizer,
+            &self.process_args,
+            &self.project_dir,
+        )
     }
 }

@@ -4,6 +4,8 @@ mod html_page_add;
 pub use html_page_add::{HtmlPageAddEdit, HtmlPageAddState};
 mod role_rights;
 pub use role_rights::{RoleChange, RoleRights};
+mod style_color;
+pub use style_color::{StyleColorEdit, StyleColorOverride, StyleOverrideKind, StyleOverrideRow};
 mod spreadsheet_cell;
 pub use spreadsheet_cell::{
     SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
