@@ -41,7 +41,7 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
 ];
-// Native Catalog XML 2.20, with canonical same-owner input fields.
+// Native Catalog XML 2.20 and 2.22, with canonical same-owner input fields.
 const CATALOG_INPUT_RIGHTS: &[Rule] = &[("InputByString", &["Read", "View"])];
 // Native XML 2.20 and 2.22 Document: Posting=Allow, RealTimePosting=Allow or Deny.
 const POSTING_RIGHTS: &[Rule] = &[
@@ -1518,7 +1518,7 @@ fn ordinary_document_or_catalog_profile(
     }
     // Reuse the descriptor projection already loaded and parsed by role_rights.
     // In particular a large Catalog remains eligible for all previous rights.
-    if tag != "Catalog" || version != "2.20" || descriptor_size > 64 * 1024 {
+    if tag != "Catalog" || !matches!(version, "2.20" | "2.22") || descriptor_size > 64 * 1024 {
         return Ok(None);
     }
     let Some(input) = profile_field(node, "InputByString") else {

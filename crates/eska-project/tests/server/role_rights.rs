@@ -5494,12 +5494,42 @@ fn check_common_command_rights(version: &str, build: &str, compatibility: &str, 
 
 #[test]
 fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
-    const CATALOG: &str =
-        include_str!("../fixtures/role-rights-catalog-input-string-2.20/Клиенты.xml");
-    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>Клиенты</Catalog><Document>Other</Document></ChildObjects></Configuration></MetaDataObject>"#;
-    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
-    const DOCUMENT: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Document uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Other</Name><Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting></Properties></Document></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.Клиенты</name><right><name>InputByString</name><value>false</value></right></object><object><name>Document.Other</name><right><name>InputByString</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    check_catalog_input_by_string(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-catalog-input-string-2.20/Клиенты.xml"),
+    );
+}
+
+#[test]
+fn role_rights_catalog_input_by_string_requires_the_native_854_profile() {
+    check_catalog_input_by_string(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-catalog-input-string-2.22/Клиенты.xml"),
+    );
+}
+
+fn check_catalog_input_by_string(
+    version: &str,
+    build: &str,
+    compatibility: &str,
+    catalog_xml: &str,
+) {
+    let config_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>Клиенты</Catalog><Document>Other</Document></ChildObjects></Configuration></MetaDataObject>"#
+    );
+    let role_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
+    );
+    let document_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Document uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Other</Name><Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting></Properties></Document></MetaDataObject>"#
+    );
+    let old_rights = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Catalog.Клиенты</name><right><name>InputByString</name><value>false</value></right></object><object><name>Document.Other</name><right><name>InputByString</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+    );
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -5513,14 +5543,14 @@ fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
     };
     fs::write(
         &settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let role = write("Roles/Operator.xml", ROLE);
-    let catalog = write("Catalogs/Клиенты.xml", CATALOG);
-    let document = write("Documents/Other.xml", DOCUMENT);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config = write("Configuration.xml", config_xml.as_str());
+    let role = write("Roles/Operator.xml", role_xml.as_str());
+    let catalog = write("Catalogs/Клиенты.xml", catalog_xml);
+    let document = write("Documents/Other.xml", document_xml.as_str());
+    let body = write("Roles/Operator/Ext/Rights.xml", old_rights.as_str());
 
     let mut client = Client::new(&root, "ru");
     let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
@@ -5550,14 +5580,14 @@ fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
     for (path, old, changed, deletion_editable) in [
         (
             &catalog,
-            CATALOG,
-            CATALOG.replace("StandardAttribute.Description", "StandardAttribute.Code"),
+            catalog_xml,
+            catalog_xml.replace("StandardAttribute.Description", "StandardAttribute.Code"),
             true,
         ),
         (
             &catalog,
-            CATALOG,
-            CATALOG.replace(
+            catalog_xml,
+            catalog_xml.replace(
                 "Catalog.Клиенты.StandardAttribute.Code",
                 "Catalog.Other.StandardAttribute.Code",
             ),
@@ -5565,56 +5595,65 @@ fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
         ),
         (
             &catalog,
-            CATALOG,
-            CATALOG.replace("<xr:Field>", "<xr:Field xmlns:xr='urn:unknown'>"),
+            catalog_xml,
+            catalog_xml.replace("<xr:Field>", "<xr:Field xmlns:xr='urn:unknown'>"),
             true,
         ),
         (
             &catalog,
-            CATALOG,
-            CATALOG.replace("OnInputByString>Begin", "OnInputByString>AnyPart"),
+            catalog_xml,
+            catalog_xml.replace("OnInputByString>Begin", "OnInputByString>AnyPart"),
             true,
         ),
         (
             &catalog,
-            CATALOG,
-            CATALOG.replace("OnInputByString>DontUse", "OnInputByString>Use"),
+            catalog_xml,
+            catalog_xml.replace("OnInputByString>DontUse", "OnInputByString>Use"),
             true,
         ),
         (
             &catalog,
-            CATALOG,
-            CATALOG.replace("OnInputByString>Directly", "OnInputByString>Background"),
+            catalog_xml,
+            catalog_xml.replace("OnInputByString>Directly", "OnInputByString>Background"),
             true,
         ),
         (
             &catalog,
-            CATALOG,
-            format!("{CATALOG}{}", " ".repeat(64 * 1024)),
+            catalog_xml,
+            format!("{catalog_xml}{}", " ".repeat(64 * 1024)),
             true,
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<CompatibilityMode>{compatibility}"),
+                "<CompatibilityMode>DontUse",
+            ),
+            false,
+        ),
+        (
+            &config,
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
                 "<ConfigurationExtensionCompatibilityMode>DontUse",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
+            config_xml.as_str(),
+            config_xml.replace(
                 "<InterfaceCompatibilityMode>Taxi",
                 "<InterfaceCompatibilityMode>Version8_2",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            old_rights.as_str(),
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
             false,
         ),
     ] {
@@ -5636,7 +5675,11 @@ fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
         assert_eq!(
             fs::read_to_string(&body).unwrap(),
-            if path == &body { changed.as_str() } else { OLD }
+            if path == &body {
+                changed.as_str()
+            } else {
+                old_rights.as_str()
+            }
         );
         fs::write(path, old).unwrap();
     }
@@ -5668,15 +5711,15 @@ fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
             changes.reverse();
         }
     }
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     args["changes"] =
         json!(["Read", "View", "InputByString"].map(|name| json!({"name":name,"enabled":true})));
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    fs::write(&catalog, format!("{CATALOG}\n")).unwrap();
+    fs::write(&catalog, format!("{catalog_xml}\n")).unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
-    fs::write(&catalog, CATALOG).unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
+    fs::write(&catalog, catalog_xml).unwrap();
     let granted = client.request("metadata/roleRightsApply", &args);
     let paths = granted["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 1);
@@ -5688,7 +5731,7 @@ fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
     let marker = "<object><name>Document.Other";
     assert_eq!(
         updated.split_once(marker).unwrap().1,
-        OLD.split_once(marker).unwrap().1
+        old_rights.split_once(marker).unwrap().1
     );
     args["generation"] = granted["generation"].clone();
     args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
@@ -5705,39 +5748,35 @@ fn role_rights_catalog_input_by_string_requires_the_native_8327_profile() {
     }
     assert_eq!(fs::read_to_string(&body).unwrap(), updated);
     for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&catalog, CATALOG),
-        (&document, DOCUMENT),
+        (&config, config_xml.as_str()),
+        (&role, role_xml.as_str()),
+        (&catalog, catalog_xml),
+        (&document, document_xml.as_str()),
     ] {
         assert_eq!(fs::read_to_string(path).unwrap(), old);
     }
+    args["changes"] = json!([{"name":"InputByString","enabled":false}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    client.request("metadata/roleRightsApply", &args);
+    let cleared = updated.replacen(
+        "<name>InputByString</name><value>true",
+        "<name>InputByString</name><value>false",
+        1,
+    );
+    assert_ne!(cleared, updated);
+    assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
     client.finish();
 
     fs::write(
-        settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+        &catalog,
+        catalog_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
-    for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&catalog, CATALOG),
-        (&document, DOCUMENT),
-        (&body, &updated),
-    ] {
-        fs::write(
-            path,
-            old.replace("version=\"2.20\"", "version=\"2.22\"")
-                .replace("Version8_3_27", "Version8_5_4"),
-        )
-        .unwrap();
-    }
-    let mut windows = Client::new(&root, "ru");
-    windows.request("initialize", &init);
-    let open = windows.request("workspace/open", &open_args);
-    let state = windows.request("metadata/roleRights", &identity(&open));
-    assert_eq!(view(&state, "InputByString"), false);
-    assert_eq!(view(&state, "Delete"), true);
-    windows.finish();
+    let mut mixed = Client::new(&root, "ru");
+    mixed.request("initialize", &init);
+    let open = mixed.request("workspace/open", &open_args);
+    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
+    mixed.finish();
 }
