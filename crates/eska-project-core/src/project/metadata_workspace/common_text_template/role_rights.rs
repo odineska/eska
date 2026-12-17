@@ -12,6 +12,9 @@ use std::{
     path::PathBuf,
 };
 
+mod condition_edit;
+pub use condition_edit::{RestrictionConditionChange, RestrictionConditionEdit};
+
 const NS: &str = "http://v8.1c.ru/8.2/roles";
 const ALLOWED: &[(&str, &[&str])] = &[
     ("Read", &[]),

@@ -67,6 +67,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     RoleRightsApply(InputArgs),
     #[command(disable_help_flag = true)]
+    RoleRestrictionPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    RoleRestrictionApply(InputArgs),
+    #[command(disable_help_flag = true)]
     StyleColorOverride(StyleColorOverrideArgs),
     #[command(disable_help_flag = true)]
     StyleColorOverridePreview(InputArgs),
@@ -446,6 +450,8 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "role-rights",
         "role-rights-preview",
         "role-rights-apply",
+        "role-restriction-preview",
+        "role-restriction-apply",
         "common-picture-preview",
         "common-picture-apply",
         "common-binary-template",
@@ -523,6 +529,32 @@ fn localize_style_color(command: clap::Command, name: &str, locale: &Localizer) 
     }
 }
 
+fn is_role_command(name: &str) -> bool {
+    matches!(
+        name,
+        "role-rights"
+            | "role-rights-preview"
+            | "role-rights-apply"
+            | "role-restriction-preview"
+            | "role-restriction-apply"
+    )
+}
+
+fn localize_role_command(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
+    if name == "role-rights" {
+        command
+            .mut_arg("object", |arg| {
+                arg.help(locale.text("metadata-role-object-help"))
+            })
+            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")))
+            .mut_arg("restrictions", |arg| {
+                arg.help(locale.text("metadata-role-restrictions-help"))
+            })
+    } else {
+        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+    }
+}
+
 fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
     let command = command
         .about(locale.text(&format!("metadata-{name}-about")))
@@ -541,17 +573,8 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
         command.mut_arg("object", |arg| {
             arg.help(locale.text("metadata-object-help"))
         })
-    } else if name == "role-rights" {
-        command
-            .mut_arg("object", |arg| {
-                arg.help(locale.text("metadata-role-object-help"))
-            })
-            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")))
-            .mut_arg("restrictions", |arg| {
-                arg.help(locale.text("metadata-role-restrictions-help"))
-            })
-    } else if matches!(name, "role-rights-preview" | "role-rights-apply") {
-        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+    } else if is_role_command(name) {
+        localize_role_command(command, name, locale)
     } else if name == "common-html-template" {
         command
             .mut_arg("object", |arg| {

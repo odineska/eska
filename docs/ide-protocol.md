@@ -3389,3 +3389,31 @@ API до 1.56 получает прежний профиль и не получ�
 конфигурации 8.3.27.2342 XML 2.20, двумя режимами Version8_3_27, Taxi и явным
 каноническим `setForNewObjects=false`. Другие профили не затрагивают прежние
 команды просмотра и редактирования обычных прав.
+
+### API 1.118: замена одного литерального условия роли
+
+`capabilities.roleRestrictionEditing:true` требует `allowPropertyEdits:true`.
+`metadata/roleRestrictionPreview` и `metadata/roleRestrictionApply` получают
+контекст проекта, `objectId`, `roleId`, `snapshot` из `metadata/roleRights`
+и `change:{blockIndex,before,condition}`. `blockIndex` считается с нуля по
+порядку записанных блоков права `Read`. `before` — точный исходный текст,
+`condition` — единственная замена. Предпросмотр возвращает `right`,
+`blockIndex`, `fields`, `before`, `after`, `paths`, `snapshot`
+и `outputSnapshot`; применение требует ещё и этот `outputSnapshot`.
+Оба доказательства проверяются заново. Предпросмотр не пишет исходники.
+
+CLI: `metadata role-restriction-preview REQUEST.json` и
+`metadata role-restriction-apply REQUEST.json`. Запрос CLI содержит
+`schemaVersion:1` и те же поля операции без контекста RPC.
+Старые `metadata/roleRightsPreview/Apply` не редактируют ограниченное право.
+
+Записывается только содержимое одного существующего `condition` в
+`Rights.xml`. Поддерживаются ровно два нативно проверенных двублочных профиля
+явного `Document.Read=true` в основной конфигурации 8.3.27.2342 XML 2.20:
+первый блок без полей (соседний `Ref`) или второй с `Number, Ref`
+(первый без полей). Соседний блок содержит `ГДЕ 1 = 1`. Доступна только
+замена `ГДЕ ИСТИНА` ↔ `ГДЕ ЛОЖЬ`. Дополнительно к профилю чтения
+проверяются `setForAttributesByDefault=true` и
+`independentRightsOfChildObjects=false`. Другие условия остаются только
+для чтения. Добавление и удаление блоков, шаблоны, обычные права и
+вычисление фактического доступа не входят в контракт.

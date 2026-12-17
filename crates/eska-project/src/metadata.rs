@@ -429,7 +429,9 @@ fn resource_command(
         }
         MetadataCommand::RoleRights(_)
         | MetadataCommand::RoleRightsPreview(_)
-        | MetadataCommand::RoleRightsApply(_) => role_rights_command(project, command),
+        | MetadataCommand::RoleRightsApply(_)
+        | MetadataCommand::RoleRestrictionPreview(_)
+        | MetadataCommand::RoleRestrictionApply(_) => role_rights_command(project, command),
         MetadataCommand::StyleColorOverride(_)
         | MetadataCommand::StyleColorOverridePreview(_)
         | MetadataCommand::StyleColorOverrideApply(_) => {
@@ -1410,8 +1412,52 @@ fn role_rights_command(
                 .map(|result| json!(result))
                 .map_err(object_failure)
         }
+        MetadataCommand::RoleRestrictionPreview(args)
+        | MetadataCommand::RoleRestrictionApply(args) => role_restriction_command(
+            project,
+            &args.input,
+            matches!(command, MetadataCommand::RoleRestrictionApply(_)),
+        ),
         _ => Err(failure("invalid_request")),
     }
+}
+
+fn role_restriction_command(
+    project: &mut ProjectSession,
+    path: &std::path::Path,
+    apply: bool,
+) -> Result<Value, Value> {
+    let input = read_input(
+        path,
+        &[
+            "schemaVersion",
+            "objectId",
+            "roleId",
+            "snapshot",
+            "change",
+            "outputSnapshot",
+        ],
+    )?;
+    let parse_id =
+        |name| serde_json::from_value(input[name].clone()).map_err(|_| failure("invalid_request"));
+    let text = |name| {
+        input[name]
+            .as_str()
+            .ok_or_else(|| failure("invalid_request"))
+    };
+    let change =
+        serde_json::from_value(input["change"].clone()).map_err(|_| failure("invalid_request"))?;
+    let output = apply.then(|| text("outputSnapshot")).transpose()?;
+    project
+        .edit_role_restriction_condition(
+            &parse_id("objectId")?,
+            &parse_id("roleId")?,
+            text("snapshot")?,
+            &change,
+            output,
+        )
+        .map(|output| json!(output))
+        .map_err(crate::ide::authoring::object_failure)
 }
 
 fn common_picture_command(

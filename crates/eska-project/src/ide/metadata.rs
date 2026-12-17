@@ -27,6 +27,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/undoProperty"
                 | "metadata/renameApply"
                 | "metadata/roleRightsApply"
+                | "metadata/roleRestrictionApply"
                 | "metadata/styleColorOverrideApply"
                 | "metadata/spreadsheetCellApply"
                 | "metadata/externalSpreadsheetCellApply"
@@ -41,7 +42,10 @@ pub(super) fn writes(method: &str) -> bool {
 
 /// Recognize request-only methods before validating metadata parameters.
 pub(super) fn is_method(method: &str) -> bool {
-    if style_color_method(method) || super::resource_import::method(method).is_some() {
+    if style_color_method(method)
+        || restriction_edit_method(method)
+        || super::resource_import::method(method).is_some()
+    {
         return true;
     }
     matches!(
@@ -148,7 +152,7 @@ impl Server {
                 events,
                 self.property_editing,
             )
-        } else if role_method(method) {
+        } else if role_method(method) || restriction_edit_method(method) {
             check_pair_edit_access(self.property_editing, method == "metadata/roleRights")?;
             let context = (&self.labels, session.id.as_str());
             role_request(context, project, state, (method, args), events)
@@ -287,6 +291,13 @@ fn role_method(method: &str) -> bool {
     )
 }
 
+fn restriction_edit_method(method: &str) -> bool {
+    matches!(
+        method,
+        "metadata/roleRestrictionPreview" | "metadata/roleRestrictionApply"
+    )
+}
+
 fn style_color_method(method: &str) -> bool {
     matches!(
         method,
@@ -352,6 +363,7 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         "metadata/predefinedMoveTargets"
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
+        method if restriction_edit_method(method) => 118,
         "metadata/roleRights" if args["includeRestrictions"] == true => 117,
         method if role_method(method) => 86,
         "metadata/externalSpreadsheetCells"
@@ -940,9 +952,7 @@ fn role_request(
     let (Some(object), Some(role)) = ids else {
         return Err(error(-32602));
     };
-    let changes: Vec<eska_project_core::project::metadata_workspace::RoleChange> =
-        params::decode(&args["changes"])?;
-    let output = if method == "metadata/roleRightsApply" {
+    let output = if writes(method) {
         if state.event == u64::MAX {
             return Err(domain("generation_exhausted", json!({})));
         }
@@ -955,9 +965,19 @@ fn role_request(
         None
     };
     let generation = project.generation();
-    let result = project
-        .edit_role_rights(&object, &role, snapshot, &changes, output)
-        .map_err(fail);
+    let result = if restriction_edit_method(method) {
+        let change = params::decode(&args["change"])?;
+        project
+            .edit_role_restriction_condition(&object, &role, snapshot, &change, output)
+            .map(|edit| (json!(edit), edit.paths))
+    } else {
+        let changes: Vec<eska_project_core::project::metadata_workspace::RoleChange> =
+            params::decode(&args["changes"])?;
+        project
+            .edit_role_rights(&object, &role, snapshot, &changes, output)
+            .map(|edit| (json!(edit), edit.paths))
+    }
+    .map_err(fail);
     let committed = result
         .as_ref()
         .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");
@@ -966,9 +986,8 @@ fn role_request(
         changed(session, state, project, Value::Null, events)?;
         Server::progress_event(session, state, project, events);
     }
-    let edit = result?;
-    let mut result = json!(edit);
-    result["paths"] = json!(edit.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
+    let (mut result, paths) = result?;
+    result["paths"] = json!(paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
     Ok(result)
 }
 

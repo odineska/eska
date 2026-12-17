@@ -498,8 +498,7 @@ fn object_scope_fixture(
     (src, rights, config, INITIAL)
 }
 
-#[test]
-fn cli_role_restrictions_reads_the_selected_native_role_without_writes() {
+fn cli_restriction_fixture(rights: &'static str) -> (TestDir, [(&'static str, &'static str); 4]) {
     let dir = TestDir::new();
     let root = &dir.0;
     let src = root.join("src");
@@ -516,10 +515,7 @@ fn cli_role_restrictions_reads_the_selected_native_role_without_writes() {
             "Documents/Заявка.xml",
             include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml"),
         ),
-        (
-            "Roles/Operator/Ext/Rights.xml",
-            include_str!("../fixtures/role-restrictions-2.20/local-template-call.xml"),
-        ),
+        ("Roles/Operator/Ext/Rights.xml", rights),
     ];
     for (rel, text) in parts {
         let path = src.join(rel);
@@ -531,6 +527,16 @@ fn cli_role_restrictions_reads_the_selected_native_role_without_writes() {
         "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
     )
     .unwrap();
+    (dir, parts)
+}
+
+#[test]
+fn cli_role_restrictions_reads_the_selected_native_role_without_writes() {
+    let (dir, parts) = cli_restriction_fixture(include_str!(
+        "../fixtures/role-restrictions-2.20/local-template-call.xml"
+    ));
+    let root = &dir.0;
+    let src = root.join("src");
     let run = |args: &[&str]| {
         command(root, "en")
             .args(["metadata", "role-rights"])
@@ -565,5 +571,59 @@ fn cli_role_restrictions_reads_the_selected_native_role_without_writes() {
     assert!(!run(&["--restrictions"]).status.success());
     for (rel, text) in parts {
         assert_eq!(fs::read(src.join(rel)).unwrap(), text.as_bytes());
+    }
+}
+
+#[test]
+fn cli_role_restriction_requires_an_exact_review_and_writes_only_rights_xml() {
+    let old = include_str!("../fixtures/role-restrictions-2.20/write-fieldless-before.xml");
+    let expected = include_str!("../fixtures/role-restrictions-2.20/write-fieldless-after.xml");
+    let (dir, parts) = cli_restriction_fixture(old);
+    let root = &dir.0;
+    let read = command(root, "en")
+        .args([
+            "metadata",
+            "role-rights",
+            "--object",
+            "document:Заявка",
+            "--role",
+            "role:Operator",
+            "--restrictions",
+        ])
+        .output()
+        .unwrap();
+    let snapshot = success(&read)["result"]["snapshot"].clone();
+    let mut request = json!({"schemaVersion":1,"objectId":"document:Заявка",
+        "roleId":"role:Operator","snapshot":snapshot,
+        "change":{"blockIndex":0,"before":"ГДЕ ИСТИНА","condition":"ГДЕ ЛОЖЬ"}});
+    let rights = root.join("src/Roles/Operator/Ext/Rights.xml");
+    let run = |method, request: &serde_json::Value| {
+        let path = root.join("request.json");
+        fs::write(&path, request.to_string()).unwrap();
+        command(root, "en")
+            .args(["metadata", method])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    assert!(!run("role-restriction-apply", &request).status.success());
+    let planned = success(&run("role-restriction-preview", &request));
+    assert_eq!(fs::read_to_string(&rights).unwrap(), old);
+    assert_eq!(planned["result"]["paths"].as_array().unwrap().len(), 1);
+    request["outputSnapshot"] = planned["result"]["outputSnapshot"].clone();
+    let mut wrong = request.clone();
+    wrong["change"]["before"] = json!("#ProbeRule()");
+    assert!(!run("role-restriction-apply", &wrong).status.success());
+    assert_eq!(fs::read_to_string(&rights).unwrap(), old);
+    success(&run("role-restriction-apply", &request));
+    assert!(!run("role-restriction-apply", &request).status.success());
+    assert_eq!(fs::read_to_string(&rights).unwrap(), expected);
+    for (rel, text) in parts {
+        if rel != "Roles/Operator/Ext/Rights.xml" {
+            assert_eq!(
+                fs::read(root.join("src").join(rel)).unwrap(),
+                text.as_bytes()
+            );
+        }
     }
 }

@@ -6829,18 +6829,22 @@ fn denied_accounting_totals_descriptors(xml: &str) -> [(String, bool); 6] {
     ]
 }
 
-fn open_restriction_session(root: &Path, minor: u32) -> (Client, Value) {
+fn open_restriction_session(root: &Path, minor: u32, writable: bool) -> (Client, Value) {
     let mut client = Client::new(root, "ru");
     let hello = client.request(
         "initialize",
         &json!({
             "apiVersion":{"major":1,"minor":minor},
-            "client":{"name":"restrictions","version":"1"}, "allowPropertyEdits":false
+            "client":{"name":"restrictions","version":"1"}, "allowPropertyEdits":writable
         }),
     );
     assert_eq!(
         hello["capabilities"]["roleRestrictionsRead"] == true,
-        minor == 117
+        minor >= 117
+    );
+    assert_eq!(
+        hello["capabilities"]["roleRestrictionEditing"] == true,
+        minor >= 118 && writable
     );
     let open = client.request("workspace/open", &json!({
         "start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
@@ -6867,7 +6871,7 @@ fn role_restrictions_preserve_native_declarations_and_check_old_contract() {
     let fields = include_str!("../fixtures/role-restrictions-2.20/two-fields.xml");
     fixture.old_rights = fields.to_owned();
     fixture.write_rights();
-    let (mut old, mut args) = open_restriction_session(&fixture.root, 116);
+    let (mut old, mut args) = open_restriction_session(&fixture.root, 116, false);
     assert!(
         !old.request("metadata/roleRights", &args)
             .as_object()
@@ -6880,7 +6884,7 @@ fn role_restrictions_preserve_native_declarations_and_check_old_contract() {
         -32601
     );
     old.finish();
-    let (mut client, mut args) = open_restriction_session(&fixture.root, 117);
+    let (mut client, mut args) = open_restriction_session(&fixture.root, 117, false);
     let baseline = client.request("metadata/roleRights", &args);
     args["includeRestrictions"] = json!(true);
     let mut extra = client.request("metadata/roleRights", &args);
@@ -7063,4 +7067,189 @@ fn assert_restriction_profile_denied(
     assert_eq!(fs::read_to_string(&fixture.body).unwrap(), fields);
     assert_eq!(fs::read_to_string(&fixture.config).unwrap(), alternate);
     fs::write(&fixture.config, &fixture.config_xml).unwrap();
+}
+
+#[test]
+fn role_restriction_writes_only_the_reviewed_native_literal() {
+    check_restriction_write(
+        include_str!("../fixtures/role-restrictions-2.20/write-fieldless-before.xml"),
+        include_str!("../fixtures/role-restrictions-2.20/write-fieldless-after.xml"),
+        json!({"blockIndex":0,"before":"ГДЕ ИСТИНА","condition":"ГДЕ ЛОЖЬ"}),
+        &json!([]),
+    );
+    check_restriction_write(
+        include_str!("../fixtures/role-restrictions-2.20/write-two-fields-before.xml"),
+        include_str!("../fixtures/role-restrictions-2.20/write-two-fields-after.xml"),
+        json!({"blockIndex":1,"before":"ГДЕ ЛОЖЬ","condition":"ГДЕ ИСТИНА"}),
+        &json!(["Number", "Ref"]),
+    );
+}
+
+fn check_restriction_write(old: &str, expected: &str, change: Value, fields: &Value) {
+    let fixture = NativeRoleProfile::new(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        "<Document>Заявка</Document>",
+        old.to_owned(),
+    );
+    let descriptor = include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml");
+    let doc = write_role_profile_file(&fixture.root, "Documents/Заявка.xml", descriptor);
+    fixture.write_rights();
+    for (minor, enabled) in [(117, true), (118, false)] {
+        let (mut client, mut args) = open_restriction_session(&fixture.root, minor, enabled);
+        refresh_role_review(&mut client, &mut args);
+        args["change"] = change.clone();
+        let err = client.response("metadata/roleRestrictionPreview", &args);
+        assert!(err.get("error").is_some(), "{err}");
+        if minor < 118 {
+            assert_eq!(err["error"]["code"], -32601);
+        }
+        client.finish();
+    }
+    let (mut client, mut args) = open_restriction_session(&fixture.root, 118, true);
+    refresh_role_review(&mut client, &mut args);
+    args["change"] = change;
+    assert_restriction_forgery_denied(&fixture, &mut client, &args);
+    let planned = client.request("metadata/roleRestrictionPreview", &args);
+    assert_eq!(planned["right"], "Read");
+    assert_eq!(planned.get("fields"), Some(fields));
+    assert_eq!(planned["blockIndex"], args["change"]["blockIndex"]);
+    assert_eq!(planned["before"], args["change"]["before"]);
+    assert_eq!(planned["after"], args["change"]["condition"]);
+    assert_only_operator_rights_written(&planned);
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), old);
+    assert!(
+        client
+            .response("metadata/roleRestrictionApply", &args)
+            .get("error")
+            .is_some()
+    );
+    args["outputSnapshot"] = planned["outputSnapshot"].clone();
+    assert_restriction_stale_denied(&fixture, &mut client, &args);
+    let applied = client.request("metadata/roleRestrictionApply", &args);
+    for key in [
+        "snapshot",
+        "outputSnapshot",
+        "right",
+        "blockIndex",
+        "fields",
+        "before",
+        "after",
+        "paths",
+    ] {
+        assert_eq!(applied[key], planned[key], "{key}");
+    }
+    assert_ne!(applied["generation"], planned["generation"]);
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), expected);
+    assert_eq!(fs::read_to_string(doc).unwrap(), descriptor);
+    assert_eq!(
+        fs::read_to_string(&fixture.config).unwrap(),
+        fixture.config_xml
+    );
+    assert_eq!(fs::read_to_string(&fixture.role).unwrap(), fixture.role_xml);
+    client.finish();
+}
+
+fn assert_restriction_forgery_denied(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+) {
+    for (key, value) in [
+        ("condition", json!("")),
+        ("condition", json!("#ProbeRule()")),
+        ("condition", json!("ГДЕ ИМЯ = 1")),
+        ("condition", args["change"]["before"].clone()),
+        ("blockIndex", json!(99)),
+        ("right", json!("Update")),
+    ] {
+        let mut bad = args.clone();
+        bad["change"][key] = value;
+        assert!(
+            client
+                .response("metadata/roleRestrictionPreview", &bad)
+                .get("error")
+                .is_some()
+        );
+    }
+    let mut bad = args.clone();
+    bad["objectId"] = json!("document:Another");
+    assert!(
+        client
+            .response("metadata/roleRestrictionPreview", &bad)
+            .get("error")
+            .is_some()
+    );
+    let mut legacy = args.clone();
+    legacy["changes"] = json!([{"name":"Read","enabled":false}]);
+    assert!(
+        client
+            .response("metadata/roleRightsPreview", &legacy)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.body).unwrap(),
+        fixture.old_rights
+    );
+}
+
+fn assert_restriction_stale_denied(fixture: &NativeRoleProfile, client: &mut Client, args: &Value) {
+    let base = fixture.old_rights.as_str();
+    let mut output_forged = args.clone();
+    output_forged["outputSnapshot"] = json!("forged");
+    assert!(
+        client
+            .response("metadata/roleRestrictionApply", &output_forged)
+            .get("error")
+            .is_some()
+    );
+    let config_edit = fixture.config_xml.replace(
+        "InterfaceCompatibilityMode>Taxi",
+        "InterfaceCompatibilityMode>Version8_2",
+    );
+    fs::write(&fixture.config, &config_edit).unwrap();
+    assert!(
+        client
+            .response("metadata/roleRestrictionApply", args)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), config_edit);
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), base);
+    fs::write(&fixture.config, &fixture.config_xml).unwrap();
+    for xml in [
+        base.replace("ГДЕ 1 = 1", "ГДЕ 2 = 2"),
+        base.replace("<condition>ГДЕ", "<condition xmlns='urn:unknown'>ГДЕ"),
+        base.replace("ГДЕ 1 = 1", "#ProbeRule()"),
+        base.replace("setForNewObjects>false", "setForNewObjects>true"),
+        base.replace(
+            "<value>true</value>\r\n\t\t\t<restrictionByCondition>",
+            "<value>false</value>\r\n\t\t\t<restrictionByCondition>",
+        ),
+        base.replace(
+            "<condition>ГДЕ 1 = 1</condition>",
+            "<condition>ГДЕ 1 = 1</condition><extension/>",
+        ),
+    ] {
+        assert_ne!(xml, base);
+        fs::write(&fixture.body, &xml).unwrap();
+        assert!(
+            client
+                .response("metadata/roleRestrictionApply", args)
+                .get("error")
+                .is_some()
+        );
+        let mut fresh = args.clone();
+        refresh_role_review(client, &mut fresh);
+        assert!(
+            client
+                .response("metadata/roleRestrictionPreview", &fresh)
+                .get("error")
+                .is_some()
+        );
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), xml);
+    }
+    fs::write(&fixture.body, base).unwrap();
 }
