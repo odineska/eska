@@ -1595,7 +1595,7 @@ fn ordinary_document_or_catalog_profile(
     // Large objects remain eligible for all previous rights.
     let bounded = descriptor_size <= 64 * 1024;
     if tag == "Document" && posting_profile(node, version)? {
-        let input = version == "2.20"
+        let input = matches!(version, "2.20" | "2.22")
             && bounded
             && exact_profile_property(node, "Posting", "Allow")?
             && exact_profile_property(node, "RealTimePosting", "Deny")?

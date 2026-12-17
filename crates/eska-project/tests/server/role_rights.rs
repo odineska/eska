@@ -5838,11 +5838,44 @@ fn check_catalog_input_by_string(
 
 #[test]
 fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
-    const DOCUMENT: &str =
-        include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml");
-    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#;
-    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Document.Заявка</name><right><name>InputByString</name><value>false</value></right><right><name>Read</name><value>true</value></right><right><name>Update</name><value>true</value></right><right><name>Posting</name><value>true</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    check_document_input_by_string(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        "Заявка",
+        include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml"),
+    );
+}
+
+#[test]
+fn role_rights_document_input_by_string_854_preserves_the_native_posting_profile() {
+    check_document_input_by_string(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        "ПробаОбычногоПроведения",
+        include_str!(
+            "../fixtures/role-rights-document-input-string-2.22/ПробаОбычногоПроведения.xml"
+        ),
+    );
+}
+
+fn check_document_input_by_string(
+    version: &str,
+    build: &str,
+    compatibility: &str,
+    name: &str,
+    document_xml: &str,
+) {
+    let config_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Document>{name}</Document></ChildObjects></Configuration></MetaDataObject>"#
+    );
+    let role_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
+    );
+    let old_rights = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Document.{name}</name><right><name>InputByString</name><value>false</value></right><right><name>Read</name><value>true</value></right><right><name>Update</name><value>true</value></right><right><name>Posting</name><value>true</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+    );
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -5856,13 +5889,13 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
     };
     fs::write(
         &settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let role = write("Roles/Operator.xml", ROLE);
-    let document = write("Documents/Заявка.xml", DOCUMENT);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config = write("Configuration.xml", config_xml.as_str());
+    let role = write("Roles/Operator.xml", role_xml.as_str());
+    let document = write(&format!("Documents/{name}.xml"), document_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", old_rights.as_str());
 
     let mut client = Client::new(&root, "ru");
     let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
@@ -5872,7 +5905,7 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
     let identity = |open: &serde_json::Value| {
         let p = &open["projects"][0];
         json!({"sessionId":open["sessionId"],"projectId":p["projectId"],"generation":p["generation"],
-            "objectId":"document:Заявка","roleId":"role:Operator"})
+            "objectId":format!("document:{name}"),"roleId":"role:Operator"})
     };
     let mut args = identity(&open);
     let editable = |state: &serde_json::Value, name: &str| {
@@ -5885,44 +5918,44 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
     for (path, old, changed, posting_editable) in [
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace("<RealTimePosting>Deny", "<RealTimePosting>Allow"),
+            document_xml,
+            document_xml.replace("<RealTimePosting>Deny", "<RealTimePosting>Allow"),
             true,
         ),
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace("<CreateOnInput>Use", "<CreateOnInput>DontUse"),
+            document_xml,
+            document_xml.replace("<CreateOnInput>Use", "<CreateOnInput>DontUse"),
             true,
         ),
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace(
-                "Document.Заявка.StandardAttribute.Number",
+            document_xml,
+            document_xml.replace(
+                &format!("Document.{name}.StandardAttribute.Number"),
                 "Document.Other.StandardAttribute.Number",
             ),
             true,
         ),
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace(
-                "Document.Заявка.StandardAttribute.Number",
-                "Document.Заявка.StandardAttribute.Date",
+            document_xml,
+            document_xml.replace(
+                &format!("Document.{name}.StandardAttribute.Number"),
+                &format!("Document.{name}.StandardAttribute.Date"),
             ),
             true,
         ),
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace("<xr:Field>", "<xr:Field xmlns:xr='urn:unknown'>"),
+            document_xml,
+            document_xml.replace("<xr:Field>", "<xr:Field xmlns:xr='urn:unknown'>"),
             true,
         ),
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace(
+            document_xml,
+            document_xml.replace(
                 "<SearchStringModeOnInputByString>Begin",
                 "<SearchStringModeOnInputByString>AnyPart",
             ),
@@ -5930,8 +5963,8 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
         ),
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace(
+            document_xml,
+            document_xml.replace(
                 "<FullTextSearchOnInputByString>DontUse",
                 "<FullTextSearchOnInputByString>Use",
             ),
@@ -5939,8 +5972,8 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
         ),
         (
             &document,
-            DOCUMENT,
-            DOCUMENT.replace(
+            document_xml,
+            document_xml.replace(
                 "<ChoiceDataGetModeOnInputByString>Directly",
                 "<ChoiceDataGetModeOnInputByString>Background",
             ),
@@ -5948,32 +5981,41 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
         ),
         (
             &document,
-            DOCUMENT,
-            format!("{DOCUMENT}{}", " ".repeat(64 * 1024)),
+            document_xml,
+            format!("{document_xml}{}", " ".repeat(64 * 1024)),
             true,
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<CompatibilityMode>{compatibility}"),
+                "<CompatibilityMode>DontUse",
+            ),
+            false,
+        ),
+        (
+            &config,
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
                 "<ConfigurationExtensionCompatibilityMode>DontUse",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
+            config_xml.as_str(),
+            config_xml.replace(
                 "<InterfaceCompatibilityMode>Taxi",
                 "<InterfaceCompatibilityMode>Version8_2",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            old_rights.as_str(),
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
             false,
         ),
     ] {
@@ -5988,7 +6030,11 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
         assert_eq!(
             fs::read_to_string(&body).unwrap(),
-            if path == &body { changed.as_str() } else { OLD }
+            if path == &body {
+                changed.as_str()
+            } else {
+                old_rights.as_str()
+            }
         );
         fs::write(path, old).unwrap();
     }
@@ -6030,15 +6076,15 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
             changes.reverse();
         }
     }
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     args["changes"] =
         json!(["View", "InputByString"].map(|name| json!({"name":name,"enabled":true})));
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    fs::write(&document, format!("{DOCUMENT}\n")).unwrap();
+    fs::write(&document, format!("{document_xml}\n")).unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
-    fs::write(&document, DOCUMENT).unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
+    fs::write(&document, document_xml).unwrap();
     let granted = client.request("metadata/roleRightsApply", &args);
     let paths = granted["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 1);
@@ -6050,7 +6096,7 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
     let neighbor = "<object><name>Configuration.Test";
     assert_eq!(
         updated.split_once(neighbor).unwrap().1,
-        OLD.split_once(neighbor).unwrap().1
+        old_rights.split_once(neighbor).unwrap().1
     );
 
     for right in ["Read", "View", "InputByString", "Posting"] {
@@ -6080,34 +6126,24 @@ fn role_rights_document_input_by_string_preserves_the_native_posting_profile() {
         1,
     );
     assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
-    for (path, old) in [(&config, CONFIG), (&role, ROLE), (&document, DOCUMENT)] {
+    for (path, old) in [
+        (&config, config_xml.as_str()),
+        (&role, role_xml.as_str()),
+        (&document, document_xml),
+    ] {
         assert_eq!(fs::read_to_string(path).unwrap(), old);
     }
     client.finish();
 
     fs::write(
-        settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+        &document,
+        document_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
-    for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&document, DOCUMENT),
-        (&body, &cleared),
-    ] {
-        fs::write(
-            path,
-            old.replace("version=\"2.20\"", "version=\"2.22\"")
-                .replace("Version8_3_27", "Version8_5_4"),
-        )
-        .unwrap();
-    }
-    let mut windows = Client::new(&root, "ru");
-    windows.request("initialize", &init);
-    let open = windows.request("workspace/open", &open_args);
-    let state = windows.request("metadata/roleRights", &identity(&open));
-    assert!(!editable(&state, "InputByString"));
-    assert!(editable(&state, "Posting"));
-    windows.finish();
+    let mut mixed = Client::new(&root, "ru");
+    mixed.request("initialize", &init);
+    let open = mixed.request("workspace/open", &open_args);
+    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), cleared);
+    mixed.finish();
 }
