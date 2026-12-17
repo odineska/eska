@@ -41,8 +41,8 @@ const DELETE_RIGHTS: &[(&str, &[&str])] = &[
         &["Read", "Update", "Delete", "View", "Edit"],
     ),
 ];
-// Native Catalog XML 2.20 and 2.22, with canonical same-owner input fields.
-const CATALOG_INPUT_RIGHTS: &[Rule] = &[("InputByString", &["Read", "View"])];
+// Independently verified Catalog and Document profiles, with canonical same-owner input fields.
+const INPUT_BY_STRING_RIGHTS: &[Rule] = &[("InputByString", &["Read", "View"])];
 // Native XML 2.20 and 2.22 Document: Posting=Allow, RealTimePosting=Allow or Deny.
 const POSTING_RIGHTS: &[Rule] = &[
     ("Posting", &["Read", "Update"]),
@@ -145,6 +145,7 @@ enum Scope {
     Object,
     Deletion,
     PostingDocument,
+    InputByStringDocument,
     CatalogInputByString,
     Register,
     VerifiedRegister,
@@ -173,12 +174,18 @@ enum Scope {
     Configuration,
     VerifiedConfiguration,
 }
+#[derive(Clone, Copy)]
+enum ExtraRules {
+    None,
+    ExchangeInteractive,
+    DocumentInput,
+}
 impl Scope {
     fn new(
         tag: &str,
         verified: bool,
         verified_descriptor_profile: bool,
-        exchange_interactive: bool,
+        extra: ExtraRules,
     ) -> Self {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
@@ -228,9 +235,12 @@ impl Scope {
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
             ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
-                interactive: exchange_interactive,
+                interactive: matches!(extra, ExtraRules::ExchangeInteractive),
             },
             ("ExchangePlan", _, _) => Self::ExchangePlan,
+            ("Document", true, true) if matches!(extra, ExtraRules::DocumentInput) => {
+                Self::InputByStringDocument
+            }
             ("Document", true, true) => Self::PostingDocument,
             ("Catalog", true, true) => Self::CatalogInputByString,
             (_, true, _) => Self::Deletion,
@@ -240,9 +250,13 @@ impl Scope {
 
     const fn explicit_defaults(self, enabled: bool) -> Self {
         match (self, enabled) {
-            (Self::Deletion | Self::PostingDocument | Self::CatalogInputByString, false) => {
-                Self::Object
-            }
+            (
+                Self::Deletion
+                | Self::PostingDocument
+                | Self::InputByStringDocument
+                | Self::CatalogInputByString,
+                false,
+            ) => Self::Object,
             (Self::VerifiedRegister, false) => Self::Register,
             (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedExternalSource, false) => Self::ExternalSource,
@@ -493,8 +507,10 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
     let sections: [&[Rule]; 3] = match p.scope {
         Scope::Object => [ALLOWED, &[], &[]],
         Scope::Deletion => [ALLOWED, DELETE_RIGHTS, &[]],
-        Scope::PostingDocument => [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS],
-        Scope::CatalogInputByString => [ALLOWED, DELETE_RIGHTS, CATALOG_INPUT_RIGHTS],
+        Scope::PostingDocument | Scope::InputByStringDocument => {
+            [ALLOWED, DELETE_RIGHTS, POSTING_RIGHTS]
+        }
+        Scope::CatalogInputByString => [ALLOWED, DELETE_RIGHTS, INPUT_BY_STRING_RIGHTS],
         Scope::Configuration
         | Scope::Register
         | Scope::UseObject
@@ -523,7 +539,15 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::VerifiedRegister | Scope::VerifiedConstant => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
-    sections.into_iter().flatten().copied()
+    let document_input = matches!(p.scope, Scope::InputByStringDocument)
+        .then_some(INPUT_BY_STRING_RIGHTS)
+        .into_iter()
+        .flatten();
+    sections
+        .into_iter()
+        .flatten()
+        .chain(document_input)
+        .copied()
 }
 
 fn editable(name: &str, p: &Parsed<'_, '_>) -> bool {
@@ -661,8 +685,10 @@ fn validate_dependencies(
                     p.scope,
                     Scope::VerifiedUseObject | Scope::VerifiedExternalSource
                 ) && *name == "Use")
-                || (matches!(p.scope, Scope::PostingDocument)
-                    && ["Posting", "UndoPosting", "InteractivePosting"].contains(name)))
+                || (matches!(
+                    p.scope,
+                    Scope::PostingDocument | Scope::InputByStringDocument
+                ) && ["Posting", "UndoPosting", "InteractivePosting"].contains(name)))
     }) && p
         .facts
         .iter()
@@ -986,19 +1012,14 @@ impl ProjectSession {
             (&object_desc, tag, &object_entry.name),
         )?;
         let verified = !extension && verified_platform(&current, root_node, (version, tag))?;
-        let (descriptor_profile, profile_path) = evidence.check(
+        let (scope, profile_path) = select_scope(
+            evidence,
             verified,
             root_node,
             &current,
             &mut inputs,
-            (root, version, &object_desc),
-        );
-        // Preserve the six ordinary rights on previously admitted XML 2.20 modes.
-        let exchange_interactive = tag == "ExchangePlan"
-            && verified
-            && descriptor_profile
-            && (version == "2.22" || exact_platform_modes(root_node, "Version8_3_27")?);
-        let scope = Scope::new(tag, verified, descriptor_profile, exchange_interactive);
+            (root, tag, version, &object_desc),
+        )?;
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
@@ -1112,6 +1133,7 @@ fn verify_targets(
 enum DescriptorProfile {
     Simple(bool),
     PostingDocument,
+    InputByStringDocument,
     CatalogInputByString,
     IndependentInformationRegister,
     RecorderSubordinateInformationRegister,
@@ -1141,6 +1163,7 @@ impl DescriptorProfile {
         match self {
             // These have separate native matrices for the applicable platforms.
             Self::PostingDocument
+            | Self::InputByStringDocument
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
@@ -1200,6 +1223,41 @@ impl DescriptorProfile {
             | Self::ManagedCommonForm => (false, None),
         }
     }
+}
+
+fn select_scope(
+    evidence: DescriptorProfile,
+    verified: bool,
+    root_node: Node<'_, '_>,
+    current: &ProjectSession,
+    inputs: &mut Inputs,
+    (root, tag, version, object_desc): (&std::path::Path, &str, &str, &std::path::Path),
+) -> Result<(Scope, Option<PathBuf>), ObjectError> {
+    let document_input = matches!(evidence, DescriptorProfile::InputByStringDocument)
+        && native_taxi_modes(root_node, version);
+    let (descriptor_profile, profile_path) = evidence.check(
+        verified,
+        root_node,
+        current,
+        inputs,
+        (root, version, object_desc),
+    );
+    // Preserve the six ordinary rights on previously admitted XML 2.20 modes.
+    let extra = if tag == "ExchangePlan"
+        && verified
+        && descriptor_profile
+        && (version == "2.22" || exact_platform_modes(root_node, "Version8_3_27")?)
+    {
+        ExtraRules::ExchangeInteractive
+    } else if document_input {
+        ExtraRules::DocumentInput
+    } else {
+        ExtraRules::None
+    };
+    Ok((
+        Scope::new(tag, verified, descriptor_profile, extra),
+        profile_path,
+    ))
 }
 
 struct TypedReference {
@@ -1533,33 +1591,54 @@ fn ordinary_document_or_catalog_profile(
     name: &str,
     (version, descriptor_size): (&str, usize),
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
-    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
-    if tag == "Document" && posting_profile(node, version)? {
-        return Ok(Some(DescriptorProfile::PostingDocument));
-    }
     // Reuse the descriptor projection already loaded and parsed by role_rights.
-    // In particular a large Catalog remains eligible for all previous rights.
-    if tag != "Catalog" || !matches!(version, "2.20" | "2.22") || descriptor_size > 64 * 1024 {
-        return Ok(None);
+    // Large objects remain eligible for all previous rights.
+    let bounded = descriptor_size <= 64 * 1024;
+    if tag == "Document" && posting_profile(node, version)? {
+        let input = version == "2.20"
+            && bounded
+            && exact_profile_property(node, "Posting", "Allow")?
+            && exact_profile_property(node, "RealTimePosting", "Deny")?
+            && exact_profile_property(node, "CreateOnInput", "Use")?
+            && input_by_string_fields(node, tag, name, &["Number"])?;
+        return Ok(Some(if input {
+            DescriptorProfile::InputByStringDocument
+        } else {
+            DescriptorProfile::PostingDocument
+        }));
     }
+    Ok((tag == "Catalog"
+        && matches!(version, "2.20" | "2.22")
+        && bounded
+        && input_by_string_fields(node, tag, name, &["Description", "Code"])?)
+    .then_some(DescriptorProfile::CatalogInputByString))
+}
+
+fn input_by_string_fields(
+    node: Node<'_, '_>,
+    tag: &str,
+    name: &str,
+    expected_fields: &[&str],
+) -> Result<bool, ObjectError> {
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
     let Some(input) = profile_field(node, "InputByString") else {
-        return Ok(None);
+        return Ok(false);
     };
     let mut fields = input
         .children()
         .filter(|child| !ignorable_profile_node(*child));
-    for field in ["Description", "Code"] {
-        let expected = format!("Catalog.{name}.StandardAttribute.{field}");
+    for field in expected_fields {
+        let expected = format!("{tag}.{name}.StandardAttribute.{field}");
         if fields
             .next()
             .and_then(|item| profile_scalar(item, (XR, "Field")))
             != Some(expected.as_str())
         {
-            return Ok(None);
+            return Ok(false);
         }
     }
     if fields.next().is_some() {
-        return Ok(None);
+        return Ok(false);
     }
     for (field, value) in [
         ("SearchStringModeOnInputByString", "Begin"),
@@ -1567,10 +1646,10 @@ fn ordinary_document_or_catalog_profile(
         ("ChoiceDataGetModeOnInputByString", "Directly"),
     ] {
         if !exact_profile_property(node, field, value)? {
-            return Ok(None);
+            return Ok(false);
         }
     }
-    Ok(Some(DescriptorProfile::CatalogInputByString))
+    Ok(true)
 }
 
 fn empty_external_source(node: Node<'_, '_>, name: &str) -> bool {
