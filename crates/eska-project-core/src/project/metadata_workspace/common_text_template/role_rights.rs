@@ -73,6 +73,7 @@ const POSTING_RIGHTS: &[Rule] = &[
 ];
 // Same four separately tested rights for daily or nonperiodical independent information registers
 // and the verified accumulation, accounting, and calculation profiles in native XML 2.20.
+const ACCUMULATION_TOTALS_RIGHTS: &[Rule] = &[("TotalsControl", &[])];
 const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
     ("Read", &[]),
     ("Update", &["Read"]),
@@ -149,6 +150,7 @@ enum Scope {
     CatalogInputByString,
     Register,
     VerifiedRegister,
+    AccumulationTotals,
     UseObject,
     VerifiedUseObject,
     ExternalSource,
@@ -179,6 +181,7 @@ enum ExtraRules {
     None,
     ExchangeInteractive,
     DocumentInput,
+    AccumulationTotals,
 }
 impl Scope {
     fn new(
@@ -190,6 +193,11 @@ impl Scope {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
             ("Configuration", false, _) => Self::Configuration,
+            ("AccumulationRegister", true, true)
+                if matches!(extra, ExtraRules::AccumulationTotals) =>
+            {
+                Self::AccumulationTotals
+            }
             (
                 "InformationRegister"
                 | "AccumulationRegister"
@@ -257,7 +265,7 @@ impl Scope {
                 | Self::CatalogInputByString,
                 false,
             ) => Self::Object,
-            (Self::VerifiedRegister, false) => Self::Register,
+            (Self::VerifiedRegister | Self::AccumulationTotals, false) => Self::Register,
             (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedExternalSource, false) => Self::ExternalSource,
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
@@ -537,6 +545,7 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
         Scope::VerifiedExternalSource => [EXTERNAL_SOURCE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister | Scope::VerifiedConstant => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
+        Scope::AccumulationTotals => [VERIFIED_REGISTER_RIGHTS, ACCUMULATION_TOTALS_RIGHTS, &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
     let document_input = matches!(p.scope, Scope::InputByStringDocument)
@@ -642,6 +651,7 @@ fn validate_dependencies(
         let verified = matches!(
             p.scope,
             Scope::VerifiedRegister
+                | Scope::AccumulationTotals
                 | Scope::VerifiedUseObject
                 | Scope::VerifiedSubsystem
                 | Scope::VerifiedChart
@@ -1138,6 +1148,7 @@ enum DescriptorProfile {
     IndependentInformationRegister,
     RecorderSubordinateInformationRegister,
     VerifiedAccumulationRegister,
+    AccumulationTotals,
     VerifiedSimpleChart,
     SimpleCharacteristicChart,
     Chart(TypedReference),
@@ -1166,6 +1177,7 @@ impl DescriptorProfile {
             | Self::InputByStringDocument
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
+            | Self::AccumulationTotals
             | Self::VerifiedSimpleChart => (verified_platform, None),
             Self::SimpleCharacteristicChart
             | Self::CatalogInputByString
@@ -1235,6 +1247,8 @@ fn select_scope(
 ) -> Result<(Scope, Option<PathBuf>), ObjectError> {
     let document_input = matches!(evidence, DescriptorProfile::InputByStringDocument)
         && native_taxi_modes(root_node, version);
+    let accumulation_totals = matches!(evidence, DescriptorProfile::AccumulationTotals)
+        && native_taxi_modes(root_node, version);
     let (descriptor_profile, profile_path) = evidence.check(
         verified,
         root_node,
@@ -1251,6 +1265,8 @@ fn select_scope(
         ExtraRules::ExchangeInteractive
     } else if document_input {
         ExtraRules::DocumentInput
+    } else if accumulation_totals {
+        ExtraRules::AccumulationTotals
     } else {
         ExtraRules::None
     };
@@ -1509,11 +1525,9 @@ fn verify_descriptor(
         return Ok(profile);
     }
     if tag == "AccumulationRegister"
-        && version == "2.22"
-        && (exact_profile_property(node, "RegisterType", "Balance")?
-            || exact_profile_property(node, "RegisterType", "Turnovers")?)
+        && let Some(profile) = accumulation_register_profile(node, version, bytes.len())?
     {
-        return Ok(DescriptorProfile::VerifiedAccumulationRegister);
+        return Ok(profile);
     }
     if matches!(tag, "BusinessProcess" | "Task") {
         return workflow_descriptor(node, tag, version);
@@ -1543,6 +1557,26 @@ fn verify_descriptor(
         return constant_or_common_item_profile(node, tag, version);
     }
     linked_or_legacy_profile(node, tag)
+}
+
+fn accumulation_register_profile(
+    node: Node<'_, '_>,
+    version: &str,
+    descriptor_size: usize,
+) -> Result<Option<DescriptorProfile>, ObjectError> {
+    if version == "2.20"
+        && descriptor_size <= 64 * 1024
+        && exact_profile_property(node, "RegisterType", "Balance")?
+        && exact_profile_property(node, "EnableTotalsSplitting", "true")?
+        && exact_profile_property(node, "DataLockControlMode", "Managed")?
+        && exact_profile_property(node, "UseStandardCommands", "true")?
+    {
+        return Ok(Some(DescriptorProfile::AccumulationTotals));
+    }
+    Ok((version == "2.22"
+        && (exact_profile_property(node, "RegisterType", "Balance")?
+            || exact_profile_property(node, "RegisterType", "Turnovers")?))
+    .then_some(DescriptorProfile::VerifiedAccumulationRegister))
 }
 
 fn linked_or_legacy_profile(
