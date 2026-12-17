@@ -586,12 +586,17 @@ fn document_form_wizard_uses_one_reviewed_plan_for_default_and_payload() {
         // Native watchers can notify Explorer about our own just-committed files
         // before any expansion or background indexing has rebuilt the ancestry.
         let sequence = if preset == "card" { "1" } else { "2" };
-        client.send(&json!({"jsonrpc":"2.0","method":"workspace/didChangeFiles","params":{
-            "sessionId":opened["sessionId"],"projectId":opened["projects"][0]["projectId"],
-            "sequence":sequence,"paths":[{"value":"Documents/Request.xml","encoding":"utf-8"}]
-        }}));
+        client.send(
+            &json!({"jsonrpc":"2.0","method":"workspace/didChangeFiles","params":{
+                "sessionId":opened["sessionId"],"projectId":opened["projects"][0]["projectId"],
+                "sequence":sequence,"paths":[{"value":"Documents/Request.xml","encoding":"utf-8"}]
+            }}),
+        );
         let current = client.ok("project/info", json!({"sessionId":opened["sessionId"]}));
-        assert_ne!(current["projects"][0]["generation"], opened["projects"][0]["generation"]);
+        assert_ne!(
+            current["projects"][0]["generation"],
+            opened["projects"][0]["generation"]
+        );
         opened = current;
         let object_id = &result["objectId"];
         let reveal = client.ok(

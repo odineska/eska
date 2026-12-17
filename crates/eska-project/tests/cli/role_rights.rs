@@ -92,8 +92,16 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
 
 #[test]
 fn cli_role_rights_keeps_absent_deletion_distinct_from_explicit_false() {
-    check_absent_deletion("2.20", "8.3.27.2342", "<CompatibilityMode>Version8_3_27</CompatibilityMode>");
-    check_absent_deletion("2.22", "8.5.4.2072", "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>");
+    check_absent_deletion(
+        "2.20",
+        "8.3.27.2342",
+        "<CompatibilityMode>Version8_3_27</CompatibilityMode>",
+    );
+    check_absent_deletion(
+        "2.22",
+        "8.5.4.2072",
+        "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>",
+    );
 }
 
 fn check_absent_deletion(version: &str, build: &str, modes: &str) {
@@ -105,8 +113,10 @@ fn check_absent_deletion(version: &str, build: &str, modes: &str) {
     fs::create_dir_all(src.join("Catalogs")).unwrap();
     fs::write(
         root.join("eska.toml"),
-        format!("[project]\ntype='configuration'
-[build]\nplatform_version='{build}'\n"),
+        format!(
+            "[project]\ntype='configuration'
+[build]\nplatform_version='{build}'\n"
+        ),
     )
     .unwrap();
     let xml = |inner: &str| {
@@ -117,7 +127,9 @@ fn check_absent_deletion(version: &str, build: &str, modes: &str) {
     fs::write(src.join("Configuration.xml"), xml(&format!(r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><Catalog>People</Catalog></ChildObjects></Configuration>"#))).unwrap();
     fs::write(src.join("Catalogs/People.xml"), xml(r#"<Catalog uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>People</Name></Properties></Catalog>"#)).unwrap();
     fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-    let initial = format!(r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object></Rights>"#);
+    let initial = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object></Rights>"#
+    );
     fs::write(&rights, &initial).unwrap();
     let read = || {
         success(
@@ -154,12 +166,12 @@ fn check_absent_deletion(version: &str, build: &str, modes: &str) {
             .unwrap()
     };
     let mut args = json!({"schemaVersion":1,"objectId":"catalog:People","roleId":"role:Operator",
-        "snapshot":initial_state["result"]["snapshot"],"changes":[
-            {"name":"Delete","enabled":false},
-            {"name":"InteractiveSetDeletionMark","enabled":false},
-            {"name":"InteractiveClearDeletionMark","enabled":false},
-            {"name":"InteractiveDeleteMarked","enabled":false}
-        ]});
+    "snapshot":initial_state["result"]["snapshot"],"changes":[
+        {"name":"Delete","enabled":false},
+        {"name":"InteractiveSetDeletionMark","enabled":false},
+        {"name":"InteractiveClearDeletionMark","enabled":false},
+        {"name":"InteractiveDeleteMarked","enabled":false}
+    ]});
     let no_write = success(&run("role-rights-preview", &args));
     assert_eq!(no_write["result"]["changes"], json!([]));
     assert_eq!(no_write["result"]["changed"], false);
@@ -320,34 +332,46 @@ fn cli_role_rights_create_the_registry_selected_object_scope() {
         4,
     );
     check_object_scope(
-        "AccountingRegister", "accounting-register",
+        "AccountingRegister",
+        "accounting-register",
         "<Correspondence>false</Correspondence><ChartOfAccounts>ChartOfAccounts.Plan</ChartOfAccounts>",
-        "Read", 4,
+        "Read",
+        4,
     );
     check_object_scope(
-        "CalculationRegister", "calculation-register",
+        "CalculationRegister",
+        "calculation-register",
         "<Periodicity>Month</Periodicity><ActionPeriod>false</ActionPeriod><BasePeriod>false</BasePeriod><Schedule/><ScheduleValue/><ScheduleDate/><ChartOfCalculationTypes>ChartOfCalculationTypes.Plan</ChartOfCalculationTypes>",
-        "Read", 4,
+        "Read",
+        4,
     );
     check_object_scope(
-        "ChartOfAccounts", "chart-of-accounts",
+        "ChartOfAccounts",
+        "chart-of-accounts",
         "<UseStandardCommands>true</UseStandardCommands><MaxExtDimensionCount>0</MaxExtDimensionCount><ExtDimensionTypes/>",
-        "Read", 11,
+        "Read",
+        11,
     );
     check_object_scope(
-        "ChartOfCalculationTypes", "chart-of-calculation-types",
+        "ChartOfCalculationTypes",
+        "chart-of-calculation-types",
         "<UseStandardCommands>true</UseStandardCommands><DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes><ActionPeriodUse>false</ActionPeriodUse><BaseCalculationTypes/>",
-        "Read", 11,
+        "Read",
+        11,
     );
     check_object_scope(
-        "DocumentJournal", "document-journal",
+        "DocumentJournal",
+        "document-journal",
         r#"<UseStandardCommands>true</UseStandardCommands><RegisteredDocuments xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><xr:Item xsi:type="xr:MDObjectRef">Document.Member</xr:Item></RegisteredDocuments>"#,
-        "Read", 2,
+        "Read",
+        2,
     );
     check_object_scope(
-        "ExchangePlan", "exchange-plan",
+        "ExchangePlan",
+        "exchange-plan",
         "<DistributedInfoBase>false</DistributedInfoBase><IncludeConfigurationExtensions>false</IncludeConfigurationExtensions><UseStandardCommands>false</UseStandardCommands>",
-        "Read", 6,
+        "Read",
+        6,
     );
     check_object_scope("Subsystem", "subsystem", "", "View", 1);
     check_object_scope("Report", "report", "", "Use", 2);
@@ -391,7 +415,9 @@ fn check_object_scope(kind: &str, id_kind: &str, profile: &str, first_right: &st
         fs::create_dir_all(src.join("Documents")).unwrap();
         fs::write(src.join("Documents/Member.xml"),xml(r#"<Document uuid="55555555-5555-4555-8555-555555555555"><Properties><Name>Member</Name></Properties></Document>"#)).unwrap();
         "<Document>Member</Document>"
-    } else { "" };
+    } else {
+        ""
+    };
     let config = xml(&format!(
         r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>TestSubject</{kind}>{chart_registration}{registered_member}</ChildObjects></Configuration>"#,
     ));
