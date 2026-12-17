@@ -4849,3 +4849,188 @@ fn constant_and_common_form_are_independently_scoped(
     }
     client.finish();
 }
+
+#[test]
+fn role_rights_monthly_information_register_requires_the_native_profile() {
+    const REGISTER: &str =
+        include_str!("../fixtures/role-rights-info-independent-month-2.22/InformationRegister.xml");
+    const OBJECT: &str = "ПробаПрав";
+    const PERIOD: &str = "<InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>";
+    const FILTER: &str = "<MainFilterOnPeriod>true</MainFilterOnPeriod>";
+    const HISTORY: &str = "<DataHistory>DontUse</DataHistory>";
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister></ChildObjects></Configuration></MetaDataObject>"#;
+    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>true</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    let src = root.join("src");
+    let write = |path: &str, data: &str| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    };
+    let config = write("Configuration.xml", CONFIG);
+    let role = write("Roles/Operator.xml", ROLE);
+    let descriptor = write("InformationRegisters/ПробаПрав.xml", REGISTER);
+    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+
+    let mut client = Client::new(&root, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "objectId":format!("information-register:{OBJECT}"),"roleId":"role:Operator"});
+    for (path, old, changed) in [
+        (&descriptor, REGISTER, REGISTER.replace(FILTER, "")),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace(FILTER, &FILTER.replace("true", "false")),
+        ),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace(FILTER, &format!("{FILTER}{FILTER}")),
+        ),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace(
+                FILTER,
+                &FILTER.replace(
+                    "<MainFilterOnPeriod>",
+                    "<MainFilterOnPeriod xmlns='urn:unknown'>",
+                ),
+            ),
+        ),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace(HISTORY, &HISTORY.replace("DontUse", "Use")),
+        ),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace("<WriteMode>Independent", "<WriteMode>RecorderSubordinate"),
+        ),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace(
+                "<UpdateDataHistoryImmediatelyAfterWrite>false",
+                "<UpdateDataHistoryImmediatelyAfterWrite>true",
+            ),
+        ),
+        (
+            &descriptor,
+            REGISTER,
+            REGISTER.replace(
+                "<ExecuteAfterWriteDataHistoryVersionProcessing>false",
+                "<ExecuteAfterWriteDataHistoryVersionProcessing>true",
+            ),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<ConfigurationExtensionCompatibilityMode>Version8_5_4",
+                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            ),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (
+            &body,
+            OLD,
+            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(state["writable"], false);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"Read","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            if path == &body { changed.as_str() } else { OLD }
+        );
+        fs::write(path, old).unwrap();
+    }
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["writable"], true);
+    assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
+    let edited: std::collections::BTreeSet<_> = pair["rights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["editable"] == true)
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        edited,
+        ["Read", "Update", "View", "Edit"].into_iter().collect()
+    );
+    args["snapshot"] = pair["snapshot"].clone();
+    for right in ["Insert", "Delete", "Write", "ReadDataHistory"] {
+        args["changes"] = json!([{"name":right,"enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    }
+    args["changes"] = json!([{"name":"Read","enabled":true},{"name":"View","enabled":true},{"name":"Edit","enabled":true}]);
+    let blocked = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        blocked["error"]["data"]["details"]["missing"],
+        json!(["Update"])
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    args["changes"] =
+        json!(["Read", "View", "Update", "Edit"].map(|name| json!({"name":name,"enabled":true})));
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let day = REGISTER.replace(PERIOD, &PERIOD.replace("Month", "Day"));
+    assert_ne!(day, REGISTER);
+    fs::write(&descriptor, day).unwrap();
+    assert_eq!(
+        client.request("metadata/roleRights", &args)["writable"],
+        true
+    );
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    fs::write(&descriptor, REGISTER).unwrap();
+    let applied = client.request("metadata/roleRightsApply", &args);
+    let paths = applied["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    assert!(
+        std::path::Path::new(paths[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let new = fs::read_to_string(&body).unwrap();
+    for name in edited {
+        assert!(new.contains(&format!("<name>{name}</name><value>true</value>")));
+    }
+    let boundary = "<object><name>Configuration.Test";
+    assert_eq!(
+        new.split_once(boundary).unwrap().1,
+        OLD.split_once(boundary).unwrap().1
+    );
+    assert!(new.contains("<name>ReadDataHistory</name><value>true</value>"));
+    for (path, old) in [(config, CONFIG), (role, ROLE), (descriptor, REGISTER)] {
+        assert_eq!(fs::read_to_string(path).unwrap(), old);
+    }
+    client.finish();
+}

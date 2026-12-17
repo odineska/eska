@@ -1661,7 +1661,20 @@ fn explicit_information_register_profile(
         && exact_profile_property(node, "WriteMode", "Independent")?
         && (exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?
             || (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
-                && exact_profile_property(node, "MainFilterOnPeriod", "false")?))
+                && exact_profile_property(node, "MainFilterOnPeriod", "false")?)
+            || (exact_profile_property(node, "InformationRegisterPeriodicity", "Month")?
+                && exact_profile_property(node, "MainFilterOnPeriod", "true")?
+                && exact_profile_property(node, "DataHistory", "DontUse")?
+                && exact_profile_property(
+                    node,
+                    "UpdateDataHistoryImmediatelyAfterWrite",
+                    "false",
+                )?
+                && exact_profile_property(
+                    node,
+                    "ExecuteAfterWriteDataHistoryVersionProcessing",
+                    "false",
+                )?))
     {
         return Ok(Some(DescriptorProfile::IndependentInformationRegister));
     }
