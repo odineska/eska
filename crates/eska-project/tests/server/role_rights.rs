@@ -2269,6 +2269,9 @@ fn accounting_and_calculation_rights_require_their_exact_descriptor_and_plan() {
 
 #[test]
 fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers() {
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    const STOCK_CHART: &str = include_str!("../fixtures/role-rights-accounting-2.22/Chart.xml");
     let rules = [
         ("Read", &[][..]),
         ("Update", &["Read"][..]),
@@ -2313,13 +2316,31 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
             "<DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes><ActionPeriodUse>true</ActionPeriodUse><BaseCalculationTypes/>",
         ),
     ] {
-        for (profile, version, build, defaults, supported) in [
-            (extra, "2.20", "8.3.27.2342", false, true),
-            (changed, "2.20", "8.3.27.2342", false, false),
-            (extra, "2.20", "8.3.27.2342", true, false),
-            (extra, "2.20", "8.5.4.2072", false, false),
-            (extra, "2.22", "8.3.27.2342", false, false),
+        for (profile, version, build, modes, defaults, supported) in [
+            (extra, "2.20", "8.3.27.2342", MODES_83, false, true),
+            (changed, "2.20", "8.3.27.2342", MODES_83, false, false),
+            (extra, "2.20", "8.3.27.2342", MODES_83, true, false),
+            (extra, "2.20", "8.5.4.2072", MODES_85, false, false),
+            (extra, "2.22", "8.3.27.2342", MODES_83, false, false),
+            (
+                extra,
+                "2.22",
+                "8.5.4.2072",
+                MODES_85,
+                false,
+                kind == "ChartOfAccounts",
+            ),
+            (changed, "2.22", "8.5.4.2072", MODES_85, false, false),
+            (extra, "2.22", "8.5.4.2072", MODES_85, true, false),
+            (extra, "2.22", "8.5.4.2072", MODES_83, false, false),
+            (extra, "2.22", "8.5.4.2028", MODES_85, false, false),
         ] {
+            let native = version == "2.22" && kind == "ChartOfAccounts" && profile == extra;
+            let name = if native {
+                "ПробаСчетов"
+            } else {
+                "Plan"
+            };
             let dir = support::TestDir::new();
             let root = dir.0.join("rights");
             create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -2338,14 +2359,18 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                 )
             };
             let config = xml(&format!(
-                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode></Properties><ChildObjects><Role>Operator</Role><{kind}>Plan</{kind}></ChildObjects></Configuration>"#
+                r#"<Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name>{modes}</Properties><ChildObjects><Role>Operator</Role><{kind}>{name}</{kind}></ChildObjects></Configuration>"#
             ));
             fs::write(src.join("Configuration.xml"), &config).unwrap();
             fs::write(src.join("Roles/Operator.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role>"#)).unwrap();
-            let chart_path = src.join(folder).join("Plan.xml");
-            let chart = xml(&format!(
-                r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>Plan</Name><UseStandardCommands>true</UseStandardCommands>{profile}</Properties></{kind}>"#
-            ));
+            let chart_path = src.join(folder).join(format!("{name}.xml"));
+            let chart = if native {
+                STOCK_CHART.to_owned()
+            } else {
+                xml(&format!(
+                    r#"<{kind} uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>{name}</Name><UseStandardCommands>true</UseStandardCommands>{profile}</Properties></{kind}>"#
+                ))
+            };
             fs::write(&chart_path, &chart).unwrap();
             let right = |name: &str, enabled| {
                 format!("<right><name>{name}</name><value>{enabled}</value></right>")
@@ -2361,7 +2386,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                 "CalculationRegister"
             };
             let old = format!(
-                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Plan</name>{own}{}</object><object><name>{sibling_kind}.Linked</name>{}</object><object><name>Configuration.Test</name>{}</object></Rights>"#,
+                r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.{name}</name>{own}{}</object><object><name>{sibling_kind}.Linked</name>{}</object><object><name>Configuration.Test</name>{}</object></Rights>"#,
                 right("Write", false),
                 right("Read", false),
                 right("Output", true)
@@ -2372,7 +2397,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
             let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
             let project = &open["projects"][0];
             let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-                "objectId":format!("{id_kind}:Plan"),"roleId":"role:Operator"});
+                "objectId":format!("{id_kind}:{name}"),"roleId":"role:Operator"});
             let initial = client.request("metadata/roleRights", &args);
             assert_eq!(initial["scope"], "object");
             assert_eq!(initial["objects"][0]["kind"], kind);
@@ -2417,6 +2442,12 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                 assert_eq!(fs::read_to_string(&body).unwrap(), old);
                 fs::write(&chart_path, &chart).unwrap();
                 let result = client.request("metadata/roleRightsApply", &args);
+                let written = result["paths"].as_array().unwrap();
+                assert_eq!(written.len(), 1);
+                assert!(
+                    std::path::Path::new(written[0]["value"].as_str().unwrap())
+                        .ends_with("Roles/Operator/Ext/Rights.xml")
+                );
                 let edited = complete.iter().fold(old.clone(), |text, name| {
                     text.replacen(&right(name, false), &right(name, true), 1)
                 });
@@ -2457,6 +2488,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
                 assert_eq!(fs::read_to_string(&body).unwrap(), rls);
                 fs::write(&body, &old).unwrap();
                 for wrong in [
+                    chart.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
                     chart.replace("<UseStandardCommands>true</UseStandardCommands>", "<UseStandardCommands xmlns='urn:other'>true</UseStandardCommands>"),
                     chart.replace("<UseStandardCommands>true</UseStandardCommands>", "<UseStandardCommands>true</UseStandardCommands><UseStandardCommands>false</UseStandardCommands>"),
                 ] {
@@ -3112,7 +3144,7 @@ fn linked_registers_854_validate_the_stock_charts_without_widening_their_rights(
         other["objectId"] = json!(format!("{chart_id}:{chart_name}"));
         assert_eq!(
             client.request("metadata/roleRights", &other)["writable"],
-            false
+            chart_tag == "ChartOfAccounts"
         );
         let mut invalid_profiles = vec![
             (

@@ -1000,6 +1000,7 @@ enum DescriptorProfile {
     PostingDocument,
     IndependentInformationRegister,
     VerifiedAccumulationRegister,
+    VerifiedChartOfAccounts,
     Chart(ChartReference),
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
@@ -1018,7 +1019,8 @@ impl DescriptorProfile {
             // These have separate native matrices for the applicable platforms.
             Self::PostingDocument
             | Self::IndependentInformationRegister
-            | Self::VerifiedAccumulationRegister => (verified_platform, None),
+            | Self::VerifiedAccumulationRegister
+            | Self::VerifiedChartOfAccounts => (verified_platform, None),
             // The platform allowlist applies to the register. Referencing a chart
             // captures its identity and does not enable its own rights editor.
             Self::Chart(chart) if verified_platform => {
@@ -1284,6 +1286,14 @@ fn verify_descriptor(
     {
         return Ok(DescriptorProfile::VerifiedAccumulationRegister);
     }
+    if tag == "ChartOfAccounts" {
+        let eligible = simple_account_chart(node)?;
+        return Ok(if version == "2.22" && eligible {
+            DescriptorProfile::VerifiedChartOfAccounts
+        } else {
+            DescriptorProfile::Simple(eligible)
+        });
+    }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
             Some((MetadataKind::ChartOfAccounts, "ChartOfAccounts"))
@@ -1307,11 +1317,6 @@ fn verify_descriptor(
         return Ok(DescriptorProfile::Chart(chart));
     }
     Ok(DescriptorProfile::Simple(match tag {
-        "ChartOfAccounts" => {
-            exact_profile_property(node, "UseStandardCommands", "true")?
-                && exact_profile_property(node, "MaxExtDimensionCount", "0")?
-                && empty_profile_fields(node, &["ExtDimensionTypes"])
-        }
         "ChartOfCalculationTypes" => {
             exact_profile_property(node, "UseStandardCommands", "true")?
                 && exact_profile_property(node, "DependenceOnCalculationTypes", "DontUse")?
@@ -1329,6 +1334,12 @@ fn verify_descriptor(
         }
         _ => false,
     }))
+}
+
+fn simple_account_chart(node: Node<'_, '_>) -> Result<bool, ObjectError> {
+    Ok(exact_profile_property(node, "UseStandardCommands", "true")?
+        && exact_profile_property(node, "MaxExtDimensionCount", "0")?
+        && empty_profile_fields(node, &["ExtDimensionTypes"]))
 }
 
 fn posting_profile(node: Node<'_, '_>, version: &str) -> Result<bool, ObjectError> {
@@ -1374,7 +1385,8 @@ fn verified_platform(
             | "AccountingRegister"
             | "CalculationRegister"
             | "Subsystem"
-            | "DocumentJournal",
+            | "DocumentJournal"
+            | "ChartOfAccounts",
         ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(
