@@ -1564,7 +1564,7 @@ fn accumulation_register_profile(
     version: &str,
     descriptor_size: usize,
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
-    if version == "2.20"
+    if matches!(version, "2.20" | "2.22")
         && descriptor_size <= 64 * 1024
         && exact_profile_property(node, "RegisterType", "Balance")?
         && exact_profile_property(node, "EnableTotalsSplitting", "true")?

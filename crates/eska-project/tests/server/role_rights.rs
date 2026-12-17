@@ -6150,12 +6150,42 @@ fn check_document_input_by_string(
 
 #[test]
 fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_profile() {
-    const REGISTER: &str =
-        include_str!("../fixtures/role-rights-accum-totals-2.20/ПробаОстатков.xml");
-    const DOCUMENT: &str = include_str!("../fixtures/role-rights-accum-totals-2.20/Заявка.xml");
-    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccumulationRegister>ПробаОстатков</AccumulationRegister><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#;
-    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>AccumulationRegister.ПробаОстатков</name><right><name>Read</name><value>false</value></right><right><name>TotalsControl</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    check_accumulation_totals(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-accum-totals-2.20/ПробаОстатков.xml"),
+        include_str!("../fixtures/role-rights-accum-totals-2.20/Заявка.xml"),
+    );
+}
+
+#[test]
+fn role_rights_accumulation_totals_is_independent_in_the_native_854_balance_profile() {
+    check_accumulation_totals(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-accum-totals-2.22/ПробаОстатков.xml"),
+        include_str!("../fixtures/role-rights-turnovers-2.22/Recorder.xml"),
+    );
+}
+
+fn check_accumulation_totals(
+    version: &str,
+    build: &str,
+    compatibility: &str,
+    register_xml: &str,
+    recorder_xml: &str,
+) {
+    let config_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccumulationRegister>ПробаОстатков</AccumulationRegister><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#
+    );
+    let role_xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
+    );
+    let old_rights = format!(
+        r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>AccumulationRegister.ПробаОстатков</name><right><name>Read</name><value>false</value></right><right><name>TotalsControl</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+    );
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -6169,14 +6199,14 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
     };
     fs::write(
         &settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let role = write("Roles/Operator.xml", ROLE);
-    let register = write("AccumulationRegisters/ПробаОстатков.xml", REGISTER);
-    let document = write("Documents/Заявка.xml", DOCUMENT);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config = write("Configuration.xml", config_xml.as_str());
+    let role = write("Roles/Operator.xml", role_xml.as_str());
+    let register = write("AccumulationRegisters/ПробаОстатков.xml", register_xml);
+    let document = write("Documents/Заявка.xml", recorder_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", old_rights.as_str());
 
     let mut client = Client::new(&root, "ru");
     let init = json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true});
@@ -6203,14 +6233,14 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
     for (path, old, changed, ordinary_retained) in [
         (
             &register,
-            REGISTER,
-            REGISTER.replace("<RegisterType>Balance", "<RegisterType>Turnovers"),
+            register_xml,
+            register_xml.replace("<RegisterType>Balance", "<RegisterType>Turnovers"),
             true,
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace(
+            register_xml,
+            register_xml.replace(
                 "<EnableTotalsSplitting>true",
                 "<EnableTotalsSplitting>false",
             ),
@@ -6218,8 +6248,8 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace(
+            register_xml,
+            register_xml.replace(
                 "<EnableTotalsSplitting>true",
                 "<EnableTotalsSplitting xmlns='urn:unknown'>true",
             ),
@@ -6227,8 +6257,8 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace(
+            register_xml,
+            register_xml.replace(
                 "<DataLockControlMode>Managed",
                 "<DataLockControlMode>Automatic",
             ),
@@ -6236,38 +6266,47 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
         ),
         (
             &register,
-            REGISTER,
-            REGISTER.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
+            register_xml,
+            register_xml.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
             true,
         ),
         (
             &register,
-            REGISTER,
-            format!("{REGISTER}{}", " ".repeat(64 * 1024)),
+            register_xml,
+            format!("{register_xml}{}", " ".repeat(64 * 1024)),
             true,
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<CompatibilityMode>{compatibility}"),
+                "<CompatibilityMode>DontUse",
+            ),
+            false,
+        ),
+        (
+            &config,
+            config_xml.as_str(),
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"),
                 "<ConfigurationExtensionCompatibilityMode>DontUse",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
+            config_xml.as_str(),
+            config_xml.replace(
                 "<InterfaceCompatibilityMode>Taxi",
                 "<InterfaceCompatibilityMode>Version8_2",
             ),
-            true,
+            version == "2.20",
         ),
         (
             &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            old_rights.as_str(),
+            old_rights.replace("<setForNewObjects>false", "<setForNewObjects>true"),
             false,
         ),
     ] {
@@ -6283,7 +6322,11 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
         assert_eq!(
             fs::read_to_string(&body).unwrap(),
-            if path == &body { changed.as_str() } else { OLD }
+            if path == &body {
+                changed.as_str()
+            } else {
+                old_rights.as_str()
+            }
         );
         fs::write(path, old).unwrap();
     }
@@ -6305,15 +6348,15 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
             json!([{"name":"TotalsControl","before":false,"after":true}])
         );
     }
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     args["changes"] = json!([{"name":"TotalsControl","enabled":true}]);
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    fs::write(&register, format!("{REGISTER}\n")).unwrap();
+    fs::write(&register, format!("{register_xml}\n")).unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
-    fs::write(&register, REGISTER).unwrap();
-    let touched_document = format!("{DOCUMENT}\n");
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
+    fs::write(&register, register_xml).unwrap();
+    let touched_document = format!("{recorder_xml}\n");
     fs::write(&document, &touched_document).unwrap();
     let granted = client.request("metadata/roleRightsApply", &args);
     let paths = granted["paths"].as_array().unwrap();
@@ -6322,55 +6365,39 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
         std::path::Path::new(paths[0]["value"].as_str().unwrap())
             .ends_with("Roles/Operator/Ext/Rights.xml")
     );
-    let updated = OLD.replace(
+    let updated = old_rights.replace(
         "<name>TotalsControl</name><value>false",
         "<name>TotalsControl</name><value>true",
     );
     assert_eq!(fs::read_to_string(&body).unwrap(), updated);
     assert_eq!(fs::read_to_string(&document).unwrap(), touched_document);
-    fs::write(&document, DOCUMENT).unwrap();
+    fs::write(&document, recorder_xml).unwrap();
     args["generation"] = granted["generation"].clone();
     args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
     args["changes"] = json!([{"name":"TotalsControl","enabled":false}]);
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
     client.request("metadata/roleRightsApply", &args);
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&register, REGISTER),
-        (&document, DOCUMENT),
+        (&config, config_xml.as_str()),
+        (&role, role_xml.as_str()),
+        (&register, register_xml),
+        (&document, recorder_xml),
     ] {
         assert_eq!(fs::read_to_string(path).unwrap(), old);
     }
     client.finish();
 
     fs::write(
-        settings,
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+        &register,
+        register_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
-    for (path, old) in [
-        (&config, CONFIG),
-        (&role, ROLE),
-        (&register, REGISTER),
-        (&document, DOCUMENT),
-        (&body, OLD),
-    ] {
-        fs::write(
-            path,
-            old.replace("version=\"2.20\"", "version=\"2.22\"")
-                .replace("Version8_3_27", "Version8_5_4"),
-        )
-        .unwrap();
-    }
-    let mut windows = Client::new(&root, "ru");
-    windows.request("initialize", &init);
-    let open = windows.request("workspace/open", &open_args);
-    assert_eq!(
-        rights(&windows.request("metadata/roleRights", &identity(&open))),
-        ordinary
-    );
-    windows.finish();
+    let mut mixed = Client::new(&root, "ru");
+    mixed.request("initialize", &init);
+    let open = mixed.request("workspace/open", &open_args);
+    assert!(mixed.response("metadata/roleRights", &identity(&open))["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), old_rights);
+    mixed.finish();
 }
