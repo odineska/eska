@@ -3865,15 +3865,29 @@ fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_r
 }
 
 #[test]
-fn characteristic_chart_8327_checks_native_conditions_and_all_rights() {
-    const CHART: &str = include_str!("../fixtures/role-rights-characteristics-2.20/Chart.xml");
+fn characteristic_chart_checks_both_native_platform_profiles_and_all_rights() {
+    check_characteristic_chart(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-characteristics-2.20/Chart.xml"),
+    );
+    check_characteristic_chart(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-characteristics-2.22/Chart.xml"),
+    );
+}
+
+fn check_characteristic_chart(version: &str, build: &str, mode: &str, chart_xml: &str) {
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ChartOfCharacteristicTypes>ПробаХарактеристик</ChartOfCharacteristicTypes></ChildObjects></Configuration></MetaDataObject>"#;
     const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>ChartOfCharacteristicTypes.ПробаХарактеристик</name><right><name>Read</name><value>false</value></right><right><name>ReadDataHistory</name><value>false</value></right></object><object><name>Catalog.Other</name><right><name>Read</name><value>true</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
-    let write = |path, text| {
+    let write = |path: &str, text: &str| {
         let path = src.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
@@ -3881,15 +3895,22 @@ fn characteristic_chart_8327_checks_native_conditions_and_all_rights() {
     };
     fs::write(
         root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let chart = write("ChartsOfCharacteristicTypes/ПробаХарактеристик.xml", CHART);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config_xml = &CONFIG
+        .replace("2.20", version)
+        .replace("Version8_3_27", mode)[..];
+    let initial = &OLD.replace("2.20", version)[..];
+    let config = write("Configuration.xml", config_xml);
+    let chart = write(
+        "ChartsOfCharacteristicTypes/ПробаХарактеристик.xml",
+        chart_xml,
+    );
+    let body = write("Roles/Operator/Ext/Rights.xml", initial);
     let role_desc = write(
         "Roles/Operator.xml",
-        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+        &r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#.replace("2.20", version),
     );
     let mut client = Client::new(&root, "ru");
     client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
@@ -3900,93 +3921,105 @@ fn characteristic_chart_8327_checks_native_conditions_and_all_rights() {
     for (path, old, changed) in [
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
+            config_xml,
+            config_xml.replace(
+                &format!("<CompatibilityMode>{mode}"),
+                "<CompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            &config,
+            config_xml,
+            config_xml.replace(
                 "<InterfaceCompatibilityMode>Taxi",
                 "<InterfaceCompatibilityMode>Version8_2",
             ),
         ),
         (
             &config,
-            CONFIG,
-            CONFIG.replace(
-                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+            config_xml,
+            config_xml.replace(
+                &format!("<ConfigurationExtensionCompatibilityMode>{mode}"),
                 "<ConfigurationExtensionCompatibilityMode>DontUse",
             ),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace("<Hierarchical>false", "<Hierarchical>true"),
+            chart_xml,
+            chart_xml.replace("<Hierarchical>false", "<Hierarchical>true"),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
+            chart_xml,
+            chart_xml.replace("<UseStandardCommands>true", "<UseStandardCommands>false"),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace(
+            chart_xml,
+            chart_xml.replace(
                 "<CharacteristicExtValues/>",
                 "<CharacteristicExtValues>Catalog.Other</CharacteristicExtValues>",
             ),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace(
+            chart_xml,
+            chart_xml.replace(
                 "<Characteristics/>",
                 "<Characteristics><Type/></Characteristics>",
             ),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace(
+            chart_xml,
+            chart_xml.replace(
                 "<ChildObjects/>",
                 "<ChildObjects><Form>Other</Form></ChildObjects>",
             ),
         ),
-        (&chart, CHART, CHART.replace("<v8:Length>0", "<v8:Length>1")),
         (
             &chart,
-            CHART,
-            CHART.replace("<v8:AllowedLength>Variable", "<v8:AllowedLength>Fixed"),
+            chart_xml,
+            chart_xml.replace("<v8:Length>0", "<v8:Length>1"),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace(
+            chart_xml,
+            chart_xml.replace("<v8:AllowedLength>Variable", "<v8:AllowedLength>Fixed"),
+        ),
+        (
+            &chart,
+            chart_xml,
+            chart_xml.replace(
                 "<v8:Type>xs:string",
                 "<v8:Type xmlns:xs='urn:unknown'>xs:string",
             ),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace("<DataHistory>DontUse", "<DataHistory>Use"),
+            chart_xml,
+            chart_xml.replace("<DataHistory>DontUse", "<DataHistory>Use"),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace(
+            chart_xml,
+            chart_xml.replace(
                 "<UpdateDataHistoryImmediatelyAfterWrite>false",
                 "<UpdateDataHistoryImmediatelyAfterWrite>true",
             ),
         ),
         (
             &chart,
-            CHART,
-            CHART.replace(
+            chart_xml,
+            chart_xml.replace(
                 "<ExecuteAfterWriteDataHistoryVersionProcessing>false",
                 "<ExecuteAfterWriteDataHistoryVersionProcessing>true",
             ),
         ),
         (
             &body,
-            OLD,
-            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            initial,
+            initial.replace("<setForNewObjects>false", "<setForNewObjects>true"),
         ),
     ] {
         assert_ne!(old, changed);
@@ -3999,7 +4032,7 @@ fn characteristic_chart_8327_checks_native_conditions_and_all_rights() {
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
         assert_eq!(
             fs::read_to_string(&body).unwrap(),
-            if path == &body { &changed } else { OLD }
+            if path == &body { &changed } else { initial }
         );
         fs::write(path, old).unwrap();
     }
@@ -4071,15 +4104,15 @@ fn characteristic_chart_8327_checks_native_conditions_and_all_rights() {
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
     fs::write(
         &chart,
-        CHART.replace(
+        chart_xml.replace(
             "<Comment/>",
             "<Comment>Правка после предпросмотра</Comment>",
         ),
     )
     .unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
-    fs::write(&chart, CHART).unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+    fs::write(&chart, chart_xml).unwrap();
     let applied = client.request("metadata/roleRightsApply", &args);
     let written = applied["paths"].as_array().unwrap();
     assert_eq!(written.len(), 1);
@@ -4094,44 +4127,11 @@ fn characteristic_chart_8327_checks_native_conditions_and_all_rights() {
     assert!(updated.contains("<name>ReadDataHistory</name><value>false</value>"));
     assert_eq!(
         updated.split_once("<name>Catalog.Other</name>").unwrap().1,
-        OLD.split_once("<name>Catalog.Other</name>").unwrap().1
+        initial.split_once("<name>Catalog.Other</name>").unwrap().1
     );
-    assert_eq!(fs::read_to_string(&chart).unwrap(), CHART);
-    assert_eq!(fs::read_to_string(&config).unwrap(), CONFIG);
+    assert_eq!(fs::read_to_string(chart).unwrap(), chart_xml);
+    assert_eq!(fs::read_to_string(config).unwrap(), config_xml);
     client.finish();
-
-    // A superficially identical XML 2.22 chart is not native evidence.
-    fs::write(
-        root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
-    )
-    .unwrap();
-    let replace_profile = |xml: &str| {
-        xml.replace("2.20", "2.22")
-            .replace("Version8_3_27", "Version8_5_4")
-    };
-    fs::write(config, replace_profile(CONFIG)).unwrap();
-    fs::write(chart, replace_profile(CHART)).unwrap();
-    fs::write(
-        &role_desc,
-        replace_profile(&fs::read_to_string(&role_desc).unwrap()),
-    )
-    .unwrap();
-    let other_rights = replace_profile(OLD);
-    fs::write(&body, &other_rights).unwrap();
-    let mut newer = Client::new(&root, "ru");
-    newer.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
-    let open = newer.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-    let project = &open["projects"][0];
-    args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
-        "objectId":"chart-of-characteristic-types:ПробаХарактеристик","roleId":"role:Operator"});
-    let readonly = newer.request("metadata/roleRights", &args);
-    assert_eq!(readonly["writable"], false);
-    args["snapshot"] = readonly["snapshot"].clone();
-    args["changes"] = json!([{"name":"Read","enabled":true}]);
-    assert!(newer.response("metadata/roleRightsPreview", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(body).unwrap(), other_rights);
-    newer.finish();
 }
 
 #[test]

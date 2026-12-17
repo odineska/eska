@@ -1074,9 +1074,15 @@ impl DescriptorProfile {
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
-            Self::RecorderSubordinateInformationRegister
-            | Self::SimpleCharacteristicChart
-            | Self::WorkflowTask => (
+            Self::SimpleCharacteristicChart => (
+                verified_platform
+                    && (version == "2.22"
+                        || (version == "2.20"
+                            && exact_platform_modes(root_node, "Version8_3_27")
+                                .is_ok_and(|exact| exact))),
+                None,
+            ),
+            Self::RecorderSubordinateInformationRegister | Self::WorkflowTask => (
                 verified_platform
                     && version == "2.20"
                     && exact_platform_modes(root_node, "Version8_3_27").is_ok_and(|exact| exact),
@@ -1359,11 +1365,13 @@ fn verify_descriptor(
         return workflow_descriptor(node, tag, version);
     }
     if tag == "ChartOfCharacteristicTypes" {
-        return Ok(if version == "2.20" && simple_characteristic_chart(node)? {
-            DescriptorProfile::SimpleCharacteristicChart
-        } else {
-            DescriptorProfile::Simple(false)
-        });
+        return Ok(
+            if matches!(version, "2.20" | "2.22") && simple_characteristic_chart(node)? {
+                DescriptorProfile::SimpleCharacteristicChart
+            } else {
+                DescriptorProfile::Simple(false)
+            },
+        );
     }
     if matches!(tag, "ChartOfAccounts" | "ChartOfCalculationTypes") {
         let eligible = exact_profile_property(node, "UseStandardCommands", "true")?
@@ -1596,6 +1604,7 @@ fn verified_platform(
             | "DocumentJournal"
             | "ChartOfAccounts"
             | "ChartOfCalculationTypes"
+            | "ChartOfCharacteristicTypes"
             | "ExchangePlan",
         ) => exact_platform_modes(root, "Version8_5_4"),
         _ => Ok(false),
