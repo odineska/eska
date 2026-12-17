@@ -286,7 +286,7 @@ impl Tool {
                         .as_str()
                         .map_or_else(|| value.to_string(), ToOwned::to_owned);
                     flags.push(format!("--{flag}={part}"));
-                } else if let Input::ProjectName = field.input {
+                } else if matches!(field.input, Input::ProjectName) {
                     flags.push(
                         value
                             .as_str()

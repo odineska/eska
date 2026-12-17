@@ -151,8 +151,13 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
+    edit_catalog_comment(&root);
+    create_and_edit_document_form(&root);
+}
+
+fn edit_catalog_comment(root: &std::path::Path) {
     let list = call(
-        &root,
+        root,
         &["call", "metadata.list"],
         Some(&json!({"kind":"catalog"})),
         true,
@@ -160,7 +165,7 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
     let id = list["result"]["objects"][0]["id"]["objectId"].clone();
     assert_eq!(id, "catalog:Клиенты");
     let inspect = call(
-        &root,
+        root,
         &["call", "metadata.inspect"],
         Some(&json!({"objectId":id})),
         true,
@@ -177,11 +182,11 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         "schemaVersion":1,"objectId":id,"snapshot":editor["snapshot"],
         "path":comment["path"],"change":{"kind":"text","value":"Для проверки Tools"}
     }});
-    let catalog = source.join("Catalogs/Клиенты.xml");
+    let catalog = root.join("src/Catalogs/Клиенты.xml");
     let bytes = std::fs::read(&catalog).unwrap();
     assert_eq!(
         call(
-            &root,
+            root,
             &["call", "metadata.property_preview"],
             Some(&change),
             true
@@ -191,7 +196,7 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
     assert_eq!(std::fs::read(&catalog).unwrap(), bytes);
     assert_eq!(
         call(
-            &root,
+            root,
             &["call", "metadata.property_apply"],
             Some(&change),
             false
@@ -199,7 +204,7 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         "write_flag_required"
     );
     call(
-        &root,
+        root,
         &["call", "metadata.property_apply", "--allow-write"],
         Some(&change),
         true,
@@ -209,7 +214,9 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
             .unwrap()
             .contains("Для проверки Tools")
     );
+}
 
+fn create_and_edit_document_form(root: &std::path::Path) {
     for (kind, name, parent) in [
         ("Document", "Заявка", None),
         ("Form", "Карточка", Some("document:Заявка")),
@@ -219,13 +226,13 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
             request["parent"] = json!(parent);
         }
         let preview = call(
-            &root,
+            root,
             &["call", "metadata.create_preview"],
             Some(&json!({"request":{"schemaVersion":1,"request":request}})),
             true,
         );
         call(
-            &root,
+            root,
             &["call", "metadata.create_apply", "--allow-write"],
             Some(&json!({"plan":preview})),
             true,
@@ -233,7 +240,7 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
     }
     let form = "document:Заявка/form:Карточка";
     let schema = call(
-        &root,
+        root,
         &["call", "metadata.form_schema"],
         Some(&json!({"formId":form})),
         true,
@@ -243,10 +250,10 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         "operations":[{"kind":"addElement","parent":{"kind":"root"},
                         "element":{"kind":"UsualGroup","name":"Основное"}}]
     }}});
-    let path = source.join("Documents/Заявка/Forms/Карточка/Ext/Form.xml");
+    let path = root.join("src/Documents/Заявка/Forms/Карточка/Ext/Form.xml");
     let before = std::fs::read(&path).unwrap();
     let preview = call(
-        &root,
+        root,
         &["call", "metadata.form_preview"],
         Some(&change),
         true,
@@ -254,7 +261,7 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(
         call(
-            &root,
+            root,
             &["call", "metadata.form_apply"],
             Some(&json!({"plan":preview})),
             false
@@ -262,7 +269,7 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         "write_flag_required"
     );
     call(
-        &root,
+        root,
         &["call", "metadata.form_apply", "--allow-write"],
         Some(&json!({"plan":preview})),
         true,

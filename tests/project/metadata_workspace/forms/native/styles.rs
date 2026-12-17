@@ -485,35 +485,7 @@ fn native_style_own_rgb_updates_only_fallback_and_preserves_active_override() {
             })
             .unwrap();
         assert_eq!(field.value, "#008800");
-        let font = project
-            .property_editing(
-                &serde_json::from_value::<ObjectId>("style-item:F_ProbeFont".into()).unwrap(),
-            )
-            .unwrap();
-        assert!(font.writable);
-        let font_value = font
-            .properties
-            .fields
-            .iter()
-            .find(|field| field.path[0].key.name == "Value")
-            .unwrap();
-        assert!(matches!(
-            font_value.schema,
-            ScalarSchema::Text {
-                domain: Some(TextDomain::StyleFontHeight)
-            }
-        ));
-        assert!(
-            !project
-                .property_editing(
-                    &serde_json::from_value::<ObjectId>("style-item:ProbeColor".into()).unwrap()
-                )
-                .unwrap()
-                .properties
-                .fields
-                .iter()
-                .any(|field| field.path[0].key.name == "Value")
-        );
+        assert_non_rgb_style_item_boundaries(project);
         assert!(
             project
                 .preview_property(
@@ -568,6 +540,44 @@ fn native_style_own_rgb_updates_only_fallback_and_preserves_active_override() {
             .unwrap();
         assert_eq!(source_bytes(&directory.0), before);
     }
+}
+
+fn assert_non_rgb_style_item_boundaries(
+    project: &mut crate::backend::project::metadata_workspace::ProjectSession,
+) {
+    use eska_project_core::project::{
+        metadata_edit::{ScalarSchema, TextDomain},
+        metadata_model::ObjectId,
+    };
+    let font = project
+        .property_editing(
+            &serde_json::from_value::<ObjectId>("style-item:F_ProbeFont".into()).unwrap(),
+        )
+        .unwrap();
+    assert!(font.writable);
+    let font_value = font
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key.name == "Value")
+        .unwrap();
+    assert!(matches!(
+        font_value.schema,
+        ScalarSchema::Text {
+            domain: Some(TextDomain::StyleFontHeight)
+        }
+    ));
+    assert!(
+        !project
+            .property_editing(
+                &serde_json::from_value::<ObjectId>("style-item:ProbeColor".into()).unwrap()
+            )
+            .unwrap()
+            .properties
+            .fields
+            .iter()
+            .any(|field| field.path[0].key.name == "Value")
+    );
 }
 
 #[test]
@@ -647,22 +657,11 @@ fn native_style_edit_own_override_keeps_fallback_and_other_items() {
             )
             .is_err()
     );
-    let path = PathBuf::from("first/src").join(&preview.paths[0]);
-    let mut expected = original.clone();
-    let previous = String::from_utf8(expected[&path].clone()).unwrap();
-    expected.insert(
-        path,
-        previous
-            .replace("<Color>#FF00FF</Color>", "<Color>#CC22EE</Color>")
-            .into_bytes(),
+    assert_native_override_only(
+        &original,
+        &read(),
+        &PathBuf::from("first/src").join(&preview.paths[0]),
     );
-    let actual = read();
-    let unexpected: Vec<_> = expected
-        .keys()
-        .chain(actual.keys())
-        .filter(|path| expected.get(*path) != actual.get(*path))
-        .collect();
-    assert!(unexpected.is_empty(), "unexpected paths: {unexpected:?}");
     let mut changed = case.clone();
     changed["expected"]["color"]["value"] = "#cc22ee".into();
     let appearance = project
@@ -683,4 +682,25 @@ fn native_style_edit_own_override_keeps_fallback_and_other_items() {
         )
         .unwrap();
     assert_eq!(original, read());
+}
+
+fn assert_native_override_only(
+    original: &BTreeMap<PathBuf, Vec<u8>>,
+    actual: &BTreeMap<PathBuf, Vec<u8>>,
+    path: &Path,
+) {
+    let mut expected = original.clone();
+    let previous = String::from_utf8(expected[path].clone()).unwrap();
+    expected.insert(
+        path.to_owned(),
+        previous
+            .replace("<Color>#FF00FF</Color>", "<Color>#CC22EE</Color>")
+            .into_bytes(),
+    );
+    let unexpected: Vec<_> = expected
+        .keys()
+        .chain(actual.keys())
+        .filter(|path| expected.get(*path) != actual.get(*path))
+        .collect();
+    assert!(unexpected.is_empty(), "unexpected paths: {unexpected:?}");
 }

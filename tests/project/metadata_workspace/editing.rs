@@ -1339,26 +1339,7 @@ fn fresh_document_default_forms_and_subsystem_visibility_are_editable() {
         "<ChildObjects><Document>Order</Document><Document>Other</Document><Subsystem>Orders</Subsystem></ChildObjects>",
     );
     fs::write(configuration, input).unwrap();
-    for document in ["Order", "Other"] {
-        selector_file(
-            &source,
-            &format!("Documents/{document}.xml"),
-            "Document",
-            document,
-            "",
-            "<Form>List</Form><Form>Record</Form>",
-        );
-        for form in ["List", "Record"] {
-            selector_file(
-                &source,
-                &format!("Documents/{document}/Forms/{form}.xml"),
-                "Form",
-                form,
-                "<FormType>Managed</FormType>",
-                "",
-            );
-        }
-    }
+    write_default_form_choices(&source);
     selector_file(
         &source,
         "Subsystems/Orders.xml",
@@ -1403,7 +1384,7 @@ fn fresh_document_default_forms_and_subsystem_visibility_are_editable() {
             .iter()
             .find(|field| field.path[0].key.name == key)
             .unwrap();
-        assert!(field.value.is_empty());
+        assert_eq!(field.value, "");
         assert!(
             project
                 .preview_property(
@@ -1438,5 +1419,28 @@ fn fresh_document_default_forms_and_subsystem_visibility_are_editable() {
             .undo_property(id, &written.properties.snapshot, None, true)
             .unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+}
+
+fn write_default_form_choices(source: &Path) {
+    for document in ["Order", "Other"] {
+        selector_file(
+            source,
+            &format!("Documents/{document}.xml"),
+            "Document",
+            document,
+            "",
+            "<Form>List</Form><Form>Record</Form>",
+        );
+        for form in ["List", "Record"] {
+            selector_file(
+                source,
+                &format!("Documents/{document}/Forms/{form}.xml"),
+                "Form",
+                form,
+                "<FormType>Managed</FormType>",
+                "",
+            );
+        }
     }
 }
