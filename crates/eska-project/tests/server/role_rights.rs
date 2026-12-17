@@ -536,6 +536,14 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
     const ALLOWED_POSTING: &str =
         "<Posting>Allow</Posting><RealTimePosting>Allow</RealTimePosting>";
     const REGULAR_ONLY: &str = "<Posting>Allow</Posting><RealTimePosting>Deny</RealTimePosting>";
+    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
+    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
+    const DENY_POSTING: &str = "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
+    const MISSING_REALTIME: &str = "<Posting>Allow</Posting>";
+    const DUPLICATE_POSTING: &str =
+        "<Posting>Allow</Posting><Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
+    const WRONG_NAMESPACE: &str =
+        "<Posting>Allow</Posting><RealTimePosting xmlns='urn:unknown'>Allow</RealTimePosting>";
     let rights = [
         ("Posting", &["Read", "Update"][..]),
         ("UndoPosting", &["Read", "Update"][..]),
@@ -563,14 +571,6 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             &["Read", "Update", "View", "Edit"][..],
         ),
     ];
-    const MODES_83: &str = "<CompatibilityMode>Version8_3_27</CompatibilityMode>";
-    const MODES_85: &str = "<CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>";
-    const DENY_POSTING: &str = "<Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
-    const MISSING_REALTIME: &str = "<Posting>Allow</Posting>";
-    const DUPLICATE_POSTING: &str =
-        "<Posting>Allow</Posting><Posting>Deny</Posting><RealTimePosting>Allow</RealTimePosting>";
-    const WRONG_NAMESPACE: &str =
-        "<Posting>Allow</Posting><RealTimePosting xmlns='urn:unknown'>Allow</RealTimePosting>";
     for (kind, version, build, profile, mode, defaults, supported) in [
         (
             "Document",
@@ -789,8 +789,7 @@ fn posting_rights_are_scoped_to_the_verified_document_and_preserve_explicit_valu
             .into_iter()
             .chain(rights.map(|(name, _)| name))
             .map(|name| right(name, false))
-            .collect::<Vec<_>>()
-            .join("");
+            .collect::<String>();
         let old = format!(
             r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>{defaults}</setForNewObjects><object><name>{kind}.Subject</name>{client_rights}</object><object><name>Configuration.Test</name>{}</object><object><name>{kind}.Subject.Attribute.Note</name>{}</object></Rights>"#,
             right("Output", true),
@@ -2374,8 +2373,7 @@ fn chart_rights_use_their_own_native_dependencies_and_protect_linked_registers()
             let own = rules
                 .iter()
                 .map(|(name, _)| right(name, false))
-                .collect::<Vec<_>>()
-                .join("");
+                .collect::<String>();
             let sibling_kind = if kind == "ChartOfAccounts" {
                 "AccountingRegister"
             } else {
@@ -2880,7 +2878,7 @@ fn role_proof_fixture(root: &Path, name: Option<&str>) {
     .unwrap();
 }
 
-fn role_proof_open(start: &Path, selection: Value) -> (Client, Value) {
+fn role_proof_open(start: &Path, selection: &Value) -> (Client, Value) {
     let mut client = Client::new(start, "ru");
     client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
     let open = client.request("workspace/open", &json!({"start":{"value":start,"encoding":"utf-8"},"selection":selection,"diskCache":false}));
@@ -2919,7 +2917,7 @@ fn role_rights_proof_interoperates_with_cli_and_rejects_copied_moved_or_legacy_c
     role_proof_fixture(&first, None);
     role_proof_fixture(&copy, None);
     let role_file = "src/Roles/Operator/Ext/Rights.xml";
-    let (mut client, open) = role_proof_open(&first, json!({"kind":"current"}));
+    let (mut client, open) = role_proof_open(&first, &json!({"kind":"current"}));
     let mut args = role_proof_args(&open, 0);
     let cli = role_proof_cli(&first, "role-rights", None);
     let rpc = client.request("metadata/roleRights", &args);
@@ -2995,19 +2993,19 @@ fn role_rights_proof_interoperates_with_cli_and_rejects_copied_moved_or_legacy_c
     let moved = dir.0.join("moved");
     fs::rename(&first, &moved).unwrap();
     for target in [copy, moved] {
-        let (mut client, open) = role_proof_open(&target, json!({"kind":"current"}));
+        let (mut client, open) = role_proof_open(&target, &json!({"kind":"current"}));
         let mut current = role_proof_args(&open, 0);
         let state = client.request("metadata/roleRights", &current);
         assert_ne!(state["snapshot"], cli["snapshot"]);
         current["snapshot"] = args["snapshot"].clone();
         current["outputSnapshot"] = args["outputSnapshot"].clone();
-        let stale = client.response("metadata/roleRightsApply", &current);
-        assert_eq!(stale["error"]["data"]["kind"], "property_conflict");
+        let rejected = client.response("metadata/roleRightsApply", &current);
+        assert_eq!(rejected["error"]["data"]["kind"], "property_conflict");
         assert_eq!(
-            stale["error"]["data"]["details"]["reason"],
+            rejected["error"]["data"]["details"]["reason"],
             "role_rights_review_required"
         );
-        assert!(!stale.to_string().contains(&*target.to_string_lossy()));
+        assert!(!rejected.to_string().contains(&*target.to_string_lossy()));
         assert_eq!(
             fs::read_to_string(target.join(role_file)).unwrap(),
             ROLE_PROOF_BODY
@@ -3025,7 +3023,7 @@ fn role_rights_proof_tracks_workspace_member_identity_without_session_tokens() {
     role_proof_fixture(&right, Some("right"));
     let workspace_manifest = dir.0.join("eska.toml");
     fs::write(&workspace_manifest,"[workspace]\n[workspace.members.left]\nconfiguration='left'\n[workspace.members.right]\nconfiguration='right'\n").unwrap();
-    let (mut client, open) = role_proof_open(&dir.0, json!({"kind":"all"}));
+    let (mut client, open) = role_proof_open(&dir.0, &json!({"kind":"all"}));
     assert_eq!(open["projects"].as_array().unwrap().len(), 2);
     let left_proof = role_proof_cli(&left, "role-rights", None)["snapshot"].clone();
     let right_proof = role_proof_cli(&right, "role-rights", None)["snapshot"].clone();
@@ -4587,7 +4585,7 @@ fn constant_and_common_form_are_independently_scoped(
     nested["objectId"] = json!("catalog:Other/form:ПробаОбщейФормы");
     assert!(client.response("metadata/roleRights", &nested)["error"].is_object());
 
-    let mut rights = old_rights.to_owned();
+    let mut rights = old_rights;
     for (id, tag, allowed) in [
         (
             "constant:ПробаКонстанты",
@@ -5518,6 +5516,7 @@ fn check_catalog_input_by_string(
     compatibility: &str,
     catalog_xml: &str,
 ) {
+    const DEFAULT_OFF: &str = "<setForNewObjects>false</setForNewObjects>";
     let config_xml = format!(
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>Клиенты</Catalog><Document>Other</Document></ChildObjects></Configuration></MetaDataObject>"#
     );
@@ -5684,7 +5683,6 @@ fn check_catalog_input_by_string(
         fs::write(path, old).unwrap();
     }
 
-    const DEFAULT_OFF: &str = "<setForNewObjects>false</setForNewObjects>";
     let with_legacy = old_rights.replacen(
         "<name>Catalog.Клиенты</name>",
         "<name>Catalog.Клиенты</name><right><name>Read</name><value>true</value></right>",
@@ -6361,7 +6359,7 @@ fn check_accumulation_totals(
     }
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
-    let mut extended = ordinary.clone();
+    let mut extended = ordinary;
     extended.insert("TotalsControl".to_owned());
     assert_eq!(rights(&pair), extended);
     args["snapshot"] = pair["snapshot"].clone();
@@ -6473,9 +6471,9 @@ fn check_information_register_slice_totals(
     compatibility: &str,
     profiles: &[&str],
 ) {
-    let off_xml = profiles[0];
     const FIRST: &str = "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>";
     const LAST: &str = "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>";
+    let off_xml = profiles[0];
     let config_xml = format!(
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister></ChildObjects></Configuration></MetaDataObject>"#
     );
@@ -6664,7 +6662,7 @@ fn check_information_register_slice_totals(
         fs::write(path, old).unwrap();
     }
 
-    let mut extended = ordinary.clone();
+    let mut extended = ordinary;
     extended.insert("TotalsControl".to_owned());
     for (i, &selected) in profiles.iter().enumerate() {
         let alternate = profiles[(i + 1) % profiles.len()];
@@ -6934,7 +6932,7 @@ fn check_accounting_totals(
     assert!(!rights(&client.request("metadata/roleRights", &chart_args)).contains("TotalsControl"));
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["paths"].as_array().unwrap().len(), 5);
-    let mut extended = ordinary.clone();
+    let mut extended = ordinary;
     extended.insert("TotalsControl".to_owned());
     assert_eq!(rights(&pair), extended);
     args["snapshot"] = pair["snapshot"].clone();
