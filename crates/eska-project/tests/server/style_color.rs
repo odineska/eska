@@ -401,3 +401,63 @@ fn existing_style_font_has_separate_reviewed_rpc_edit() {
         client.finish();
     }
 }
+
+#[test]
+fn style_font_and_rgb_share_write_conflicts_without_losing_changes() {
+    let stand = style_stand();
+    let body = stand.0.join("src/Styles/F_ReportStyle/Ext/Style.xml");
+    let original = fs::read_to_string(&body).unwrap();
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize", &json!({
+        "apiVersion":{"major":1,"minor":120},"client":{"name":"style","version":"1"},"allowPropertyEdits":true
+    }));
+    let session = client.request("workspace/open", &json!({
+        "start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+    }));
+    let project = &session["projects"][0];
+    let mut font = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "styleId":"style:F_ReportStyle","itemId":"style-item:F_ProbeFont"});
+    let mut color = font.clone();
+    color["itemId"] = "style-item:F_ProbeColor".into();
+    let font_read = "metadata/styleFontHeightOverride";
+    let font_preview = "metadata/styleFontHeightOverridePreview";
+    let font_apply = "metadata/styleFontHeightOverrideApply";
+    let color_read = "metadata/styleColorOverride";
+    let color_preview = "metadata/styleColorOverridePreview";
+    let color_apply = "metadata/styleColorOverrideApply";
+    let first = client.request(font_read, &font);
+    color["snapshot"] = client.request(color_read, &color)["snapshot"].clone();
+    color["value"] = "#BADA55".into();
+    color["outputSnapshot"] = client.request(color_preview, &color)["outputSnapshot"].clone();
+    let rgb_edit = client.request(color_apply, &color);
+    let after_rgb = original.replace("#FF00FF", "#BADA55");
+    assert_eq!(fs::read_to_string(&body).unwrap(), after_rgb);
+
+    font["generation"] = rgb_edit["generation"].clone();
+    let fresh = client.request(font_read, &font);
+    assert_eq!(fresh["value"], first["value"]);
+    assert_ne!(fresh["snapshot"], first["snapshot"]);
+    font["snapshot"] = fresh["snapshot"].clone();
+    font["value"] = "22,5".into();
+    font["outputSnapshot"] = client.request(font_preview, &font)["outputSnapshot"].clone();
+    let late_rgb = after_rgb.replace("#BADA55", "#AA1B2C");
+    fs::write(&body, &late_rgb).unwrap();
+    assert!(client.response(font_apply, &font)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), late_rgb);
+    let fresh = client.request(font_read, &font);
+    assert_eq!(fresh["value"], first["value"]);
+    font["snapshot"] = fresh["snapshot"].clone();
+    font["outputSnapshot"] = client.request(font_preview, &font)["outputSnapshot"].clone();
+    let font_edit = client.request(font_apply, &font);
+    let after_font = late_rgb.replace("height=\"24\"", "height=\"22.5\"");
+    assert_eq!(fs::read_to_string(&body).unwrap(), after_font);
+
+    font["generation"] = font_edit["generation"].clone();
+    let stale_original = first["value"].as_str().unwrap();
+    let latest = client.request(font_read, &font);
+    assert_eq!(latest["value"], "22.5");
+    assert_ne!(latest["value"], stale_original);
+    assert!(client.response(font_preview, &font)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), after_font);
+    client.finish();
+}
