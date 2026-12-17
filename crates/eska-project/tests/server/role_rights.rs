@@ -3451,3 +3451,132 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
     assert_eq!(fs::read_to_string(descriptor).unwrap(), JOURNAL);
     client.finish();
 }
+
+#[test]
+fn exchange_854_keeps_stock_content_and_observed_interactive_rights_unchanged() {
+    const PLAN: &str = include_str!("../fixtures/role-rights-exchange-2.22/ExchangePlan.xml");
+    const CONTENT: &str = include_str!("../fixtures/role-rights-exchange-2.22/Content.xml");
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExchangePlan>ПробаПлана</ExchangePlan><Document>Заявка</Document><Document>Вторая</Document></ChildObjects></Configuration></MetaDataObject>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>ExchangePlan.ПробаПлана</name><right><name>Read</name><value>false</value></right><right><name>InteractiveDelete</name><value>true</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let src = root.join("src");
+    let write = |path, text| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    };
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    let config = write("Configuration.xml", CONFIG);
+    let descriptor = write("ExchangePlans/ПробаПлана.xml", PLAN);
+    let content = write("ExchangePlans/ПробаПлана/Ext/Content.xml", CONTENT);
+    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let role_desc = write(
+        "Roles/Operator.xml",
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+    );
+    let mut client = Client::new(&root, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "objectId":"exchange-plan:ПробаПлана","roleId":"role:Operator"});
+    for (path, old, changed) in [
+        (&config, CONFIG, CONFIG.replace("<Document>Заявка</Document>", "")),
+        (&config, CONFIG, CONFIG.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
+        (&descriptor, PLAN, PLAN.replace("<DistributedInfoBase>false", "<DistributedInfoBase>true")),
+        (&descriptor, PLAN, PLAN.replace("<IncludeConfigurationExtensions>false", "<IncludeConfigurationExtensions>true")),
+        (&descriptor, PLAN, PLAN.replace("<UseStandardCommands>false", "<UseStandardCommands>true")),
+        (&content, CONTENT, CONTENT.replace("version=\"2.22\"", "version=\"2.20\"")),
+        (&content, CONTENT, CONTENT.replace("<AutoRecord>Deny", "<AutoRecord>Allow")),
+        (&content, CONTENT, CONTENT.replace("<AutoRecord>Deny", "<AutoRecord xmlns='urn:unknown'>Deny")),
+        (&content, CONTENT, CONTENT.replace("</ExchangePlanContent>", "<Item><Metadata>Document.Вторая</Metadata><AutoRecord>Deny</AutoRecord></Item></ExchangePlanContent>")),
+        (&content, CONTENT, format!("{CONTENT}{}", " ".repeat(64 * 1024))),
+        (&body, OLD, OLD.replace("<setForNewObjects>false", "<setForNewObjects>true")),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(state["writable"], false);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"Read","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { OLD });
+        fs::write(path, old).unwrap();
+    }
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["writable"], true);
+    let rows = pair["rights"].as_array().unwrap();
+    let interactive = rows
+        .iter()
+        .find(|row| row["name"] == "InteractiveDelete")
+        .unwrap();
+    assert_eq!(interactive["editable"], false);
+    assert_eq!(interactive["declared"], true);
+    let paths = pair["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 5);
+    for expected in [&config, &descriptor, &content, &role_desc, &body] {
+        assert!(paths.iter().any(|entry| {
+            std::path::Path::new(entry["value"].as_str().unwrap())
+                .ends_with(expected.strip_prefix(&src).unwrap())
+        }));
+    }
+    args["snapshot"] = pair["snapshot"].clone();
+    args["changes"] = json!([{"name":"InteractiveDelete","enabled":false}]);
+    assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    for (right, missing) in [
+        ("View", json!(["Read"])),
+        ("Update", json!(["Read"])),
+        ("Insert", json!(["Read"])),
+        ("Delete", json!(["Read"])),
+        ("Edit", json!(["Read", "Update", "View"])),
+    ] {
+        args["changes"] = json!([{"name":right,"enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(blocked["error"]["data"]["details"]["missing"], missing);
+    }
+    let all = ["Read", "View", "Update", "Insert", "Delete", "Edit"];
+    args["changes"] = json!(all.map(|right| json!({"name":right,"enabled":true})));
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    assert_eq!(plan["changes"].as_array().unwrap().len(), all.len());
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    fs::write(
+        &content,
+        CONTENT.replace("Document.Заявка", "Document.Вторая"),
+    )
+    .unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    fs::write(&content, CONTENT).unwrap();
+    let applied = client.request("metadata/roleRightsApply", &args);
+    let written = applied["paths"].as_array().unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(
+        std::path::Path::new(written[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let updated = fs::read_to_string(&body).unwrap();
+    for right in all {
+        assert!(updated.contains(&format!("<name>{right}</name><value>true</value>")));
+    }
+    assert!(updated.contains("<right><name>InteractiveDelete</name><value>true</value></right>"));
+    assert_eq!(
+        updated
+            .split_once("<name>Document.Заявка</name>")
+            .unwrap()
+            .1,
+        OLD.split_once("<name>Document.Заявка</name>").unwrap().1
+    );
+    assert!(!src.join("Documents").exists());
+    for (path, bytes) in [(config, CONFIG), (descriptor, PLAN), (content, CONTENT)] {
+        assert_eq!(fs::read_to_string(path).unwrap(), bytes);
+    }
+    client.finish();
+}

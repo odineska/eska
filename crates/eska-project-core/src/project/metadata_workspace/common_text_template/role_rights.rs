@@ -1031,13 +1031,13 @@ impl DescriptorProfile {
                 verified_platform && journal_registration(root_node, &members).is_ok(),
                 None,
             ),
-            // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
-            _ if version != "2.20" => (false, None),
-            Self::Simple(profile) => (profile, None),
             Self::ExchangeContent if verified_platform => {
                 let path = verified_exchange_content(root_node, inputs, root, object_desc, version);
                 (path.is_some(), path)
             }
+            // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
+            _ if version != "2.20" => (false, None),
+            Self::Simple(profile) => (profile, None),
             Self::Chart(_) | Self::ExchangeContent => (false, None),
         }
     }
@@ -1383,7 +1383,8 @@ fn verified_platform(
             | "Subsystem"
             | "DocumentJournal"
             | "ChartOfAccounts"
-            | "ChartOfCalculationTypes",
+            | "ChartOfCalculationTypes"
+            | "ExchangePlan",
         ) => {
             let config = sole_object(root, "Configuration")?;
             Ok(
