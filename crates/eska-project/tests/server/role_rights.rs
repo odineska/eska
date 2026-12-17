@@ -6438,13 +6438,17 @@ fn check_accumulation_totals(
 }
 
 #[test]
-fn role_rights_information_register_slice_totals_are_independent_in_both_8327_profiles() {
+fn role_rights_information_register_slice_totals_are_independent_in_four_8327_profiles() {
     check_information_register_slice_totals(
         "2.20",
         "8.3.27.2342",
         "Version8_3_27",
-        include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOff.xml"),
-        include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOn.xml"),
+        &[
+            include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOff.xml"),
+            include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceLastOn.xml"),
+            include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceFirstOn.xml"),
+            include_str!("../fixtures/role-rights-info-slice-totals-2.20/SliceBothOn.xml"),
+        ],
     );
 }
 
@@ -6454,8 +6458,10 @@ fn role_rights_information_register_slice_totals_are_independent_in_both_854_pro
         "2.22",
         "8.5.4.2072",
         "Version8_5_4",
-        include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOff.xml"),
-        include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOn.xml"),
+        &[
+            include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOff.xml"),
+            include_str!("../fixtures/role-rights-info-slice-totals-2.22/SliceLastOn.xml"),
+        ],
     );
 }
 
@@ -6463,9 +6469,9 @@ fn check_information_register_slice_totals(
     version: &str,
     build: &str,
     compatibility: &str,
-    off_xml: &str,
-    on_xml: &str,
+    profiles: &[&str],
 ) {
+    let off_xml = profiles[0];
     const FIRST: &str = "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>";
     const LAST: &str = "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>";
     let config_xml = format!(
@@ -6524,7 +6530,29 @@ fn check_information_register_slice_totals(
         (
             &register,
             off_xml,
-            off_xml.replace(FIRST, &FIRST.replace("false", "true")),
+            off_xml.replace(
+                FIRST,
+                &FIRST.replace("false", if version == "2.22" { "true" } else { "1" }),
+            ),
+            true,
+        ),
+        (&register, off_xml, off_xml.replace(FIRST, ""), true),
+        (
+            &register,
+            off_xml,
+            off_xml.replace(FIRST, &format!("{FIRST}{FIRST}")),
+            true,
+        ),
+        (
+            &register,
+            off_xml,
+            off_xml.replace(
+                FIRST,
+                &FIRST.replace(
+                    "<EnableTotalsSliceFirst>",
+                    "<EnableTotalsSliceFirst xmlns='urn:unknown'>",
+                ),
+            ),
             true,
         ),
         (&register, off_xml, off_xml.replace(LAST, ""), true),
@@ -6639,7 +6667,8 @@ fn check_information_register_slice_totals(
 
     let mut extended = ordinary.clone();
     extended.insert("TotalsControl".to_owned());
-    for (selected, alternate) in [(off_xml, on_xml), (on_xml, off_xml)] {
+    for (i, &selected) in profiles.iter().enumerate() {
+        let alternate = profiles[(i + 1) % profiles.len()];
         fs::write(&register, selected).unwrap();
         let pair = client.request("metadata/roleRights", &args);
         assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
@@ -6696,7 +6725,7 @@ fn check_information_register_slice_totals(
 
     fs::write(
         &register,
-        on_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
+        profiles[1].replace(&format!("version=\"{version}\""), "version=\"2.21\""),
     )
     .unwrap();
     let mut mixed = Client::new(&root, "ru");
