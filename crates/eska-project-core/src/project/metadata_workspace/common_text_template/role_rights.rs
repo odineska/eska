@@ -93,6 +93,14 @@ const STRICT_INSERT_RIGHTS: &[Rule] = &[
         &["Read", "Insert", "Update", "View", "Edit"],
     ),
 ];
+const PROCESS_RIGHTS: &[Rule] = &[
+    ("Start", &["Read", "Update"]),
+    ("InteractiveStart", &["Read", "Update", "Start"]),
+];
+const TASK_RIGHTS: &[Rule] = &[
+    ("Execute", &["Read", "Update"]),
+    ("InteractiveExecute", &["Read", "Update", "Execute"]),
+];
 const JOURNAL_RIGHTS: &[Rule] = &[("Read", &[]), ("View", &["Read"])];
 const EXCHANGE_PLAN_RIGHTS: &[Rule] = &[
     ("Read", &[]),
@@ -142,6 +150,10 @@ enum Scope {
     VerifiedSubsystem,
     Chart,
     VerifiedChart,
+    BusinessProcess,
+    VerifiedBusinessProcess,
+    Task,
+    VerifiedTask,
     Journal,
     VerifiedJournal,
     ExchangePlan,
@@ -189,6 +201,10 @@ impl Scope {
                 _,
                 _,
             ) => Self::Chart,
+            ("BusinessProcess", true, true) => Self::VerifiedBusinessProcess,
+            ("BusinessProcess", _, _) => Self::BusinessProcess,
+            ("Task", true, true) => Self::VerifiedTask,
+            ("Task", _, _) => Self::Task,
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
             ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
@@ -208,6 +224,8 @@ impl Scope {
             (Self::VerifiedUseObject, false) => Self::UseObject,
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
             (Self::VerifiedChart, false) => Self::Chart,
+            (Self::VerifiedBusinessProcess, false) => Self::BusinessProcess,
+            (Self::VerifiedTask, false) => Self::Task,
             (Self::VerifiedJournal, false) => Self::Journal,
             (Self::VerifiedExchangePlan { .. }, false) => Self::ExchangePlan,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
@@ -327,6 +345,8 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::ChartOfAccounts => Some("ChartOfAccounts"),
         MetadataKind::ChartOfCalculationTypes => Some("ChartOfCalculationTypes"),
         MetadataKind::ChartOfCharacteristicTypes => Some("ChartOfCharacteristicTypes"),
+        MetadataKind::BusinessProcess => Some("BusinessProcess"),
+        MetadataKind::Task => Some("Task"),
         MetadataKind::Report => Some("Report"),
         MetadataKind::DataProcessor => Some("DataProcessor"),
         MetadataKind::Subsystem => Some("Subsystem"),
@@ -427,12 +447,16 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         | Scope::UseObject
         | Scope::Subsystem
         | Scope::Chart
+        | Scope::BusinessProcess
+        | Scope::Task
         | Scope::Journal
         | Scope::ExchangePlan => [&[], &[], &[]],
         Scope::VerifiedSubsystem => [SUBSYSTEM_RIGHTS, &[], &[]],
         Scope::VerifiedChart | Scope::VerifiedExchangePlan { interactive: true } => {
             [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, &[]]
         }
+        Scope::VerifiedBusinessProcess => [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, PROCESS_RIGHTS],
+        Scope::VerifiedTask => [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, TASK_RIGHTS],
         Scope::VerifiedJournal => [JOURNAL_RIGHTS, &[], &[]],
         Scope::VerifiedExchangePlan { interactive: false } => [EXCHANGE_PLAN_RIGHTS, &[], &[]],
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
@@ -537,6 +561,8 @@ fn validate_dependencies(
                 | Scope::VerifiedUseObject
                 | Scope::VerifiedSubsystem
                 | Scope::VerifiedChart
+                | Scope::VerifiedBusinessProcess
+                | Scope::VerifiedTask
                 | Scope::VerifiedJournal
                 | Scope::VerifiedExchangePlan { .. }
         ) || !ALLOWED.iter().any(|(right, _)| *right == name);
@@ -1026,7 +1052,9 @@ enum DescriptorProfile {
     VerifiedAccumulationRegister,
     VerifiedSimpleChart,
     SimpleCharacteristicChart,
-    Chart(ChartReference),
+    Chart(TypedReference),
+    BusinessProcess(TypedReference),
+    WorkflowTask,
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
 }
@@ -1046,7 +1074,9 @@ impl DescriptorProfile {
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
-            Self::RecorderSubordinateInformationRegister | Self::SimpleCharacteristicChart => (
+            Self::RecorderSubordinateInformationRegister
+            | Self::SimpleCharacteristicChart
+            | Self::WorkflowTask => (
                 verified_platform
                     && version == "2.20"
                     && exact_platform_modes(root_node, "Version8_3_27").is_ok_and(|exact| exact),
@@ -1055,7 +1085,19 @@ impl DescriptorProfile {
             // The platform allowlist applies to the register. Referencing a chart
             // captures its identity and does not enable its own rights editor.
             Self::Chart(chart) if verified_platform => {
-                let path = verified_chart(root_node, current, inputs, root, &chart, version);
+                let path = verified_reference(root_node, current, inputs, root, &chart, version)
+                    .map(|(path, _)| path);
+                (path.is_some(), path)
+            }
+            Self::BusinessProcess(task)
+                if verified_platform
+                    && version == "2.20"
+                    && exact_platform_modes(root_node, "Version8_3_27")
+                        .is_ok_and(|exact| exact) =>
+            {
+                let path = verified_reference(root_node, current, inputs, root, &task, version)
+                    .filter(|(_, profile)| matches!(profile, Self::WorkflowTask))
+                    .map(|(path, _)| path);
                 (path.is_some(), path)
             }
             Self::JournalMembers(members) => (
@@ -1069,12 +1111,12 @@ impl DescriptorProfile {
             // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
             _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
-            Self::Chart(_) | Self::ExchangeContent => (false, None),
+            Self::Chart(_) | Self::BusinessProcess(_) | Self::ExchangeContent => (false, None),
         }
     }
 }
 
-struct ChartReference {
+struct TypedReference {
     kind: MetadataKind,
     tag: &'static str,
     name: String,
@@ -1216,11 +1258,11 @@ fn profile_scalar<'a>(node: Node<'a, '_>, tag: (&str, &str)) -> Option<&'a str> 
     text.next().is_none().then_some(value)
 }
 
-fn chart_reference(
+fn typed_reference(
     node: Node<'_, '_>,
     kind: MetadataKind,
     key: &'static str,
-) -> Result<Option<ChartReference>, ObjectError> {
+) -> Result<Option<TypedReference>, ObjectError> {
     let Some(value) = profile_field(node, key)
         .and_then(|field| field.text())
         .map(str::trim)
@@ -1234,37 +1276,37 @@ fn chart_reference(
         && !name.is_empty()
         && !name.contains('.')
         && exact_property(node, key, value)?)
-    .then(|| ChartReference {
+    .then(|| TypedReference {
         kind,
         tag: key,
         name: name.to_owned(),
     }))
 }
 
-fn verified_chart(
+fn verified_reference(
     root_node: Node<'_, '_>,
     current: &ProjectSession,
     inputs: &mut Inputs,
     root: &std::path::Path,
-    chart: &ChartReference,
+    reference: &TypedReference,
     version: &str,
-) -> Option<PathBuf> {
-    verify_registration(root_node, "Configuration", chart.tag, &chart.name).ok()?;
-    let id = ObjectId::from_parts(None, chart.kind.as_str(), &chart.name);
+) -> Option<(PathBuf, DescriptorProfile)> {
+    verify_registration(root_node, "Configuration", reference.tag, &reference.name).ok()?;
+    let id = ObjectId::from_parts(None, reference.kind.as_str(), &reference.name);
     let descriptor = current.source.object_descriptor(&id).ok()??;
     if !descriptor.inline.is_empty() {
         return None;
     }
-    verify_descriptor(
+    let profile = verify_descriptor(
         inputs,
         root,
         &descriptor.path,
-        chart.tag,
-        &chart.name,
+        reference.tag,
+        &reference.name,
         version,
     )
     .ok()?;
-    Some(descriptor.path)
+    Some((descriptor.path, profile))
 }
 
 fn verify_descriptor(
@@ -1313,6 +1355,9 @@ fn verify_descriptor(
     {
         return Ok(DescriptorProfile::VerifiedAccumulationRegister);
     }
+    if matches!(tag, "BusinessProcess" | "Task") {
+        return workflow_descriptor(node, tag, version);
+    }
     if tag == "ChartOfCharacteristicTypes" {
         return Ok(if version == "2.20" && simple_characteristic_chart(node)? {
             DescriptorProfile::SimpleCharacteristicChart
@@ -1354,7 +1399,7 @@ fn verify_descriptor(
         _ => None,
     };
     if let Some((kind, key)) = chart
-        && let Some(chart) = chart_reference(node, kind, key)?
+        && let Some(chart) = typed_reference(node, kind, key)?
     {
         return Ok(DescriptorProfile::Chart(chart));
     }
@@ -1372,16 +1417,59 @@ fn verify_descriptor(
     }))
 }
 
-fn simple_characteristic_chart(node: Node<'_, '_>) -> Result<bool, ObjectError> {
+fn workflow_descriptor(
+    node: Node<'_, '_>,
+    tag: &str,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    if version != "2.20"
+        || !empty_child_objects(node)
+        || !empty_profile_fields(node, &["Characteristics", "BasedOn"])
+        || !exact_profile_property(node, "UseStandardCommands", "true")?
+        || !exact_profile_property(node, "NumberType", "String")?
+        || !exact_profile_property(node, "NumberAllowedLength", "Variable")?
+        || !exact_profile_property(node, "DataHistory", "DontUse")?
+        || !exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        || !exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?
+    {
+        return Ok(DescriptorProfile::Simple(false));
+    }
+    if tag == "BusinessProcess"
+        && exact_profile_property(node, "NumberPeriodicity", "Nonperiodical")?
+        && exact_profile_property(node, "CreateTaskInPrivilegedMode", "true")?
+        && let Some(task) = typed_reference(node, MetadataKind::Task, "Task")?
+    {
+        return Ok(DescriptorProfile::BusinessProcess(task));
+    }
+    if tag == "Task"
+        && exact_profile_property(node, "TaskNumberAutoPrefix", "DontUse")?
+        && empty_profile_fields(
+            node,
+            &["Addressing", "MainAddressingAttribute", "CurrentPerformer"],
+        )
+    {
+        return Ok(DescriptorProfile::WorkflowTask);
+    }
+    Ok(DescriptorProfile::Simple(false))
+}
+
+fn empty_child_objects(node: Node<'_, '_>) -> bool {
     let mut children = node
         .children()
         .filter(|child| child.is_element() && child.tag_name().name() == "ChildObjects");
-    let empty_children = children.next().is_some_and(|group| {
+    children.next().is_some_and(|group| {
         group.has_tag_name((MD, "ChildObjects"))
             && group.attributes().len() == 0
             && group.children().all(ignorable_profile_node)
-    }) && children.next().is_none();
-    Ok(empty_children
+    }) && children.next().is_none()
+}
+
+fn simple_characteristic_chart(node: Node<'_, '_>) -> Result<bool, ObjectError> {
+    Ok(empty_child_objects(node)
         && exact_profile_property(node, "UseStandardCommands", "true")?
         && exact_profile_property(node, "Hierarchical", "false")?
         && empty_profile_fields(node, &["CharacteristicExtValues", "Characteristics"])

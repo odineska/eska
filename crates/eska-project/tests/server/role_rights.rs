@@ -4133,3 +4133,282 @@ fn characteristic_chart_8327_checks_native_conditions_and_all_rights() {
     assert_eq!(fs::read_to_string(body).unwrap(), other_rights);
     newer.finish();
 }
+
+#[test]
+fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
+    const PROCESS: &str = include_str!("../fixtures/role-rights-workflow-2.20/BusinessProcess.xml");
+    const TASK: &str = include_str!("../fixtures/role-rights-workflow-2.20/Task.xml");
+    for process in [true, false] {
+        let (kind, name, id, action, interactive, other_action, other_interactive) = if process {
+            (
+                "BusinessProcess",
+                "ПробаПроцесса",
+                "business-process",
+                "Start",
+                "InteractiveStart",
+                "Execute",
+                "InteractiveExecute",
+            )
+        } else {
+            (
+                "Task",
+                "ПробаЗадачи",
+                "task",
+                "Execute",
+                "InteractiveExecute",
+                "Start",
+                "InteractiveStart",
+            )
+        };
+        let stand = support::TestDir::new();
+        let root = stand.0.join("rights");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let src = root.join("src");
+        let write = |path: &str, text: &str| {
+            let path = src.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        fs::write(
+            root.join("eska.toml"),
+            "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        )
+        .unwrap();
+        let process_registration = if process {
+            "<BusinessProcess>ПробаПроцесса</BusinessProcess>"
+        } else {
+            ""
+        };
+        let config_xml = format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role>{process_registration}<Task>ПробаЗадачи</Task></ChildObjects></Configuration></MetaDataObject>"#
+        );
+        let other_entry = if process {
+            "<object><name>Task.ПробаЗадачи</name><right><name>Execute</name><value>false</value></right></object>"
+        } else {
+            ""
+        };
+        let initial = format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>{kind}.{name}</name><right><name>Read</name><value>false</value></right></object>{other_entry}<object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+        );
+        let config = write("Configuration.xml", &config_xml);
+        let task = write("Tasks/ПробаЗадачи.xml", TASK);
+        let bp = process.then(|| write("BusinessProcesses/ПробаПроцесса.xml", PROCESS));
+        let body = write("Roles/Operator/Ext/Rights.xml", &initial);
+        let role_desc = write(
+            "Roles/Operator.xml",
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+        );
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+        let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "objectId":format!("{id}:{name}"),"roleId":"role:Operator"});
+        let mut invalid_profiles = vec![
+            (
+                &config,
+                config_xml.as_str(),
+                config_xml.replace(
+                    "<InterfaceCompatibilityMode>Taxi",
+                    "<InterfaceCompatibilityMode>Version8_2",
+                ),
+            ),
+            (
+                &config,
+                config_xml.as_str(),
+                config_xml.replace(
+                    "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+                    "<ConfigurationExtensionCompatibilityMode>DontUse",
+                ),
+            ),
+            (
+                &task,
+                TASK,
+                TASK.replace(
+                    "<Addressing/>",
+                    "<Addressing>InformationRegister.People</Addressing>",
+                ),
+            ),
+            (
+                &task,
+                TASK,
+                TASK.replace("<DataHistory>DontUse", "<DataHistory>Use"),
+            ),
+            (
+                &body,
+                initial.as_str(),
+                initial.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+            ),
+        ];
+        if let Some(bp) = &bp {
+            invalid_profiles.extend([
+                (
+                    &config,
+                    config_xml.as_str(),
+                    config_xml.replace("<Task>ПробаЗадачи</Task>", ""),
+                ),
+                (
+                    bp,
+                    PROCESS,
+                    PROCESS.replace("<Task>Task.", "<Task>Catalog."),
+                ),
+                (
+                    bp,
+                    PROCESS,
+                    PROCESS.replace("<Task>", "<Task xmlns='urn:unknown'>"),
+                ),
+                (
+                    bp,
+                    PROCESS,
+                    PROCESS.replace("<Task>Task.ПробаЗадачи", "<Task>Task.Отсутствует"),
+                ),
+                (
+                    bp,
+                    PROCESS,
+                    PROCESS.replace(
+                        "<CreateTaskInPrivilegedMode>true",
+                        "<CreateTaskInPrivilegedMode>false",
+                    ),
+                ),
+                (
+                    &task,
+                    TASK,
+                    TASK.replace("<Name>ПробаЗадачи", "<Name>ДругаяЗадача"),
+                ),
+            ]);
+        }
+        for (path, old, changed) in invalid_profiles {
+            assert_ne!(old, changed);
+            fs::write(path, &changed).unwrap();
+            let state = client.request("metadata/roleRights", &args);
+            assert_eq!(state["writable"], false);
+            let mut attempt = args.clone();
+            attempt["snapshot"] = state["snapshot"].clone();
+            attempt["changes"] = json!([{"name":"Read","enabled":true}]);
+            assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+            assert_eq!(
+                fs::read_to_string(&body).unwrap(),
+                if path == &body {
+                    changed.as_str()
+                } else {
+                    initial.as_str()
+                }
+            );
+            fs::write(path, old).unwrap();
+        }
+        let pair = client.request("metadata/roleRights", &args);
+        assert_eq!(pair["writable"], true);
+        assert_eq!(pair["objects"][0]["kind"], kind);
+        let paths = pair["paths"].as_array().unwrap();
+        assert_eq!(paths.len(), if process { 5 } else { 4 });
+        for expected in [&config, &task, &role_desc, &body]
+            .into_iter()
+            .chain(bp.as_ref())
+        {
+            assert!(paths.iter().any(|entry| {
+                std::path::Path::new(entry["value"].as_str().unwrap())
+                    .ends_with(expected.strip_prefix(&src).unwrap())
+            }));
+        }
+        args["snapshot"] = pair["snapshot"].clone();
+        for right in [other_action, other_interactive, "Use", "Write", "Posting"] {
+            args["changes"] = json!([{"name":right,"enabled":true}]);
+            assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+        }
+        for (right, missing) in [
+            (action, json!(["Read", "Update"])),
+            (interactive, json!(["Read", "Update", action])),
+        ] {
+            args["changes"] = json!([{"name":right,"enabled":true}]);
+            let blocked = client.response("metadata/roleRightsPreview", &args);
+            assert_eq!(blocked["error"]["data"]["details"]["missing"], missing);
+        }
+        args["changes"] = json!([{"name":"Read","enabled":true},{"name":"Update","enabled":true},{"name":action,"enabled":false},{"name":interactive,"enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!([action])
+        );
+        let all = [
+            "Read",
+            "Update",
+            "View",
+            "Insert",
+            "Delete",
+            "Edit",
+            "InteractiveInsert",
+            "InteractiveDelete",
+            "InteractiveDeleteMarked",
+            "InteractiveSetDeletionMark",
+            "InteractiveClearDeletionMark",
+            action,
+            interactive,
+        ];
+        args["changes"] = json!(all.map(|right| json!({"name":right,"enabled":true})));
+        let plan = client.request("metadata/roleRightsPreview", &args);
+        assert_eq!(plan["changes"].as_array().unwrap().len(), all.len());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        fs::write(
+            &task,
+            TASK.replace("<Comment/>", "<Comment>Снимок устарел</Comment>"),
+        )
+        .unwrap();
+        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+        fs::write(&task, TASK).unwrap();
+        if let Some(bp) = &bp {
+            fs::write(bp, PROCESS.replace("<Task>Task.", "<Task>Catalog.")).unwrap();
+            assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+            fs::write(bp, PROCESS).unwrap();
+        }
+        let applied = client.request("metadata/roleRightsApply", &args);
+        assert_eq!(applied["paths"].as_array().unwrap().len(), 1);
+        assert!(
+            std::path::Path::new(applied["paths"][0]["value"].as_str().unwrap())
+                .ends_with("Roles/Operator/Ext/Rights.xml")
+        );
+        let updated = fs::read_to_string(&body).unwrap();
+        for right in all {
+            assert!(updated.contains(&format!("<name>{right}</name><value>true</value>")));
+        }
+        assert!(!updated.contains(&format!("<name>{other_action}</name><value>true")));
+        assert!(!updated.contains(&format!("<name>{other_interactive}</name>")));
+        if process {
+            assert!(updated.contains(other_entry));
+        } else {
+            assert!(!src.join("BusinessProcesses").exists());
+        }
+        assert_eq!(fs::read_to_string(&task).unwrap(), TASK);
+        if let Some(bp) = bp {
+            assert_eq!(fs::read_to_string(bp).unwrap(), PROCESS);
+        }
+        assert_eq!(fs::read_to_string(config).unwrap(), config_xml);
+
+        args["generation"] = applied["generation"].clone();
+        args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+        args["changes"] = json!([{"name":action,"enabled":false}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(blocked["error"]["data"]["details"]["right"], interactive);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!([action])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), updated);
+        let restricted = updated.replace(
+            "<right><name>Update</name><value>true</value></right>",
+            "<right><name>Update</name><value>true</value><restriction><condition>Secret</condition></restriction></right>",
+        ).replace(&format!("<right><name>{interactive}</name><value>true</value></right>"), "");
+        fs::write(&body, &restricted).unwrap();
+        args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+        args["changes"] = json!([{"name":interactive,"enabled":true}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!(["Update"])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), restricted);
+        client.finish();
+    }
+}
