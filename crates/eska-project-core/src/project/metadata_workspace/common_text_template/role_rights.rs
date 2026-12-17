@@ -193,7 +193,7 @@ impl Scope {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
             ("Configuration", false, _) => Self::Configuration,
-            ("AccumulationRegister" | "InformationRegister", true, true)
+            ("AccumulationRegister" | "InformationRegister" | "AccountingRegister", true, true)
                 if matches!(extra, ExtraRules::RegisterTotals) =>
             {
                 Self::RegisterTotals
@@ -1151,7 +1151,10 @@ enum DescriptorProfile {
     RegisterTotals,
     VerifiedSimpleChart,
     SimpleCharacteristicChart,
-    Chart(TypedReference),
+    Chart {
+        reference: TypedReference,
+        accounting_totals: bool,
+    },
     BusinessProcess(TypedReference),
     WorkflowTask,
     SimpleConstant,
@@ -1205,7 +1208,9 @@ impl DescriptorProfile {
             }
             // The platform allowlist applies to the register. Referencing a chart
             // captures its identity and does not enable its own rights editor.
-            Self::Chart(chart) if verified_platform => {
+            Self::Chart {
+                reference: chart, ..
+            } if verified_platform => {
                 let path = verified_reference(root_node, current, inputs, root, &chart, version)
                     .map(|(path, _)| path);
                 (path.is_some(), path)
@@ -1229,7 +1234,7 @@ impl DescriptorProfile {
             // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
             _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
-            Self::Chart(_)
+            Self::Chart { .. }
             | Self::BusinessProcess(_)
             | Self::ExchangeContent
             | Self::ManagedCommonForm => (false, None),
@@ -1247,8 +1252,14 @@ fn select_scope(
 ) -> Result<(Scope, Option<PathBuf>), ObjectError> {
     let document_input = matches!(evidence, DescriptorProfile::InputByStringDocument)
         && native_taxi_modes(root_node, version);
-    let register_totals = matches!(evidence, DescriptorProfile::RegisterTotals)
-        && native_taxi_modes(root_node, version);
+    let register_totals = matches!(
+        evidence,
+        DescriptorProfile::RegisterTotals
+            | DescriptorProfile::Chart {
+                accounting_totals: true,
+                ..
+            }
+    ) && native_taxi_modes(root_node, version);
     let (descriptor_profile, profile_path) = evidence.check(
         verified,
         root_node,
@@ -1556,7 +1567,7 @@ fn verify_descriptor(
     if matches!(tag, "Constant" | "CommonForm" | "CommonCommand") {
         return constant_or_common_item_profile(node, tag, version);
     }
-    linked_or_legacy_profile(node, tag)
+    linked_or_legacy_profile(node, tag, (version, bytes.len()))
 }
 
 fn accumulation_register_profile(
@@ -1583,6 +1594,7 @@ fn accumulation_register_profile(
 fn linked_or_legacy_profile(
     node: Node<'_, '_>,
     tag: &str,
+    (version, descriptor_size): (&str, usize),
 ) -> Result<DescriptorProfile, ObjectError> {
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
@@ -1604,7 +1616,17 @@ fn linked_or_legacy_profile(
     if let Some((kind, key)) = chart
         && let Some(chart) = typed_reference(node, kind, key)?
     {
-        return Ok(DescriptorProfile::Chart(chart));
+        let accounting_totals = tag == "AccountingRegister"
+            && version == "2.20"
+            && descriptor_size <= 64 * 1024
+            && exact_profile_property(node, "Correspondence", "false")?
+            && exact_profile_property(node, "UseStandardCommands", "true")?
+            && exact_profile_property(node, "DataLockControlMode", "Managed")?
+            && exact_profile_property(node, "EnableTotalsSplitting", "false")?;
+        return Ok(DescriptorProfile::Chart {
+            reference: chart,
+            accounting_totals,
+        });
     }
     Ok(DescriptorProfile::Simple(match tag {
         "InformationRegister" => {
