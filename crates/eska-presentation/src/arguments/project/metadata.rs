@@ -79,6 +79,12 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     StyleColorOverrideApply(InputArgs),
     #[command(disable_help_flag = true)]
+    StyleFontHeightOverride(StyleColorOverrideArgs),
+    #[command(disable_help_flag = true)]
+    StyleFontHeightOverridePreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    StyleFontHeightOverrideApply(InputArgs),
+    #[command(disable_help_flag = true)]
     CommonPicture(InspectArgs),
     #[command(disable_help_flag = true)]
     CommonPicturePreview(CommonPictureInput),
@@ -519,6 +525,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "style-color-override",
         "style-color-override-preview",
         "style-color-override-apply",
+        "style-font-height-override",
+        "style-font-height-override-preview",
+        "style-font-height-override-apply",
     ] {
         command = command.mut_subcommand(name, |part| localize_style_color(part, name, locale));
     }
@@ -529,7 +538,7 @@ fn localize_style_color(command: clap::Command, name: &str, locale: &Localizer) 
     let command = command
         .about(locale.text(&format!("metadata-{name}-about")))
         .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-    if name == "style-color-override" {
+    if matches!(name, "style-color-override" | "style-font-height-override") {
         command
             .mut_arg("style", |arg| {
                 arg.help(locale.text("metadata-style-id-help"))

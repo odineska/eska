@@ -1,4 +1,4 @@
-//! Update only the literal RGB span in a verified, existing style override.
+//! Update a single literal value in a verified, existing style override.
 
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
@@ -9,7 +9,10 @@ use super::{
     ProjectSession, ProjectType, WorkspaceError, exact_property, invalid, snapshot_bytes,
     sole_object, xml,
 };
-use crate::project::{metadata_edit::style_rgb_schema, metadata_model::LocalizedText};
+use crate::project::{
+    metadata_edit::{style_font_height, style_rgb_schema},
+    metadata_model::LocalizedText,
+};
 
 use super::super::ObjectSummary;
 
@@ -68,13 +71,55 @@ const fn unsupported() -> ObjectError {
     invalid("styleColor", "unsupported_style_color_override")
 }
 
+#[derive(Clone, Copy)]
+enum Override {
+    Color,
+    FontHeight,
+}
+
+impl Override {
+    const fn identity(self) -> &'static str {
+        match self {
+            Self::Color => "style-color-override",
+            Self::FontHeight => "style-font-height-override",
+        }
+    }
+
+    fn canonical(self, value: &str) -> Option<String> {
+        match self {
+            Self::Color => rgb(value).then(|| value.to_owned()),
+            Self::FontHeight => style_font_height::canonical(value),
+        }
+    }
+
+    fn range(
+        self,
+        source: &str,
+        row: roxmltree::Node<'_, '_>,
+    ) -> Result<Range<usize>, ObjectError> {
+        match self {
+            Self::Color => literal_color_range(source, row),
+            Self::FontHeight => {
+                let font = sole_row_value(row, "Font")?;
+                style_font_height::literal_height(source, font, false)
+                    .map(|attribute| attribute.range_value())
+                    .ok_or_else(unsupported)
+            }
+        }
+    }
+}
+
 fn rgb(value: &str) -> bool {
     value.strip_prefix('#').is_some_and(|digits| {
         digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
 }
 
-fn color_range(bytes: &[u8], item_name: &str) -> Result<Range<usize>, ObjectError> {
+fn override_range(
+    bytes: &[u8],
+    item_name: &str,
+    mode: Override,
+) -> Result<Range<usize>, ObjectError> {
     let source = std::str::from_utf8(bytes).map_err(|_| unsupported())?;
     let document = xml::document(source)?;
     let root = document.root_element();
@@ -89,23 +134,33 @@ fn color_range(bytes: &[u8], item_name: &str) -> Result<Range<usize>, ObjectErro
     if matches.next().is_some() {
         return Err(unsupported());
     }
-    literal_color_range(source, row)
+    mode.range(source, row)
+}
+
+fn sole_row_value<'a, 'input>(
+    row: roxmltree::Node<'a, 'input>,
+    tag: &str,
+) -> Result<roxmltree::Node<'a, 'input>, ObjectError> {
+    let mut children = row.children().filter(roxmltree::Node::is_element);
+    let value = children.next().ok_or_else(unsupported)?;
+    if row.attributes().len() != 1
+        || row
+            .children()
+            .any(|node| node.is_text() && node.text().is_some_and(|text| !text.trim().is_empty()))
+        || children.next().is_some()
+        || !value.has_tag_name((EXTRNPROPS, tag))
+    {
+        return Err(unsupported());
+    }
+    Ok(value)
 }
 
 fn literal_color_range(
     source: &str,
     row: roxmltree::Node<'_, '_>,
 ) -> Result<Range<usize>, ObjectError> {
-    let mut children = row.children().filter(roxmltree::Node::is_element);
-    let color = children.next().ok_or_else(unsupported)?;
-    if row.attributes().len() != 1
-        || row
-            .children()
-            .any(|node| node.is_text() && node.text().is_some_and(|text| !text.trim().is_empty()))
-        || children.next().is_some()
-        || !color.has_tag_name((EXTRNPROPS, "Color"))
-        || color.attributes().len() != 0
-    {
+    let color = sole_row_value(row, "Color")?;
+    if color.attributes().len() != 0 {
         return Err(unsupported());
     }
     let mut content = color.children();
@@ -131,7 +186,23 @@ impl ProjectSession {
         style: &ObjectId,
         item: &ObjectId,
     ) -> Result<StyleColorOverride, ObjectError> {
-        Ok(self.style_color_source(style, item)?.state)
+        Ok(self
+            .style_override_source(style, item, Override::Color)?
+            .state)
+    }
+
+    /// Inspect a literal point size, without resolving the effective font.
+    ///
+    /// # Errors
+    /// Requires an own declared style and own font item in an XML 2.20 extension.
+    pub fn style_font_height_override(
+        &self,
+        style: &ObjectId,
+        item: &ObjectId,
+    ) -> Result<StyleColorOverride, ObjectError> {
+        Ok(self
+            .style_override_source(style, item, Override::FontHeight)?
+            .state)
     }
 
     /// List the rows of an evidenced own 2.20 extension style without exposing XML.
@@ -230,7 +301,12 @@ impl ProjectSession {
             let item_id = entry.as_ref().and_then(|entry| {
                 (value.is_some()
                     && self
-                        .check_style_rgb_item(entry, prefix, &mut Inputs::default())
+                        .check_style_override_item(
+                            entry,
+                            prefix,
+                            &mut Inputs::default(),
+                            Override::Color,
+                        )
                         .is_ok())
                 .then(|| entry.id.clone())
             });
@@ -258,30 +334,63 @@ impl ProjectSession {
         value: &str,
         output: Option<&str>,
     ) -> Result<StyleColorEdit, ObjectError> {
-        if !rgb(value) {
-            return Err(EditError::InvalidValue.into());
-        }
+        self.edit_style_override(style, item, snapshot, value, output, Override::Color)
+    }
+
+    /// Preview or apply an edit to the existing literal height.
+    ///
+    /// # Errors
+    /// Rejects unsupported fonts, protected files and edits without a current preview.
+    pub fn edit_style_font_height_override(
+        &mut self,
+        style: &ObjectId,
+        item: &ObjectId,
+        snapshot: &str,
+        value: &str,
+        output: Option<&str>,
+    ) -> Result<StyleColorEdit, ObjectError> {
+        self.edit_style_override(style, item, snapshot, value, output, Override::FontHeight)
+    }
+
+    fn edit_style_override(
+        &mut self,
+        style: &ObjectId,
+        item: &ObjectId,
+        snapshot: &str,
+        value: &str,
+        output: Option<&str>,
+        mode: Override,
+    ) -> Result<StyleColorEdit, ObjectError> {
+        let value = mode.canonical(value).ok_or(EditError::InvalidValue)?;
         let guard = output
             .map(|_| Guard::acquire(self.project().root()))
             .transpose()?;
         if let Some(guard) = &guard {
             guard.check_clear(self.project().source())?;
         }
-        let source = self.style_color_source(style, item)?;
+        let source = self.style_override_source(style, item, mode)?;
         if snapshot != source.state.snapshot {
             return Err(EditError::Conflict.into());
         }
         if !source.state.writable {
             return Err(EditError::ReadOnly.into());
         }
+        let current = mode
+            .canonical(&source.state.value)
+            .ok_or_else(unsupported)?;
+        let changed = value != current;
+        let value = if changed {
+            value
+        } else {
+            source.state.value.clone()
+        };
         let output_snapshot = snapshot_bytes(
-            &serde_json::to_vec(&("style-color-override", style, item, snapshot, value))
+            &serde_json::to_vec(&(mode.identity(), style, item, snapshot, &value))
                 .map_err(|_| EditError::InvalidValue)?,
         );
         if output.is_some_and(|expected| expected != output_snapshot) {
             return Err(EditError::Conflict.into());
         }
-        let changed = value != source.state.value;
         let paths = if changed {
             vec![source.payload.clone()]
         } else {
@@ -307,12 +416,17 @@ impl ProjectSession {
             output_snapshot,
             changed,
             before: source.state.value,
-            after: value.to_owned(),
+            after: value,
             paths,
         })
     }
 
-    fn style_color_source(&self, style: &ObjectId, item: &ObjectId) -> Result<Source, ObjectError> {
+    fn style_override_source(
+        &self,
+        style: &ObjectId,
+        item: &ObjectId,
+        mode: Override,
+    ) -> Result<Source, ObjectError> {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         if current.project().configuration().project_type() != ProjectType::Extension {
@@ -330,7 +444,7 @@ impl ProjectSession {
             return Err(EditError::ReadOnly.into());
         }
         let item_entry = current.declared_style_item(item)?;
-        current.check_style_rgb_item(&item_entry, &prefix, &mut inputs)?;
+        current.check_style_override_item(&item_entry, &prefix, &mut inputs, mode)?;
         let style_path = current.checked_style_descriptor(style, &style_entry.name, &mut inputs)?;
         let item_path = current.style_descriptor_path(item)?;
         let payload = style_path.with_extension("").join("Ext/Style.xml");
@@ -338,12 +452,12 @@ impl ProjectSession {
         let bytes = inputs
             .read_with_limit(root, &payload, LIMIT)?
             .ok_or_else(unsupported)?;
-        let range = color_range(&bytes, &item_entry.name)?;
+        let range = override_range(&bytes, &item_entry.name, mode)?;
         let value = std::str::from_utf8(&bytes[range.clone()])
             .map_err(|_| unsupported())?
             .to_owned();
         let writable = current.style_payload_writable(style, &style_path, &payload)?;
-        let snapshot = inputs.snapshot(&("style-color-override", style, item))?;
+        let snapshot = inputs.snapshot(&(mode.identity(), style, item))?;
         Ok(Source {
             state: StyleColorOverride {
                 snapshot,
@@ -396,11 +510,12 @@ impl ProjectSession {
         Ok(entry)
     }
 
-    fn check_style_rgb_item(
+    fn check_style_override_item(
         &mut self,
         entry: &ObjectSummary,
         prefix: &str,
         inputs: &mut Inputs,
+        mode: Override,
     ) -> Result<(), ObjectError> {
         if !self.extension_owns_style_color_with_prefix(&entry.id, prefix, inputs)? {
             return Err(EditError::ReadOnly.into());
@@ -410,8 +525,13 @@ impl ProjectSession {
         let bytes = inputs.required(self.project().source(), &path)?;
         let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| unsupported())?)?;
         let node = sole_object(doc.root_element(), "StyleItem")?;
+        let source = std::str::from_utf8(&bytes).map_err(|_| unsupported())?;
         if !super::xml::properties(node)?.children().any(|field| {
-            field.has_tag_name((super::xml::MD, "Value")) && style_rgb_schema(field).is_some()
+            field.has_tag_name((super::xml::MD, "Value"))
+                && match mode {
+                    Override::Color => style_rgb_schema(field).is_some(),
+                    Override::FontHeight => style_font_height::height(source, field).is_some(),
+                }
         }) {
             return Err(unsupported());
         }
@@ -435,7 +555,44 @@ impl ProjectSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{EXTRNPROPS, color_range};
+    use super::{EXTRNPROPS, Override, override_range};
+
+    fn color_range(bytes: &[u8], item: &str) -> Result<std::ops::Range<usize>, super::ObjectError> {
+        override_range(bytes, item, Override::Color)
+    }
+
+    #[test]
+    fn font_override_uses_only_the_native_attribute_literal() {
+        let row = r#"<Item name="StyleItem.F_Font"><Font ref="sys:DefaultGUIFont" height="24.0" bold="false" italic="true" kind="WindowsFont"/></Item>"#;
+        let document = |body| {
+            format!(
+                r#"<Style xmlns="{EXTRNPROPS}" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" version="2.20">{body}</Style>"#
+            )
+        };
+        let valid = document(row);
+        let span = override_range(valid.as_bytes(), "F_Font", Override::FontHeight).unwrap();
+        assert_eq!(&valid[span], "24.0");
+        let twice = format!("{row}{row}");
+        for invalid in [
+            document(twice.as_str()),
+            valid.replace("2.20", "2.22"),
+            valid.replace("24.0", "&#50;4"),
+            valid.replace("24.0", "24,5"),
+            valid.replace(" height=\"24.0\"", ""),
+            valid.replace("italic=\"true\"", "italic=\"1\""),
+            valid.replace("<Font ", "<Font xmlns=\"urn:foreign\" "),
+            valid.replace("sys:DefaultGUIFont", "sys:HeadingFont"),
+            valid.replace("WindowsFont", "AutoFont"),
+            valid.replace("<Font ", "stray<Font "),
+            valid.replace("</Item>", "<Color>#00AA00</Color></Item>"),
+        ] {
+            assert!(
+                override_range(invalid.as_bytes(), "F_Font", Override::FontHeight).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(override_range(valid.as_bytes(), "F_Font", Override::Color).is_err());
+    }
 
     #[test]
     fn exact_override_rejects_non_native_and_ambiguous_spans() {

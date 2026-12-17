@@ -29,6 +29,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/roleRightsApply"
                 | "metadata/roleRestrictionApply"
                 | "metadata/styleColorOverrideApply"
+                | "metadata/styleFontHeightOverrideApply"
                 | "metadata/spreadsheetCellApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
@@ -314,6 +315,9 @@ fn style_color_method(method: &str) -> bool {
             | "metadata/styleColorOverrides"
             | "metadata/styleColorOverridePreview"
             | "metadata/styleColorOverrideApply"
+            | "metadata/styleFontHeightOverride"
+            | "metadata/styleFontHeightOverridePreview"
+            | "metadata/styleFontHeightOverrideApply"
     )
 }
 
@@ -322,6 +326,7 @@ fn has_writable_field(method: &str) -> bool {
         method,
         "metadata/roleRights"
             | "metadata/styleColorOverride"
+            | "metadata/styleFontHeightOverride"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/externalSpreadsheetCell"
@@ -348,6 +353,9 @@ fn has_writable_field(method: &str) -> bool {
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
         "metadata/documentFormWizard" => 114,
+        "metadata/styleFontHeightOverride"
+        | "metadata/styleFontHeightOverridePreview"
+        | "metadata/styleFontHeightOverrideApply" => 120,
         "metadata/styleColorOverrides" => 116,
         method if style_color_method(method) => 115,
         "metadata/previewObject" | "metadata/applyObject"
@@ -880,7 +888,9 @@ fn style_color_request(
         writable,
         matches!(
             method,
-            "metadata/styleColorOverride" | "metadata/styleColorOverrides"
+            "metadata/styleColorOverride"
+                | "metadata/styleColorOverrides"
+                | "metadata/styleFontHeightOverride"
         ),
     )?;
     let style: ObjectId = params::decode(&args["styleId"])?;
@@ -895,14 +905,23 @@ fn style_color_request(
         return Ok(json!({"items":items}));
     }
     let item: ObjectId = params::decode(&args["itemId"])?;
-    if method == "metadata/styleColorOverride" {
-        let read = project.style_color_override(&style, &item).map_err(fail)?;
+    let font = method.starts_with("metadata/styleFontHeightOverride");
+    if matches!(
+        method,
+        "metadata/styleColorOverride" | "metadata/styleFontHeightOverride"
+    ) {
+        let read = if font {
+            project.style_font_height_override(&style, &item)
+        } else {
+            project.style_color_override(&style, &item)
+        }
+        .map_err(fail)?;
         let mut result = json!(read);
         result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
         return Ok(result);
     }
     let text = |key| args[key].as_str().ok_or_else(|| error(-32602));
-    let output = if method == "metadata/styleColorOverrideApply" {
+    let output = if writes(method) {
         if state.event == u64::MAX {
             return Err(domain("generation_exhausted", json!({})));
         }
@@ -911,9 +930,20 @@ fn style_color_request(
         None
     };
     let generation = project.generation();
-    let result = project
-        .edit_style_color_override(&style, &item, text("snapshot")?, text("value")?, output)
-        .map_err(fail);
+    let edit = if font {
+        ProjectSession::edit_style_font_height_override
+    } else {
+        ProjectSession::edit_style_color_override
+    };
+    let result = edit(
+        project,
+        &style,
+        &item,
+        text("snapshot")?,
+        text("value")?,
+        output,
+    )
+    .map_err(fail);
     let committed = result
         .as_ref()
         .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");

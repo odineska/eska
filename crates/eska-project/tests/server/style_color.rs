@@ -326,3 +326,78 @@ fn style_rows_expose_only_declared_typed_synonyms_in_both_locales() {
         client.finish();
     }
 }
+
+#[test]
+fn existing_style_font_has_separate_reviewed_rpc_edit() {
+    let stand = style_stand();
+    let body = stand.0.join("src/Styles/F_ReportStyle/Ext/Style.xml");
+    let item_path = stand.0.join("src/StyleItems/F_ProbeFont.xml");
+    let original = fs::read_to_string(&body).unwrap();
+    let descriptor = fs::read(&item_path).unwrap();
+    let current = original.replace("height=\"24\"", "height=\"24.0\"");
+    fs::write(&body, &current).unwrap();
+    for (minor, writable) in [(119, true), (120, false), (120, true)] {
+        let mut client = Client::new(&stand.0, "ru");
+        let hello = client.request("initialize", &json!({
+            "apiVersion":{"major":1,"minor":minor},"client":{"name":"style","version":"1"},"allowPropertyEdits":writable
+        }));
+        assert_eq!(
+            hello["capabilities"]["styleFontHeightOverride"] == true,
+            minor == 120 && writable
+        );
+        let session = client.request("workspace/open", &json!({
+            "start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+        }));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "styleId":"style:F_ReportStyle","itemId":"style-item:F_ProbeFont"});
+        let read = "metadata/styleFontHeightOverride";
+        let preview = "metadata/styleFontHeightOverridePreview";
+        let apply = "metadata/styleFontHeightOverrideApply";
+        if minor == 119 {
+            assert_eq!(client.response(read, &args)["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        let state = client.request(read, &args);
+        assert_eq!(state["writable"], writable);
+        assert_eq!(state["value"], "24.0");
+        args["snapshot"] = state["snapshot"].clone();
+        args["value"] = "22,5".into();
+        if !writable {
+            assert_eq!(
+                client.response(preview, &args)["error"]["data"]["kind"],
+                "property_read_only"
+            );
+            assert!(client.response(apply, &args)["error"].is_object());
+            client.finish();
+            continue;
+        }
+        for bad in ["0", "72.1", "22.55", "#FFFFFF"] {
+            args["value"] = bad.into();
+            assert!(client.response(preview, &args)["error"].is_object());
+        }
+        args["value"] = "24,0".into();
+        let noop = client.request(preview, &args);
+        assert_eq!(noop["changed"], false);
+        assert_eq!(noop["after"], "24.0");
+        args["outputSnapshot"] = noop["outputSnapshot"].clone();
+        assert_eq!(client.request(apply, &args)["changed"], false);
+        assert_eq!(fs::read_to_string(&body).unwrap(), current);
+        args["value"] = "22,5".into();
+        let reviewed = client.request(preview, &args);
+        assert_eq!(reviewed["after"], "22.5");
+        assert_eq!(fs::read_to_string(&body).unwrap(), current);
+        args["outputSnapshot"] = reviewed["outputSnapshot"].clone();
+        fs::write(&body, format!("{current}<!-- external -->")).unwrap();
+        assert!(client.response(apply, &args)["error"].is_object());
+        fs::write(&body, &current).unwrap();
+        assert_eq!(client.request(apply, &args)["changed"], true);
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            current.replace("height=\"24.0\"", "height=\"22.5\"")
+        );
+        assert_eq!(fs::read(&item_path).unwrap(), descriptor);
+        client.finish();
+    }
+}

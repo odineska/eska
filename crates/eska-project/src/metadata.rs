@@ -444,7 +444,10 @@ fn resource_command(
         | MetadataCommand::RoleRestrictionApply(_) => role_rights_command(project, command),
         MetadataCommand::StyleColorOverride(_)
         | MetadataCommand::StyleColorOverridePreview(_)
-        | MetadataCommand::StyleColorOverrideApply(_) => {
+        | MetadataCommand::StyleColorOverrideApply(_)
+        | MetadataCommand::StyleFontHeightOverride(_)
+        | MetadataCommand::StyleFontHeightOverridePreview(_)
+        | MetadataCommand::StyleFontHeightOverrideApply(_) => {
             style_color_override_command(project, command)
         }
         MetadataCommand::CommonPicture(_)
@@ -1314,16 +1317,29 @@ fn style_color_override_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     let fail = crate::ide::authoring::object_failure;
+    let font = matches!(
+        command,
+        MetadataCommand::StyleFontHeightOverride(_)
+            | MetadataCommand::StyleFontHeightOverridePreview(_)
+            | MetadataCommand::StyleFontHeightOverrideApply(_)
+    );
     match command {
-        MetadataCommand::StyleColorOverride(args) => project
-            .style_color_override(
-                &parse_id(&json!(args.style))?,
-                &parse_id(&json!(args.item))?,
-            )
+        MetadataCommand::StyleColorOverride(args)
+        | MetadataCommand::StyleFontHeightOverride(args) => {
+            let style = parse_id(&json!(args.style))?;
+            let item = parse_id(&json!(args.item))?;
+            if font {
+                project.style_font_height_override(&style, &item)
+            } else {
+                project.style_color_override(&style, &item)
+            }
             .map(|state| json!(state))
-            .map_err(fail),
+            .map_err(fail)
+        }
         MetadataCommand::StyleColorOverridePreview(args)
-        | MetadataCommand::StyleColorOverrideApply(args) => {
+        | MetadataCommand::StyleColorOverrideApply(args)
+        | MetadataCommand::StyleFontHeightOverridePreview(args)
+        | MetadataCommand::StyleFontHeightOverrideApply(args) => {
             let input = read_input(
                 &args.input,
                 &[
@@ -1340,21 +1356,32 @@ fn style_color_override_command(
                     .as_str()
                     .ok_or_else(|| failure("invalid_request"))
             };
-            let output = if matches!(command, MetadataCommand::StyleColorOverrideApply(_)) {
+            let output = if matches!(
+                command,
+                MetadataCommand::StyleColorOverrideApply(_)
+                    | MetadataCommand::StyleFontHeightOverrideApply(_)
+            ) {
                 Some(text("outputSnapshot")?)
             } else {
                 None
             };
-            project
-                .edit_style_color_override(
-                    &parse_id(&input["styleId"])?,
-                    &parse_id(&input["itemId"])?,
-                    text("snapshot")?,
-                    text("value")?,
-                    output,
-                )
-                .map(|edit| json!(edit))
-                .map_err(fail)
+            let style = parse_id(&input["styleId"])?;
+            let item = parse_id(&input["itemId"])?;
+            let edit = if font {
+                ProjectSession::edit_style_font_height_override
+            } else {
+                ProjectSession::edit_style_color_override
+            };
+            edit(
+                project,
+                &style,
+                &item,
+                text("snapshot")?,
+                text("value")?,
+                output,
+            )
+            .map(|edit| json!(edit))
+            .map_err(fail)
         }
         _ => Err(failure("invalid_request")),
     }
