@@ -1,0 +1,419 @@
+//! A discoverable JSON interface to existing metadata CLI operations, without a shell.
+
+use std::{
+    ffi::OsString,
+    io::{self, Read, Write},
+    path::Path,
+    process::{Command, ExitCode},
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
+
+use clap::{ArgAction, Args, Subcommand};
+use eska_tool_runtime::{Component, QueryPolicy, capture_input, resolve};
+use serde_json::{Value, json};
+
+const LIMIT: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Args)]
+pub(in crate::cli) struct ToolArgs {
+    #[command(subcommand)]
+    command: ToolsCommand,
+    #[arg(short, long, action = ArgAction::Help)]
+    help: Option<bool>,
+}
+
+#[derive(Debug, Subcommand)]
+enum ToolsCommand {
+    List,
+    Call {
+        name: String,
+        #[arg(long)]
+        allow_write: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Input {
+    Text,
+    ProjectName,
+    Limit,
+    Object,
+}
+
+impl Input {
+    fn schema(self) -> Value {
+        match self {
+            Self::Text => json!({"type":"string","minLength":1}),
+            Self::ProjectName => {
+                json!({"type":"string","minLength":1,"maxLength":64,"pattern":r"^[\p{L}\p{N}_][\p{L}\p{N}_-]*$"})
+            }
+            Self::Limit => json!({"type":"integer","minimum":1,"maximum":500}),
+            Self::Object => json!({"type":"object"}),
+        }
+    }
+
+    fn accepts(self, value: &Value) -> bool {
+        match self {
+            Self::Text => value
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && !s.contains('\0')),
+            Self::ProjectName => value.as_str().is_some_and(|s| {
+                let mut chars = s.chars();
+                chars
+                    .next()
+                    .is_some_and(|first| first.is_alphanumeric() || first == '_')
+                    && chars.clone().count() < 64
+                    && chars.all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+            }),
+            Self::Limit => value.as_u64().is_some_and(|n| (1..=500).contains(&n)),
+            Self::Object => value.is_object(),
+        }
+    }
+}
+
+struct Field {
+    key: &'static str,
+    flag: Option<&'static str>,
+    input: Input,
+    required: bool,
+}
+
+const fn text(key: &'static str, flag: &'static str, required: bool) -> Field {
+    Field {
+        key,
+        flag: Some(flag),
+        input: Input::Text,
+        required,
+    }
+}
+
+const fn body(key: &'static str) -> Field {
+    Field {
+        key,
+        flag: None,
+        input: Input::Object,
+        required: true,
+    }
+}
+
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    effect: &'static str,
+    argv: &'static [&'static str],
+    fields: &'static [Field],
+    input_schema_from: Option<&'static str>,
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "project.new",
+        description: "Create a configuration scaffold in a new child directory of --project-dir. Reuse that child as --project-dir for metadata tools; create Configuration before other objects.",
+        effect: "write",
+        argv: &["new", "--type=configuration"],
+        fields: &[
+            Field {
+                key: "name",
+                flag: None,
+                input: Input::ProjectName,
+                required: true,
+            },
+            text("platformVersion", "platform-version", false),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.object_schema",
+        description: "Discover allowed kinds and request schemas for a project or parent. Also works on a new scaffold.",
+        effect: "read",
+        argv: &["metadata", "object-schema"],
+        fields: &[
+            text("project", "project", false),
+            text("parent", "parent", false),
+            text("kind", "kind", false),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.list",
+        description: "Find immediate metadata objects. Use result.objects[].id.objectId as the object ID and result.nextAfter for pagination.",
+        effect: "read",
+        argv: &["metadata", "list"],
+        fields: &[
+            text("project", "project", false),
+            text("parent", "parent", false),
+            text("kind", "kind", false),
+            text("search", "search", false),
+            Field {
+                key: "limit",
+                flag: Some("limit"),
+                input: Input::Limit,
+                required: false,
+            },
+            text("after", "after", false),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.inspect",
+        description: "Read properties and editable fields of an object. Use the exact objectId returned by metadata.list.",
+        effect: "read",
+        argv: &["metadata", "inspect"],
+        fields: &[
+            text("project", "project", false),
+            text("objectId", "object", true),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.property_choices",
+        description: "Get candidates for an editable reference, list or typed value, using the exact path from metadata.inspect.",
+        effect: "read",
+        argv: &["metadata", "choices", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.inspect:result.editing"),
+    },
+    Tool {
+        name: "metadata.property_preview",
+        description: "Validate a property change without writing. Use schemaVersion 1, objectId, snapshot, exact path and change from the editing schema; include contextSnapshot when present.",
+        effect: "preview",
+        argv: &["metadata", "check", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.inspect:result.editing"),
+    },
+    Tool {
+        name: "metadata.property_apply",
+        description: "Apply the same reviewed property request using its original snapshots. Requires --allow-write and caller approval.",
+        effect: "write",
+        argv: &["metadata", "apply", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.inspect:result.editing"),
+    },
+    Tool {
+        name: "metadata.form_schema",
+        description: "Inspect a managed form to discover its IDs, snapshot, data bindings and supported edits.",
+        effect: "read",
+        argv: &["metadata", "form-schema"],
+        fields: &[
+            text("project", "project", false),
+            text("formId", "form", true),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.form_preview",
+        description: "Preview managed form operations without writing. Use the schemaVersion 1 form edit request and the snapshot from metadata.form_schema.",
+        effect: "preview",
+        argv: &[
+            "metadata",
+            "form-edit",
+            "--input=-",
+            "--dry-run",
+            "--no-input",
+        ],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.form_schema:result"),
+    },
+    Tool {
+        name: "metadata.form_apply",
+        description: "Apply the full, unmodified response from metadata.form_preview. Requires --allow-write and caller approval.",
+        effect: "write",
+        argv: &["metadata", "form-edit", "--plan=-", "--no-input"],
+        fields: &[text("project", "project", false), body("plan")],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.create_preview",
+        description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema; a new scaffold needs Configuration before other objects.",
+        effect: "preview",
+        argv: &["metadata", "create", "--input=-", "--dry-run", "--no-input"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.object_schema:result.requestSchemas.create"),
+    },
+    Tool {
+        name: "metadata.create_apply",
+        description: "Create an object from the full, unmodified response of metadata.create_preview. Requires --allow-write and caller approval.",
+        effect: "write",
+        argv: &["metadata", "create", "--plan=-", "--no-input"],
+        fields: &[text("project", "project", false), body("plan")],
+        input_schema_from: None,
+    },
+];
+
+impl Tool {
+    fn descriptor(&self) -> Value {
+        let properties: serde_json::Map<_, _> = self
+            .fields
+            .iter()
+            .map(|field| (field.key.to_owned(), field.input.schema()))
+            .collect();
+        let required: Vec<_> = self
+            .fields
+            .iter()
+            .filter(|field| field.required)
+            .map(|field| field.key)
+            .collect();
+        json!({
+            "name": self.name, "description": self.description, "effect": self.effect,
+            "inputSchema": {"type":"object","properties":properties,"required":required,"additionalProperties":false},
+            "inputSchemaFrom":self.input_schema_from,
+            "requiresAllowWrite":self.effect == "write",
+        })
+    }
+
+    fn execute(&self, project_dir: &Path, input: &Value) -> Result<Value, Value> {
+        let args = input
+            .as_object()
+            .ok_or_else(|| error("invalid_arguments", json!({"expected":"object"})))?;
+        for key in args.keys() {
+            if !self.fields.iter().any(|field| field.key == key) {
+                return Err(error("unknown_field", json!({"field":key})));
+            }
+        }
+        let mut flags = Vec::new();
+        let mut payload = Vec::new();
+        for field in self.fields {
+            if let Some(value) = args.get(field.key) {
+                if !field.input.accepts(value) {
+                    return Err(error(
+                        "invalid_field",
+                        json!({"field":field.key,"expected":field.input.schema()}),
+                    ));
+                }
+                if let Some(flag) = field.flag {
+                    let part = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), ToOwned::to_owned);
+                    flags.push(format!("--{flag}={part}"));
+                } else if matches!(field.input, Input::ProjectName) {
+                    flags.push(
+                        value
+                            .as_str()
+                            .ok_or_else(|| error("invalid_arguments", json!({})))?
+                            .to_owned(),
+                    );
+                } else {
+                    payload = serde_json::to_vec(value)
+                        .map_err(|_| error("invalid_arguments", json!({})))?;
+                }
+            } else if field.required {
+                return Err(error("missing_field", json!({"field":field.key})));
+            }
+        }
+        let component = Component::Project;
+        let binary = resolve(component)
+            .map_err(|e| error(e.code(), json!({"component":component.name()})))?;
+        let mut location = OsString::from("--project-dir=");
+        location.push(project_dir);
+        let mut command = Command::new(binary);
+        command
+            .arg(location)
+            .args(self.argv)
+            .arg("--format=json")
+            .args(flags);
+        let policy = QueryPolicy {
+            timeout: Duration::from_secs(120),
+            output_limit: LIMIT,
+            cancellation_grace: Duration::from_secs(2),
+        };
+        let output = capture_input(
+            component,
+            &mut command,
+            payload,
+            policy,
+            &AtomicBool::new(false),
+            &AtomicBool::new(false),
+        )
+        .map_err(|e| {
+            error(
+                e.code(),
+                json!({"component":component.name(),"writeOutcomeUnknown":self.effect=="write"}),
+            )
+        })?;
+        let invalid = || {
+            error(
+                "invalid_backend_response",
+                json!({"writeOutcomeUnknown":self.effect=="write"}),
+            )
+        };
+        let response: Value = serde_json::from_slice(&output.stdout).map_err(|_| invalid())?;
+        if self.name == "project.new" && response["schema_version"] == 1 {
+            if output.status.success()
+                && response["kind"] == "project-new"
+                && response["status"] == "created"
+                && response["project"].is_object()
+            {
+                return Ok(json!({"schema_version":1,"result":response["project"]}));
+            }
+            if !output.status.success()
+                && let Some(code) = response["error"]["code"].as_str()
+            {
+                return Ok(error(code, response["error"]["data"].clone()));
+            }
+            return Err(invalid());
+        }
+        if response["schema_version"] != 1
+            || output.status.success() != response.get("result").is_some()
+            || output.status.success() == response.get("error").is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(response)
+    }
+}
+
+fn error(kind: &str, details: Value) -> Value {
+    let mut reply = json!({"schema_version":1,"error":{"kind":kind}});
+    reply["error"]["details"] = details;
+    reply
+}
+
+fn input() -> Result<Value, Value> {
+    let mut bytes = Vec::new();
+    io::stdin()
+        .lock()
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error("input_unreadable", json!({})))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(error("input_too_large", json!({"limitBytes":LIMIT})));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|e| error("invalid_json", json!({"line":e.line(),"column":e.column()})))
+}
+
+impl ToolArgs {
+    pub(in crate::cli) fn run(&self, project_dir: &Path) -> ExitCode {
+        let reply = match &self.command {
+            ToolsCommand::List => Ok(json!({
+                "schema_version":1,
+                "result":{"tools":TOOLS.iter().map(Tool::descriptor).collect::<Vec<_>>(),
+                          "transport":"json-stdin-stdout","inputLimitBytes":LIMIT}
+            })),
+            ToolsCommand::Call { name, allow_write } => TOOLS
+                .iter()
+                .find(|tool| tool.name == name)
+                .ok_or_else(|| error("unknown_tool", json!({"name":name})))
+                .and_then(|tool| {
+                    if tool.effect == "write" && !allow_write {
+                        return Err(error(
+                            "write_flag_required",
+                            json!({"flag":"--allow-write"}),
+                        ));
+                    }
+                    tool.execute(project_dir, &input()?)
+                }),
+        }
+        .unwrap_or_else(std::convert::identity);
+        let mut out = io::stdout().lock();
+        let written = serde_json::to_writer(&mut out, &reply)
+            .map_err(io::Error::other)
+            .and_then(|()| out.write_all(b"\n"));
+        if written.is_ok() && reply.get("error").is_none() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+}

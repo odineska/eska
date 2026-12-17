@@ -1,0 +1,278 @@
+use serde_json::{Value, json};
+use std::{
+    io::Write as _,
+    process::{Command, Stdio},
+};
+
+fn call(root: &std::path::Path, args: &[&str], input: Option<&Value>, success: bool) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_eska"))
+        .args(["--project-dir"])
+        .arg(root)
+        .arg("tools")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(input).unwrap())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.success(),
+        success,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
+    value
+}
+
+#[test]
+fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
+    let root = std::path::Path::new("not-a-project");
+    let list = call(root, &["list"], None, true);
+    let list_ru = call(root, &["list", "--lang", "ru"], None, true);
+    assert_eq!(list, list_ru);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 12);
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "metadata.create_apply"
+                && tool["requiresAllowWrite"] == true)
+    );
+    let blocked = call(root, &["call", "metadata.create_apply"], None, false);
+    assert_eq!(blocked["error"]["kind"], "write_flag_required");
+    let unknown = call(root, &["call", "system.run"], None, false);
+    assert_eq!(unknown["error"]["kind"], "unknown_tool");
+    let missing = call(root, &["call", "metadata.inspect"], Some(&json!({})), false);
+    assert_eq!(missing["error"]["details"]["field"], "objectId");
+    let unknown_field = call(
+        root,
+        &["call", "metadata.list"],
+        Some(&json!({"argv": ["--help"]})),
+        false,
+    );
+    assert_eq!(unknown_field["error"]["kind"], "unknown_field");
+    let invalid_limit = call(
+        root,
+        &["call", "metadata.list"],
+        Some(&json!({"limit":501})),
+        false,
+    );
+    assert_eq!(invalid_limit["error"]["kind"], "invalid_field");
+}
+
+mod support;
+
+#[test]
+fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
+    let dir = support::TestDir::new();
+    let scaffold = json!({"name":"Демо"});
+    assert_eq!(
+        call(&dir.0, &["call", "project.new"], Some(&scaffold), false)["error"]["kind"],
+        "write_flag_required"
+    );
+    let invalid = call(
+        &dir.0,
+        &["call", "project.new", "--allow-write"],
+        Some(&json!({"name":"../outside"})),
+        false,
+    );
+    assert_eq!(invalid["error"]["kind"], "invalid_field");
+    call(
+        &dir.0,
+        &["call", "project.new", "--allow-write"],
+        Some(&scaffold),
+        true,
+    );
+    let root = dir.0.join("Демо");
+    let source = root.join("src");
+    assert!(root.join("eska.toml").is_file());
+    let schema = call(
+        &root,
+        &["call", "metadata.object_schema"],
+        Some(&json!({})),
+        true,
+    );
+    assert!(schema["result"]["requestSchemas"]["create"].is_object());
+    for (kind, name, path) in [
+        ("Configuration", "Demo", source.join("Configuration.xml")),
+        ("Catalog", "Клиенты", source.join("Catalogs/Клиенты.xml")),
+    ] {
+        let request = json!({"request":{"schemaVersion":1,"request":{"operation":"create","kind":kind,"name":name}}});
+        let plan = call(
+            &root,
+            &["call", "metadata.create_preview"],
+            Some(&request),
+            true,
+        );
+        assert_eq!(plan["result"]["valid"], true);
+        assert!(!path.exists());
+        let apply = json!({"plan":plan});
+        assert_eq!(
+            call(
+                &root,
+                &["call", "metadata.create_apply"],
+                Some(&apply),
+                false
+            )["error"]["kind"],
+            "write_flag_required"
+        );
+        assert!(!path.exists());
+        call(
+            &root,
+            &["call", "metadata.create_apply", "--allow-write"],
+            Some(&apply),
+            true,
+        );
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            call(
+                &root,
+                &["call", "metadata.create_apply", "--allow-write"],
+                Some(&apply),
+                false
+            )["error"]["kind"]
+                .is_string()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    edit_catalog_comment(&root);
+    create_and_edit_document_form(&root);
+}
+
+fn edit_catalog_comment(root: &std::path::Path) {
+    let list = call(
+        root,
+        &["call", "metadata.list"],
+        Some(&json!({"kind":"catalog"})),
+        true,
+    );
+    let id = list["result"]["objects"][0]["id"]["objectId"].clone();
+    assert_eq!(id, "catalog:Клиенты");
+    let inspect = call(
+        root,
+        &["call", "metadata.inspect"],
+        Some(&json!({"objectId":id})),
+        true,
+    );
+    assert_eq!(inspect["result"]["object"]["name"], "Клиенты");
+    let editor = &inspect["result"]["editing"];
+    let comment = editor["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["path"][0]["key"]["name"] == "Comment")
+        .unwrap();
+    let change = json!({"request":{
+        "schemaVersion":1,"objectId":id,"snapshot":editor["snapshot"],
+        "path":comment["path"],"change":{"kind":"text","value":"Для проверки Tools"}
+    }});
+    let catalog = root.join("src/Catalogs/Клиенты.xml");
+    let bytes = std::fs::read(&catalog).unwrap();
+    assert_eq!(
+        call(
+            root,
+            &["call", "metadata.property_preview"],
+            Some(&change),
+            true
+        )["result"]["changed"],
+        true
+    );
+    assert_eq!(std::fs::read(&catalog).unwrap(), bytes);
+    assert_eq!(
+        call(
+            root,
+            &["call", "metadata.property_apply"],
+            Some(&change),
+            false
+        )["error"]["kind"],
+        "write_flag_required"
+    );
+    call(
+        root,
+        &["call", "metadata.property_apply", "--allow-write"],
+        Some(&change),
+        true,
+    );
+    assert!(
+        std::fs::read_to_string(&catalog)
+            .unwrap()
+            .contains("Для проверки Tools")
+    );
+}
+
+fn create_and_edit_document_form(root: &std::path::Path) {
+    for (kind, name, parent) in [
+        ("Document", "Заявка", None),
+        ("Form", "Карточка", Some("document:Заявка")),
+    ] {
+        let mut request = json!({"operation":"create","kind":kind,"name":name});
+        if let Some(parent) = parent {
+            request["parent"] = json!(parent);
+        }
+        let preview = call(
+            root,
+            &["call", "metadata.create_preview"],
+            Some(&json!({"request":{"schemaVersion":1,"request":request}})),
+            true,
+        );
+        call(
+            root,
+            &["call", "metadata.create_apply", "--allow-write"],
+            Some(&json!({"plan":preview})),
+            true,
+        );
+    }
+    let form = "document:Заявка/form:Карточка";
+    let schema = call(
+        root,
+        &["call", "metadata.form_schema"],
+        Some(&json!({"formId":form})),
+        true,
+    );
+    let change = json!({"request":{"schemaVersion":1,"request":{
+        "form":form,"snapshot":schema["result"]["snapshot"],
+        "operations":[{"kind":"addElement","parent":{"kind":"root"},
+                        "element":{"kind":"UsualGroup","name":"Основное"}}]
+    }}});
+    let path = root.join("src/Documents/Заявка/Forms/Карточка/Ext/Form.xml");
+    let before = std::fs::read(&path).unwrap();
+    let preview = call(
+        root,
+        &["call", "metadata.form_preview"],
+        Some(&change),
+        true,
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        call(
+            root,
+            &["call", "metadata.form_apply"],
+            Some(&json!({"plan":preview})),
+            false
+        )["error"]["kind"],
+        "write_flag_required"
+    );
+    call(
+        root,
+        &["call", "metadata.form_apply", "--allow-write"],
+        Some(&json!({"plan":preview})),
+        true,
+    );
+    assert!(std::fs::read_to_string(path).unwrap().contains("Основное"));
+}

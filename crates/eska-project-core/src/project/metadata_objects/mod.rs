@@ -27,6 +27,14 @@ use super::{
     deny_unknown_fields
 )]
 pub enum ObjectRequest {
+    CreateDocumentForm {
+        owner: ObjectId,
+        name: String,
+        preset: DocumentFormPreset,
+        fields: Vec<String>,
+        make_default: bool,
+        expected_default: Option<String>,
+    },
     CreateModule {
         owner: ObjectId,
         role: ModuleRole,
@@ -62,6 +70,32 @@ pub enum ObjectRequest {
         #[serde(default)]
         force: bool,
     },
+}
+
+/// The two native-evidenced document form layouts supported by the wizard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentFormPreset {
+    List,
+    Card,
+}
+
+/// A semantic field identity with localized labels independent of script variant.
+#[derive(Debug, Serialize)]
+pub struct DocumentFormField {
+    pub key: String,
+    pub caption: BTreeMap<&'static str, String>,
+    pub selected: bool,
+}
+
+/// Discovery does not allocate identities or write descriptors.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentFormWizard {
+    pub supported: bool,
+    pub default_name: String,
+    pub default_form: Option<String>,
+    pub fields: Vec<DocumentFormField>,
 }
 
 /// A portable plan can be replayed only against the exact discovery inputs and reviewed result.
@@ -198,6 +232,11 @@ pub enum ObjectError {
     Invalid {
         field: &'static str,
         reason: &'static str,
+    },
+    RoleRightsReviewRequired,
+    RoleRightDependencies {
+        right: &'static str,
+        missing: Vec<&'static str>,
     },
     ReviewRequired(Vec<ObjectReference>),
     Committed(Box<WorkspaceError>),

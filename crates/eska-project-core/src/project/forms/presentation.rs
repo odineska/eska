@@ -1347,6 +1347,15 @@ pub fn standard_type_for<'a>(
         property(length_key)
             .and_then(|value| appearance::text(&value.value))
             .and_then(|value| value.parse().ok())
+            .or_else(|| {
+                if name != "Number" {
+                    return None;
+                }
+                crate::project::metadata_edit::choice_fields::standard::default_document_number_length(
+                    owner.metadata.kind().designer_tag(),
+                    &|key| property(key).and_then(|value| appearance::text(&value.value)),
+                )
+            })
     };
     let digits = if kind == FieldValueKind::Number && matches!(name, "Number" | "Code") {
         length.take()

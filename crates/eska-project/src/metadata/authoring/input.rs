@@ -135,13 +135,20 @@ pub(super) fn plan<T: DeserializeOwned>(path: &Path, operation: &str) -> Result<
     };
     if value["result"]["schemaVersion"] != 1
         || value["result"]["valid"] != true
-        || value["result"]["operation"] != operation
+        || !matches_operation(
+            operation,
+            value["result"]["operation"].as_str().unwrap_or_default(),
+        )
         || result.keys().any(|key| !allowed.contains(&key.as_str()))
     {
         return Err(invalid("plan", "invalid_result"));
     }
     serde_json::from_value(value["result"]["prepared"].clone())
         .map_err(|_| invalid("plan", "invalid_prepared_request"))
+}
+
+pub(super) fn matches_operation(command: &str, operation: &str) -> bool {
+    command == operation || (command == "create" && operation == "create-document-form")
 }
 
 pub(super) fn required(fields: &[&str]) -> Value {

@@ -494,3 +494,201 @@ fn saved_form_edits_replay_exact_bytes_and_respect_new_references() {
     assert_eq!(fs::read(path).unwrap(), external);
     client.finish();
 }
+
+#[test]
+fn document_form_wizard_uses_one_reviewed_plan_for_default_and_payload() {
+    let (directory, doc) = document_wizard_fixture();
+    let mut client = Client::new("en-US");
+    let hello = initialize(&mut client, 114, true);
+    assert_eq!(hello["capabilities"]["documentFormWizard"], true);
+    let mut opened = client.open(&directory.0);
+    let schema = document_wizard_schema(&mut client, &opened, "card");
+    assert_eq!(schema["supported"], true);
+    assert_eq!(schema["defaultName"], "ФормаДокумента");
+    assert_eq!(schema["defaultForm"], Value::Null);
+    assert_eq!(
+        document_wizard_keys(&schema),
+        [
+            "Number",
+            "Date",
+            "Клиент",
+            "Строки.LineNumber",
+            "Строки.Описание"
+        ]
+    );
+    assert_eq!(schema["fields"][0]["caption"]["en-US"], "Number");
+    for (preset, name, default, required_paths) in [
+        (
+            "card",
+            "Карточка",
+            "DefaultObjectForm",
+            vec![
+                "Объект.Номер",
+                "Объект.Дата",
+                "Объект.Клиент",
+                "Объект.Строки",
+                "Объект.Строки.НомерСтроки",
+                "Объект.Строки.Описание",
+            ],
+        ),
+        (
+            "list",
+            "СписокЗаявок",
+            "DefaultListForm",
+            vec!["Список", "Список.Дата", "Список.Номер", "Список.Клиент"],
+        ),
+    ] {
+        opened = apply_reviewed_document_form(
+            &mut client,
+            opened,
+            (&directory.0, &doc),
+            (preset, name, default, &required_paths),
+        );
+    }
+    for (fields, expected) in [
+        (json!(["Number"]), Value::Null),
+        (json!(["Unknown"]), json!("Document.Request.Form.Карточка")),
+    ] {
+        let request = json!({"operation":"create-document-form","owner":"document:Request","name":"Замена","preset":"card","fields":fields,"makeDefault":true,"expectedDefault":expected});
+        let response = client.request(
+            "metadata/previewObject",
+            context(&opened, json!({"request":request})),
+        );
+        assert!(response.get("error").is_some(), "{response}");
+    }
+    let request = json!({"operation":"create-document-form","owner":"document:Request","name":"Замена","preset":"card","fields":["Number"],"makeDefault":true,"expectedDefault":"Document.Request.Form.Карточка"});
+    let plan = client.ok(
+        "metadata/previewObject",
+        context(&opened, json!({"request":request})),
+    );
+    let before = fs::read_to_string(&doc).unwrap();
+    let race = before.replace(
+        "</Properties>",
+        "<Comment>External edit</Comment></Properties>",
+    );
+    fs::write(&doc, &race).unwrap();
+    let rejected = client.request(
+        "metadata/applyObject",
+        context(&opened, json!({"prepared":plan["prepared"]})),
+    );
+    assert!(rejected.get("error").is_some(), "{rejected}");
+    assert_eq!(fs::read_to_string(&doc).unwrap(), race);
+    assert!(
+        !directory
+            .0
+            .join("src/Documents/Request/Forms/Замена.xml")
+            .exists()
+    );
+    client.finish();
+
+    let mut previous = Client::new("ru-RU");
+    let hello = initialize(&mut previous, 113, true);
+    assert!(hello["capabilities"]["documentFormWizard"].is_null());
+    let opened = previous.open(&directory.0);
+    let response = previous.request(
+        "metadata/documentFormWizard",
+        context(&opened, json!({"owner":"document:Request","preset":"card"})),
+    );
+    assert_eq!(response["error"]["code"], -32601);
+    previous.finish();
+}
+
+fn document_wizard_fixture() -> (TestDir, std::path::PathBuf) {
+    let directory = source();
+    let config = directory.0.join("src/Configuration.xml");
+    let xml = fs::read_to_string(&config)
+        .unwrap()
+        .replace("version=\"2.20\"", "version=\"2.22\"")
+        .replace(
+            "</Properties>",
+            "<ScriptVariant>Russian</ScriptVariant></Properties>",
+        )
+        .replace(
+            "</ChildObjects>",
+            "<Document>Request</Document></ChildObjects>",
+        );
+    fs::write(config, xml).unwrap();
+    let doc = directory.0.join("src/Documents/Request.xml");
+    fs::create_dir_all(doc.parent().unwrap()).unwrap();
+    let original = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.22"><Document uuid="aaaaaaaa-1111-1111-1111-111111111111"><Properties><Name>Request</Name></Properties><ChildObjects><Attribute uuid="22222222-2222-2222-2222-222222222222"><Properties><Name>Клиент</Name><Type><v8:Type>cfg:CatalogRef.Контрагенты</v8:Type></Type></Properties></Attribute><TabularSection uuid="33333333-3333-3333-3333-333333333333"><Properties><Name>Строки</Name></Properties><ChildObjects><Attribute uuid="44444444-4444-4444-4444-444444444444"><Properties><Name>Описание</Name><Type><v8:Type>xs:string</v8:Type></Type></Properties></Attribute></ChildObjects></TabularSection></ChildObjects></Document></MetaDataObject>"#;
+    fs::write(&doc, original).unwrap();
+    (directory, doc)
+}
+
+fn document_wizard_schema(client: &mut Client, opened: &Value, preset: &str) -> Value {
+    client.ok(
+        "metadata/documentFormWizard",
+        context(opened, json!({"owner":"document:Request","preset":preset})),
+    )
+}
+
+fn document_wizard_keys(schema: &Value) -> Vec<String> {
+    schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["key"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn apply_reviewed_document_form(
+    client: &mut Client,
+    mut opened: Value,
+    (root, doc): (&std::path::Path, &std::path::Path),
+    (preset, name, default, required_paths): (&str, &str, &str, &[&str]),
+) -> Value {
+    let schema = document_wizard_schema(client, &opened, preset);
+    let before = fs::read(doc).unwrap();
+    let request = json!({"operation":"create-document-form","owner":"document:Request","name":name,"preset":preset,"fields":document_wizard_keys(&schema),"makeDefault":true,"expectedDefault":null});
+    let plan = client.ok(
+        "metadata/previewObject",
+        context(&opened, json!({"request":request})),
+    );
+    assert_eq!(plan["files"].as_array().unwrap().len(), 3);
+    assert_eq!(fs::read(doc).unwrap(), before);
+    let result = client.ok(
+        "metadata/applyObject",
+        context(&opened, json!({"prepared":plan["prepared"]})),
+    );
+    opened["projects"][0]["generation"] = result["generation"].clone();
+    // Native watchers can notify Explorer about our own just-committed files
+    // before any expansion or background indexing has rebuilt the ancestry.
+    let sequence = if preset == "card" { "1" } else { "2" };
+    client.send(
+        &json!({"jsonrpc":"2.0","method":"workspace/didChangeFiles","params":{
+            "sessionId":opened["sessionId"],"projectId":opened["projects"][0]["projectId"],
+            "sequence":sequence,"paths":[{"value":"Documents/Request.xml","encoding":"utf-8"}]
+        }}),
+    );
+    let current = client.ok("project/info", json!({"sessionId":opened["sessionId"]}));
+    assert_ne!(
+        current["projects"][0]["generation"],
+        opened["projects"][0]["generation"]
+    );
+    opened = current;
+    let object_id = &result["objectId"];
+    let reveal = client.ok(
+        "metadata/reveal",
+        context(&opened, json!({"objectId":object_id})),
+    );
+    assert_eq!(
+        reveal["ancestry"].as_array().unwrap().last(),
+        Some(&json!({"kind":"object","objectId":object_id}))
+    );
+    let content =
+        fs::read_to_string(root.join(format!("src/Documents/Request/Forms/{name}/Ext/Form.xml")))
+            .unwrap();
+    let parsed = roxmltree::Document::parse(&content).unwrap();
+    assert_eq!(
+        parsed
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "DataPath")
+            .filter_map(|n| n.text())
+            .collect::<Vec<_>>(),
+        required_paths
+    );
+    assert!(fs::read_to_string(doc).unwrap().contains(&format!(
+        "<{default}>Document.Request.Form.{name}</{default}>"
+    )));
+    opened
+}

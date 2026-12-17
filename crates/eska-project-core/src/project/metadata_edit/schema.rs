@@ -22,6 +22,8 @@ pub enum TextDomain {
     ExternalDataPhysicalName,
     ExternalFunctionExpression,
     PaletteRgb,
+    StyleRgb,
+    StyleFontHeight,
 }
 
 /// Broad parameter values fetch project-specific reference types only when a selector is opened.
@@ -108,8 +110,11 @@ impl ScalarSchema {
                 domain: Some(TextDomain::ExternalFunctionExpression),
             } => !value.trim().is_empty(),
             Self::Text {
-                domain: Some(TextDomain::PaletteRgb),
-            } => valid_palette_rgb(value),
+                domain: Some(TextDomain::PaletteRgb | TextDomain::StyleRgb),
+            } => valid_rgb(value),
+            Self::Text {
+                domain: Some(TextDomain::StyleFontHeight),
+            } => super::style_font_height::canonical(value).is_some(),
             Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
             Self::Integer { min, max } => value
                 .parse::<i64>()
@@ -149,14 +154,45 @@ fn palette_rgb_schema(node: Node<'_, '_>) -> Option<ScalarSchema> {
         && root.has_tag_name((MD, "MetaDataObject"))
         && matches!(root.attribute("version"), Some("2.21" | "2.22"))
         && node.attributes().len() == 0
-        && node.text().is_some_and(valid_palette_rgb)
+        && node.text().is_some_and(valid_rgb)
         && !node.children().any(|child| child.is_pi()))
     .then_some(ScalarSchema::Text {
         domain: Some(TextDomain::PaletteRgb),
     })
 }
 
-fn valid_palette_rgb(value: &str) -> bool {
+/// A native XML 2.20 style value is a typed color, not a generic Value or a palette reference.
+pub(in crate::project) fn style_rgb_schema(node: Node<'_, '_>) -> Option<ScalarSchema> {
+    let properties = node.parent_element()?;
+    let owner = properties.parent_element()?;
+    let root = owner.parent_element()?;
+    let single = |name| {
+        let mut fields = properties
+            .children()
+            .filter(|child| child.has_tag_name((MD, name)));
+        fields.next().filter(|_| fields.next().is_none())
+    };
+    let kind = single("Type")?;
+    let (prefix, local) = node.attribute((XSI, "type"))?.split_once(':')?;
+    (node == single("Value")?
+        && properties.has_tag_name((MD, "Properties"))
+        && owner.has_tag_name((MD, "StyleItem"))
+        && root.has_tag_name((MD, "MetaDataObject"))
+        && root.attribute("version") == Some("2.20")
+        && kind.attributes().len() == 0
+        && kind.text() == Some("Color")
+        && kind.children().all(|child| child.is_text())
+        && node.attributes().len() == 1
+        && local == "Color"
+        && node.lookup_namespace_uri(Some(prefix)) == Some("http://v8.1c.ru/8.1/data/ui")
+        && node.children().count() == 1
+        && node.text().is_some_and(valid_rgb))
+    .then_some(ScalarSchema::Text {
+        domain: Some(TextDomain::StyleRgb),
+    })
+}
+
+fn valid_rgb(value: &str) -> bool {
     value.strip_prefix('#').is_some_and(|digits| {
         digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
     })

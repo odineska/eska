@@ -53,6 +53,15 @@ impl Cli {
         cli
     }
 
+    /// Recognize successful machine calls without preparing the localized help registry.
+    pub(super) fn parse_machine(args: &[OsString]) -> Option<Self> {
+        let matches = Self::command()
+            .version(env!("CARGO_PKG_VERSION"))
+            .try_get_matches_from(args)
+            .ok()?;
+        Self::from_arg_matches(&matches).ok()
+    }
+
     fn localized_command(localizer: &Localizer) -> clap::Command {
         let help_template = format!(
             "{{before-help}}{{name}} {{version}}\n{{about-with-newline}}\n{}: {{usage}}\n\n{}:\n{{subcommands}}\n{}:\n{{options}}{{after-help}}",
@@ -102,6 +111,7 @@ mod tests {
                 [
                     "add",
                     "metadata",
+                    "tools",
                     "update",
                     "ide",
                     "build",

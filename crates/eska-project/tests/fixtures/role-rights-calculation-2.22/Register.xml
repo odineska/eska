@@ -1,0 +1,93 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:cmi="http://v8.1c.ru/8.2/managed-application/cmi" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:pal="http://v8.1c.ru/8.1/data/ui/colors/palette" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xen="http://v8.1c.ru/8.3/xcf/enums" xmlns:xpr="http://v8.1c.ru/8.3/xcf/predef" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22">
+	<CalculationRegister uuid="75a79a24-a600-4b14-aaa2-1b794eb73a95">
+		<InternalInfo>
+			<xr:GeneratedType name="CalculationRegisterRecord.ПробаРасчета" category="Record">
+				<xr:TypeId>60c6a6cb-4a50-4bf0-83f8-0b0da6bfa392</xr:TypeId>
+				<xr:ValueId>44e4403a-965b-4d23-9555-4d6fd0a64818</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="CalculationRegisterManager.ПробаРасчета" category="Manager">
+				<xr:TypeId>6cfa1986-39d1-4cd2-a6fb-8776bfc4a321</xr:TypeId>
+				<xr:ValueId>53e4486f-bae3-4b0a-b868-3661faf96f66</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="CalculationRegisterSelection.ПробаРасчета" category="Selection">
+				<xr:TypeId>d16f564d-85d7-4ed8-8ae0-3e110fe2893e</xr:TypeId>
+				<xr:ValueId>a6f2ba05-3391-453e-b2d5-9459e1e3eff6</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="CalculationRegisterList.ПробаРасчета" category="List">
+				<xr:TypeId>777d6a7b-7e46-46b9-8439-cdae5ffbae06</xr:TypeId>
+				<xr:ValueId>f02fb40e-0436-4db9-962e-7dbd92543b9f</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="CalculationRegisterRecordSet.ПробаРасчета" category="RecordSet">
+				<xr:TypeId>7236c13d-af4a-4cb4-8ed9-69af47c2699f</xr:TypeId>
+				<xr:ValueId>831c7e97-969a-4cf4-b8fe-269abd775fda</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="CalculationRegisterRecordKey.ПробаРасчета" category="RecordKey">
+				<xr:TypeId>cb9db23b-0d99-406e-b3ee-b8acbfdc33c8</xr:TypeId>
+				<xr:ValueId>51d85425-ffd8-4694-8ab8-c7f34e29e14c</xr:ValueId>
+			</xr:GeneratedType>
+			<xr:GeneratedType name="RecalculationsManager.ПробаРасчета" category="Recalcs">
+				<xr:TypeId>f4e3ad0c-584d-4b4b-aa47-c8884c64546b</xr:TypeId>
+				<xr:ValueId>4fe31b28-8e48-432a-92bc-b56f4a0e629d</xr:ValueId>
+			</xr:GeneratedType>
+		</InternalInfo>
+		<Properties>
+			<Name>ПробаРасчета</Name>
+			<Synonym/>
+			<Comment/>
+			<UseStandardCommands>true</UseStandardCommands>
+			<DefaultListForm/>
+			<AuxiliaryListForm/>
+			<Periodicity>Month</Periodicity>
+			<ActionPeriod>false</ActionPeriod>
+			<BasePeriod>false</BasePeriod>
+			<Schedule/>
+			<ScheduleValue/>
+			<ScheduleDate/>
+			<ChartOfCalculationTypes>ChartOfCalculationTypes.ПробаВидовРасчета</ChartOfCalculationTypes>
+			<IncludeHelpInContents>false</IncludeHelpInContents>
+			<DataLockControlMode>Managed</DataLockControlMode>
+			<FullTextSearch>DontUse</FullTextSearch>
+			<ListPresentation/>
+			<ExtendedListPresentation/>
+			<Explanation/>
+		</Properties>
+		<ChildObjects>
+			<Resource uuid="06cb9323-7746-4182-9262-6239df3a8903">
+				<Properties>
+					<Name>Сумма</Name>
+					<Synonym/>
+					<Comment/>
+					<Type>
+						<v8:Type>xs:decimal</v8:Type>
+						<v8:NumberQualifiers>
+							<v8:Digits>10</v8:Digits>
+							<v8:FractionDigits>0</v8:FractionDigits>
+							<v8:AllowedSign>Any</v8:AllowedSign>
+						</v8:NumberQualifiers>
+					</Type>
+					<PasswordMode>false</PasswordMode>
+					<Format/>
+					<EditFormat/>
+					<ToolTip/>
+					<MarkNegatives>false</MarkNegatives>
+					<Mask/>
+					<MultiLine>false</MultiLine>
+					<ExtendedEdit>false</ExtendedEdit>
+					<MinValue xsi:nil="true"/>
+					<MaxValue xsi:nil="true"/>
+					<FillChecking>DontCheck</FillChecking>
+					<ChoiceFoldersAndItems>Items</ChoiceFoldersAndItems>
+					<ChoiceParameterLinks/>
+					<ChoiceParameters/>
+					<QuickChoice>Auto</QuickChoice>
+					<CreateOnInput>Auto</CreateOnInput>
+					<ChoiceForm/>
+					<LinkByType/>
+					<ChoiceHistoryOnInput>Auto</ChoiceHistoryOnInput>
+					<FullTextSearch>Use</FullTextSearch>
+				</Properties>
+			</Resource>
+		</ChildObjects>
+	</CalculationRegister>
+</MetaDataObject>

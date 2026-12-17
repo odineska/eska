@@ -14,6 +14,7 @@ use eska_presentation::arguments::{
 use super::localization::Localizer;
 
 mod ide;
+mod tools;
 mod update;
 
 #[derive(Debug, Subcommand)]
@@ -24,6 +25,7 @@ pub(super) enum Commands {
     Update(update::UpdateArgs),
     #[command(disable_help_flag = true)]
     Metadata(metadata::MetadataArgs),
+    Tools(tools::ToolArgs),
     #[command(disable_help_flag = true)]
     Ide(ide::IdeArgs),
     #[command(disable_help_flag = true)]
@@ -87,8 +89,15 @@ pub(super) fn run(
     command: Option<&Commands>,
     localizer: &Localizer,
     process_args: &[OsString],
+    project_dir: &std::path::Path,
 ) -> ExitCode {
+    if !matches!(command, Some(Commands::Tools(_)))
+        && let Err(code) = eska_presentation::components::verify_installation("eska", localizer)
+    {
+        return code;
+    }
     let (component, invocation) = match command {
+        Some(Commands::Tools(args)) => return args.run(project_dir),
         Some(Commands::Update(args)) => return args.run(localizer),
         Some(Commands::Check(_)) => (Component::Check, Invocation::OmitSubcommand),
         Some(Commands::Fmt(_)) => (Component::Fmt, Invocation::OmitSubcommand),
@@ -137,6 +146,20 @@ pub(super) fn localize(command: clap::Command, localizer: &Localizer) -> clap::C
     command
         .mut_subcommand("add", |command| add::localize(command, localizer))
         .mut_subcommand("metadata", |command| metadata::localize(command, localizer))
+        .mut_subcommand("tools", |command| {
+            command
+                .about(localizer.text("tools-about"))
+                .mut_subcommand("list", |command| {
+                    command.about(localizer.text("tools-list-about"))
+                })
+                .mut_subcommand("call", |command| {
+                    command
+                        .about(localizer.text("tools-call-about"))
+                        .mut_arg("allow_write", |arg| {
+                            arg.help(localizer.text("tools-allow-write-help"))
+                        })
+                })
+        })
         .mut_subcommand("update", |command| update::localize(command, localizer))
         .mut_subcommand("ide", |command| ide::localize(command, localizer))
         .mut_subcommand("build", |command| build::localize(command, localizer))

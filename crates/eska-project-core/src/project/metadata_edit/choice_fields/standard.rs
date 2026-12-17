@@ -216,6 +216,17 @@ fn append_metadata<'a>(
     }
 }
 
+/// Native 1C fills this omitted setting on unnumbered-by-reference Document descriptors.
+pub fn default_document_number_length<'a>(
+    kind: &str,
+    value: &dyn Fn(&str) -> Option<&'a str>,
+) -> Option<u32> {
+    (kind == "Document"
+        && value("NumberLength").is_none()
+        && value("Numerator").is_none_or(str::is_empty))
+    .then_some(9)
+}
+
 /// Disabled metadata settings must never become writable data paths or query columns.
 fn available<'a>(
     kind: &str,
@@ -227,7 +238,9 @@ fn available<'a>(
         "Code" | "Description" if kind != "ExchangePlan" => {
             positive(value, &format!("{name}Length"))
         }
-        "Number" if kind != "DocumentJournal" => positive(value, "NumberLength"),
+        "Number" if kind != "DocumentJournal" => {
+            positive(value, "NumberLength") || default_document_number_length(kind, value).is_some()
+        }
         "Parent" if kind != "ChartOfAccounts" => enabled(value, "Hierarchical"),
         "IsFolder" => {
             enabled(value, "Hierarchical")

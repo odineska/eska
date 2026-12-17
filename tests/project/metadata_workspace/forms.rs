@@ -1766,3 +1766,81 @@ fn root_bar_filters_by_effective_group_and_parameter_in_extension_layers() {
     );
     assert_eq!(bytes(&directory.0), before);
 }
+
+#[test]
+fn inspector_offers_simple_list_columns_and_native_default_document_number() {
+    for simple in [true, false] {
+        let directory = TestDir::new();
+        fixture(&directory.0, "configuration");
+        let source = directory.0.join("src");
+        let config = source.join("Configuration.xml");
+        fs::write(
+            &config,
+            fs::read_to_string(&config).unwrap().replace(
+                "</ChildObjects>",
+                "<Document>Request</Document></ChildObjects>",
+            ),
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("Documents")).unwrap();
+        let numbering = if simple {
+            ""
+        } else {
+            "<NumberLength>0</NumberLength>"
+        };
+        fs::write(
+            source.join("Documents/Request.xml"),
+            format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+                    <Document uuid="fc4b80e2-7ac7-4875-8190-34b01abe20c3"><Properties>
+                        <Name>Request</Name>{numbering}</Properties><ChildObjects>
+                        <Attribute uuid="2c2223c0-5d6e-4e15-8ba5-32d6ef8daca1"><Properties><Name>Client</Name></Properties></Attribute>
+                        <TabularSection uuid="cc6bce95-bf72-42bd-a3e9-d40e2a02548b"><Properties><Name>Lines</Name></Properties></TabularSection>
+                    </ChildObjects></Document></MetaDataObject>"#,
+            ),
+        )
+        .unwrap();
+        fs::write(
+            source.join(PATH),
+            form(
+                &format!(
+                    r#"<Attributes xmlns:v8="http://v8.1c.ru/8.1/data/core"
+                      xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"
+                      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+                      <Attribute name="List" id="1"><Type><v8:Type>cfg:DynamicList</v8:Type></Type>
+                        <MainAttribute>true</MainAttribute><Settings xsi:type="DynamicList">
+                          <ManualQuery>{}</ManualQuery><MainTable>Document.Request</MainTable>
+                        </Settings></Attribute>
+                      <Attribute name="Card" id="2"><Type><v8:Type>cfg:DocumentObject.Request</v8:Type></Type>
+                        <MainAttribute>true</MainAttribute></Attribute></Attributes>"#,
+                    !simple
+                ),
+                None,
+            ),
+        )
+        .unwrap();
+        let before = bytes(&directory.0);
+        let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let node = node(project);
+        let preview = project
+            .form_preview(&node, None, FormPreviewInput::default(), None)
+            .unwrap();
+        let fields = preview.inspector_data();
+        let get = |path: [&str; 2]| fields.iter().find(|field| field.path == path);
+        assert!(get(["Card", "Date"]).is_some());
+        assert!(get(["Card", "Lines"]).is_some());
+        assert!(get(["List", "Lines"]).is_none());
+        assert_eq!(get(["List", "Client"]).is_some(), simple);
+        assert_eq!(get(["List", "Date"]).is_some(), simple);
+        assert_eq!(
+            get(["List", "Number"]).and_then(|field| field.value_type.length),
+            simple.then_some(9)
+        );
+        assert_eq!(
+            get(["Card", "Number"]).and_then(|field| field.value_type.length),
+            simple.then_some(9)
+        );
+        assert_eq!(bytes(&directory.0), before);
+    }
+}
