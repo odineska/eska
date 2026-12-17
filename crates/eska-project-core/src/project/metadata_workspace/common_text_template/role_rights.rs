@@ -1118,12 +1118,9 @@ impl DescriptorProfile {
             Self::SimpleCharacteristicChart
             | Self::WorkflowTask
             | Self::SimpleConstant
+            | Self::SimpleCommonCommand
             | Self::RecorderSubordinateInformationRegister => (
                 verified_platform && native_taxi_modes(root_node, version),
-                None,
-            ),
-            Self::SimpleCommonCommand => (
-                verified_platform && version == "2.20" && native_taxi_modes(root_node, version),
                 None,
             ),
             Self::EmptyExternalSource => {
@@ -1616,7 +1613,7 @@ fn common_command_profile(
     let mut parts = node
         .children()
         .filter(|child| !ignorable_profile_node(*child));
-    if version != "2.20"
+    if !matches!(version, "2.20" | "2.22")
         || !empty_profile_fields(node, &["CommandParameterType"])
         || !parts.next().is_some_and(|child| {
             child.has_tag_name((MD, "Properties")) && child.attributes().len() == 0
@@ -1885,6 +1882,7 @@ fn verified_platform(
             | "Task"
             | "Constant"
             | "CommonForm"
+            | "CommonCommand"
             | "ExchangePlan",
         ) => exact_platform_modes(root, "Version8_5_4"),
         _ => Ok(false),
