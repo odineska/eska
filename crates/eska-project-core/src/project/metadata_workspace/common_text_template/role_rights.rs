@@ -1522,7 +1522,9 @@ fn explicit_information_register_profile(
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
     if matches!(version, "2.20" | "2.22")
         && exact_profile_property(node, "WriteMode", "RecorderSubordinate")?
-        && exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
+        && (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
+            || (version == "2.22"
+                && exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?))
         && exact_profile_property(node, "MainFilterOnPeriod", "false")?
         && exact_profile_property(node, "DataHistory", "DontUse")?
         && exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?

@@ -3747,6 +3747,13 @@ fn recorder_subordinate_native_profiles_preserve_history_and_registrar() {
         include_str!("../fixtures/role-rights-info-recorder-2.22/Register.xml"),
         include_str!("../fixtures/role-rights-info-recorder-2.22/Recorder.xml"),
     );
+    check_recorder_subordinate(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-info-recorder-2.22/RegisterDay.xml"),
+        include_str!("../fixtures/role-rights-info-recorder-2.22/Recorder.xml"),
+    );
 }
 
 fn check_recorder_subordinate(
@@ -3791,11 +3798,23 @@ fn check_recorder_subordinate(
     let project = &open["projects"][0];
     let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
         "objectId":"information-register:ПробаПрав","roleId":"role:Operator"});
+    let period = if register_xml.contains("<InformationRegisterPeriodicity>Day") {
+        "Day"
+    } else {
+        "Nonperiodical"
+    };
+    let unsupported_period = if version == "2.20" { "Day" } else { "Month" };
+    let change_period = |new_period| {
+        register_xml.replace(
+            &format!("<InformationRegisterPeriodicity>{period}<"),
+            &format!("<InformationRegisterPeriodicity>{new_period}<"),
+        )
+    };
     for (path, old, changed) in [
         (&config, config_xml, config_xml.replace(&format!("<CompatibilityMode>{mode}"), "<CompatibilityMode>DontUse")),
         (&config, config_xml, config_xml.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
         (&config, config_xml, config_xml.replace(&format!("<ConfigurationExtensionCompatibilityMode>{mode}</ConfigurationExtensionCompatibilityMode>"), "")),
-        (&descriptor, register_xml, register_xml.replace("<InformationRegisterPeriodicity>Nonperiodical", "<InformationRegisterPeriodicity>Day")),
+        (&descriptor, register_xml, change_period(unsupported_period)),
         (&descriptor, register_xml, register_xml.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true")),
         (&descriptor, register_xml, register_xml.replace("<DataHistory>DontUse", "<DataHistory>Use")),
         (&descriptor, register_xml, register_xml.replace("<UpdateDataHistoryImmediatelyAfterWrite>false", "<UpdateDataHistoryImmediatelyAfterWrite>true")),
@@ -3870,6 +3889,19 @@ fn check_recorder_subordinate(
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
     assert_eq!(fs::read_to_string(&body).unwrap(), initial);
     fs::write(&config, config_xml).unwrap();
+    if version == "2.22" {
+        let other_period = if period == "Day" {
+            "Nonperiodical"
+        } else {
+            "Day"
+        };
+        fs::write(&descriptor, change_period(other_period)).unwrap();
+        let other = client.request("metadata/roleRights", &args);
+        assert_eq!(other["writable"], true);
+        assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+        fs::write(&descriptor, register_xml).unwrap();
+    }
     let applied = client.request("metadata/roleRightsApply", &args);
     let written = applied["paths"].as_array().unwrap();
     assert_eq!(written.len(), 1);
