@@ -4135,9 +4135,30 @@ fn check_characteristic_chart(version: &str, build: &str, mode: &str, chart_xml:
 }
 
 #[test]
-fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
-    const PROCESS: &str = include_str!("../fixtures/role-rights-workflow-2.20/BusinessProcess.xml");
-    const TASK: &str = include_str!("../fixtures/role-rights-workflow-2.20/Task.xml");
+fn workflow_native_profiles_check_links_and_separate_start_from_task_execution() {
+    check_workflow_profile(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-workflow-2.20/BusinessProcess.xml"),
+        include_str!("../fixtures/role-rights-workflow-2.20/Task.xml"),
+    );
+    check_workflow_profile(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-workflow-2.22/BusinessProcess.xml"),
+        include_str!("../fixtures/role-rights-workflow-2.22/Task.xml"),
+    );
+}
+
+fn check_workflow_profile(
+    version: &str,
+    build: &str,
+    mode: &str,
+    process_xml: &str,
+    task_xml: &str,
+) {
     for process in [true, false] {
         let (kind, name, id, action, interactive, other_action, other_interactive) = if process {
             (
@@ -4172,7 +4193,7 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
         };
         fs::write(
             root.join("eska.toml"),
-            "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+            format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
         )
         .unwrap();
         let process_registration = if process {
@@ -4181,7 +4202,7 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
             ""
         };
         let config_xml = format!(
-            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role>{process_registration}<Task>ПробаЗадачи</Task></ChildObjects></Configuration></MetaDataObject>"#
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{mode}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{mode}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role>{process_registration}<Task>ПробаЗадачи</Task></ChildObjects></Configuration></MetaDataObject>"#
         );
         let other_entry = if process {
             "<object><name>Task.ПробаЗадачи</name><right><name>Execute</name><value>false</value></right></object>"
@@ -4189,15 +4210,17 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
             ""
         };
         let initial = format!(
-            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>{kind}.{name}</name><right><name>Read</name><value>false</value></right></object>{other_entry}<object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>false</setForNewObjects><object><name>{kind}.{name}</name><right><name>Read</name><value>false</value></right></object>{other_entry}<object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#
         );
         let config = write("Configuration.xml", &config_xml);
-        let task = write("Tasks/ПробаЗадачи.xml", TASK);
-        let bp = process.then(|| write("BusinessProcesses/ПробаПроцесса.xml", PROCESS));
+        let task = write("Tasks/ПробаЗадачи.xml", task_xml);
+        let bp = process.then(|| write("BusinessProcesses/ПробаПроцесса.xml", process_xml));
         let body = write("Roles/Operator/Ext/Rights.xml", &initial);
         let role_desc = write(
             "Roles/Operator.xml",
-            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+            &format!(
+                r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#
+            ),
         );
         let mut client = Client::new(&root, "ru");
         client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
@@ -4210,6 +4233,14 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
                 &config,
                 config_xml.as_str(),
                 config_xml.replace(
+                    &format!("<CompatibilityMode>{mode}"),
+                    "<CompatibilityMode>DontUse",
+                ),
+            ),
+            (
+                &config,
+                config_xml.as_str(),
+                config_xml.replace(
                     "<InterfaceCompatibilityMode>Taxi",
                     "<InterfaceCompatibilityMode>Version8_2",
                 ),
@@ -4218,22 +4249,22 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
                 &config,
                 config_xml.as_str(),
                 config_xml.replace(
-                    "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+                    &format!("<ConfigurationExtensionCompatibilityMode>{mode}"),
                     "<ConfigurationExtensionCompatibilityMode>DontUse",
                 ),
             ),
             (
                 &task,
-                TASK,
-                TASK.replace(
+                task_xml,
+                task_xml.replace(
                     "<Addressing/>",
                     "<Addressing>InformationRegister.People</Addressing>",
                 ),
             ),
             (
                 &task,
-                TASK,
-                TASK.replace("<DataHistory>DontUse", "<DataHistory>Use"),
+                task_xml,
+                task_xml.replace("<DataHistory>DontUse", "<DataHistory>Use"),
             ),
             (
                 &body,
@@ -4250,31 +4281,31 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
                 ),
                 (
                     bp,
-                    PROCESS,
-                    PROCESS.replace("<Task>Task.", "<Task>Catalog."),
+                    process_xml,
+                    process_xml.replace("<Task>Task.", "<Task>Catalog."),
                 ),
                 (
                     bp,
-                    PROCESS,
-                    PROCESS.replace("<Task>", "<Task xmlns='urn:unknown'>"),
+                    process_xml,
+                    process_xml.replace("<Task>", "<Task xmlns='urn:unknown'>"),
                 ),
                 (
                     bp,
-                    PROCESS,
-                    PROCESS.replace("<Task>Task.ПробаЗадачи", "<Task>Task.Отсутствует"),
+                    process_xml,
+                    process_xml.replace("<Task>Task.ПробаЗадачи", "<Task>Task.Отсутствует"),
                 ),
                 (
                     bp,
-                    PROCESS,
-                    PROCESS.replace(
+                    process_xml,
+                    process_xml.replace(
                         "<CreateTaskInPrivilegedMode>true",
                         "<CreateTaskInPrivilegedMode>false",
                     ),
                 ),
                 (
                     &task,
-                    TASK,
-                    TASK.replace("<Name>ПробаЗадачи", "<Name>ДругаяЗадача"),
+                    task_xml,
+                    task_xml.replace("<Name>ПробаЗадачи", "<Name>ДругаяЗадача"),
                 ),
             ]);
         }
@@ -4351,17 +4382,17 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
         args["outputSnapshot"] = plan["outputSnapshot"].clone();
         fs::write(
             &task,
-            TASK.replace("<Comment/>", "<Comment>Снимок устарел</Comment>"),
+            task_xml.replace("<Comment/>", "<Comment>Снимок устарел</Comment>"),
         )
         .unwrap();
         assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
         assert_eq!(fs::read_to_string(&body).unwrap(), initial);
-        fs::write(&task, TASK).unwrap();
+        fs::write(&task, task_xml).unwrap();
         if let Some(bp) = &bp {
-            fs::write(bp, PROCESS.replace("<Task>Task.", "<Task>Catalog.")).unwrap();
+            fs::write(bp, process_xml.replace("<Task>Task.", "<Task>Catalog.")).unwrap();
             assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
             assert_eq!(fs::read_to_string(&body).unwrap(), initial);
-            fs::write(bp, PROCESS).unwrap();
+            fs::write(bp, process_xml).unwrap();
         }
         let applied = client.request("metadata/roleRightsApply", &args);
         assert_eq!(applied["paths"].as_array().unwrap().len(), 1);
@@ -4380,9 +4411,9 @@ fn workflow_8327_checks_links_and_separates_start_from_task_execution() {
         } else {
             assert!(!src.join("BusinessProcesses").exists());
         }
-        assert_eq!(fs::read_to_string(&task).unwrap(), TASK);
+        assert_eq!(fs::read_to_string(&task).unwrap(), task_xml);
         if let Some(bp) = bp {
-            assert_eq!(fs::read_to_string(bp).unwrap(), PROCESS);
+            assert_eq!(fs::read_to_string(bp).unwrap(), process_xml);
         }
         assert_eq!(fs::read_to_string(config).unwrap(), config_xml);
 

@@ -1074,18 +1074,12 @@ impl DescriptorProfile {
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
-            Self::SimpleCharacteristicChart => (
-                verified_platform
-                    && (version == "2.22"
-                        || (version == "2.20"
-                            && exact_platform_modes(root_node, "Version8_3_27")
-                                .is_ok_and(|exact| exact))),
+            Self::SimpleCharacteristicChart | Self::WorkflowTask => (
+                verified_platform && native_taxi_modes(root_node, version),
                 None,
             ),
-            Self::RecorderSubordinateInformationRegister | Self::WorkflowTask => (
-                verified_platform
-                    && version == "2.20"
-                    && exact_platform_modes(root_node, "Version8_3_27").is_ok_and(|exact| exact),
+            Self::RecorderSubordinateInformationRegister => (
+                verified_platform && version == "2.20" && native_taxi_modes(root_node, version),
                 None,
             ),
             // The platform allowlist applies to the register. Referencing a chart
@@ -1096,10 +1090,7 @@ impl DescriptorProfile {
                 (path.is_some(), path)
             }
             Self::BusinessProcess(task)
-                if verified_platform
-                    && version == "2.20"
-                    && exact_platform_modes(root_node, "Version8_3_27")
-                        .is_ok_and(|exact| exact) =>
+                if verified_platform && native_taxi_modes(root_node, version) =>
             {
                 let path = verified_reference(root_node, current, inputs, root, &task, version)
                     .filter(|(_, profile)| matches!(profile, Self::WorkflowTask))
@@ -1430,7 +1421,7 @@ fn workflow_descriptor(
     tag: &str,
     version: &str,
 ) -> Result<DescriptorProfile, ObjectError> {
-    if version != "2.20"
+    if !matches!(version, "2.20" | "2.22")
         || !empty_child_objects(node)
         || !empty_profile_fields(node, &["Characteristics", "BasedOn"])
         || !exact_profile_property(node, "UseStandardCommands", "true")?
@@ -1605,9 +1596,20 @@ fn verified_platform(
             | "ChartOfAccounts"
             | "ChartOfCalculationTypes"
             | "ChartOfCharacteristicTypes"
+            | "BusinessProcess"
+            | "Task"
             | "ExchangePlan",
         ) => exact_platform_modes(root, "Version8_5_4"),
         _ => Ok(false),
+    }
+}
+
+// XML 2.22 already requires exact Taxi modes in verified_platform.
+fn native_taxi_modes(root: Node<'_, '_>, version: &str) -> bool {
+    match version {
+        "2.20" => exact_platform_modes(root, "Version8_3_27").is_ok_and(|exact| exact),
+        "2.22" => true,
+        _ => false,
     }
 }
 
