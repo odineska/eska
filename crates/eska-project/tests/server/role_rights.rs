@@ -6156,9 +6156,7 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_balance_pro
         "Version8_3_27",
         include_str!("../fixtures/role-rights-accum-totals-2.20/ПробаОстатков.xml"),
         include_str!("../fixtures/role-rights-accum-totals-2.20/Заявка.xml"),
-        Some(include_str!(
-            "../fixtures/role-rights-turnovers-totals-2.20/ПробаОстатков.xml"
-        )),
+        include_str!("../fixtures/role-rights-turnovers-totals-2.20/ПробаОстатков.xml"),
     );
 }
 
@@ -6170,9 +6168,7 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_8327_turnovers_p
         "Version8_3_27",
         include_str!("../fixtures/role-rights-turnovers-totals-2.20/ПробаОстатков.xml"),
         include_str!("../fixtures/role-rights-accum-totals-2.20/Заявка.xml"),
-        Some(include_str!(
-            "../fixtures/role-rights-accum-totals-2.20/ПробаОстатков.xml"
-        )),
+        include_str!("../fixtures/role-rights-accum-totals-2.20/ПробаОстатков.xml"),
     );
 }
 
@@ -6184,7 +6180,19 @@ fn role_rights_accumulation_totals_is_independent_in_the_native_854_balance_prof
         "Version8_5_4",
         include_str!("../fixtures/role-rights-accum-totals-2.22/ПробаОстатков.xml"),
         include_str!("../fixtures/role-rights-turnovers-2.22/Recorder.xml"),
-        None,
+        include_str!("../fixtures/role-rights-turnovers-2.22/Register.xml"),
+    );
+}
+
+#[test]
+fn role_rights_accumulation_totals_is_independent_in_the_native_854_turnovers_profile() {
+    check_accumulation_totals(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-turnovers-2.22/Register.xml"),
+        include_str!("../fixtures/role-rights-turnovers-2.22/Recorder.xml"),
+        include_str!("../fixtures/role-rights-accum-totals-2.22/ПробаОстатков.xml"),
     );
 }
 
@@ -6194,7 +6202,7 @@ fn check_accumulation_totals(
     compatibility: &str,
     register_xml: &str,
     recorder_xml: &str,
-    other_verified_register_type: Option<&str>,
+    other_verified_register_type: &str,
 ) {
     let config_xml = format!(
         r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>{compatibility}</CompatibilityMode><ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><AccumulationRegister>ПробаОстатков</AccumulationRegister><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#
@@ -6351,16 +6359,6 @@ fn check_accumulation_totals(
         );
         fs::write(path, old).unwrap();
     }
-    if version == "2.22" {
-        let turnovers = register_xml.replace("<RegisterType>Balance", "<RegisterType>Turnovers");
-        assert_ne!(turnovers, register_xml);
-        fs::write(&register, turnovers).unwrap();
-        assert_eq!(
-            rights(&client.request("metadata/roleRights", &args)),
-            ordinary
-        );
-        fs::write(&register, register_xml).unwrap();
-    }
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
     let mut extended = ordinary.clone();
@@ -6383,16 +6381,13 @@ fn check_accumulation_totals(
     args["changes"] = json!([{"name":"TotalsControl","enabled":true}]);
     let plan = client.request("metadata/roleRightsPreview", &args);
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
-    if let Some(alternate) = other_verified_register_type {
-        // Even a switch to an independently editable profile invalidates the plan.
-        fs::write(&register, alternate).unwrap();
-        assert_eq!(
-            rights(&client.request("metadata/roleRights", &args)),
-            extended
-        );
-    } else {
-        fs::write(&register, format!("{register_xml}\n")).unwrap();
-    }
+    // Even a switch to an independently editable profile invalidates the plan.
+    assert_ne!(other_verified_register_type, register_xml);
+    fs::write(&register, other_verified_register_type).unwrap();
+    assert_eq!(
+        rights(&client.request("metadata/roleRights", &args)),
+        extended
+    );
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
     assert_eq!(fs::read_to_string(&body).unwrap(), old_rights.as_str());
     fs::write(&register, register_xml).unwrap();
