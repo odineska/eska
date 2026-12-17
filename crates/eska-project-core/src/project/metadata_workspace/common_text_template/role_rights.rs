@@ -1013,6 +1013,7 @@ enum DescriptorProfile {
     Simple(bool),
     PostingDocument,
     IndependentInformationRegister,
+    RecorderSubordinateInformationRegister,
     VerifiedAccumulationRegister,
     VerifiedSimpleChart,
     Chart(ChartReference),
@@ -1035,6 +1036,12 @@ impl DescriptorProfile {
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
+            Self::RecorderSubordinateInformationRegister => (
+                verified_platform
+                    && version == "2.20"
+                    && exact_platform_modes(root_node, "Version8_3_27").is_ok_and(|exact| exact),
+                None,
+            ),
             // The platform allowlist applies to the register. Referencing a chart
             // captures its identity and does not enable its own rights editor.
             Self::Chart(chart) if verified_platform => {
@@ -1285,13 +1292,9 @@ fn verify_descriptor(
         return Ok(DescriptorProfile::PostingDocument);
     }
     if tag == "InformationRegister"
-        && version == "2.22"
-        && exact_profile_property(node, "WriteMode", "Independent")?
-        && (exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?
-            || (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
-                && exact_profile_property(node, "MainFilterOnPeriod", "false")?))
+        && let Some(profile) = explicit_information_register_profile(node, version)?
     {
-        return Ok(DescriptorProfile::IndependentInformationRegister);
+        return Ok(profile);
     }
     if tag == "AccumulationRegister"
         && version == "2.22"
@@ -1350,6 +1353,37 @@ fn verify_descriptor(
         }
         _ => false,
     }))
+}
+
+fn explicit_information_register_profile(
+    node: Node<'_, '_>,
+    version: &str,
+) -> Result<Option<DescriptorProfile>, ObjectError> {
+    if version == "2.20"
+        && exact_profile_property(node, "WriteMode", "RecorderSubordinate")?
+        && exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
+        && exact_profile_property(node, "MainFilterOnPeriod", "false")?
+        && exact_profile_property(node, "DataHistory", "DontUse")?
+        && exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        && exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?
+    {
+        return Ok(Some(
+            DescriptorProfile::RecorderSubordinateInformationRegister,
+        ));
+    }
+    if version == "2.22"
+        && exact_profile_property(node, "WriteMode", "Independent")?
+        && (exact_profile_property(node, "InformationRegisterPeriodicity", "Day")?
+            || (exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
+                && exact_profile_property(node, "MainFilterOnPeriod", "false")?))
+    {
+        return Ok(Some(DescriptorProfile::IndependentInformationRegister));
+    }
+    Ok(None)
 }
 
 fn posting_profile(node: Node<'_, '_>, version: &str) -> Result<bool, ObjectError> {

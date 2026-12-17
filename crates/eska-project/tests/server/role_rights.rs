@@ -3730,3 +3730,136 @@ fn check_exchange_stock(
     }
     client.finish();
 }
+
+#[test]
+fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_recorder() {
+    const REGISTER: &str = include_str!("../fixtures/role-rights-info-recorder-2.20/Register.xml");
+    const RECORDER: &str = include_str!("../fixtures/role-rights-info-recorder-2.20/Recorder.xml");
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>true</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let src = root.join("src");
+    let write = |path, text| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    };
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let config = write("Configuration.xml", CONFIG);
+    let descriptor = write("InformationRegisters/ПробаПрав.xml", REGISTER);
+    let recorder = write("Documents/Заявка.xml", RECORDER);
+    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let role_desc = write(
+        "Roles/Operator.xml",
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+    );
+    let mut client = Client::new(&root, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "objectId":"information-register:ПробаПрав","roleId":"role:Operator"});
+    for (path, old, changed) in [
+        (&config, CONFIG, CONFIG.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
+        (&config, CONFIG, CONFIG.replace("<ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode>", "")),
+        (&descriptor, REGISTER, REGISTER.replace("<InformationRegisterPeriodicity>Nonperiodical", "<InformationRegisterPeriodicity>Day")),
+        (&descriptor, REGISTER, REGISTER.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true")),
+        (&descriptor, REGISTER, REGISTER.replace("<DataHistory>DontUse", "<DataHistory>Use")),
+        (&descriptor, REGISTER, REGISTER.replace("<UpdateDataHistoryImmediatelyAfterWrite>false", "<UpdateDataHistoryImmediatelyAfterWrite>true")),
+        (&descriptor, REGISTER, REGISTER.replace("<ExecuteAfterWriteDataHistoryVersionProcessing>false", "<ExecuteAfterWriteDataHistoryVersionProcessing>true")),
+        (&descriptor, REGISTER, REGISTER.replace("<WriteMode>", "<WriteMode xmlns='urn:unknown'>")),
+        (&body, OLD, OLD.replace("<setForNewObjects>false", "<setForNewObjects>true")),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(state["writable"], false);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"Update","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { OLD });
+        fs::write(path, old).unwrap();
+    }
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["writable"], true);
+    let rows = pair["rights"].as_array().unwrap();
+    let editable: std::collections::BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row["editable"] == true)
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        editable,
+        ["Read", "View", "Update", "Edit"].into_iter().collect()
+    );
+    let history = rows
+        .iter()
+        .find(|row| row["name"] == "ReadDataHistory")
+        .unwrap();
+    assert_eq!(history["editable"], false);
+    assert_eq!(history["declared"], true);
+    let paths = pair["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 4);
+    for expected in [&config, &descriptor, &role_desc, &body] {
+        assert!(paths.iter().any(|entry| {
+            std::path::Path::new(entry["value"].as_str().unwrap())
+                .ends_with(expected.strip_prefix(&src).unwrap())
+        }));
+    }
+    args["snapshot"] = pair["snapshot"].clone();
+    for right in ["Insert", "Delete", "Write", "ReadDataHistory"] {
+        args["changes"] = json!([{"name":right,"enabled":right != "ReadDataHistory"}]);
+        assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    }
+    args["changes"] = json!([{"name":"Edit","enabled":true}]);
+    let blocked = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        blocked["error"]["data"]["details"]["missing"],
+        json!(["Update"])
+    );
+    args["changes"] = json!([{"name":"Update","enabled":true},{"name":"Edit","enabled":true}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    fs::write(
+        &descriptor,
+        REGISTER.replace("<WriteMode>RecorderSubordinate", "<WriteMode>Independent"),
+    )
+    .unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    fs::write(&descriptor, REGISTER).unwrap();
+    let applied = client.request("metadata/roleRightsApply", &args);
+    let written = applied["paths"].as_array().unwrap();
+    assert_eq!(written.len(), 1);
+    assert!(
+        std::path::Path::new(written[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let updated = fs::read_to_string(&body).unwrap();
+    assert!(updated.contains("<name>Edit</name><value>true</value>"));
+    assert!(updated.contains("<name>Update</name><value>true</value>"));
+    assert!(updated.contains("<right><name>ReadDataHistory</name><value>true</value></right>"));
+    assert_eq!(
+        updated
+            .split_once("<name>Document.Заявка</name>")
+            .unwrap()
+            .1,
+        OLD.split_once("<name>Document.Заявка</name>").unwrap().1
+    );
+    for (path, bytes) in [
+        (config, CONFIG),
+        (descriptor, REGISTER),
+        (recorder, RECORDER),
+    ] {
+        assert_eq!(fs::read_to_string(path).unwrap(), bytes);
+    }
+    client.finish();
+}
