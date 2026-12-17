@@ -497,3 +497,73 @@ fn object_scope_fixture(
     fs::write(&rights, INITIAL).unwrap();
     (src, rights, config, INITIAL)
 }
+
+#[test]
+fn cli_role_restrictions_reads_the_selected_native_role_without_writes() {
+    let dir = TestDir::new();
+    let root = &dir.0;
+    let src = root.join("src");
+    let parts = [
+        (
+            "Configuration.xml",
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#,
+        ),
+        (
+            "Roles/Operator.xml",
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+        ),
+        (
+            "Documents/Заявка.xml",
+            include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml"),
+        ),
+        (
+            "Roles/Operator/Ext/Rights.xml",
+            include_str!("../fixtures/role-restrictions-2.20/local-template-call.xml"),
+        ),
+    ];
+    for (rel, text) in parts {
+        let path = src.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        command(root, "en")
+            .args(["metadata", "role-rights"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let old = success(&run(&[
+        "--object",
+        "document:Заявка",
+        "--role",
+        "role:Operator",
+    ]));
+    assert!(
+        !old["result"]
+            .as_object()
+            .unwrap()
+            .contains_key("restrictions")
+    );
+    let new = success(&run(&[
+        "--object",
+        "document:Заявка",
+        "--role",
+        "role:Operator",
+        "--restrictions",
+    ]));
+    assert_eq!(
+        new["result"]["restrictions"]["rights"][0]["blocks"][0]["templateReference"],
+        json!({"name":"ProbeRule","provenance":"localDefinition"})
+    );
+    assert_eq!(new["result"]["restrictions"]["writable"], false);
+    assert!(!run(&["--restrictions"]).status.success());
+    for (rel, text) in parts {
+        assert_eq!(fs::read(src.join(rel)).unwrap(), text.as_bytes());
+    }
+}

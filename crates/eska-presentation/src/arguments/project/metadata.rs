@@ -348,6 +348,8 @@ pub struct RoleRightsArgs {
     pub object: Option<String>,
     #[arg(long)]
     pub role: Option<String>,
+    #[arg(long, requires_all = ["object", "role"])]
+    pub restrictions: bool,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
 }
@@ -545,6 +547,9 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
                 arg.help(locale.text("metadata-role-object-help"))
             })
             .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")))
+            .mut_arg("restrictions", |arg| {
+                arg.help(locale.text("metadata-role-restrictions-help"))
+            })
     } else if matches!(name, "role-rights-preview" | "role-rights-apply") {
         command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
     } else if name == "common-html-template" {

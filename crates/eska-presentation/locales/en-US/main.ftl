@@ -1532,6 +1532,7 @@ metadata-common-html-template-create-apply-about = Create a common HTML template
 metadata-template-language-help = Exact language code from the template manifest
 metadata-template-html-help = Local UTF-8 HTML file
 metadata-role-rights-about = Show roles, objects and explicit rights for the selected pair.
+metadata-role-restrictions-help = Show stored restrictions and templates for the selected pair without writing or evaluating access.
 metadata-role-rights-preview-about = Preview editing explicit rights without writing.
 metadata-role-rights-apply-about = Apply the reviewed change to explicit rights.
 metadata-role-help = Role identifier, for example role:Operator.

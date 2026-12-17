@@ -342,8 +342,59 @@ pub struct RoleRights {
     roles: Vec<Choice>,
     rights: Vec<Right>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    restrictions: Option<Restrictions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     scope: Option<TargetScope>,
 }
+#[derive(Serialize)]
+struct Restrictions {
+    writable: bool,
+    rights: Vec<RestrictedRight>,
+    templates: Vec<RestrictionTemplate>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestrictedRight {
+    name: String,
+    blocks: Vec<RestrictionBlock>,
+    unmodeled_xml: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestrictionBlock {
+    fields: Vec<String>,
+    condition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template_reference: Option<LocalTemplateReference>,
+    unmodeled_xml: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestrictionTemplate {
+    name: Option<String>,
+    condition: Option<String>,
+    unmodeled_xml: bool,
+}
+
+#[derive(Serialize)]
+struct LocalTemplateReference {
+    name: String,
+    provenance: LocalTemplateProvenance,
+}
+
+#[derive(Serialize)]
+enum LocalTemplateProvenance {
+    #[serde(rename = "localDefinition")]
+    Defined,
+    #[serde(rename = "noLocalDefinition")]
+    NotDefined,
+    #[serde(rename = "ambiguousLocalDefinition")]
+    Ambiguous,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleChange {
@@ -375,6 +426,7 @@ struct Source {
     version: String,
     writable: bool,
     explicit_only: bool,
+    restrictions_profile: bool,
     scope: Scope,
 }
 const fn bad() -> ObjectError {
@@ -511,6 +563,128 @@ fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, 
         scope: source.scope.explicit_defaults(explicit_defaults),
     })
 }
+fn restriction_scalar<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    (node.attributes().len() == 0)
+        .then(|| scalar(node).ok())
+        .flatten()
+}
+
+fn restriction_payload(node: Node<'_, '_>, fields: &[&str], repeated: Option<&str>) -> bool {
+    node.attributes().len() != 0
+        || node.children().any(|child| {
+            if child.is_text() {
+                return !child.text().unwrap_or_default().trim().is_empty();
+            }
+            if !child.is_element() {
+                return true;
+            }
+            let name = child.tag_name();
+            name.namespace() != Some(NS)
+                || !(fields.contains(&name.name()) || repeated == Some(name.name()))
+                || (repeated != Some(name.name()) && restriction_scalar(child).is_none())
+        })
+}
+
+fn local_template_name(condition: &str) -> Option<&str> {
+    let token = condition.trim().strip_prefix('#')?;
+    let name = token.strip_suffix("()").unwrap_or(token);
+    let mut chars = name.chars();
+    // Only the standalone spellings in the native fixtures. Other 1C text is opaque.
+    (chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric()))
+    .then_some(name)
+}
+
+fn restriction_read(
+    root: Node<'_, '_>,
+    parsed: &Parsed<'_, '_>,
+) -> Result<Restrictions, ObjectError> {
+    let value = |node, name| {
+        unique(node, name)
+            .ok()
+            .flatten()
+            .and_then(restriction_scalar)
+            .map(str::to_owned)
+    };
+    let templates: Vec<_> = children(root, "restrictionTemplate")
+        .map(|node| {
+            let name = value(node, "name");
+            let condition = value(node, "condition");
+            RestrictionTemplate {
+                unmodeled_xml: name.is_none()
+                    || condition.is_none()
+                    || restriction_payload(node, &["name", "condition"], None),
+                name,
+                condition,
+            }
+        })
+        .collect();
+    let mut index = BTreeMap::<&str, (usize, bool)>::new();
+    for template in &templates {
+        if let Some(name) = template.name.as_deref() {
+            let entry = index.entry(name).or_default();
+            entry.0 += 1;
+            entry.1 |= template.unmodeled_xml;
+        }
+    }
+    let template_reference = |condition: &str| {
+        let name = local_template_name(condition)?;
+        let provenance = match index.get(name) {
+            None => LocalTemplateProvenance::NotDefined,
+            Some((1, false)) => LocalTemplateProvenance::Defined,
+            Some(_) => LocalTemplateProvenance::Ambiguous,
+        };
+        Some(LocalTemplateReference {
+            name: name.to_owned(),
+            provenance,
+        })
+    };
+    let mut rights = Vec::new();
+    if let Some(object) = parsed.object {
+        for node in children(object, "right") {
+            let name = scalar(unique(node, "name")?.ok_or_else(bad)?)?;
+            let fact = parsed.facts.get(name).ok_or_else(bad)?;
+            if !fact.restricted {
+                continue;
+            }
+            let blocks = children(node, "restrictionByCondition")
+                .map(|block| {
+                    let condition = value(block, "condition");
+                    let mut unmodeled_xml = condition.is_none()
+                        || restriction_payload(block, &["field", "condition"], None);
+                    let fields = children(block, "field")
+                        .filter_map(|field| {
+                            let text = restriction_scalar(field);
+                            unmodeled_xml |= text.is_none();
+                            text.map(str::to_owned)
+                        })
+                        .collect();
+                    RestrictionBlock {
+                        fields,
+                        template_reference: condition.as_deref().and_then(template_reference),
+                        condition,
+                        unmodeled_xml,
+                    }
+                })
+                .collect();
+            rights.push(RestrictedRight {
+                name: name.to_owned(),
+                blocks,
+                unmodeled_xml: restriction_payload(
+                    node,
+                    &["name", "value"],
+                    Some("restrictionByCondition"),
+                ),
+            });
+        }
+    }
+    Ok(Restrictions {
+        writable: false,
+        rights,
+        templates,
+    })
+}
+
 fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
     let sections: [&[Rule]; 3] = match p.scope {
         Scope::Object => [ALLOWED, &[], &[]],
@@ -814,6 +988,29 @@ impl ProjectSession {
         object: Option<&ObjectId>,
         role: Option<&ObjectId>,
     ) -> Result<RoleRights, ObjectError> {
+        self.read_role_rights(object, role, false)
+    }
+
+    /// Inspect stored restrictions for one declared pair. Never evaluates or writes them.
+    /// # Errors
+    /// Invalid objects, role declarations or an unverified profile.
+    pub fn role_rights_with_restrictions(
+        &mut self,
+        object: Option<&ObjectId>,
+        role: Option<&ObjectId>,
+    ) -> Result<RoleRights, ObjectError> {
+        if object.zip(role).is_none() {
+            return Err(invalid("rights", "role_restrictions_require_pair"));
+        }
+        self.read_role_rights(object, role, true)
+    }
+
+    fn read_role_rights(
+        &mut self,
+        object: Option<&ObjectId>,
+        role: Option<&ObjectId>,
+        include_restrictions: bool,
+    ) -> Result<RoleRights, ObjectError> {
         let prefix = match self.project().configuration().project_type() {
             ProjectType::Configuration => None,
             ProjectType::Extension => Some(
@@ -865,13 +1062,20 @@ impl ProjectSession {
             objects,
             roles,
             rights: Vec::new(),
+            restrictions: None,
             scope: None,
         };
         if let (Some(object), Some(role)) = (object, role) {
-            let source = self.role_source((object, role))?;
+            let source = self.role_source((object, role), include_restrictions)?;
             let text = std::str::from_utf8(&source.bytes).map_err(|_| bad())?;
             let doc = xml::document(text)?;
             let parsed = parse(doc.root_element(), &source)?;
+            if include_restrictions {
+                if !source.restrictions_profile || !parsed.explicit_defaults {
+                    return Err(invalid("rights", "unsupported_role_restrictions_profile"));
+                }
+                state.restrictions = Some(restriction_read(doc.root_element(), &parsed)?);
+            }
             state.rights = display(&parsed, (object, role));
             state.scope = Some(if source.scope.is_configuration() {
                 TargetScope::Configuration
@@ -902,7 +1106,7 @@ impl ProjectSession {
         if let Some(guard) = &guard {
             guard.check_clear(self.project().source())?;
         }
-        let source = self.role_source((object, role))?;
+        let source = self.role_source((object, role), false)?;
         if snapshot != source.snapshot {
             return Err(ObjectError::RoleRightsReviewRequired);
         }
@@ -957,7 +1161,11 @@ impl ProjectSession {
         })
     }
 
-    fn role_source(&self, (object, role): Pair<'_>) -> Result<Source, ObjectError> {
+    fn role_source(
+        &self,
+        (object, role): Pair<'_>,
+        include_restrictions: bool,
+    ) -> Result<Source, ObjectError> {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let project_type = current.project().configuration().project_type();
@@ -1050,6 +1258,11 @@ impl ProjectSession {
             version: version.to_owned(),
             writable,
             explicit_only: extension,
+            restrictions_profile: include_restrictions
+                && verified
+                && tag == "Document"
+                && version == "2.20"
+                && native_taxi_modes(root_node, version),
             scope,
         })
     }

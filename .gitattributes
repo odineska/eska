@@ -3,3 +3,6 @@
 /tools/*.py text eol=lf
 # Upstream notices are verified against byte-exact provenance checksums.
 /tools/license-overrides/** -text
+
+# Нативные образцы RLS сохраняем без преобразования переводов строк.
+/crates/eska-project/tests/fixtures/role-restrictions-2.20/*.xml -text whitespace=cr-at-eol

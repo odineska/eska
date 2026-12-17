@@ -352,6 +352,7 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         "metadata/predefinedMoveTargets"
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
+        "metadata/roleRights" if args["includeRestrictions"] == true => 117,
         method if role_method(method) => 86,
         "metadata/externalSpreadsheetCells"
         | "metadata/externalSpreadsheetCell"
@@ -924,9 +925,13 @@ fn role_request(
     );
     let fail = super::authoring::object_failure;
     if method == "metadata/roleRights" {
-        let read = project
-            .role_rights(ids.0.as_ref(), ids.1.as_ref())
-            .map_err(fail)?;
+        let include = params::decode::<Option<bool>>(&args["includeRestrictions"])?;
+        let read = if include == Some(true) {
+            project.role_rights_with_restrictions(ids.0.as_ref(), ids.1.as_ref())
+        } else {
+            project.role_rights(ids.0.as_ref(), ids.1.as_ref())
+        }
+        .map_err(fail)?;
         let mut result = super::authoring::role_rights_result(labels, &read);
         result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
         return Ok(result);

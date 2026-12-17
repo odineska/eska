@@ -1532,6 +1532,7 @@ metadata-common-html-template-create-apply-about = Создать общий HTM
 metadata-template-language-help = Точный код языка из манифеста макета
 metadata-template-html-help = Локальный HTML-файл в UTF-8
 metadata-role-rights-about = Показать роли, объекты и явные права выбранной пары.
+metadata-role-restrictions-help = Показать записанные ограничения и шаблоны для выбранной пары, без записи и вычисления доступа.
 metadata-role-rights-preview-about = Подготовить изменение явных прав без записи.
 metadata-role-rights-apply-about = Применить проверенный план изменения прав.
 metadata-role-help = Идентификатор роли, например role:Оператор.
