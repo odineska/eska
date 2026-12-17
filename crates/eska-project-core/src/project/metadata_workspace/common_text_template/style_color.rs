@@ -47,7 +47,17 @@ pub struct StyleOverrideRow {
     pub synonyms: Vec<LocalizedText>,
     pub item_id: Option<ObjectId>,
     pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_height: Option<StyleFontHeightRow>,
     pub kind: StyleOverrideKind,
+    pub writable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleFontHeightRow {
+    pub item_id: ObjectId,
+    pub value: String,
     pub writable: bool,
 }
 
@@ -213,6 +223,18 @@ impl ProjectSession {
         &self,
         style: &ObjectId,
     ) -> Result<Vec<StyleOverrideRow>, ObjectError> {
+        self.style_override_rows_with_fonts(style, false)
+    }
+
+    /// List style rows with optional existing point sizes.
+    ///
+    /// # Errors
+    /// Reports unknown objects, malformed sources, and invalid paths.
+    pub fn style_override_rows_with_fonts(
+        &self,
+        style: &ObjectId,
+        include_font_heights: bool,
+    ) -> Result<Vec<StyleOverrideRow>, ObjectError> {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
         let entry = current.reveal_declared_object(style)?;
@@ -250,7 +272,7 @@ impl ProjectSession {
                     .and_then(|(name, row)| name.map(|name| (name, row)))
             })
         };
-        Ok(current.collect_style_rows(named, source, &prefix, writable))
+        Ok(current.collect_style_rows(named, source, &prefix, writable, include_font_heights))
     }
 
     fn collect_style_rows<'a, 'input: 'a, I>(
@@ -259,6 +281,7 @@ impl ProjectSession {
         source: &str,
         prefix: &str,
         writable: bool,
+        include_font_heights: bool,
     ) -> Vec<StyleOverrideRow>
     where
         I: Iterator<Item = (&'a str, roxmltree::Node<'a, 'input>)>,
@@ -276,6 +299,7 @@ impl ProjectSession {
                         synonyms: Vec::new(),
                         item_id: None,
                         value: None,
+                        font_height: None,
                         kind: StyleOverrideKind::Other,
                         writable: false,
                     });
@@ -310,12 +334,32 @@ impl ProjectSession {
                         .is_ok())
                 .then(|| entry.id.clone())
             });
+            let font_height = if include_font_heights && matches!(kind, StyleOverrideKind::Font) {
+                entry.as_ref().and_then(|entry| {
+                    let range = Override::FontHeight.range(source, row).ok()?;
+                    self.check_style_override_item(
+                        entry,
+                        prefix,
+                        &mut Inputs::default(),
+                        Override::FontHeight,
+                    )
+                    .ok()?;
+                    Some(StyleFontHeightRow {
+                        item_id: entry.id.clone(),
+                        value: source[range].to_owned(),
+                        writable,
+                    })
+                })
+            } else {
+                None
+            };
             rows.push(StyleOverrideRow {
                 name: name.to_owned(),
                 synonyms: entry.map_or_else(Vec::new, |entry| entry.synonyms),
                 writable: writable && item_id.is_some(),
                 item_id,
                 value,
+                font_height,
                 kind,
             });
         }

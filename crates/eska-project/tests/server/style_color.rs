@@ -351,6 +351,7 @@ fn existing_style_font_has_separate_reviewed_rpc_edit() {
         let project = &session["projects"][0];
         let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
             "styleId":"style:F_ReportStyle","itemId":"style-item:F_ProbeFont"});
+        check_opted_in_font_rows(&mut client, &args, minor, writable);
         let read = "metadata/styleFontHeightOverride";
         let preview = "metadata/styleFontHeightOverridePreview";
         let apply = "metadata/styleFontHeightOverrideApply";
@@ -399,6 +400,46 @@ fn existing_style_font_has_separate_reviewed_rpc_edit() {
         );
         assert_eq!(fs::read(&item_path).unwrap(), descriptor);
         client.finish();
+    }
+}
+
+fn check_opted_in_font_rows(client: &mut Client, args: &Value, minor: u32, writable: bool) {
+    let listing = "metadata/styleColorOverrides";
+    let legacy = client.request(listing, args);
+    let font_row = |result: &Value| {
+        result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "StyleItem.F_ProbeFont")
+            .unwrap()
+            .clone()
+    };
+    assert!(font_row(&legacy).get("fontHeight").is_none());
+    let mut with_font = args.clone();
+    with_font["includeFontHeights"] = true.into();
+    if minor == 119 {
+        assert_eq!(
+            client.response(listing, &with_font)["error"]["code"],
+            -32601
+        );
+    } else {
+        let rows = client.request(listing, &with_font);
+        let row = font_row(&rows);
+        assert_eq!(row["value"], Value::Null);
+        assert_eq!(row["itemId"], Value::Null);
+        assert_eq!(row["writable"], false);
+        assert_eq!(
+            row["fontHeight"],
+            json!({
+                "itemId":"style-item:F_ProbeFont","value":"24.0","writable":writable
+            })
+        );
+        let mut stripped = rows;
+        for row in stripped["items"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("fontHeight");
+        }
+        assert_eq!(stripped, legacy);
     }
 }
 

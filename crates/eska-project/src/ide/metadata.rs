@@ -356,6 +356,7 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         "metadata/styleFontHeightOverride"
         | "metadata/styleFontHeightOverridePreview"
         | "metadata/styleFontHeightOverrideApply" => 120,
+        "metadata/styleColorOverrides" if args.get("includeFontHeights").is_some() => 120,
         "metadata/styleColorOverrides" => 116,
         method if style_color_method(method) => 115,
         "metadata/previewObject" | "metadata/applyObject"
@@ -896,10 +897,19 @@ fn style_color_request(
     let style: ObjectId = params::decode(&args["styleId"])?;
     let fail = super::authoring::object_failure;
     if method == "metadata/styleColorOverrides" {
-        let mut items = project.style_override_rows(&style).map_err(fail)?;
+        let unpack = args
+            .get("includeFontHeights")
+            .map(params::decode::<bool>)
+            .transpose()?;
+        let mut items = project
+            .style_override_rows_with_fonts(&style, unpack.unwrap_or(false))
+            .map_err(fail)?;
         if !writable {
             for row in &mut items {
                 row.writable = false;
+                if let Some(height) = &mut row.font_height {
+                    height.writable = false;
+                }
             }
         }
         return Ok(json!({"items":items}));
