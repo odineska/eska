@@ -81,8 +81,8 @@ const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
 const USE_RIGHTS: &[Rule] = &[("Use", &[]), ("View", &["Use"])];
 // Subsystem visibility never implies rights on its member objects.
 const SUBSYSTEM_RIGHTS: &[Rule] = &[("View", &[])];
-// Own simple charts have a stricter InteractiveInsert dependency than Catalog/Document.
-const CHART_RIGHTS: &[Rule] = &[
+// Own simple charts and verified XML 2.22 exchange plans have stricter InteractiveInsert.
+const STRICT_INSERT_RIGHTS: &[Rule] = &[
     ("Read", &[]),
     ("Update", &["Read"]),
     ("View", &["Read"]),
@@ -145,12 +145,12 @@ enum Scope {
     Journal,
     VerifiedJournal,
     ExchangePlan,
-    VerifiedExchangePlan,
+    VerifiedExchangePlan { interactive: bool },
     Configuration,
     VerifiedConfiguration,
 }
 impl Scope {
-    fn new(tag: &str, verified: bool, verified_descriptor_profile: bool) -> Self {
+    fn new(tag: &str, version: &str, verified: bool, verified_descriptor_profile: bool) -> Self {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
             ("Configuration", false, _) => Self::Configuration,
@@ -178,7 +178,9 @@ impl Scope {
             ("ChartOfAccounts" | "ChartOfCalculationTypes", _, _) => Self::Chart,
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
-            ("ExchangePlan", true, true) => Self::VerifiedExchangePlan,
+            ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
+                interactive: version == "2.22",
+            },
             ("ExchangePlan", _, _) => Self::ExchangePlan,
             ("Document", true, true) => Self::PostingDocument,
             (_, true, _) => Self::Deletion,
@@ -194,7 +196,7 @@ impl Scope {
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
             (Self::VerifiedChart, false) => Self::Chart,
             (Self::VerifiedJournal, false) => Self::Journal,
-            (Self::VerifiedExchangePlan, false) => Self::ExchangePlan,
+            (Self::VerifiedExchangePlan { .. }, false) => Self::ExchangePlan,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
             _ => self,
         }
@@ -414,9 +416,11 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         | Scope::Journal
         | Scope::ExchangePlan => [&[], &[], &[]],
         Scope::VerifiedSubsystem => [SUBSYSTEM_RIGHTS, &[], &[]],
-        Scope::VerifiedChart => [CHART_RIGHTS, DELETE_RIGHTS, &[]],
+        Scope::VerifiedChart | Scope::VerifiedExchangePlan { interactive: true } => {
+            [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, &[]]
+        }
         Scope::VerifiedJournal => [JOURNAL_RIGHTS, &[], &[]],
-        Scope::VerifiedExchangePlan => [EXCHANGE_PLAN_RIGHTS, &[], &[]],
+        Scope::VerifiedExchangePlan { interactive: false } => [EXCHANGE_PLAN_RIGHTS, &[], &[]],
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
@@ -520,7 +524,7 @@ fn validate_dependencies(
                 | Scope::VerifiedSubsystem
                 | Scope::VerifiedChart
                 | Scope::VerifiedJournal
-                | Scope::VerifiedExchangePlan
+                | Scope::VerifiedExchangePlan { .. }
         ) || !ALLOWED.iter().any(|(right, _)| *right == name);
         if !verified && deps.iter().any(|dep| !enabled(dep)) {
             return Err(invalid("rights", "role_right_dependencies"));
@@ -884,7 +888,7 @@ impl ProjectSession {
             &mut inputs,
             (root, version, &object_desc),
         );
-        let scope = Scope::new(tag, verified, descriptor_profile);
+        let scope = Scope::new(tag, version, verified, descriptor_profile);
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;

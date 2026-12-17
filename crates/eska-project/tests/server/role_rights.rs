@@ -2773,7 +2773,7 @@ fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants()
         fs::write(&member_path, &member).unwrap();
         fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
         let old = format!(
-            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right><right><name>InteractiveDelete</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
         let mut client = Client::new(&root, "ru");
@@ -3453,11 +3453,11 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
 }
 
 #[test]
-fn exchange_854_keeps_stock_content_and_observed_interactive_rights_unchanged() {
+fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() {
     const PLAN: &str = include_str!("../fixtures/role-rights-exchange-2.22/ExchangePlan.xml");
     const CONTENT: &str = include_str!("../fixtures/role-rights-exchange-2.22/Content.xml");
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExchangePlan>ПробаПлана</ExchangePlan><Document>Заявка</Document><Document>Вторая</Document></ChildObjects></Configuration></MetaDataObject>"#;
-    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>ExchangePlan.ПробаПлана</name><right><name>Read</name><value>false</value></right><right><name>InteractiveDelete</name><value>true</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>ExchangePlan.ПробаПлана</name><right><name>Read</name><value>false</value></right><right><name>InteractiveDelete</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#;
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
@@ -3518,7 +3518,7 @@ fn exchange_854_keeps_stock_content_and_observed_interactive_rights_unchanged() 
         .iter()
         .find(|row| row["name"] == "InteractiveDelete")
         .unwrap();
-    assert_eq!(interactive["editable"], false);
+    assert_eq!(interactive["editable"], true);
     assert_eq!(interactive["declared"], true);
     let paths = pair["paths"].as_array().unwrap();
     assert_eq!(paths.len(), 5);
@@ -3529,20 +3529,68 @@ fn exchange_854_keeps_stock_content_and_observed_interactive_rights_unchanged() 
         }));
     }
     args["snapshot"] = pair["snapshot"].clone();
-    args["changes"] = json!([{"name":"InteractiveDelete","enabled":false}]);
-    assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    for right in ["Use", "Write", "Posting"] {
+        args["changes"] = json!([{"name":right,"enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    }
     for (right, missing) in [
         ("View", json!(["Read"])),
         ("Update", json!(["Read"])),
         ("Insert", json!(["Read"])),
         ("Delete", json!(["Read"])),
         ("Edit", json!(["Read", "Update", "View"])),
+        (
+            "InteractiveInsert",
+            json!(["Read", "Insert", "Update", "View", "Edit"]),
+        ),
+        (
+            "InteractiveDelete",
+            json!(["Read", "Update", "Delete", "View", "Edit"]),
+        ),
+        (
+            "InteractiveDeleteMarked",
+            json!(["Read", "Update", "Delete", "View", "Edit"]),
+        ),
+        (
+            "InteractiveSetDeletionMark",
+            json!(["Read", "Update", "View", "Edit"]),
+        ),
+        (
+            "InteractiveClearDeletionMark",
+            json!(["Read", "Update", "View", "Edit"]),
+        ),
     ] {
         args["changes"] = json!([{"name":right,"enabled":true}]);
         let blocked = client.response("metadata/roleRightsPreview", &args);
         assert_eq!(blocked["error"]["data"]["details"]["missing"], missing);
     }
-    let all = ["Read", "View", "Update", "Insert", "Delete", "Edit"];
+    args["changes"] = json!([
+        {"name":"Read","enabled":true},
+        {"name":"Update","enabled":true},
+        {"name":"View","enabled":true},
+        {"name":"Edit","enabled":true},
+        {"name":"Insert","enabled":false},
+        {"name":"InteractiveInsert","enabled":true}
+    ]);
+    let false_prerequisite = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        false_prerequisite["error"]["data"]["details"]["missing"],
+        json!(["Insert"])
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    let all = [
+        "Read",
+        "View",
+        "Update",
+        "Insert",
+        "Delete",
+        "Edit",
+        "InteractiveInsert",
+        "InteractiveDelete",
+        "InteractiveDeleteMarked",
+        "InteractiveSetDeletionMark",
+        "InteractiveClearDeletionMark",
+    ];
     args["changes"] = json!(all.map(|right| json!({"name":right,"enabled":true})));
     let plan = client.request("metadata/roleRightsPreview", &args);
     assert_eq!(plan["changes"].as_array().unwrap().len(), all.len());
@@ -3574,6 +3622,47 @@ fn exchange_854_keeps_stock_content_and_observed_interactive_rights_unchanged() 
             .1,
         OLD.split_once("<name>Document.Заявка</name>").unwrap().1
     );
+    args["generation"] = applied["generation"].clone();
+    let pair = client.request("metadata/roleRights", &args);
+    args["snapshot"] = pair["snapshot"].clone();
+    for (prerequisite, dependent) in [
+        ("Insert", "InteractiveInsert"),
+        ("Delete", "InteractiveDelete"),
+        ("Edit", "InteractiveInsert"),
+    ] {
+        args["changes"] = json!([{"name":prerequisite,"enabled":false}]);
+        let blocked = client.response("metadata/roleRightsPreview", &args);
+        assert_eq!(blocked["error"]["data"]["details"]["right"], dependent);
+        assert_eq!(
+            blocked["error"]["data"]["details"]["missing"],
+            json!([prerequisite])
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), updated);
+    }
+    args["changes"] = json!([{"name":"InteractiveDelete","enabled":false}]);
+    assert_eq!(
+        client.request("metadata/roleRightsPreview", &args)["changes"],
+        json!([{"name":"InteractiveDelete","before":true,"after":false}])
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), updated);
+
+    let restricted = updated.replace(
+        "<right><name>Edit</name><value>true</value></right>",
+        "<right><name>Edit</name><value>true</value><restriction><condition>Secret</condition></restriction></right>",
+    ).replace(
+        "<right><name>InteractiveClearDeletionMark</name><value>true</value></right>",
+        "<right><name>InteractiveClearDeletionMark</name><value>false</value></right>",
+    );
+    assert_ne!(restricted, updated);
+    fs::write(&body, &restricted).unwrap();
+    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+    args["changes"] = json!([{"name":"InteractiveClearDeletionMark","enabled":true}]);
+    let blocked = client.response("metadata/roleRightsPreview", &args);
+    assert_eq!(
+        blocked["error"]["data"]["details"]["missing"],
+        json!(["Edit"])
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), restricted);
     assert!(!src.join("Documents").exists());
     for (path, bytes) in [(config, CONFIG), (descriptor, PLAN), (content, CONTENT)] {
         assert_eq!(fs::read_to_string(path).unwrap(), bytes);
