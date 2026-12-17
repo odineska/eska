@@ -1074,12 +1074,10 @@ impl DescriptorProfile {
             | Self::IndependentInformationRegister
             | Self::VerifiedAccumulationRegister
             | Self::VerifiedSimpleChart => (verified_platform, None),
-            Self::SimpleCharacteristicChart | Self::WorkflowTask => (
+            Self::SimpleCharacteristicChart
+            | Self::WorkflowTask
+            | Self::RecorderSubordinateInformationRegister => (
                 verified_platform && native_taxi_modes(root_node, version),
-                None,
-            ),
-            Self::RecorderSubordinateInformationRegister => (
-                verified_platform && version == "2.20" && native_taxi_modes(root_node, version),
                 None,
             ),
             // The platform allowlist applies to the register. Referencing a chart
@@ -1522,7 +1520,7 @@ fn explicit_information_register_profile(
     node: Node<'_, '_>,
     version: &str,
 ) -> Result<Option<DescriptorProfile>, ObjectError> {
-    if version == "2.20"
+    if matches!(version, "2.20" | "2.22")
         && exact_profile_property(node, "WriteMode", "RecorderSubordinate")?
         && exact_profile_property(node, "InformationRegisterPeriodicity", "Nonperiodical")?
         && exact_profile_property(node, "MainFilterOnPeriod", "false")?

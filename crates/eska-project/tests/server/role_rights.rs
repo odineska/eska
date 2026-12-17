@@ -3732,16 +3732,37 @@ fn check_exchange_stock(
 }
 
 #[test]
-fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_recorder() {
-    const REGISTER: &str = include_str!("../fixtures/role-rights-info-recorder-2.20/Register.xml");
-    const RECORDER: &str = include_str!("../fixtures/role-rights-info-recorder-2.20/Recorder.xml");
+fn recorder_subordinate_native_profiles_preserve_history_and_registrar() {
+    check_recorder_subordinate(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-info-recorder-2.20/Register.xml"),
+        include_str!("../fixtures/role-rights-info-recorder-2.20/Recorder.xml"),
+    );
+    check_recorder_subordinate(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-info-recorder-2.22/Register.xml"),
+        include_str!("../fixtures/role-rights-info-recorder-2.22/Recorder.xml"),
+    );
+}
+
+fn check_recorder_subordinate(
+    version: &str,
+    build: &str,
+    mode: &str,
+    register_xml: &str,
+    recorder_xml: &str,
+) {
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><InformationRegister>ПробаПрав</InformationRegister><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#;
     const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>InformationRegister.ПробаПрав</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right><right><name>Update</name><value>false</value></right><right><name>ReadDataHistory</name><value>true</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object></Rights>"#;
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
-    let write = |path, text| {
+    let write = |path: &str, text: &str| {
         let path = src.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
@@ -3749,16 +3770,20 @@ fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_r
     };
     fs::write(
         root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let descriptor = write("InformationRegisters/ПробаПрав.xml", REGISTER);
-    let recorder = write("Documents/Заявка.xml", RECORDER);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config_xml = &CONFIG
+        .replace("2.20", version)
+        .replace("Version8_3_27", mode)[..];
+    let initial = &OLD.replace("2.20", version)[..];
+    let config = write("Configuration.xml", config_xml);
+    let descriptor = write("InformationRegisters/ПробаПрав.xml", register_xml);
+    let recorder = write("Documents/Заявка.xml", recorder_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", initial);
     let role_desc = write(
         "Roles/Operator.xml",
-        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+        &r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#.replace("2.20", version),
     );
     let mut client = Client::new(&root, "ru");
     client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
@@ -3767,15 +3792,16 @@ fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_r
     let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
         "objectId":"information-register:ПробаПрав","roleId":"role:Operator"});
     for (path, old, changed) in [
-        (&config, CONFIG, CONFIG.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
-        (&config, CONFIG, CONFIG.replace("<ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode>", "")),
-        (&descriptor, REGISTER, REGISTER.replace("<InformationRegisterPeriodicity>Nonperiodical", "<InformationRegisterPeriodicity>Day")),
-        (&descriptor, REGISTER, REGISTER.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true")),
-        (&descriptor, REGISTER, REGISTER.replace("<DataHistory>DontUse", "<DataHistory>Use")),
-        (&descriptor, REGISTER, REGISTER.replace("<UpdateDataHistoryImmediatelyAfterWrite>false", "<UpdateDataHistoryImmediatelyAfterWrite>true")),
-        (&descriptor, REGISTER, REGISTER.replace("<ExecuteAfterWriteDataHistoryVersionProcessing>false", "<ExecuteAfterWriteDataHistoryVersionProcessing>true")),
-        (&descriptor, REGISTER, REGISTER.replace("<WriteMode>", "<WriteMode xmlns='urn:unknown'>")),
-        (&body, OLD, OLD.replace("<setForNewObjects>false", "<setForNewObjects>true")),
+        (&config, config_xml, config_xml.replace(&format!("<CompatibilityMode>{mode}"), "<CompatibilityMode>DontUse")),
+        (&config, config_xml, config_xml.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
+        (&config, config_xml, config_xml.replace(&format!("<ConfigurationExtensionCompatibilityMode>{mode}</ConfigurationExtensionCompatibilityMode>"), "")),
+        (&descriptor, register_xml, register_xml.replace("<InformationRegisterPeriodicity>Nonperiodical", "<InformationRegisterPeriodicity>Day")),
+        (&descriptor, register_xml, register_xml.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true")),
+        (&descriptor, register_xml, register_xml.replace("<DataHistory>DontUse", "<DataHistory>Use")),
+        (&descriptor, register_xml, register_xml.replace("<UpdateDataHistoryImmediatelyAfterWrite>false", "<UpdateDataHistoryImmediatelyAfterWrite>true")),
+        (&descriptor, register_xml, register_xml.replace("<ExecuteAfterWriteDataHistoryVersionProcessing>false", "<ExecuteAfterWriteDataHistoryVersionProcessing>true")),
+        (&descriptor, register_xml, register_xml.replace("<WriteMode>", "<WriteMode xmlns='urn:unknown'>")),
+        (&body, initial, initial.replace("<setForNewObjects>false", "<setForNewObjects>true")),
     ] {
         assert_ne!(old, changed);
         fs::write(path, &changed).unwrap();
@@ -3785,7 +3811,7 @@ fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_r
         attempt["snapshot"] = state["snapshot"].clone();
         attempt["changes"] = json!([{"name":"Update","enabled":true}]);
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { OLD });
+        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { initial });
         fs::write(path, old).unwrap();
     }
     let pair = client.request("metadata/roleRights", &args);
@@ -3830,12 +3856,20 @@ fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_r
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
     fs::write(
         &descriptor,
-        REGISTER.replace("<WriteMode>RecorderSubordinate", "<WriteMode>Independent"),
+        register_xml.replace("<WriteMode>RecorderSubordinate", "<WriteMode>Independent"),
     )
     .unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
-    fs::write(&descriptor, REGISTER).unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+    fs::write(&descriptor, register_xml).unwrap();
+    fs::write(
+        &config,
+        config_xml.replace("<InformationRegister>ПробаПрав</InformationRegister>", ""),
+    )
+    .unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+    fs::write(&config, config_xml).unwrap();
     let applied = client.request("metadata/roleRightsApply", &args);
     let written = applied["paths"].as_array().unwrap();
     assert_eq!(written.len(), 1);
@@ -3852,12 +3886,15 @@ fn recorder_subordinate_8327_edits_ordinary_rights_without_touching_history_or_r
             .split_once("<name>Document.Заявка</name>")
             .unwrap()
             .1,
-        OLD.split_once("<name>Document.Заявка</name>").unwrap().1
+        initial
+            .split_once("<name>Document.Заявка</name>")
+            .unwrap()
+            .1
     );
     for (path, bytes) in [
-        (config, CONFIG),
-        (descriptor, REGISTER),
-        (recorder, RECORDER),
+        (config, config_xml),
+        (descriptor, register_xml),
+        (recorder, recorder_xml),
     ] {
         assert_eq!(fs::read_to_string(path).unwrap(), bytes);
     }
