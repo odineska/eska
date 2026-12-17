@@ -2773,7 +2773,7 @@ fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants()
         fs::write(&member_path, &member).unwrap();
         fs::write(src.join("Documents/Second.xml"), xml(r#"<Document uuid="66666666-6666-4666-8666-666666666666"><Properties><Name>Second</Name></Properties></Document>"#)).unwrap();
         let old = format!(
-            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right><right><name>InteractiveDelete</name><value>false</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>{defaults}</setForNewObjects><object><name>ExchangePlan.Distribution</name><right><name>Read</name><value>false</value></right><right><name>Use</name><value>false</value></right><right><name>InteractiveDelete</name><value>true</value></right></object><object><name>Document.Member</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#
         );
         fs::write(&body, &old).unwrap();
         let mut client = Client::new(&root, "ru");
@@ -2784,15 +2784,18 @@ fn exchange_plan_rights_require_exact_captured_content_without_implicit_grants()
             "objectId":"exchange-plan:Distribution","roleId":"role:Operator"});
         let read = client.request("metadata/roleRights", &args);
         assert_eq!(read["writable"], supported);
+        let prior_interactive = read["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "InteractiveDelete")
+            .unwrap();
+        assert_eq!(prior_interactive["declared"], true);
+        assert_eq!(prior_interactive["editable"], false);
         assert_eq!(read["scope"], "object");
         assert_eq!(read["objects"][0]["kind"], "ExchangePlan");
         args["snapshot"] = read["snapshot"].clone();
-        for name in [
-            "Use",
-            "InteractiveInsert",
-            "InteractiveDelete",
-            "ExternalConnection",
-        ] {
+        for name in ["Use", "ExternalConnection"] {
             args["changes"] = json!([{"name":name,"enabled":true}]);
             assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
         }
@@ -3453,16 +3456,37 @@ fn journal_854_validates_the_stock_membership_and_changes_rights_only() {
 }
 
 #[test]
-fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() {
-    const PLAN: &str = include_str!("../fixtures/role-rights-exchange-2.22/ExchangePlan.xml");
-    const CONTENT: &str = include_str!("../fixtures/role-rights-exchange-2.22/Content.xml");
+fn exchange_verified_profiles_check_dependencies_on_stock_content() {
+    check_exchange_stock(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        include_str!("../fixtures/role-rights-exchange-2.20/ExchangePlan.xml"),
+        include_str!("../fixtures/role-rights-exchange-2.20/Content.xml"),
+    );
+    check_exchange_stock(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        include_str!("../fixtures/role-rights-exchange-2.22/ExchangePlan.xml"),
+        include_str!("../fixtures/role-rights-exchange-2.22/Content.xml"),
+    );
+}
+
+fn check_exchange_stock(
+    version: &str,
+    build: &str,
+    compatibility: &str,
+    plan_xml: &str,
+    content_xml: &str,
+) {
     const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExchangePlan>ПробаПлана</ExchangePlan><Document>Заявка</Document><Document>Вторая</Document></ChildObjects></Configuration></MetaDataObject>"#;
     const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.22"><setForNewObjects>false</setForNewObjects><object><name>ExchangePlan.ПробаПлана</name><right><name>Read</name><value>false</value></right><right><name>InteractiveDelete</name><value>false</value></right></object><object><name>Document.Заявка</name><right><name>Read</name><value>false</value></right></object><object><name>Configuration.Test</name><right><name>ExternalConnection</name><value>true</value></right></object></Rights>"#;
     let stand = support::TestDir::new();
     let root = stand.0.join("rights");
     create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
     let src = root.join("src");
-    let write = |path, text| {
+    let write = |path: &str, text: &str| {
         let path = src.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
@@ -3470,16 +3494,20 @@ fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() 
     };
     fs::write(
         root.join("eska.toml"),
-        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+        format!("[project]\ntype='configuration'\n[build]\nplatform_version='{build}'\n"),
     )
     .unwrap();
-    let config = write("Configuration.xml", CONFIG);
-    let descriptor = write("ExchangePlans/ПробаПлана.xml", PLAN);
-    let content = write("ExchangePlans/ПробаПлана/Ext/Content.xml", CONTENT);
-    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+    let config_xml = &CONFIG
+        .replace("2.22", version)
+        .replace("Version8_5_4", compatibility)[..];
+    let initial = &OLD.replace("2.22", version)[..];
+    let config = write("Configuration.xml", config_xml);
+    let descriptor = write("ExchangePlans/ПробаПлана.xml", plan_xml);
+    let content = write("ExchangePlans/ПробаПлана/Ext/Content.xml", content_xml);
+    let body = write("Roles/Operator/Ext/Rights.xml", initial);
     let role_desc = write(
         "Roles/Operator.xml",
-        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+        &r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#.replace("2.22", version),
     );
     let mut client = Client::new(&root, "ru");
     client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
@@ -3488,17 +3516,16 @@ fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() 
     let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
         "objectId":"exchange-plan:ПробаПлана","roleId":"role:Operator"});
     for (path, old, changed) in [
-        (&config, CONFIG, CONFIG.replace("<Document>Заявка</Document>", "")),
-        (&config, CONFIG, CONFIG.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2")),
-        (&descriptor, PLAN, PLAN.replace("<DistributedInfoBase>false", "<DistributedInfoBase>true")),
-        (&descriptor, PLAN, PLAN.replace("<IncludeConfigurationExtensions>false", "<IncludeConfigurationExtensions>true")),
-        (&descriptor, PLAN, PLAN.replace("<UseStandardCommands>false", "<UseStandardCommands>true")),
-        (&content, CONTENT, CONTENT.replace("version=\"2.22\"", "version=\"2.20\"")),
-        (&content, CONTENT, CONTENT.replace("<AutoRecord>Deny", "<AutoRecord>Allow")),
-        (&content, CONTENT, CONTENT.replace("<AutoRecord>Deny", "<AutoRecord xmlns='urn:unknown'>Deny")),
-        (&content, CONTENT, CONTENT.replace("</ExchangePlanContent>", "<Item><Metadata>Document.Вторая</Metadata><AutoRecord>Deny</AutoRecord></Item></ExchangePlanContent>")),
-        (&content, CONTENT, format!("{CONTENT}{}", " ".repeat(64 * 1024))),
-        (&body, OLD, OLD.replace("<setForNewObjects>false", "<setForNewObjects>true")),
+        (&config, config_xml, config_xml.replace("<Document>Заявка</Document>", "")),
+        (&descriptor, plan_xml, plan_xml.replace("<DistributedInfoBase>false", "<DistributedInfoBase>true")),
+        (&descriptor, plan_xml, plan_xml.replace("<IncludeConfigurationExtensions>false", "<IncludeConfigurationExtensions>true")),
+        (&descriptor, plan_xml, plan_xml.replace("<UseStandardCommands>false", "<UseStandardCommands>true")),
+        (&content, content_xml, content_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\"")),
+        (&content, content_xml, content_xml.replace("<AutoRecord>Deny", "<AutoRecord>Allow")),
+        (&content, content_xml, content_xml.replace("<AutoRecord>Deny", "<AutoRecord xmlns='urn:unknown'>Deny")),
+        (&content, content_xml, content_xml.replace("</ExchangePlanContent>", "<Item><Metadata>Document.Вторая</Metadata><AutoRecord>Deny</AutoRecord></Item></ExchangePlanContent>")),
+        (&content, content_xml, format!("{content_xml}{}", " ".repeat(64 * 1024))),
+        (&body, initial, initial.replace("<setForNewObjects>false", "<setForNewObjects>true")),
     ] {
         assert_ne!(old, changed);
         fs::write(path, &changed).unwrap();
@@ -3508,9 +3535,24 @@ fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() 
         attempt["snapshot"] = state["snapshot"].clone();
         attempt["changes"] = json!([{"name":"Read","enabled":true}]);
         assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
-        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { OLD });
+        assert_eq!(fs::read_to_string(&body).unwrap(), if path == &body { &changed } else { initial });
         fs::write(path, old).unwrap();
     }
+    for changed in [
+        config_xml.replace("<InterfaceCompatibilityMode>Taxi", "<InterfaceCompatibilityMode>Version8_2"),
+        config_xml.replace(&format!("<ConfigurationExtensionCompatibilityMode>{compatibility}</ConfigurationExtensionCompatibilityMode>"), ""),
+        config_xml.replace(&format!("<ConfigurationExtensionCompatibilityMode>{compatibility}"), "<ConfigurationExtensionCompatibilityMode>DontUse"),
+    ] {
+        assert_ne!(changed, config_xml);
+        fs::write(&config, &changed).unwrap();
+        let fallback = client.request("metadata/roleRights", &args);
+        assert_eq!(fallback["writable"], version == "2.20");
+        let row = fallback["rights"].as_array().unwrap().iter().find(|row| row["name"] == "InteractiveDelete").unwrap();
+        assert_eq!(row["declared"], true);
+        assert_eq!(row["editable"], false);
+        assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+    }
+    fs::write(&config, config_xml).unwrap();
     let pair = client.request("metadata/roleRights", &args);
     assert_eq!(pair["writable"], true);
     let rows = pair["rights"].as_array().unwrap();
@@ -3577,7 +3619,7 @@ fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() 
         false_prerequisite["error"]["data"]["details"]["missing"],
         json!(["Insert"])
     );
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    assert_eq!(fs::read_to_string(&body).unwrap(), initial);
     let all = [
         "Read",
         "View",
@@ -3597,12 +3639,12 @@ fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() 
     args["outputSnapshot"] = plan["outputSnapshot"].clone();
     fs::write(
         &content,
-        CONTENT.replace("Document.Заявка", "Document.Вторая"),
+        content_xml.replace("Document.Заявка", "Document.Вторая"),
     )
     .unwrap();
     assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
-    fs::write(&content, CONTENT).unwrap();
+    assert_eq!(fs::read_to_string(&body).unwrap(), initial);
+    fs::write(&content, content_xml).unwrap();
     let applied = client.request("metadata/roleRightsApply", &args);
     let written = applied["paths"].as_array().unwrap();
     assert_eq!(written.len(), 1);
@@ -3620,7 +3662,10 @@ fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() 
             .split_once("<name>Document.Заявка</name>")
             .unwrap()
             .1,
-        OLD.split_once("<name>Document.Заявка</name>").unwrap().1
+        initial
+            .split_once("<name>Document.Заявка</name>")
+            .unwrap()
+            .1
     );
     args["generation"] = applied["generation"].clone();
     let pair = client.request("metadata/roleRights", &args);
@@ -3663,8 +3708,24 @@ fn exchange_854_checks_ordinary_and_interactive_dependencies_on_stock_content() 
         json!(["Edit"])
     );
     assert_eq!(fs::read_to_string(&body).unwrap(), restricted);
+    fs::write(
+        &config,
+        config_xml.replace(&format!("version=\"{version}\""), "version=\"2.21\""),
+    )
+    .unwrap();
+    let rejected_version = client.response("metadata/roleRights", &args);
+    assert_eq!(
+        rejected_version["error"]["data"]["details"]["reason"],
+        "unsupported_role_rights"
+    );
+    assert_eq!(fs::read_to_string(&body).unwrap(), restricted);
+    fs::write(&config, config_xml).unwrap();
     assert!(!src.join("Documents").exists());
-    for (path, bytes) in [(config, CONFIG), (descriptor, PLAN), (content, CONTENT)] {
+    for (path, bytes) in [
+        (config, config_xml),
+        (descriptor, plan_xml),
+        (content, content_xml),
+    ] {
         assert_eq!(fs::read_to_string(path).unwrap(), bytes);
     }
     client.finish();

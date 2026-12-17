@@ -81,7 +81,7 @@ const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
 const USE_RIGHTS: &[Rule] = &[("Use", &[]), ("View", &["Use"])];
 // Subsystem visibility never implies rights on its member objects.
 const SUBSYSTEM_RIGHTS: &[Rule] = &[("View", &[])];
-// Own simple charts and verified XML 2.22 exchange plans have stricter InteractiveInsert.
+// Own simple charts and independently verified exchange plans have stricter InteractiveInsert.
 const STRICT_INSERT_RIGHTS: &[Rule] = &[
     ("Read", &[]),
     ("Update", &["Read"]),
@@ -150,7 +150,12 @@ enum Scope {
     VerifiedConfiguration,
 }
 impl Scope {
-    fn new(tag: &str, version: &str, verified: bool, verified_descriptor_profile: bool) -> Self {
+    fn new(
+        tag: &str,
+        verified: bool,
+        verified_descriptor_profile: bool,
+        exchange_interactive: bool,
+    ) -> Self {
         match (tag, verified, verified_descriptor_profile) {
             ("Configuration", true, _) => Self::VerifiedConfiguration,
             ("Configuration", false, _) => Self::Configuration,
@@ -179,7 +184,7 @@ impl Scope {
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
             ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
-                interactive: version == "2.22",
+                interactive: exchange_interactive,
             },
             ("ExchangePlan", _, _) => Self::ExchangePlan,
             ("Document", true, true) => Self::PostingDocument,
@@ -888,7 +893,12 @@ impl ProjectSession {
             &mut inputs,
             (root, version, &object_desc),
         );
-        let scope = Scope::new(tag, version, verified, descriptor_profile);
+        // Preserve the six ordinary rights on previously admitted XML 2.20 modes.
+        let exchange_interactive = tag == "ExchangePlan"
+            && verified
+            && descriptor_profile
+            && (version == "2.22" || exact_platform_modes(root_node, "Version8_3_27")?);
+        let scope = Scope::new(tag, verified, descriptor_profile, exchange_interactive);
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
@@ -1389,20 +1399,22 @@ fn verified_platform(
             | "ChartOfAccounts"
             | "ChartOfCalculationTypes"
             | "ExchangePlan",
-        ) => {
-            let config = sole_object(root, "Configuration")?;
-            Ok(
-                exact_profile_property(config, "CompatibilityMode", "Version8_5_4")?
-                    && exact_profile_property(
-                        config,
-                        "ConfigurationExtensionCompatibilityMode",
-                        "Version8_5_4",
-                    )?
-                    && exact_profile_property(config, "InterfaceCompatibilityMode", "Taxi")?,
-            )
-        }
+        ) => exact_platform_modes(root, "Version8_5_4"),
         _ => Ok(false),
     }
+}
+
+fn exact_platform_modes(root: Node<'_, '_>, compatibility: &str) -> Result<bool, ObjectError> {
+    let config = sole_object(root, "Configuration")?;
+    Ok(
+        exact_profile_property(config, "CompatibilityMode", compatibility)?
+            && exact_profile_property(
+                config,
+                "ConfigurationExtensionCompatibilityMode",
+                compatibility,
+            )?
+            && exact_profile_property(config, "InterfaceCompatibilityMode", "Taxi")?,
+    )
 }
 
 fn own_name(name: &str, prefix: &str) -> bool {
