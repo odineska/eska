@@ -79,8 +79,8 @@ const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
 ];
 // Native own Report and DataProcessor, not external processors or reports.
 const USE_RIGHTS: &[Rule] = &[("Use", &[]), ("View", &["Use"])];
-// Subsystem visibility never implies rights on its member objects.
-const SUBSYSTEM_RIGHTS: &[Rule] = &[("View", &[])];
+// Subsystem visibility never implies member access; a common form only has View.
+const VISIBILITY_RIGHTS: &[Rule] = &[("View", &[])];
 // Own simple charts and independently verified exchange plans have stricter InteractiveInsert.
 const STRICT_INSERT_RIGHTS: &[Rule] = &[
     ("Read", &[]),
@@ -154,6 +154,10 @@ enum Scope {
     VerifiedBusinessProcess,
     Task,
     VerifiedTask,
+    Constant,
+    VerifiedConstant,
+    CommonForm,
+    VerifiedCommonForm,
     Journal,
     VerifiedJournal,
     ExchangePlan,
@@ -205,6 +209,10 @@ impl Scope {
             ("BusinessProcess", _, _) => Self::BusinessProcess,
             ("Task", true, true) => Self::VerifiedTask,
             ("Task", _, _) => Self::Task,
+            ("Constant", true, true) => Self::VerifiedConstant,
+            ("Constant", _, _) => Self::Constant,
+            ("CommonForm", true, true) => Self::VerifiedCommonForm,
+            ("CommonForm", _, _) => Self::CommonForm,
             ("DocumentJournal", true, true) => Self::VerifiedJournal,
             ("DocumentJournal", _, _) => Self::Journal,
             ("ExchangePlan", true, true) => Self::VerifiedExchangePlan {
@@ -226,6 +234,8 @@ impl Scope {
             (Self::VerifiedChart, false) => Self::Chart,
             (Self::VerifiedBusinessProcess, false) => Self::BusinessProcess,
             (Self::VerifiedTask, false) => Self::Task,
+            (Self::VerifiedConstant, false) => Self::Constant,
+            (Self::VerifiedCommonForm, false) => Self::CommonForm,
             (Self::VerifiedJournal, false) => Self::Journal,
             (Self::VerifiedExchangePlan { .. }, false) => Self::ExchangePlan,
             (Self::VerifiedConfiguration, false) => Self::Configuration,
@@ -347,6 +357,8 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::ChartOfCharacteristicTypes => Some("ChartOfCharacteristicTypes"),
         MetadataKind::BusinessProcess => Some("BusinessProcess"),
         MetadataKind::Task => Some("Task"),
+        MetadataKind::Constant => Some("Constant"),
+        MetadataKind::CommonForm => Some("CommonForm"),
         MetadataKind::Report => Some("Report"),
         MetadataKind::DataProcessor => Some("DataProcessor"),
         MetadataKind::Subsystem => Some("Subsystem"),
@@ -449,9 +461,11 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         | Scope::Chart
         | Scope::BusinessProcess
         | Scope::Task
+        | Scope::Constant
+        | Scope::CommonForm
         | Scope::Journal
         | Scope::ExchangePlan => [&[], &[], &[]],
-        Scope::VerifiedSubsystem => [SUBSYSTEM_RIGHTS, &[], &[]],
+        Scope::VerifiedSubsystem | Scope::VerifiedCommonForm => [VISIBILITY_RIGHTS, &[], &[]],
         Scope::VerifiedChart | Scope::VerifiedExchangePlan { interactive: true } => {
             [STRICT_INSERT_RIGHTS, DELETE_RIGHTS, &[]]
         }
@@ -460,7 +474,7 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::VerifiedJournal => [JOURNAL_RIGHTS, &[], &[]],
         Scope::VerifiedExchangePlan { interactive: false } => [EXCHANGE_PLAN_RIGHTS, &[], &[]],
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
-        Scope::VerifiedRegister => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
+        Scope::VerifiedRegister | Scope::VerifiedConstant => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
     sections.into_iter().flatten().copied()
@@ -563,6 +577,8 @@ fn validate_dependencies(
                 | Scope::VerifiedChart
                 | Scope::VerifiedBusinessProcess
                 | Scope::VerifiedTask
+                | Scope::VerifiedConstant
+                | Scope::VerifiedCommonForm
                 | Scope::VerifiedJournal
                 | Scope::VerifiedExchangePlan { .. }
         ) || !ALLOWED.iter().any(|(right, _)| *right == name);
@@ -1055,6 +1071,8 @@ enum DescriptorProfile {
     Chart(TypedReference),
     BusinessProcess(TypedReference),
     WorkflowTask,
+    SimpleConstant,
+    ManagedCommonForm,
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
 }
@@ -1080,6 +1098,18 @@ impl DescriptorProfile {
                 verified_platform && native_taxi_modes(root_node, version),
                 None,
             ),
+            Self::SimpleConstant => (
+                verified_platform && version == "2.20" && native_taxi_modes(root_node, version),
+                None,
+            ),
+            Self::ManagedCommonForm
+                if verified_platform
+                    && version == "2.20"
+                    && native_taxi_modes(root_node, version) =>
+            {
+                let path = verified_common_form_body(inputs, root, object_desc, version);
+                (path.is_some(), path)
+            }
             // The platform allowlist applies to the register. Referencing a chart
             // captures its identity and does not enable its own rights editor.
             Self::Chart(chart) if verified_platform => {
@@ -1106,7 +1136,10 @@ impl DescriptorProfile {
             // A verified 2.22 platform does not qualify other 2.20 descriptor profiles.
             _ if version != "2.20" => (false, None),
             Self::Simple(profile) => (profile, None),
-            Self::Chart(_) | Self::BusinessProcess(_) | Self::ExchangeContent => (false, None),
+            Self::Chart(_)
+            | Self::BusinessProcess(_)
+            | Self::ExchangeContent
+            | Self::ManagedCommonForm => (false, None),
         }
     }
 }
@@ -1363,20 +1396,10 @@ fn verify_descriptor(
         );
     }
     if matches!(tag, "ChartOfAccounts" | "ChartOfCalculationTypes") {
-        let eligible = exact_profile_property(node, "UseStandardCommands", "true")?
-            && if tag == "ChartOfAccounts" {
-                exact_profile_property(node, "MaxExtDimensionCount", "0")?
-                    && empty_profile_fields(node, &["ExtDimensionTypes"])
-            } else {
-                exact_profile_property(node, "DependenceOnCalculationTypes", "DontUse")?
-                    && exact_profile_property(node, "ActionPeriodUse", "false")?
-                    && empty_profile_fields(node, &["BaseCalculationTypes"])
-            };
-        return Ok(if version == "2.22" && eligible {
-            DescriptorProfile::VerifiedSimpleChart
-        } else {
-            DescriptorProfile::Simple(eligible)
-        });
+        return simple_account_or_calculation_chart(node, tag, version);
+    }
+    if matches!(tag, "Constant" | "CommonForm") {
+        return constant_or_common_form_profile(node, tag, version);
     }
     let chart = match tag {
         "AccountingRegister" if exact_profile_property(node, "Correspondence", "false")? => {
@@ -1412,6 +1435,103 @@ fn verify_descriptor(
         }
         _ => false,
     }))
+}
+
+fn simple_account_or_calculation_chart(
+    node: Node<'_, '_>,
+    tag: &str,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    let eligible = exact_profile_property(node, "UseStandardCommands", "true")?
+        && if tag == "ChartOfAccounts" {
+            exact_profile_property(node, "MaxExtDimensionCount", "0")?
+                && empty_profile_fields(node, &["ExtDimensionTypes"])
+        } else {
+            exact_profile_property(node, "DependenceOnCalculationTypes", "DontUse")?
+                && exact_profile_property(node, "ActionPeriodUse", "false")?
+                && empty_profile_fields(node, &["BaseCalculationTypes"])
+        };
+    Ok(if version == "2.22" && eligible {
+        DescriptorProfile::VerifiedSimpleChart
+    } else {
+        DescriptorProfile::Simple(eligible)
+    })
+}
+
+fn constant_or_common_form_profile(
+    node: Node<'_, '_>,
+    tag: &str,
+    version: &str,
+) -> Result<DescriptorProfile, ObjectError> {
+    if version != "2.20" || !exact_profile_property(node, "UseStandardCommands", "true")? {
+        return Ok(DescriptorProfile::Simple(false));
+    }
+    if tag == "Constant"
+        && profile_field(node, "Type").is_some_and(variable_string_type)
+        && empty_profile_fields(node, &["DefaultForm"])
+        && exact_profile_property(node, "PasswordMode", "false")?
+        && exact_profile_property(node, "DataHistory", "DontUse")?
+        && exact_profile_property(node, "UpdateDataHistoryImmediatelyAfterWrite", "false")?
+        && exact_profile_property(
+            node,
+            "ExecuteAfterWriteDataHistoryVersionProcessing",
+            "false",
+        )?
+    {
+        return Ok(DescriptorProfile::SimpleConstant);
+    }
+    if tag == "CommonForm"
+        && exact_profile_property(node, "FormType", "Managed")?
+        && profile_field(node, "UsePurposes").is_some_and(managed_application_purposes)
+    {
+        return Ok(DescriptorProfile::ManagedCommonForm);
+    }
+    Ok(DescriptorProfile::Simple(false))
+}
+
+fn managed_application_purposes(node: Node<'_, '_>) -> bool {
+    const V8: &str = "http://v8.1c.ru/8.1/data/core";
+    const APP: &str = "http://v8.1c.ru/8.2/managed-application/core";
+    const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+    let mut choices = node
+        .children()
+        .filter(|child| !ignorable_profile_node(*child));
+    for label in ["PlatformApplication", "MobilePlatformApplication"] {
+        let Some(choice) = choices.next() else {
+            return false;
+        };
+        let Some((prefix, local)) = choice
+            .attribute((XSI, "type"))
+            .and_then(|value| value.split_once(':'))
+        else {
+            return false;
+        };
+        if !choice.has_tag_name((V8, "Value"))
+            || choice.attributes().len() != 1
+            || local != "ApplicationUsePurpose"
+            || choice.lookup_namespace_uri(Some(prefix)) != Some(APP)
+            || !super::is_scalar_xml(choice)
+            || choice.text().map(str::trim) != Some(label)
+        {
+            return false;
+        }
+    }
+    choices.next().is_none()
+}
+
+fn verified_common_form_body(
+    inputs: &mut Inputs,
+    root: &std::path::Path,
+    descriptor: &std::path::Path,
+    version: &str,
+) -> Option<PathBuf> {
+    const LOGFORM: &str = "http://v8.1c.ru/8.3/xcf/logform";
+    let path = descriptor.with_extension("").join("Ext/Form.xml");
+    let bytes = inputs.read_with_limit(root, &path, 64 * 1024).ok()??;
+    let document = xml::document(std::str::from_utf8(&bytes).ok()?).ok()?;
+    let form = document.root_element();
+    (form.has_tag_name((LOGFORM, "Form")) && form.attribute("version") == Some(version))
+        .then_some(path)
 }
 
 fn workflow_descriptor(
