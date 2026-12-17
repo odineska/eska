@@ -5034,3 +5034,179 @@ fn role_rights_monthly_information_register_requires_the_native_profile() {
     }
     client.finish();
 }
+
+#[test]
+fn role_rights_external_source_only_edits_use_on_empty_native_root() {
+    const SOURCE: &str = include_str!("../fixtures/role-rights-external-root-2.20/Remote.xml");
+    const CONFIG: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><ExternalDataSource>Remote</ExternalDataSource></ChildObjects></Configuration></MetaDataObject>"#;
+    const ROLE: &str = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#;
+    const OLD: &str = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Configuration.Test</name><right><name>Output</name><value>true</value></right></object><object><name>Catalog.Other</name><right><name>Read</name><value>true</value></right></object></Rights>"#;
+    let stand = support::TestDir::new();
+    let root = stand.0.join("rights");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let src = root.join("src");
+    let write = |path: &str, data: &str| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    };
+    let config = write("Configuration.xml", CONFIG);
+    let role = write("Roles/Operator.xml", ROLE);
+    let source = write("ExternalDataSources/Remote.xml", SOURCE);
+    let body = write("Roles/Operator/Ext/Rights.xml", OLD);
+
+    let mut client = Client::new(&root, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":116},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "objectId":"external-data-source:Remote","roleId":"role:Operator"});
+    let mut directory_args = args.clone();
+    directory_args.as_object_mut().unwrap().remove("objectId");
+    let directory = client.request("metadata/roleRights", &directory_args);
+    assert!(
+        directory["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "external-data-source:Remote"
+                && entry["kind"] == "ExternalDataSource"
+                && entry["scope"] == "object")
+    );
+    let mut nested = args.clone();
+    nested["objectId"] = json!("external-data-source:Remote/external-data-table:Nested");
+    assert!(client.response("metadata/roleRights", &nested)["error"].is_object());
+    for (path, old, changed) in [
+        (
+            &source,
+            SOURCE,
+            SOURCE.replace(
+                "<ChildObjects/>",
+                "<ChildObjects><Table>Nested</Table></ChildObjects>",
+            ),
+        ),
+        (
+            &source,
+            SOURCE,
+            SOURCE.replace("<ChildObjects/>", "<ChildObjects/><ChildObjects/>"),
+        ),
+        (
+            &source,
+            SOURCE,
+            SOURCE.replace("<Comment/>", "<ConnectionString/>"),
+        ),
+        (
+            &source,
+            SOURCE,
+            SOURCE.replace("<Comment/>", "<Other xmlns='urn:unknown'/>"),
+        ),
+        (
+            &source,
+            SOURCE,
+            SOURCE.replace(
+                "<DataLockControlMode>Automatic",
+                "<DataLockControlMode>Managed",
+            ),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<ConfigurationExtensionCompatibilityMode>Version8_3_27",
+                "<ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            &config,
+            CONFIG,
+            CONFIG.replace(
+                "<InterfaceCompatibilityMode>Taxi",
+                "<InterfaceCompatibilityMode>Version8_2",
+            ),
+        ),
+        (
+            &body,
+            OLD,
+            OLD.replace("<setForNewObjects>false", "<setForNewObjects>true"),
+        ),
+    ] {
+        assert_ne!(old, changed);
+        fs::write(path, &changed).unwrap();
+        let state = client.request("metadata/roleRights", &args);
+        assert_eq!(state["writable"], false);
+        let mut attempt = args.clone();
+        attempt["snapshot"] = state["snapshot"].clone();
+        attempt["changes"] = json!([{"name":"Use","enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &attempt)["error"].is_object());
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            if path == &body { changed.as_str() } else { OLD }
+        );
+        fs::write(path, old).unwrap();
+    }
+    let pair = client.request("metadata/roleRights", &args);
+    assert_eq!(pair["writable"], true);
+    assert_eq!(pair["paths"].as_array().unwrap().len(), 4);
+    let rows = pair["rights"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "Use");
+    assert_eq!(rows[0]["editable"], true);
+    assert_eq!(rows[0]["declared"], false);
+    args["snapshot"] = pair["snapshot"].clone();
+    for right in ["Read", "View", "Edit", "Write", "Output"] {
+        args["changes"] = json!([{"name":right,"enabled":true}]);
+        assert!(client.response("metadata/roleRightsPreview", &args)["error"].is_object());
+    }
+    args["changes"] = json!([{"name":"Use","enabled":true}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let source_dir = source.with_extension("");
+    fs::create_dir(&source_dir).unwrap();
+    assert_eq!(
+        client.request("metadata/roleRights", &args)["writable"],
+        false
+    );
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    fs::remove_dir(&source_dir).unwrap();
+    fs::write(&source, format!("{SOURCE}\n")).unwrap();
+    assert!(client.response("metadata/roleRightsApply", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), OLD);
+    fs::write(&source, SOURCE).unwrap();
+    let granted = client.request("metadata/roleRightsApply", &args);
+    let paths = granted["paths"].as_array().unwrap();
+    assert_eq!(paths.len(), 1);
+    assert!(
+        std::path::Path::new(paths[0]["value"].as_str().unwrap())
+            .ends_with("Roles/Operator/Ext/Rights.xml")
+    );
+    let added = "<object><name>ExternalDataSource.Remote</name><right><name>Use</name><value>true</value></right></object>";
+    assert_eq!(
+        fs::read_to_string(&body).unwrap(),
+        OLD.replace("</Rights>", &format!("{added}</Rights>"))
+    );
+    args["generation"] = granted["generation"].clone();
+    args["snapshot"] = client.request("metadata/roleRights", &args)["snapshot"].clone();
+    args["changes"] = json!([{"name":"Use","enabled":false}]);
+    let plan = client.request("metadata/roleRightsPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    client.request("metadata/roleRightsApply", &args);
+    assert_eq!(
+        fs::read_to_string(&body).unwrap(),
+        OLD.replace(
+            "</Rights>",
+            &format!("{}</Rights>", added.replace("<value>true", "<value>false"))
+        )
+    );
+    for (path, old) in [(config, CONFIG), (role, ROLE), (source, SOURCE)] {
+        assert_eq!(fs::read_to_string(path).unwrap(), old);
+    }
+    assert!(!source_dir.exists());
+    client.finish();
+}

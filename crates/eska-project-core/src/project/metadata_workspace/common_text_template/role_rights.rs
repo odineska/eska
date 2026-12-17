@@ -78,6 +78,7 @@ const VERIFIED_REGISTER_RIGHTS: &[Rule] = &[
     ("Edit", &["Read", "Update", "View"]),
 ];
 // Native own Report and DataProcessor, not external processors or reports.
+const EXTERNAL_SOURCE_RIGHTS: &[Rule] = &[("Use", &[])];
 const USE_RIGHTS: &[Rule] = &[("Use", &[]), ("View", &["Use"])];
 // Subsystem visibility never implies member access; a common form only has View.
 const VISIBILITY_RIGHTS: &[Rule] = &[("View", &[])];
@@ -146,6 +147,8 @@ enum Scope {
     VerifiedRegister,
     UseObject,
     VerifiedUseObject,
+    ExternalSource,
+    VerifiedExternalSource,
     Subsystem,
     VerifiedSubsystem,
     Chart,
@@ -191,6 +194,8 @@ impl Scope {
                 _,
                 _,
             ) => Self::Register,
+            ("ExternalDataSource", true, true) => Self::VerifiedExternalSource,
+            ("ExternalDataSource", _, _) => Self::ExternalSource,
             ("Report" | "DataProcessor", true, _) => Self::VerifiedUseObject,
             ("Report" | "DataProcessor", false, _) => Self::UseObject,
             ("Subsystem", true, _) => Self::VerifiedSubsystem,
@@ -230,6 +235,7 @@ impl Scope {
             (Self::Deletion | Self::PostingDocument, false) => Self::Object,
             (Self::VerifiedRegister, false) => Self::Register,
             (Self::VerifiedUseObject, false) => Self::UseObject,
+            (Self::VerifiedExternalSource, false) => Self::ExternalSource,
             (Self::VerifiedSubsystem, false) => Self::Subsystem,
             (Self::VerifiedChart, false) => Self::Chart,
             (Self::VerifiedBusinessProcess, false) => Self::BusinessProcess,
@@ -361,6 +367,7 @@ const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
         MetadataKind::CommonForm => Some("CommonForm"),
         MetadataKind::Report => Some("Report"),
         MetadataKind::DataProcessor => Some("DataProcessor"),
+        MetadataKind::ExternalDataSource => Some("ExternalDataSource"),
         MetadataKind::Subsystem => Some("Subsystem"),
         _ => None,
     }
@@ -457,6 +464,7 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::Configuration
         | Scope::Register
         | Scope::UseObject
+        | Scope::ExternalSource
         | Scope::Subsystem
         | Scope::Chart
         | Scope::BusinessProcess
@@ -474,6 +482,7 @@ fn rules(p: &Parsed<'_, '_>) -> impl Iterator<Item = (&'static str, &'static [&'
         Scope::VerifiedJournal => [JOURNAL_RIGHTS, &[], &[]],
         Scope::VerifiedExchangePlan { interactive: false } => [EXCHANGE_PLAN_RIGHTS, &[], &[]],
         Scope::VerifiedUseObject => [USE_RIGHTS, &[], &[]],
+        Scope::VerifiedExternalSource => [EXTERNAL_SOURCE_RIGHTS, &[], &[]],
         Scope::VerifiedRegister | Scope::VerifiedConstant => [VERIFIED_REGISTER_RIGHTS, &[], &[]],
         Scope::VerifiedConfiguration => [CONFIGURATION_RIGHTS, &[], &[]],
     };
@@ -611,7 +620,10 @@ fn validate_dependencies(
             && p.facts.get(name).is_some_and(|fact| fact.enabled)
             && (p.scope.is_configuration()
                 || ["Read", "Update", "Insert", "View", "Delete", "Edit"].contains(name)
-                || (matches!(p.scope, Scope::VerifiedUseObject) && *name == "Use")
+                || (matches!(
+                    p.scope,
+                    Scope::VerifiedUseObject | Scope::VerifiedExternalSource
+                ) && *name == "Use")
                 || (matches!(p.scope, Scope::PostingDocument)
                     && ["Posting", "UndoPosting", "InteractivePosting"].contains(name)))
     }) && p
@@ -1073,6 +1085,7 @@ enum DescriptorProfile {
     WorkflowTask,
     SimpleConstant,
     ManagedCommonForm,
+    EmptyExternalSource,
     JournalMembers(BTreeSet<String>),
     ExchangeContent,
 }
@@ -1099,6 +1112,16 @@ impl DescriptorProfile {
                 verified_platform && native_taxi_modes(root_node, version),
                 None,
             ),
+            Self::EmptyExternalSource => {
+                // Capture absence without listing or reading potential connection files.
+                let supported = verified_platform
+                    && version == "2.20"
+                    && native_taxi_modes(root_node, version)
+                    && inputs
+                        .directory(root, &object_desc.with_extension(""))
+                        .is_ok_and(|exists| !exists);
+                (supported, None)
+            }
             Self::ManagedCommonForm
                 if verified_platform && native_taxi_modes(root_node, version) =>
             {
@@ -1393,6 +1416,13 @@ fn verify_descriptor(
     if matches!(tag, "ChartOfAccounts" | "ChartOfCalculationTypes") {
         return simple_account_or_calculation_chart(node, tag, version);
     }
+    if tag == "ExternalDataSource" {
+        return Ok(if version == "2.20" && empty_external_source(node, name) {
+            DescriptorProfile::EmptyExternalSource
+        } else {
+            DescriptorProfile::Simple(false)
+        });
+    }
     if matches!(tag, "Constant" | "CommonForm") {
         return constant_or_common_form_profile(node, tag, version);
     }
@@ -1430,6 +1460,65 @@ fn verify_descriptor(
         }
         _ => false,
     }))
+}
+
+fn empty_external_source(node: Node<'_, '_>, name: &str) -> bool {
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    fn children<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+        node.children()
+            .filter(|child| !ignorable_profile_node(*child))
+    }
+    let mut parts = children(node);
+    let (Some(info), Some(props), Some(contents), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if !info.has_tag_name((MD, "InternalInfo"))
+        || !props.has_tag_name((MD, "Properties"))
+        || !contents.has_tag_name((MD, "ChildObjects"))
+        || [info, props, contents]
+            .iter()
+            .any(|part| part.attributes().len() != 0)
+        || children(contents).next().is_some()
+    {
+        return false;
+    }
+
+    let mut generated = children(info);
+    for category in ["Manager", "TablesManager", "CubesManager"] {
+        let Some(entry) = generated.next() else {
+            return false;
+        };
+        if !entry.has_tag_name((XR, "GeneratedType"))
+            || entry.attributes().len() != 2
+            || entry.attribute("category") != Some(category)
+            || entry.attribute("name") != Some(&format!("ExternalDataSource{category}.{name}"))
+        {
+            return false;
+        }
+        let mut ids = children(entry);
+        for id in ["TypeId", "ValueId"] {
+            if ids
+                .next()
+                .and_then(|field| profile_scalar(field, (XR, id)))
+                .is_none_or(|value| !xml::valid_uuid(value))
+            {
+                return false;
+            }
+        }
+        if ids.next().is_some() {
+            return false;
+        }
+    }
+    generated.next().is_none()
+        && children(props).count() == 4
+        && profile_field(node, "Name").and_then(|field| profile_scalar(field, (MD, "Name")))
+            == Some(name)
+        && empty_profile_fields(node, &["Synonym", "Comment"])
+        && profile_field(node, "DataLockControlMode")
+            .and_then(|field| profile_scalar(field, (MD, "DataLockControlMode")))
+            == Some("Automatic")
 }
 
 fn simple_account_or_calculation_chart(
