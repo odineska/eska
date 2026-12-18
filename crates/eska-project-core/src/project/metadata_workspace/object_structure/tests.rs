@@ -2238,6 +2238,32 @@ fn external_data_tables_and_inline_fields_have_distinct_ownership() {
 }
 
 #[test]
+fn external_physical_table_can_start_in_nonobject_mode() {
+    use MetadataKind::{ExternalDataSource, ExternalDataTable};
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let source = create_with_properties(project, ExternalDataSource, "Remote", None, &[]);
+    create_with_properties(
+        project,
+        ExternalDataTable,
+        "Orders",
+        Some(&source),
+        &[
+            ("NameInDataSource", "orders"),
+            ("TableDataType", "NonobjectData"),
+        ],
+    );
+    let path = stand
+        .source()
+        .join("ExternalDataSources/Remote/Tables/Orders.xml");
+    let xml = fs::read_to_string(&path).unwrap();
+    assert!(xml.contains("<TableDataType>NonobjectData</TableDataType>"));
+    assert!(xml.contains("<TableType>Table</TableType>"));
+}
+
+#[test]
 fn external_cube_and_dimension_table_own_their_descriptors_and_managers() {
     use crate::project::metadata_model::ModuleRole;
     use MetadataKind::{

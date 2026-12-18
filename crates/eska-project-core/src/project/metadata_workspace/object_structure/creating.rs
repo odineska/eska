@@ -168,20 +168,7 @@ fn object_descriptor(
     let table_mode = match request {
         ObjectRequest::Create {
             property_values, ..
-        } if kind == MetadataKind::ExternalDataTable => {
-            let mode = property_values.get("TableType").map(String::as_str);
-            if mode.is_some_and(|mode| {
-                !crate::project::metadata_objects::EXTERNAL_TABLE_BINDINGS
-                    .iter()
-                    .any(|(key, _)| *key == mode)
-            }) {
-                return Err(crate::project::metadata_objects::invalid(
-                    "TableType",
-                    "unsupported_property",
-                ));
-            }
-            mode
-        }
+        } if kind == MetadataKind::ExternalDataTable => external_table_variant(property_values)?,
         _ => None,
     };
     let template_type = payload.map(TemplatePayload::kind);
@@ -236,4 +223,20 @@ fn object_descriptor(
         template_type.or(table_mode),
         owner_version,
     )
+}
+
+fn external_table_variant(values: &BTreeMap<String, String>) -> Result<Option<&str>, ObjectError> {
+    use crate::project::metadata_objects::{EXTERNAL_TABLE_BINDINGS, invalid};
+
+    let mode = values.get("TableType").map_or("Table", String::as_str);
+    if !EXTERNAL_TABLE_BINDINGS.iter().any(|(key, _)| *key == mode) {
+        return Err(invalid("TableType", "unsupported_property"));
+    }
+    let data = values.get("TableDataType").map(String::as_str);
+    match (mode, data) {
+        ("Table", Some("NonobjectData")) => Ok(Some("NonobjectData")),
+        ("Table", None | Some("ObjectData")) => Ok(Some("Table")),
+        ("Expression", None | Some("NonobjectData")) => Ok(Some("Expression")),
+        _ => Err(invalid("TableDataType", "unsupported_property")),
+    }
 }

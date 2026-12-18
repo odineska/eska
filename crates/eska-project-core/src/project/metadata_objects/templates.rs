@@ -355,7 +355,10 @@ fn defaults(kind: MetadataKind, name: &str, creation_variant: Option<&str>) -> S
         K::CommonPicture => "<AvailabilityForChoice>false</AvailabilityForChoice><AvailabilityForAppearance>false</AvailabilityForAppearance>".to_owned(),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
         K::ExternalDataTable if creation_variant == Some("Expression") => "<TableType>Expression</TableType><NameInDataSource/><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><ReadOnly>true</ReadOnly>".to_owned(),
-        K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
+        K::ExternalDataTable => {
+            let data_type = if creation_variant == Some("NonobjectData") { "NonobjectData" } else { "ObjectData" };
+            format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>{data_type}</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>")
+        }
         K::ExternalDataCube => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultRecordForm/><DefaultListForm/>"),
         K::ExternalDimensionTable => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultObjectForm/><DefaultListForm/><DefaultChoiceForm/>"),
         K::ExternalDataFunction => "<ReturnValue>false</ReturnValue><Type/><ExpressionInDataSource/>".to_owned(),

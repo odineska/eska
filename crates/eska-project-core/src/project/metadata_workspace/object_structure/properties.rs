@@ -45,7 +45,8 @@ fn keep_generated_value(request: &ObjectRequest, key: &str, value: &str) -> bool
         return false;
     };
     (key == "Color" && value.is_empty() && *kind == MetadataKind::PaletteColor)
-        || (key == "TableType" && *kind == MetadataKind::ExternalDataTable)
+        || (matches!(key, "TableType" | "TableDataType")
+            && *kind == MetadataKind::ExternalDataTable)
 }
 
 impl ProjectSession {
