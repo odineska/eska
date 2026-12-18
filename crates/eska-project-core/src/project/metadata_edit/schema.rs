@@ -413,10 +413,16 @@ fn text_domain(node: Node<'_, '_>, model_type: &str) -> Option<TextDomain> {
             .and_then(|properties| properties.parent_element())
             .is_some_and(|owner| {
                 owner.tag_name().namespace() == Some(MD)
-                    && matches!(
+                    && (matches!(
                         owner.tag_name().name(),
                         "Table" | "Field" | "Cube" | "DimensionTable"
-                    )
+                    ) || owner.has_tag_name((MD, "Resource"))
+                        && owner.parent_element().is_some_and(|children| {
+                            children.has_tag_name((MD, "ChildObjects"))
+                                && children
+                                    .parent_element()
+                                    .is_some_and(|cube| cube.has_tag_name((MD, "Cube")))
+                        }))
             }))
     .then_some(TextDomain::ExternalDataPhysicalName)
 }

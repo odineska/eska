@@ -39,6 +39,8 @@ mod forms;
 
 #[path = "server/binary_template_import.rs"]
 mod binary_template_import;
+#[path = "server/external_key.rs"]
+mod external_key;
 #[path = "server/picture_import.rs"]
 mod picture_import;
 #[path = "server/spreadsheet_template_import.rs"]

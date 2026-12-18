@@ -1,7 +1,7 @@
 //! Owned logical property values; no XML nodes, input buffers or physical locations.
 
 /// Namespace-aware property or qualifier key; prefixes do not participate in equality.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(deny_unknown_fields)]
 pub struct PropertyKey {
     pub namespace: Option<String>,

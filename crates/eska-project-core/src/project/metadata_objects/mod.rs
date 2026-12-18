@@ -179,6 +179,19 @@ pub(crate) const EXTERNAL_TABLE_BINDINGS: &[(&str, &str)] = &[
     ("Expression", "ExpressionInDataSource"),
 ];
 
+/// Physical tables have a choice of data modes; expression tables have a fixed mode.
+#[must_use]
+pub fn creation_choice_after(
+    property: &str,
+    value: &str,
+) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+    (property == "TableType" && value == "Table").then_some((
+        "TableDataType",
+        "ExternalDataSourceTableDataType",
+        &["ObjectData", "NonobjectData"][..],
+    ))
+}
+
 /// The binding must be a single, plain element. Omission uses the legacy Table default.
 pub(crate) fn external_table_binding(properties: roxmltree::Node<'_, '_>) -> Option<&'static str> {
     if !properties.has_tag_name((xml::MD, "Properties")) {

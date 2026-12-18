@@ -63,15 +63,27 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     RoleRights(RoleRightsArgs),
     #[command(disable_help_flag = true)]
+    RoleDirectRelations(RoleDirectRelationsArgs),
+    #[command(disable_help_flag = true)]
     RoleRightsPreview(InputArgs),
     #[command(disable_help_flag = true)]
     RoleRightsApply(InputArgs),
+    #[command(disable_help_flag = true)]
+    RoleRestrictionPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    RoleRestrictionApply(InputArgs),
     #[command(disable_help_flag = true)]
     StyleColorOverride(StyleColorOverrideArgs),
     #[command(disable_help_flag = true)]
     StyleColorOverridePreview(InputArgs),
     #[command(disable_help_flag = true)]
     StyleColorOverrideApply(InputArgs),
+    #[command(disable_help_flag = true)]
+    StyleFontHeightOverride(StyleColorOverrideArgs),
+    #[command(disable_help_flag = true)]
+    StyleFontHeightOverridePreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    StyleFontHeightOverrideApply(InputArgs),
     #[command(disable_help_flag = true)]
     CommonPicture(InspectArgs),
     #[command(disable_help_flag = true)]
@@ -343,11 +355,23 @@ pub struct InspectArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RoleDirectRelationsArgs {
+    #[arg(long, required_unless_present = "role", conflicts_with = "role")]
+    pub object: Option<String>,
+    #[arg(long, required_unless_present = "object", conflicts_with = "object")]
+    pub role: Option<String>,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+#[derive(Debug, Args)]
 pub struct RoleRightsArgs {
     #[arg(long)]
     pub object: Option<String>,
     #[arg(long)]
     pub role: Option<String>,
+    #[arg(long, requires_all = ["object", "role"])]
+    pub restrictions: bool,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
 }
@@ -442,8 +466,11 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "ws-reference",
         "common-picture",
         "role-rights",
+        "role-direct-relations",
         "role-rights-preview",
         "role-rights-apply",
+        "role-restriction-preview",
+        "role-restriction-apply",
         "common-picture-preview",
         "common-picture-apply",
         "common-binary-template",
@@ -498,6 +525,9 @@ pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command
         "style-color-override",
         "style-color-override-preview",
         "style-color-override-apply",
+        "style-font-height-override",
+        "style-font-height-override-preview",
+        "style-font-height-override-apply",
     ] {
         command = command.mut_subcommand(name, |part| localize_style_color(part, name, locale));
     }
@@ -508,7 +538,7 @@ fn localize_style_color(command: clap::Command, name: &str, locale: &Localizer) 
     let command = command
         .about(locale.text(&format!("metadata-{name}-about")))
         .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-    if name == "style-color-override" {
+    if matches!(name, "style-color-override" | "style-font-height-override") {
         command
             .mut_arg("style", |arg| {
                 arg.help(locale.text("metadata-style-id-help"))
@@ -516,6 +546,36 @@ fn localize_style_color(command: clap::Command, name: &str, locale: &Localizer) 
             .mut_arg("item", |arg| {
                 arg.help(locale.text("metadata-style-item-id-help"))
             })
+    } else {
+        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+    }
+}
+
+fn is_role_command(name: &str) -> bool {
+    matches!(
+        name,
+        "role-rights"
+            | "role-direct-relations"
+            | "role-rights-preview"
+            | "role-rights-apply"
+            | "role-restriction-preview"
+            | "role-restriction-apply"
+    )
+}
+
+fn localize_role_command(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
+    if matches!(name, "role-rights" | "role-direct-relations") {
+        let command = command
+            .mut_arg("object", |arg| {
+                arg.help(locale.text("metadata-role-object-help"))
+            })
+            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")));
+        if name == "role-direct-relations" {
+            return command;
+        }
+        command.mut_arg("restrictions", |arg| {
+            arg.help(locale.text("metadata-role-restrictions-help"))
+        })
     } else {
         command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
     }
@@ -539,14 +599,8 @@ fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -
         command.mut_arg("object", |arg| {
             arg.help(locale.text("metadata-object-help"))
         })
-    } else if name == "role-rights" {
-        command
-            .mut_arg("object", |arg| {
-                arg.help(locale.text("metadata-role-object-help"))
-            })
-            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")))
-    } else if matches!(name, "role-rights-preview" | "role-rights-apply") {
-        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
+    } else if is_role_command(name) {
+        localize_role_command(command, name, locale)
     } else if name == "common-html-template" {
         command
             .mut_arg("object", |arg| {

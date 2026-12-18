@@ -27,7 +27,9 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/undoProperty"
                 | "metadata/renameApply"
                 | "metadata/roleRightsApply"
+                | "metadata/roleRestrictionApply"
                 | "metadata/styleColorOverrideApply"
+                | "metadata/styleFontHeightOverrideApply"
                 | "metadata/spreadsheetCellApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
@@ -41,12 +43,16 @@ pub(super) fn writes(method: &str) -> bool {
 
 /// Recognize request-only methods before validating metadata parameters.
 pub(super) fn is_method(method: &str) -> bool {
-    if style_color_method(method) || super::resource_import::method(method).is_some() {
+    if style_color_method(method)
+        || restriction_edit_method(method)
+        || super::resource_import::method(method).is_some()
+    {
         return true;
     }
     matches!(
         method,
         "metadata/roleRights"
+            | "metadata/roleDirectRelations"
             | "metadata/roleRightsPreview"
             | "metadata/roleRightsApply"
             | "metadata/spreadsheetCell"
@@ -148,8 +154,8 @@ impl Server {
                 events,
                 self.property_editing,
             )
-        } else if role_method(method) {
-            check_pair_edit_access(self.property_editing, method == "metadata/roleRights")?;
+        } else if role_method(method) || restriction_edit_method(method) {
+            check_pair_edit_access(self.property_editing, read_role_method(method))?;
             let context = (&self.labels, session.id.as_str());
             role_request(context, project, state, (method, args), events)
         } else if let Some(action) = super::resource_import::method(method) {
@@ -280,10 +286,25 @@ fn check_pair_edit_access(writable: bool, read_only_request: bool) -> Result<(),
     Ok(())
 }
 
-fn role_method(method: &str) -> bool {
+fn read_role_method(method: &str) -> bool {
     matches!(
         method,
-        "metadata/roleRights" | "metadata/roleRightsPreview" | "metadata/roleRightsApply"
+        "metadata/roleRights" | "metadata/roleDirectRelations"
+    )
+}
+
+fn role_method(method: &str) -> bool {
+    read_role_method(method)
+        || matches!(
+            method,
+            "metadata/roleRightsPreview" | "metadata/roleRightsApply"
+        )
+}
+
+fn restriction_edit_method(method: &str) -> bool {
+    matches!(
+        method,
+        "metadata/roleRestrictionPreview" | "metadata/roleRestrictionApply"
     )
 }
 
@@ -294,6 +315,9 @@ fn style_color_method(method: &str) -> bool {
             | "metadata/styleColorOverrides"
             | "metadata/styleColorOverridePreview"
             | "metadata/styleColorOverrideApply"
+            | "metadata/styleFontHeightOverride"
+            | "metadata/styleFontHeightOverridePreview"
+            | "metadata/styleFontHeightOverrideApply"
     )
 }
 
@@ -302,6 +326,7 @@ fn has_writable_field(method: &str) -> bool {
         method,
         "metadata/roleRights"
             | "metadata/styleColorOverride"
+            | "metadata/styleFontHeightOverride"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/externalSpreadsheetCell"
@@ -328,6 +353,10 @@ fn has_writable_field(method: &str) -> bool {
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
         "metadata/documentFormWizard" => 114,
+        "metadata/styleFontHeightOverride"
+        | "metadata/styleFontHeightOverridePreview"
+        | "metadata/styleFontHeightOverrideApply" => 120,
+        "metadata/styleColorOverrides" if args.get("includeFontHeights").is_some() => 120,
         "metadata/styleColorOverrides" => 116,
         method if style_color_method(method) => 115,
         "metadata/previewObject" | "metadata/applyObject"
@@ -352,6 +381,9 @@ fn required_minor(method: &str, args: &Value) -> u32 {
         "metadata/predefinedMoveTargets"
         | "metadata/predefinedMovePreview"
         | "metadata/predefinedMoveApply" => 65,
+        "metadata/roleDirectRelations" => 119,
+        method if restriction_edit_method(method) => 118,
+        "metadata/roleRights" if args["includeRestrictions"] == true => 117,
         method if role_method(method) => 86,
         "metadata/externalSpreadsheetCells"
         | "metadata/externalSpreadsheetCell"
@@ -857,29 +889,49 @@ fn style_color_request(
         writable,
         matches!(
             method,
-            "metadata/styleColorOverride" | "metadata/styleColorOverrides"
+            "metadata/styleColorOverride"
+                | "metadata/styleColorOverrides"
+                | "metadata/styleFontHeightOverride"
         ),
     )?;
     let style: ObjectId = params::decode(&args["styleId"])?;
     let fail = super::authoring::object_failure;
     if method == "metadata/styleColorOverrides" {
-        let mut items = project.style_override_rows(&style).map_err(fail)?;
+        let unpack = args
+            .get("includeFontHeights")
+            .map(params::decode::<bool>)
+            .transpose()?;
+        let mut items = project
+            .style_override_rows_with_fonts(&style, unpack.unwrap_or(false))
+            .map_err(fail)?;
         if !writable {
             for row in &mut items {
                 row.writable = false;
+                if let Some(height) = &mut row.font_height {
+                    height.writable = false;
+                }
             }
         }
         return Ok(json!({"items":items}));
     }
     let item: ObjectId = params::decode(&args["itemId"])?;
-    if method == "metadata/styleColorOverride" {
-        let read = project.style_color_override(&style, &item).map_err(fail)?;
+    let font = method.starts_with("metadata/styleFontHeightOverride");
+    if matches!(
+        method,
+        "metadata/styleColorOverride" | "metadata/styleFontHeightOverride"
+    ) {
+        let read = if font {
+            project.style_font_height_override(&style, &item)
+        } else {
+            project.style_color_override(&style, &item)
+        }
+        .map_err(fail)?;
         let mut result = json!(read);
         result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
         return Ok(result);
     }
     let text = |key| args[key].as_str().ok_or_else(|| error(-32602));
-    let output = if method == "metadata/styleColorOverrideApply" {
+    let output = if writes(method) {
         if state.event == u64::MAX {
             return Err(domain("generation_exhausted", json!({})));
         }
@@ -888,9 +940,20 @@ fn style_color_request(
         None
     };
     let generation = project.generation();
-    let result = project
-        .edit_style_color_override(&style, &item, text("snapshot")?, text("value")?, output)
-        .map_err(fail);
+    let edit = if font {
+        ProjectSession::edit_style_font_height_override
+    } else {
+        ProjectSession::edit_style_color_override
+    };
+    let result = edit(
+        project,
+        &style,
+        &item,
+        text("snapshot")?,
+        text("value")?,
+        output,
+    )
+    .map_err(fail);
     let committed = result
         .as_ref()
         .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");
@@ -923,10 +986,20 @@ fn role_request(
         params::decode::<Option<ObjectId>>(&args["roleId"])?,
     );
     let fail = super::authoring::object_failure;
+    if method == "metadata/roleDirectRelations" {
+        return project
+            .role_direct_relations(ids.0.as_ref(), ids.1.as_ref())
+            .map(|result| json!(result))
+            .map_err(fail);
+    }
     if method == "metadata/roleRights" {
-        let read = project
-            .role_rights(ids.0.as_ref(), ids.1.as_ref())
-            .map_err(fail)?;
+        let include = params::decode::<Option<bool>>(&args["includeRestrictions"])?;
+        let read = if include == Some(true) {
+            project.role_rights_with_restrictions(ids.0.as_ref(), ids.1.as_ref())
+        } else {
+            project.role_rights(ids.0.as_ref(), ids.1.as_ref())
+        }
+        .map_err(fail)?;
         let mut result = super::authoring::role_rights_result(labels, &read);
         result["paths"] = json!(read.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
         return Ok(result);
@@ -935,9 +1008,7 @@ fn role_request(
     let (Some(object), Some(role)) = ids else {
         return Err(error(-32602));
     };
-    let changes: Vec<eska_project_core::project::metadata_workspace::RoleChange> =
-        params::decode(&args["changes"])?;
-    let output = if method == "metadata/roleRightsApply" {
+    let output = if writes(method) {
         if state.event == u64::MAX {
             return Err(domain("generation_exhausted", json!({})));
         }
@@ -950,9 +1021,19 @@ fn role_request(
         None
     };
     let generation = project.generation();
-    let result = project
-        .edit_role_rights(&object, &role, snapshot, &changes, output)
-        .map_err(fail);
+    let result = if restriction_edit_method(method) {
+        let change = params::decode(&args["change"])?;
+        project
+            .edit_role_restriction_condition(&object, &role, snapshot, &change, output)
+            .map(|edit| (json!(edit), edit.paths))
+    } else {
+        let changes: Vec<eska_project_core::project::metadata_workspace::RoleChange> =
+            params::decode(&args["changes"])?;
+        project
+            .edit_role_rights(&object, &role, snapshot, &changes, output)
+            .map(|edit| (json!(edit), edit.paths))
+    }
+    .map_err(fail);
     let committed = result
         .as_ref()
         .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");
@@ -961,9 +1042,8 @@ fn role_request(
         changed(session, state, project, Value::Null, events)?;
         Server::progress_event(session, state, project, events);
     }
-    let edit = result?;
-    let mut result = json!(edit);
-    result["paths"] = json!(edit.paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
+    let (mut result, paths) = result?;
+    result["paths"] = json!(paths.iter().map(|p| dto::path(p)).collect::<Vec<_>>());
     Ok(result)
 }
 

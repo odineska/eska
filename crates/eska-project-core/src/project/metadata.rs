@@ -202,6 +202,109 @@ pub fn changed_children(before: &[u8], after: &[u8]) -> Option<Vec<Vec<MetadataP
     Some(changed)
 }
 
+/// Resolve descriptor edits that only register or unregister named child objects.
+#[must_use]
+pub fn changed_child_references(before: &[u8], after: &[u8]) -> Option<Vec<(MetadataPart, bool)>> {
+    let (old_signature, old) = reference_snapshot(before)?;
+    let (new_signature, new) = reference_snapshot(after)?;
+    if old_signature != new_signature {
+        return None;
+    }
+    let old_set: BTreeSet<_> = old.iter().map(|(part, _)| part.clone()).collect();
+    let new_set: BTreeSet<_> = new.iter().map(|(part, _)| part.clone()).collect();
+    if old_set.len() != old.len()
+        || new_set.len() != new.len()
+        || !old
+            .iter()
+            .filter(|(child, _)| new_set.contains(child))
+            .eq(new.iter().filter(|(child, _)| old_set.contains(child)))
+    {
+        return None;
+    }
+    Some(
+        old_set
+            .difference(&new_set)
+            .cloned()
+            .map(|child| (child, false))
+            .chain(
+                new_set
+                    .difference(&old_set)
+                    .cloned()
+                    .map(|child| (child, true)),
+            )
+            .collect(),
+    )
+}
+
+type ReferenceSnapshot = (String, Vec<(MetadataPart, usize)>);
+
+/// Preserve non-reference XML and declaration order across retained references.
+fn reference_snapshot(bytes: &[u8]) -> Option<ReferenceSnapshot> {
+    let xml = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    let document = roxmltree::Document::parse(xml).ok()?;
+    let root = document.root_element();
+    if !root.has_tag_name((MD_NAMESPACE, "MetaDataObject")) {
+        return None;
+    }
+    let mut objects = root.children().filter(roxmltree::Node::is_element);
+    let owner = objects.next()?;
+    if objects.next().is_some() || owner.tag_name().namespace() != Some(MD_NAMESPACE) {
+        return None;
+    }
+    let mut containers = owner
+        .children()
+        .filter(|node| node.has_tag_name((MD_NAMESPACE, "ChildObjects")));
+    let children = containers.next();
+    if containers.next().is_some() || children.is_some_and(|node| node.attributes().len() != 0) {
+        return None;
+    }
+    let mut signature = String::new();
+    fingerprint_without(root, &mut signature, children);
+    let mut references = Vec::new();
+    if let Some(children) = children {
+        let mut inline_objects = 0;
+        for child in children.children() {
+            if let Some(kind) = reference_kind(child, owner.tag_name().name()) {
+                let name = child.text()?;
+                if child.attributes().len() != 0
+                    || child.children().count() != 1
+                    || name.is_empty()
+                    || name.trim() != name
+                    || name.contains(['/', '\\', ':'])
+                {
+                    return None;
+                }
+                references.push((
+                    MetadataPart {
+                        kind,
+                        name: Some(name.to_owned()),
+                    },
+                    inline_objects,
+                ));
+            } else {
+                inline_objects += usize::from(child.is_element());
+                fingerprint_into(child, &mut signature);
+            }
+        }
+    }
+    Some((signature, references))
+}
+
+fn reference_kind(child: roxmltree::Node<'_, '_>, owner: &str) -> Option<&'static str> {
+    if child.tag_name().namespace() != Some(MD_NAMESPACE) {
+        return None;
+    }
+    match (owner, child.tag_name().name()) {
+        ("Catalog" | "Document" | "DataProcessor" | "Report", "Form") => Some("form"),
+        ("Catalog" | "Document" | "DataProcessor" | "Report", "Template") => Some("template"),
+        ("Catalog" | "Document" | "DataProcessor" | "Report", "Command") => Some("command"),
+        ("Subsystem", "Subsystem") => Some("subsystem"),
+        _ => None,
+    }
+}
+
 /// Build the logical root for a top-level metadata object or an external object export.
 fn object_path<'a>(kind: &'static str, path: &'a str) -> Option<MetadataSourcePath<'a>> {
     let (file, rest) = split_component(path);
@@ -537,7 +640,18 @@ fn fingerprint(node: roxmltree::Node<'_, '_>) -> String {
 
 /// Append one normalized XML subtree to a deterministic string.
 fn fingerprint_into(node: roxmltree::Node<'_, '_>, output: &mut String) {
+    fingerprint_without(node, output, None);
+}
+
+fn fingerprint_without<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    output: &mut String,
+    omitted: Option<roxmltree::Node<'a, 'input>>,
+) {
     use std::fmt::Write as _;
+    if Some(node) == omitted {
+        return;
+    }
 
     if node.is_element() {
         write!(
@@ -561,7 +675,7 @@ fn fingerprint_into(node: roxmltree::Node<'_, '_>, output: &mut String) {
         }
         output.push('>');
         for child in node.children() {
-            fingerprint_into(child, output);
+            fingerprint_without(child, output, omitted);
         }
         output.push_str("</>");
     } else if node.is_text() {

@@ -5,7 +5,7 @@ use super::{
     schema::{MD, READABLE, XSI},
     types::{indentation, newline},
 };
-use crate::project::metadata_model::MetadataKind;
+use crate::project::metadata_model::{MetadataKind, PropertyKey};
 use roxmltree::Node;
 
 #[derive(Clone, Copy)]
@@ -166,6 +166,16 @@ pub fn schema(rule: Rule, node: Option<Node<'_, '_>>) -> Result<ScalarSchema, Ed
     })
 }
 
+fn validate_key_size(properties: Node<'_, '_>, is_key: bool, len: usize) -> Result<(), EditError> {
+    if is_key && len > 1 && super::schema::object_data_table(properties) {
+        return Err(EditError::IncompatibleProperty(PropertyKey {
+            namespace: Some(MD.to_owned()),
+            name: "TableDataType".to_owned(),
+        }));
+    }
+    Ok(())
+}
+
 pub fn replace(
     input: &str,
     node: Node<'_, '_>,
@@ -173,6 +183,13 @@ pub fn replace(
     values: &[String],
 ) -> Result<EditPlan, EditError> {
     validate(domain, values)?;
+    if let Some(properties) = node.parent_element() {
+        validate_key_size(
+            properties,
+            node.has_tag_name((MD, "KeyFields")),
+            values.len(),
+        )?;
+    }
     if node
         .children()
         .filter(Node::is_element)
@@ -201,6 +218,7 @@ pub fn insert(
     values: &[String],
 ) -> Result<EditPlan, EditError> {
     validate(rule.domain, values)?;
+    validate_key_size(properties, rule.property == "KeyFields", values.len())?;
     if values.is_empty() {
         return EditPlan::from_replacements(input, Vec::new());
     }
@@ -353,5 +371,28 @@ mod tests {
                 .output(),
             input
         );
+    }
+
+    #[test]
+    fn external_key_cardinality_does_not_silently_change_table_mode() {
+        let values = [
+            "ExternalDataSource.Remote.Table.Orders.Field.Code".to_owned(),
+            "ExternalDataSource.Remote.Table.Orders.Field.Region".to_owned(),
+        ];
+        let rule = rule("Table", "KeyFields").unwrap();
+        for (mode, allowed) in [("ObjectData", false), ("NonobjectData", true)] {
+            let input = format!(
+                "<Table xmlns='{MD}' xmlns:xr='{READABLE}'><Properties><TableDataType>{mode}</TableDataType><KeyFields/></Properties></Table>"
+            );
+            let doc = roxmltree::Document::parse(&input).unwrap();
+            let properties = doc.root_element().first_element_child().unwrap();
+            let key = properties.last_element_child().unwrap();
+            assert_eq!(replace(&input, key, rule.domain, &values).is_ok(), allowed);
+            let missing = input.replace("<KeyFields/>", "");
+            let doc = roxmltree::Document::parse(&missing).unwrap();
+            let parent = doc.root_element().first_element_child().unwrap();
+            assert_eq!(insert(&missing, parent, rule, &values).is_ok(), allowed);
+            assert!(replace(&input, key, rule.domain, &values[..1]).is_ok());
+        }
     }
 }

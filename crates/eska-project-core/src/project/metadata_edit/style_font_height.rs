@@ -7,8 +7,14 @@ use super::{EditError, EditPlan, Replacement, patch, schema};
 const UI: &str = "http://v8.1c.ru/8.1/data/ui";
 const SYSTEM_FONTS: &str = "http://v8.1c.ru/8.1/data/ui/fonts/system";
 
+fn matches_qname(node: Node<'_, '_>, token: &str, namespace: &str, name: &str) -> bool {
+    token.split_once(':').is_some_and(|(prefix, local)| {
+        local == name && node.lookup_namespace_uri(Some(prefix)) == Some(namespace)
+    })
+}
+
 /// Restrict this editor to 1–72 pt, with one optional fractional digit.
-pub(super) fn canonical(input: &str) -> Option<String> {
+pub fn canonical(input: &str) -> Option<String> {
     let (whole, fraction) = input
         .split_once(['.', ','])
         .map_or((input, None), |(whole, fraction)| (whole, Some(fraction)));
@@ -35,10 +41,7 @@ pub(super) fn canonical(input: &str) -> Option<String> {
         })
 }
 
-pub(super) fn height<'a, 'input>(
-    input: &str,
-    value: Node<'a, 'input>,
-) -> Option<Attribute<'a, 'input>> {
+pub fn height<'a, 'input>(input: &str, value: Node<'a, 'input>) -> Option<Attribute<'a, 'input>> {
     let properties = value.parent_element()?;
     let owner = properties.parent_element()?;
     let root = owner.parent_element()?;
@@ -49,11 +52,6 @@ pub(super) fn height<'a, 'input>(
         rows.next().filter(|_| rows.next().is_none())
     };
     let kind = unique("Type")?;
-    let qname = |token: &str, namespace, local_name| {
-        token.split_once(':').is_some_and(|(prefix, local)| {
-            local == local_name && value.lookup_namespace_uri(Some(prefix)) == Some(namespace)
-        })
-    };
     if value != unique("Value")?
         || !properties.has_tag_name((schema::MD, "Properties"))
         || !owner.has_tag_name((schema::MD, "StyleItem"))
@@ -62,14 +60,32 @@ pub(super) fn height<'a, 'input>(
         || kind.text() != Some("Font")
         || kind.attributes().len() != 0
         || kind.children().count() != 1
-        || value.children().next().is_some()
-        || !qname(value.attribute((schema::XSI, "type"))?, UI, "Font")
-        || !qname(value.attribute("ref")?, SYSTEM_FONTS, "DefaultGUIFont")
+        || !matches_qname(value, value.attribute((schema::XSI, "type"))?, UI, "Font")
+    {
+        return None;
+    }
+    literal_height(input, value, true)
+}
+
+/// Find the existing height in the native font shape shared by descriptors and style payloads.
+pub fn literal_height<'a, 'input>(
+    input: &str,
+    value: Node<'a, 'input>,
+    has_type: bool,
+) -> Option<Attribute<'a, 'input>> {
+    if value.children().next().is_some()
+        || !matches_qname(
+            value,
+            value.attribute("ref")?,
+            SYSTEM_FONTS,
+            "DefaultGUIFont",
+        )
         || value.attribute("kind") != Some("WindowsFont")
         || value
             .attributes()
             .any(|attr| match (attr.namespace(), attr.name()) {
-                (Some(schema::XSI), "type") | (None, "ref" | "height" | "kind") => false,
+                (Some(schema::XSI), "type") => !has_type,
+                (None, "ref" | "height" | "kind") => false,
                 (None, "bold" | "italic" | "underline" | "strikeout") => {
                     !matches!(attr.value(), "true" | "false")
                 }

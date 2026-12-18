@@ -326,3 +326,179 @@ fn style_rows_expose_only_declared_typed_synonyms_in_both_locales() {
         client.finish();
     }
 }
+
+#[test]
+fn existing_style_font_has_separate_reviewed_rpc_edit() {
+    let stand = style_stand();
+    let body = stand.0.join("src/Styles/F_ReportStyle/Ext/Style.xml");
+    let item_path = stand.0.join("src/StyleItems/F_ProbeFont.xml");
+    let original = fs::read_to_string(&body).unwrap();
+    let descriptor = fs::read(&item_path).unwrap();
+    let current = original.replace("height=\"24\"", "height=\"24.0\"");
+    fs::write(&body, &current).unwrap();
+    for (minor, writable) in [(119, true), (120, false), (120, true)] {
+        let mut client = Client::new(&stand.0, "ru");
+        let hello = client.request("initialize", &json!({
+            "apiVersion":{"major":1,"minor":minor},"client":{"name":"style","version":"1"},"allowPropertyEdits":writable
+        }));
+        assert_eq!(
+            hello["capabilities"]["styleFontHeightOverride"] == true,
+            minor == 120 && writable
+        );
+        let session = client.request("workspace/open", &json!({
+            "start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+        }));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+            "styleId":"style:F_ReportStyle","itemId":"style-item:F_ProbeFont"});
+        check_opted_in_font_rows(&mut client, &args, minor, writable);
+        let read = "metadata/styleFontHeightOverride";
+        let preview = "metadata/styleFontHeightOverridePreview";
+        let apply = "metadata/styleFontHeightOverrideApply";
+        if minor == 119 {
+            assert_eq!(client.response(read, &args)["error"]["code"], -32601);
+            client.finish();
+            continue;
+        }
+        let state = client.request(read, &args);
+        assert_eq!(state["writable"], writable);
+        assert_eq!(state["value"], "24.0");
+        args["snapshot"] = state["snapshot"].clone();
+        args["value"] = "22,5".into();
+        if !writable {
+            assert_eq!(
+                client.response(preview, &args)["error"]["data"]["kind"],
+                "property_read_only"
+            );
+            assert!(client.response(apply, &args)["error"].is_object());
+            client.finish();
+            continue;
+        }
+        for bad in ["0", "72.1", "22.55", "#FFFFFF"] {
+            args["value"] = bad.into();
+            assert!(client.response(preview, &args)["error"].is_object());
+        }
+        args["value"] = "24,0".into();
+        let noop = client.request(preview, &args);
+        assert_eq!(noop["changed"], false);
+        assert_eq!(noop["after"], "24.0");
+        args["outputSnapshot"] = noop["outputSnapshot"].clone();
+        assert_eq!(client.request(apply, &args)["changed"], false);
+        assert_eq!(fs::read_to_string(&body).unwrap(), current);
+        args["value"] = "22,5".into();
+        let reviewed = client.request(preview, &args);
+        assert_eq!(reviewed["after"], "22.5");
+        assert_eq!(fs::read_to_string(&body).unwrap(), current);
+        args["outputSnapshot"] = reviewed["outputSnapshot"].clone();
+        fs::write(&body, format!("{current}<!-- external -->")).unwrap();
+        assert!(client.response(apply, &args)["error"].is_object());
+        fs::write(&body, &current).unwrap();
+        assert_eq!(client.request(apply, &args)["changed"], true);
+        assert_eq!(
+            fs::read_to_string(&body).unwrap(),
+            current.replace("height=\"24.0\"", "height=\"22.5\"")
+        );
+        assert_eq!(fs::read(&item_path).unwrap(), descriptor);
+        client.finish();
+    }
+}
+
+fn check_opted_in_font_rows(client: &mut Client, args: &Value, minor: u32, writable: bool) {
+    let listing = "metadata/styleColorOverrides";
+    let legacy = client.request(listing, args);
+    let font_row = |result: &Value| {
+        result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "StyleItem.F_ProbeFont")
+            .unwrap()
+            .clone()
+    };
+    assert!(font_row(&legacy).get("fontHeight").is_none());
+    let mut with_font = args.clone();
+    with_font["includeFontHeights"] = true.into();
+    if minor == 119 {
+        assert_eq!(
+            client.response(listing, &with_font)["error"]["code"],
+            -32601
+        );
+    } else {
+        let rows = client.request(listing, &with_font);
+        let row = font_row(&rows);
+        assert_eq!(row["value"], Value::Null);
+        assert_eq!(row["itemId"], Value::Null);
+        assert_eq!(row["writable"], false);
+        assert_eq!(
+            row["fontHeight"],
+            json!({
+                "itemId":"style-item:F_ProbeFont","value":"24.0","writable":writable
+            })
+        );
+        let mut stripped = rows;
+        for row in stripped["items"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("fontHeight");
+        }
+        assert_eq!(stripped, legacy);
+    }
+}
+
+#[test]
+fn style_font_and_rgb_share_write_conflicts_without_losing_changes() {
+    let stand = style_stand();
+    let body = stand.0.join("src/Styles/F_ReportStyle/Ext/Style.xml");
+    let original = fs::read_to_string(&body).unwrap();
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize", &json!({
+        "apiVersion":{"major":1,"minor":120},"client":{"name":"style","version":"1"},"allowPropertyEdits":true
+    }));
+    let session = client.request("workspace/open", &json!({
+        "start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+    }));
+    let project = &session["projects"][0];
+    let mut font = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],
+        "styleId":"style:F_ReportStyle","itemId":"style-item:F_ProbeFont"});
+    let mut color = font.clone();
+    color["itemId"] = "style-item:F_ProbeColor".into();
+    let font_read = "metadata/styleFontHeightOverride";
+    let font_preview = "metadata/styleFontHeightOverridePreview";
+    let font_apply = "metadata/styleFontHeightOverrideApply";
+    let color_read = "metadata/styleColorOverride";
+    let color_preview = "metadata/styleColorOverridePreview";
+    let color_apply = "metadata/styleColorOverrideApply";
+    let first = client.request(font_read, &font);
+    color["snapshot"] = client.request(color_read, &color)["snapshot"].clone();
+    color["value"] = "#BADA55".into();
+    color["outputSnapshot"] = client.request(color_preview, &color)["outputSnapshot"].clone();
+    let rgb_edit = client.request(color_apply, &color);
+    let after_rgb = original.replace("#FF00FF", "#BADA55");
+    assert_eq!(fs::read_to_string(&body).unwrap(), after_rgb);
+
+    font["generation"] = rgb_edit["generation"].clone();
+    let fresh = client.request(font_read, &font);
+    assert_eq!(fresh["value"], first["value"]);
+    assert_ne!(fresh["snapshot"], first["snapshot"]);
+    font["snapshot"] = fresh["snapshot"].clone();
+    font["value"] = "22,5".into();
+    font["outputSnapshot"] = client.request(font_preview, &font)["outputSnapshot"].clone();
+    let late_rgb = after_rgb.replace("#BADA55", "#AA1B2C");
+    fs::write(&body, &late_rgb).unwrap();
+    assert!(client.response(font_apply, &font)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), late_rgb);
+    let fresh = client.request(font_read, &font);
+    assert_eq!(fresh["value"], first["value"]);
+    font["snapshot"] = fresh["snapshot"].clone();
+    font["outputSnapshot"] = client.request(font_preview, &font)["outputSnapshot"].clone();
+    let font_edit = client.request(font_apply, &font);
+    let after_font = late_rgb.replace("height=\"24\"", "height=\"22.5\"");
+    assert_eq!(fs::read_to_string(&body).unwrap(), after_font);
+
+    font["generation"] = font_edit["generation"].clone();
+    let stale_original = first["value"].as_str().unwrap();
+    let latest = client.request(font_read, &font);
+    assert_eq!(latest["value"], "22.5");
+    assert_ne!(latest["value"], stale_original);
+    assert!(client.response(font_preview, &font)["error"].is_object());
+    assert_eq!(fs::read_to_string(&body).unwrap(), after_font);
+    client.finish();
+}

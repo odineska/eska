@@ -1,11 +1,11 @@
 //! Localized grouping, semantic labels and optional terminal styling.
 
-use super::{WorkspaceFileDiff, analysis::NamedSemanticDiff, order::TreeOrder, raw::raw_code};
+use super::{WorkspaceFileDiff, analysis::NamedSemanticDiff, order::TreeOrder};
 use crate::{
     cli::{
         changes::{
             display_path, metadata_group_rank, metadata_kind, render_metadata_path,
-            render_semantic_object, semantic_event_key, semantic_object_group,
+            render_semantic_object, semantic_object_group,
         },
         localization::{LocalizationValue, Localizer},
     },
@@ -13,12 +13,16 @@ use crate::{
         diff::{
             DisplayTarget, ProjectDiff, RevisionProjectDiff, WorkspaceDiff, WorkspaceRevisionDiff,
         },
+        metadata_model::{MetadataKind, PropertyKey},
         semantic::{self, SemanticDiff, SemanticEvent, SemanticEventKind},
     },
     vcs::status::Change,
 };
 use gix::bstr::ByteSlice;
-use std::io::{self, IsTerminal};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, IsTerminal},
+};
 
 /// Separate member sections from workspace-owned files in human output.
 pub(super) fn render_workspace_human(
@@ -242,11 +246,12 @@ fn render_grouped<'a>(
             styled,
         ));
         changes.sort_by_cached_key(|row| order.key(&row.0));
-        let rows: Vec<_> = changes
-            .into_iter()
-            .map(|(_, label, state)| (label, state))
-            .collect();
-        append_state_groups(&mut lines, &rows, localizer, styled);
+        append_file_groups(
+            &mut lines,
+            changes.into_iter().map(|(_, label, state)| (label, state)),
+            localizer,
+            styled,
+        );
     }
     if !other_files.is_empty() {
         lines.push(String::new());
@@ -254,40 +259,70 @@ fn render_grouped<'a>(
             &format!("{}:", localizer.text("diff-other-files")),
             styled,
         ));
-        other_files.sort_by(|left, right| {
-            state_sort_key(left.1)
-                .cmp(&state_sort_key(right.1))
-                .then_with(|| left.0.cmp(&right.0))
-        });
-        append_state_groups(&mut lines, &other_files, localizer, styled);
+        other_files.sort_by(|left, right| left.0.cmp(&right.0));
+        append_file_groups(&mut lines, other_files, localizer, styled);
     }
     lines.join("\n")
 }
 
-/// Label consecutive equal states without reordering their targets.
-fn append_state_groups(
+fn append_file_groups(
     lines: &mut Vec<String>,
-    changes: &[(String, HumanState)],
+    changes: impl IntoIterator<Item = (String, HumanState)>,
     localizer: &Localizer,
     styled: bool,
 ) {
-    let mut start = 0;
-    while start < changes.len() {
-        let state = changes[start].1;
-        let end = changes[start..]
-            .iter()
-            .position(|(_, candidate)| *candidate != state)
-            .map_or(changes.len(), |offset| start + offset);
-        let count = end - start;
-        let marker_change = marker_change(state);
-        let title = human_state_title(state, localizer);
-        lines.push(style_state_heading(&title, count, marker_change, styled));
+    append_lifecycle_groups(
+        lines,
+        changes.into_iter().map(|(label, state)| {
+            let detail = match state {
+                HumanState::Revision(_) => None,
+                HumanState::Index(_) => Some(localizer.text("diff-index")),
+                HumanState::Worktree(_) => Some(localizer.text("diff-worktree")),
+                HumanState::IndexAndWorktree { index, worktree } if index == worktree => {
+                    Some(localizer.text("diff-index-and-worktree"))
+                }
+                HumanState::IndexAndWorktree { .. } => Some(human_state_title(state, localizer)),
+            };
+            (
+                marker_change(state),
+                annotated_target(label, detail.as_deref()),
+            )
+        }),
+        localizer,
+        styled,
+    );
+}
+
+/// Collect each status exactly once, keeping the incoming tree order inside its bucket.
+fn append_lifecycle_groups(
+    lines: &mut Vec<String>,
+    changes: impl IntoIterator<Item = (Change, String)>,
+    localizer: &Localizer,
+    styled: bool,
+) {
+    let mut groups = BTreeMap::<_, (Change, Vec<_>)>::new();
+    for (state, target) in changes {
+        groups
+            .entry(change_rank(state))
+            .or_insert_with(|| (state, Vec::new()))
+            .1
+            .push(target);
+    }
+    for (state, targets) in groups.into_values() {
+        let title = localizer.text(change_group_key(state));
+        lines.push(style_state_heading(&title, targets.len(), state, styled));
         lines.extend(
-            changes[start..end]
+            targets
                 .iter()
-                .map(|(target, _)| format_change(target, marker_change, styled)),
+                .map(|target| format_change(target, state, styled)),
         );
-        start = end;
+    }
+}
+
+fn annotated_target(target: String, detail: Option<&str>) -> String {
+    match detail.filter(|value| !value.is_empty()) {
+        Some(value) => format!("{target} [{value}]"),
+        None => target,
     }
 }
 
@@ -335,27 +370,12 @@ const fn marker_change(state: HumanState) -> Change {
     }
 }
 
-/// Keep state groups deterministic across locales.
-const fn state_sort_key(state: HumanState) -> (u8, char, char) {
-    match state {
-        HumanState::Index(change) => (change_rank(change), raw_code(Some(change)), raw_code(None)),
-        HumanState::Revision(change) | HumanState::Worktree(change) => {
-            (change_rank(change), raw_code(None), raw_code(Some(change)))
-        }
-        HumanState::IndexAndWorktree { index, worktree } => (
-            change_rank(marker_change(state)),
-            raw_code(Some(index)),
-            raw_code(Some(worktree)),
-        ),
-    }
-}
-
 /// Order change groups independently of their translated labels.
 const fn change_rank(change: Change) -> u8 {
     match change {
-        Change::Modified => 0,
+        Change::Deleted => 0,
         Change::Added => 1,
-        Change::Deleted => 2,
+        Change::Modified => 2,
         Change::TypeChanged => 3,
         Change::Conflict => 4,
         Change::Untracked => 5,
@@ -459,8 +479,20 @@ pub(super) fn render_semantic_human(
     if diff.is_empty() {
         return localizer.text("diff-semantic-clean");
     }
-    let mut aggregated = std::collections::BTreeMap::new();
+    let mut aggregated = BTreeMap::new();
+    let detailed_properties: BTreeSet<_> = diff
+        .events()
+        .iter()
+        .filter(|event| event.kind() == SemanticEventKind::MetadataAttributeChanged)
+        .map(|event| (event.object().id(), event.stage(), event.path()))
+        .collect();
     for event in diff.events() {
+        if event.covered_module()
+            || event.kind() == SemanticEventKind::ObjectChanged
+                && detailed_properties.contains(&(event.object().id(), event.stage(), event.path()))
+        {
+            continue;
+        }
         let group = semantic_object_group(event.object().id()).to_owned();
         let object = render_semantic_object(event.object().id(), localizer);
         let target = semantic_event_target(event, &object, localizer);
@@ -471,18 +503,20 @@ pub(super) fn render_semantic_human(
                 target,
                 event.kind(),
                 event.location(),
+                event.changed_properties(),
             ))
             .and_modify(|stage: &mut SemanticHumanStage| stage.merge(event.stage()))
             .or_insert_with(|| SemanticHumanStage::from(event.stage()));
     }
     let mut groups: std::collections::BTreeMap<String, Vec<SemanticHumanChange>> =
         std::collections::BTreeMap::new();
-    for ((group, object, target, kind, location), stage) in aggregated {
+    for ((group, object, target, kind, location, properties), stage) in aggregated {
         groups.entry(group).or_default().push(SemanticHumanChange {
             object: object.to_owned(),
             target,
             location,
             kind,
+            properties: properties.to_vec(),
             stage,
         });
     }
@@ -492,10 +526,19 @@ pub(super) fn render_semantic_human(
             .cmp(&metadata_group_rank(&right.0))
             .then_with(|| left.0.cmp(&right.0))
     });
-    let mut lines = vec![style_header(
-        &localizer.text("diff-semantic-events"),
-        styled,
-    )];
+    let mut title = localizer.text("diff-semantic-events");
+    if diff
+        .events()
+        .iter()
+        .all(|event| event.stage() == semantic::ChangeStage::Revision)
+    {
+        title = format!(
+            "{} — {}:",
+            title.trim_end_matches(':'),
+            localizer.text("diff-semantic-revision")
+        );
+    }
+    let mut lines = vec![style_header(&title, styled)];
     for (group, changes) in groups {
         lines.push(String::new());
         lines.push(style_metadata_group(
@@ -539,6 +582,7 @@ struct SemanticHumanChange {
     target: String,
     location: Option<semantic::SourceLocation>,
     kind: SemanticEventKind,
+    properties: Vec<PropertyKey>,
     stage: SemanticHumanStage,
 }
 
@@ -574,57 +618,106 @@ impl From<semantic::ChangeStage> for SemanticHumanStage {
     }
 }
 
-/// Append event/stage subgroups with the same hierarchy and styling as file-level diff.
+/// Keep the change type as a row annotation rather than a repeated subheading.
 fn append_semantic_event_groups(
     lines: &mut Vec<String>,
-    mut changes: Vec<SemanticHumanChange>,
+    changes: Vec<SemanticHumanChange>,
     order: &TreeOrder,
     localizer: &Localizer,
     styled: bool,
 ) {
-    changes.sort_by(|left, right| {
-        semantic_event_sort_key(left)
-            .cmp(&semantic_event_sort_key(right))
-            .then_with(|| location_sort_key(left.location).cmp(&location_sort_key(right.location)))
-            .then_with(|| {
-                semantic_declaration_rank(left.kind).cmp(&semantic_declaration_rank(right.kind))
-            })
-            .then_with(|| left.target.cmp(&right.target))
-    });
-    changes.sort_by_cached_key(|change| order.key(&change.object));
-    let mut start = 0;
-    while start < changes.len() {
-        let kind = semantic_event_group_kind(changes[start].kind);
-        let stage = changes[start].stage;
-        let end = changes[start..]
-            .iter()
-            .position(|candidate| {
-                semantic_event_group_kind(candidate.kind) != kind || candidate.stage != stage
-            })
-            .map_or(changes.len(), |offset| start + offset);
-        let title = format!(
-            "{} — {}",
-            localizer.text(semantic_event_group_key(kind)),
-            localizer.text(semantic_stage_key(stage))
-        );
-        let change = semantic_event_change(kind);
-        lines.push(style_state_heading(&title, end - start, change, styled));
-        lines.extend(
-            changes[start..end]
-                .iter()
-                .map(|change| format_change(&change.target, semantic_event_change(kind), styled)),
-        );
-        start = end;
+    let mut rows = BTreeMap::<_, Vec<_>>::new();
+    for change in changes {
+        rows.entry((
+            change_rank(semantic_event_change(change.kind)),
+            change.object,
+            change.target,
+            change.location,
+            change.stage,
+        ))
+        .or_default()
+        .push((change.kind, change.properties));
     }
+    let mut rows: Vec<_> = rows.into_iter().collect();
+    rows.sort_by_cached_key(|((status, object, _, location, stage), kinds)| {
+        (
+            *status,
+            order.key(object),
+            // Preserve the object's summary before its routines, then BSL source order.
+            u8::from(
+                kinds
+                    .iter()
+                    .all(|(kind, _)| semantic_event_kind_rank(*kind) == 3),
+            ),
+            location_sort_key(*location),
+            kinds
+                .iter()
+                .map(|(kind, _)| semantic_event_kind_rank(*kind))
+                .min()
+                .unwrap_or_default(),
+            semantic_stage_rank(*stage),
+        )
+    });
+    let changes = rows
+        .into_iter()
+        .map(|((_, object, target, _, stage), mut kinds)| {
+            kinds.sort_by_key(|(kind, _)| semantic_event_kind_rank(*kind));
+            let change = semantic_event_change(kinds[0].0);
+            let owner = object
+                .rsplit('/')
+                .next()
+                .and_then(|segment| segment.split(':').next())
+                .and_then(|key| {
+                    MetadataKind::ALL
+                        .iter()
+                        .copied()
+                        .find(|kind| kind.as_str() == key)
+                });
+            let mut details = Vec::new();
+            for (kind, properties) in kinds {
+                if kind == SemanticEventKind::MetadataAttributeChanged && !properties.is_empty() {
+                    let names = properties
+                        .iter()
+                        .map(|key| {
+                            localizer
+                                .property_caption(owner, key)
+                                .unwrap_or_else(|| key.name.clone())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    details.push(names);
+                } else if let Some(key) = semantic_detail_key(kind) {
+                    let label = localizer.text(key);
+                    if !details.contains(&label) {
+                        details.push(label);
+                    }
+                }
+            }
+            if stage != SemanticHumanStage::Revision {
+                details.push(localizer.text(semantic_stage_key(stage)));
+            }
+            let detail = details.join("; ");
+            (change, annotated_target(target, Some(&detail)))
+        });
+    append_lifecycle_groups(lines, changes, localizer, styled);
 }
 
-/// Sort modified, added and removed semantic events like ordinary diff states.
-const fn semantic_event_sort_key(change: &SemanticHumanChange) -> (u8, u8, u8) {
-    (
-        change_rank(semantic_event_change(change.kind)),
-        semantic_event_kind_rank(semantic_event_group_kind(change.kind)),
-        semantic_stage_rank(change.stage),
-    )
+/// Routines show their kind in the target already.
+const fn semantic_detail_key(kind: SemanticEventKind) -> Option<&'static str> {
+    match kind {
+        SemanticEventKind::ObjectChanged => Some("diff-semantic-detail-object"),
+        SemanticEventKind::MetadataAttributeChanged => Some("diff-semantic-detail-properties"),
+        SemanticEventKind::ModuleChanged => Some("diff-semantic-detail-module"),
+        SemanticEventKind::FormChanged => Some("diff-semantic-detail-form"),
+        SemanticEventKind::ObjectAdded
+        | SemanticEventKind::ObjectRemoved
+        | SemanticEventKind::MethodAdded
+        | SemanticEventKind::MethodRemoved
+        | SemanticEventKind::MethodChanged
+        | SemanticEventKind::FunctionAdded
+        | SemanticEventKind::FunctionRemoved
+        | SemanticEventKind::FunctionChanged => None,
+    }
 }
 
 /// Keep routines in their declaration order inside one metadata object.
@@ -632,36 +725,6 @@ const fn location_sort_key(location: Option<semantic::SourceLocation>) -> (usize
     match location {
         Some(location) => (location.line, location.column),
         None => (usize::MAX, usize::MAX),
-    }
-}
-
-/// Break ties deterministically when routine coordinates are unavailable or equal.
-const fn semantic_declaration_rank(kind: SemanticEventKind) -> u8 {
-    match kind {
-        SemanticEventKind::FunctionAdded
-        | SemanticEventKind::FunctionRemoved
-        | SemanticEventKind::FunctionChanged => 1,
-        _ => 0,
-    }
-}
-
-/// Group procedures and functions by lifecycle without changing their machine event kinds.
-const fn semantic_event_group_kind(kind: SemanticEventKind) -> SemanticEventKind {
-    match kind {
-        SemanticEventKind::FunctionAdded => SemanticEventKind::MethodAdded,
-        SemanticEventKind::FunctionRemoved => SemanticEventKind::MethodRemoved,
-        SemanticEventKind::FunctionChanged => SemanticEventKind::MethodChanged,
-        other => other,
-    }
-}
-
-/// Select human-only routine group labels while retaining existing labels elsewhere.
-const fn semantic_event_group_key(kind: SemanticEventKind) -> &'static str {
-    match kind {
-        SemanticEventKind::MethodAdded => "diff-semantic-routine-added",
-        SemanticEventKind::MethodRemoved => "diff-semantic-routine-removed",
-        SemanticEventKind::MethodChanged => "diff-semantic-routine-changed",
-        other => semantic_event_key(other),
     }
 }
 

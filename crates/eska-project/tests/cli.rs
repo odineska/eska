@@ -22,6 +22,8 @@ mod common_picture;
 mod common_spreadsheet_template;
 #[path = "cli/common_text_template.rs"]
 mod common_text_template;
+#[path = "cli/external_expression.rs"]
+mod external_expression;
 #[path = "cli/libraries.rs"]
 mod libraries;
 #[path = "cli/metadata_creation.rs"]

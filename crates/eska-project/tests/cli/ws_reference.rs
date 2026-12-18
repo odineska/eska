@@ -18,16 +18,8 @@ fn contract(operations: &[&str]) -> String {
 #[test]
 fn ws_reference_cli_roundtrip_validates_preview_and_preserves_descriptor() {
     for version in ["2.20", "2.22"] {
-        let stand = TestDir::new();
-        let source = stand.0.join("src");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(
-            stand.0.join("eska.toml"),
-            "[project]\ntype='configuration'\n",
-        )
-        .unwrap();
+        let (stand, source) = ws_stand(version);
         let root = source.join("Configuration.xml");
-        fs::write(&root, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects/></Configuration></MetaDataObject>")).unwrap();
         let descriptor = source.join("WSReferences/Example.xml");
         let body = source.join("WSReferences/Example/Ext/WSDefinition.xml");
         create_reference(&stand.0, &descriptor, &body);
@@ -116,7 +108,79 @@ fn ws_reference_cli_roundtrip_validates_preview_and_preserves_descriptor() {
         assert_eq!(fs::read_to_string(&body).unwrap(), v2);
         assert_eq!(fs::read_to_string(&descriptor).unwrap(), desc_before);
         assert_eq!(fs::read(&root).unwrap(), root_before);
+        if version == "2.20" {
+            verify_native_contract(&stand.0, &wsdl, &request_path, &body, &descriptor, &root);
+        }
     }
+}
+
+fn ws_stand(version: &str) -> (TestDir, std::path::PathBuf) {
+    let stand = TestDir::new();
+    let source = stand.0.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        stand.0.join("eska.toml"),
+        "[project]\ntype='configuration'\n",
+    )
+    .unwrap();
+    let root = source.join("Configuration.xml");
+    fs::write(&root, format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects/></Configuration></MetaDataObject>")).unwrap();
+    (stand, source)
+}
+
+fn verify_native_contract(
+    project: &std::path::Path,
+    wsdl: &std::path::Path,
+    request: &std::path::Path,
+    body: &std::path::Path,
+    descriptor: &std::path::Path,
+    configuration: &std::path::Path,
+) {
+    // Actual 8.3.27.2342 re-export, with line endings normalized in the fixture.
+    const NATIVE: &str =
+        include_str!("../../../../tests/fixtures/ws-reference/native-8327-document-literal.wsdl");
+    let state = || {
+        success(
+            &command(project, "ru")
+                .args(["metadata", "ws-reference", "--object", ID])
+                .output()
+                .unwrap(),
+        )["result"]
+            .clone()
+    };
+    let run = |operation: &str| {
+        success(
+            &command(project, "ru")
+                .args(["metadata", operation])
+                .arg(request)
+                .arg("--wsdl")
+                .arg(wsdl)
+                .output()
+                .unwrap(),
+        )["result"]
+            .clone()
+    };
+    let before = [body, descriptor, configuration].map(|p| fs::read(p).unwrap());
+    fs::write(wsdl, NATIVE).unwrap();
+    let mut plan = json!({"schemaVersion":1,"objectId":ID,"snapshot":state()["snapshot"]});
+    fs::write(request, plan.to_string()).unwrap();
+    let preview = run("ws-reference-preview");
+    assert_eq!(preview["after"]["namespace"], "urn:eska:offline");
+    assert_eq!(
+        preview["after"]["ports"],
+        json!([{"service":"ProbeService","port":"ProbePort","operations":["Echo","Probe"]}])
+    );
+    assert_eq!(
+        [body, descriptor, configuration].map(|p| fs::read(p).unwrap()),
+        before
+    );
+    plan["outputSnapshot"] = preview["outputSnapshot"].clone();
+    fs::write(request, plan.to_string()).unwrap();
+    run("ws-reference-apply");
+    assert_eq!(fs::read(body).unwrap(), NATIVE.as_bytes());
+    assert_eq!(fs::read(descriptor).unwrap(), before[1]);
+    assert_eq!(fs::read(configuration).unwrap(), before[2]);
+    assert_eq!(state()["contract"], preview["after"]);
 }
 
 fn verify_rejected_contracts(

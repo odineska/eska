@@ -86,6 +86,16 @@ impl MetadataHandler<'_> {
             MetadataCommand::XdtoTypes(_)
             | MetadataCommand::XdtoTypePreview(_)
             | MetadataCommand::XdtoTypeApply(_) => xdto_command(project, &self.args.command),
+            MetadataCommand::RoleDirectRelations(args) => {
+                let id = |value: &Option<String>| {
+                    serde_json::from_value::<Option<ObjectId>>(json!(value))
+                        .map_err(|_| failure("invalid_request"))
+                };
+                project
+                    .role_direct_relations(id(&args.object)?.as_ref(), id(&args.role)?.as_ref())
+                    .map(|links| json!(links))
+                    .map_err(crate::ide::authoring::object_failure)
+            }
             command => {
                 resource_command(project, command).unwrap_or_else(|| self.execute_property(project))
             }
@@ -427,12 +437,26 @@ fn resource_command(
         | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
             spreadsheet_template_command(project, command)
         }
+        _ => return non_template_resource_command(project, command),
+    })
+}
+
+fn non_template_resource_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Option<Result<Value, Value>> {
+    Some(match command {
         MetadataCommand::RoleRights(_)
         | MetadataCommand::RoleRightsPreview(_)
-        | MetadataCommand::RoleRightsApply(_) => role_rights_command(project, command),
+        | MetadataCommand::RoleRightsApply(_)
+        | MetadataCommand::RoleRestrictionPreview(_)
+        | MetadataCommand::RoleRestrictionApply(_) => role_rights_command(project, command),
         MetadataCommand::StyleColorOverride(_)
         | MetadataCommand::StyleColorOverridePreview(_)
-        | MetadataCommand::StyleColorOverrideApply(_) => {
+        | MetadataCommand::StyleColorOverrideApply(_)
+        | MetadataCommand::StyleFontHeightOverride(_)
+        | MetadataCommand::StyleFontHeightOverridePreview(_)
+        | MetadataCommand::StyleFontHeightOverrideApply(_) => {
             style_color_override_command(project, command)
         }
         MetadataCommand::CommonPicture(_)
@@ -1302,16 +1326,29 @@ fn style_color_override_command(
     let parse_id =
         |id: &Value| serde_json::from_value(id.clone()).map_err(|_| failure("invalid_request"));
     let fail = crate::ide::authoring::object_failure;
+    let font = matches!(
+        command,
+        MetadataCommand::StyleFontHeightOverride(_)
+            | MetadataCommand::StyleFontHeightOverridePreview(_)
+            | MetadataCommand::StyleFontHeightOverrideApply(_)
+    );
     match command {
-        MetadataCommand::StyleColorOverride(args) => project
-            .style_color_override(
-                &parse_id(&json!(args.style))?,
-                &parse_id(&json!(args.item))?,
-            )
+        MetadataCommand::StyleColorOverride(args)
+        | MetadataCommand::StyleFontHeightOverride(args) => {
+            let style = parse_id(&json!(args.style))?;
+            let item = parse_id(&json!(args.item))?;
+            if font {
+                project.style_font_height_override(&style, &item)
+            } else {
+                project.style_color_override(&style, &item)
+            }
             .map(|state| json!(state))
-            .map_err(fail),
+            .map_err(fail)
+        }
         MetadataCommand::StyleColorOverridePreview(args)
-        | MetadataCommand::StyleColorOverrideApply(args) => {
+        | MetadataCommand::StyleColorOverrideApply(args)
+        | MetadataCommand::StyleFontHeightOverridePreview(args)
+        | MetadataCommand::StyleFontHeightOverrideApply(args) => {
             let input = read_input(
                 &args.input,
                 &[
@@ -1328,21 +1365,32 @@ fn style_color_override_command(
                     .as_str()
                     .ok_or_else(|| failure("invalid_request"))
             };
-            let output = if matches!(command, MetadataCommand::StyleColorOverrideApply(_)) {
+            let output = if matches!(
+                command,
+                MetadataCommand::StyleColorOverrideApply(_)
+                    | MetadataCommand::StyleFontHeightOverrideApply(_)
+            ) {
                 Some(text("outputSnapshot")?)
             } else {
                 None
             };
-            project
-                .edit_style_color_override(
-                    &parse_id(&input["styleId"])?,
-                    &parse_id(&input["itemId"])?,
-                    text("snapshot")?,
-                    text("value")?,
-                    output,
-                )
-                .map(|edit| json!(edit))
-                .map_err(fail)
+            let style = parse_id(&input["styleId"])?;
+            let item = parse_id(&input["itemId"])?;
+            let edit = if font {
+                ProjectSession::edit_style_font_height_override
+            } else {
+                ProjectSession::edit_style_color_override
+            };
+            edit(
+                project,
+                &style,
+                &item,
+                text("snapshot")?,
+                text("value")?,
+                output,
+            )
+            .map(|edit| json!(edit))
+            .map_err(fail)
         }
         _ => Err(failure("invalid_request")),
     }
@@ -1368,10 +1416,13 @@ fn role_rights_command(
                 .map(|value| parse_id(&json!(value)))
                 .transpose()?;
             let labels = crate::ide::dto::Labels::new().map_err(|_| failure("localization"))?;
-            project
-                .role_rights(object.as_ref(), role.as_ref())
-                .map(|state| crate::ide::authoring::role_rights_result(&labels, &state))
-                .map_err(object_failure)
+            if args.restrictions {
+                project.role_rights_with_restrictions(object.as_ref(), role.as_ref())
+            } else {
+                project.role_rights(object.as_ref(), role.as_ref())
+            }
+            .map(|state| crate::ide::authoring::role_rights_result(&labels, &state))
+            .map_err(object_failure)
         }
         MetadataCommand::RoleRightsPreview(args) | MetadataCommand::RoleRightsApply(args) => {
             let input = read_input(
@@ -1407,8 +1458,52 @@ fn role_rights_command(
                 .map(|result| json!(result))
                 .map_err(object_failure)
         }
+        MetadataCommand::RoleRestrictionPreview(args)
+        | MetadataCommand::RoleRestrictionApply(args) => role_restriction_command(
+            project,
+            &args.input,
+            matches!(command, MetadataCommand::RoleRestrictionApply(_)),
+        ),
         _ => Err(failure("invalid_request")),
     }
+}
+
+fn role_restriction_command(
+    project: &mut ProjectSession,
+    path: &std::path::Path,
+    apply: bool,
+) -> Result<Value, Value> {
+    let input = read_input(
+        path,
+        &[
+            "schemaVersion",
+            "objectId",
+            "roleId",
+            "snapshot",
+            "change",
+            "outputSnapshot",
+        ],
+    )?;
+    let parse_id =
+        |name| serde_json::from_value(input[name].clone()).map_err(|_| failure("invalid_request"));
+    let text = |name| {
+        input[name]
+            .as_str()
+            .ok_or_else(|| failure("invalid_request"))
+    };
+    let change =
+        serde_json::from_value(input["change"].clone()).map_err(|_| failure("invalid_request"))?;
+    let output = apply.then(|| text("outputSnapshot")).transpose()?;
+    project
+        .edit_role_restriction_condition(
+            &parse_id("objectId")?,
+            &parse_id("roleId")?,
+            text("snapshot")?,
+            &change,
+            output,
+        )
+        .map(|output| json!(output))
+        .map_err(crate::ide::authoring::object_failure)
 }
 
 fn common_picture_command(

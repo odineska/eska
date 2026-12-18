@@ -1,11 +1,11 @@
 use super::super::{
     json::{SemanticErrorDetailDocument, SemanticErrorDocument, change_name, semantic_error_code},
-    raw::render_raw,
+    raw::{raw_code, render_raw},
 };
 
 use super::{
     HumanState, SemanticHumanChange, SemanticHumanStage, append_semantic_event_groups,
-    change_marker, human_state_title, raw_code, render_human,
+    change_marker, human_state_title, render_human,
 };
 use crate::{
     cli::localization::{Locale, Localizer},
@@ -150,6 +150,44 @@ fn human_output_groups_logical_metadata() {
     }
 }
 
+/// Multiple facets on the same target under a revision form one row in one status block.
+#[test]
+fn semantic_facets_share_one_row_per_status_and_target() {
+    let localizer = Localizer::try_new(Locale::RuRu).unwrap();
+    let target = "Справочник.Пример";
+    let changes = [
+        SemanticEventKind::ObjectChanged,
+        SemanticEventKind::MetadataAttributeChanged,
+        SemanticEventKind::ModuleChanged,
+        SemanticEventKind::FormChanged,
+    ]
+    .into_iter()
+    .map(|kind| SemanticHumanChange {
+        object: "catalog:Пример".to_owned(),
+        target: target.to_owned(),
+        location: None,
+        kind,
+        properties: Vec::new(),
+        stage: SemanticHumanStage::Revision,
+    })
+    .collect();
+    let mut plain = Vec::new();
+    append_semantic_event_groups(
+        &mut plain,
+        changes,
+        &super::TreeOrder::default(),
+        &localizer,
+        false,
+    );
+    assert_eq!(
+        plain,
+        [
+            "  Изменены (1):",
+            "    ✎ Справочник.Пример [объект; свойства; модуль; форма]"
+        ]
+    );
+}
+
 /// Semantic groups reuse localized headings, counts, markers and the TTY color palette.
 #[test]
 fn semantic_groups_match_file_diff_presentation() {
@@ -160,6 +198,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Обмен — Процедура.Выполнить (4, 2)".to_owned(),
             location: Some(SourceLocation { line: 4, column: 2 }),
             kind: SemanticEventKind::MethodChanged,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Worktree,
         },
         SemanticHumanChange {
@@ -167,6 +206,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Обмен — Функция.Значение (9, 1)".to_owned(),
             location: Some(SourceLocation { line: 9, column: 1 }),
             kind: SemanticEventKind::FunctionChanged,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Worktree,
         },
         SemanticHumanChange {
@@ -174,6 +214,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Новый".to_owned(),
             location: None,
             kind: SemanticEventKind::ObjectAdded,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Index,
         },
     ];
@@ -187,13 +228,11 @@ fn semantic_groups_match_file_diff_presentation() {
     );
     let plain = plain.join("\n");
     assert!(
-        plain.contains(
-            "Изменён метод — в рабочей копии (2):\n    ✎ ОбщийМодуль.Обмен — Процедура.Выполнить (4, 2)"
-        ),
+        plain.contains("Изменены (2):\n    ✎ ОбщийМодуль.Обмен — Процедура.Выполнить (4, 2)"),
         "{plain}"
     );
     assert!(
-        plain.contains("Добавлен объект — в индексе (1):\n    + ОбщийМодуль.Новый"),
+        plain.contains("Добавлены (1):\n    + ОбщийМодуль.Новый"),
         "{plain}"
     );
     assert!(!plain.contains("\x1b["), "{plain:?}");
@@ -206,6 +245,7 @@ fn semantic_groups_match_file_diff_presentation() {
             target: "ОбщийМодуль.Обмен — Процедура.Выполнить (4, 2)".to_owned(),
             location: Some(SourceLocation { line: 4, column: 2 }),
             kind: SemanticEventKind::MethodChanged,
+            properties: Vec::new(),
             stage: SemanticHumanStage::Worktree,
         }],
         &super::TreeOrder::default(),

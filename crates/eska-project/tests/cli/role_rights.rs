@@ -497,3 +497,232 @@ fn object_scope_fixture(
     fs::write(&rights, INITIAL).unwrap();
     (src, rights, config, INITIAL)
 }
+
+fn cli_restriction_fixture(rights: &'static str) -> (TestDir, [(&'static str, &'static str); 4]) {
+    let dir = TestDir::new();
+    let root = &dir.0;
+    let src = root.join("src");
+    let parts = [
+        (
+            "Configuration.xml",
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Test</Name><CompatibilityMode>Version8_3_27</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Document>Заявка</Document></ChildObjects></Configuration></MetaDataObject>"#,
+        ),
+        (
+            "Roles/Operator.xml",
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Operator</Name></Properties></Role></MetaDataObject>"#,
+        ),
+        (
+            "Documents/Заявка.xml",
+            include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml"),
+        ),
+        ("Roles/Operator/Ext/Rights.xml", rights),
+    ];
+    for (rel, text) in parts {
+        let path = src.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fs::write(
+        root.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    (dir, parts)
+}
+
+#[test]
+fn cli_role_restrictions_reads_the_selected_native_role_without_writes() {
+    let (dir, parts) = cli_restriction_fixture(include_str!(
+        "../fixtures/role-restrictions-2.20/local-template-call.xml"
+    ));
+    let root = &dir.0;
+    let src = root.join("src");
+    let run = |args: &[&str]| {
+        command(root, "en")
+            .args(["metadata", "role-rights"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let old = success(&run(&[
+        "--object",
+        "document:Заявка",
+        "--role",
+        "role:Operator",
+    ]));
+    assert!(
+        !old["result"]
+            .as_object()
+            .unwrap()
+            .contains_key("restrictions")
+    );
+    let new = success(&run(&[
+        "--object",
+        "document:Заявка",
+        "--role",
+        "role:Operator",
+        "--restrictions",
+    ]));
+    assert_eq!(
+        new["result"]["restrictions"]["rights"][0]["blocks"][0]["templateReference"],
+        json!({"name":"ProbeRule","provenance":"localDefinition"})
+    );
+    assert_eq!(new["result"]["restrictions"]["writable"], false);
+    assert!(!run(&["--restrictions"]).status.success());
+    for (rel, text) in parts {
+        assert_eq!(fs::read(src.join(rel)).unwrap(), text.as_bytes());
+    }
+}
+
+#[test]
+fn cli_role_restriction_requires_an_exact_review_and_writes_only_rights_xml() {
+    let old = include_str!("../fixtures/role-restrictions-2.20/write-fieldless-before.xml");
+    let expected = include_str!("../fixtures/role-restrictions-2.20/write-fieldless-after.xml");
+    let (dir, parts) = cli_restriction_fixture(old);
+    let root = &dir.0;
+    let read = command(root, "en")
+        .args([
+            "metadata",
+            "role-rights",
+            "--object",
+            "document:Заявка",
+            "--role",
+            "role:Operator",
+            "--restrictions",
+        ])
+        .output()
+        .unwrap();
+    let snapshot = success(&read)["result"]["snapshot"].clone();
+    let mut request = json!({"schemaVersion":1,"objectId":"document:Заявка",
+        "roleId":"role:Operator","snapshot":snapshot,
+        "change":{"blockIndex":0,"before":"ГДЕ ИСТИНА","condition":"ГДЕ ЛОЖЬ"}});
+    let rights = root.join("src/Roles/Operator/Ext/Rights.xml");
+    let run = |method, request: &serde_json::Value| {
+        let path = root.join("request.json");
+        fs::write(&path, request.to_string()).unwrap();
+        command(root, "en")
+            .args(["metadata", method])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    assert!(!run("role-restriction-apply", &request).status.success());
+    let planned = success(&run("role-restriction-preview", &request));
+    assert_eq!(fs::read_to_string(&rights).unwrap(), old);
+    assert_eq!(planned["result"]["paths"].as_array().unwrap().len(), 1);
+    request["outputSnapshot"] = planned["result"]["outputSnapshot"].clone();
+    let mut wrong = request.clone();
+    wrong["change"]["before"] = json!("#ProbeRule()");
+    assert!(!run("role-restriction-apply", &wrong).status.success());
+    assert_eq!(fs::read_to_string(&rights).unwrap(), old);
+    success(&run("role-restriction-apply", &request));
+    assert!(!run("role-restriction-apply", &request).status.success());
+    assert_eq!(fs::read_to_string(&rights).unwrap(), expected);
+    for (rel, text) in parts {
+        if rel != "Roles/Operator/Ext/Rights.xml" {
+            assert_eq!(
+                fs::read(root.join("src").join(rel)).unwrap(),
+                text.as_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn cli_role_restrictions_reads_native_windows_xml_without_writes() {
+    let rights = include_str!("../fixtures/role-restrictions-2.22/explicit-false.xml");
+    let (dir, parts) = cli_restriction_fixture(rights);
+    let root = &dir.0;
+    let src = root.join("src");
+    let config = parts[0]
+        .1
+        .replace("2.20", "2.22")
+        .replace("Version8_3_27", "Version8_5_4");
+    let role = parts[1].1.replace("2.20", "2.22");
+    let document = include_str!("../fixtures/role-restrictions-2.22/Заявка.xml");
+    let manifest = root.join("eska.toml");
+    let version = "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n";
+    fs::write(&manifest, version).unwrap();
+    let files = [
+        (parts[0].0, config.as_str()),
+        (parts[1].0, role.as_str()),
+        (parts[2].0, document),
+        (parts[3].0, rights),
+    ];
+    for (path, text) in files {
+        fs::write(src.join(path), text).unwrap();
+    }
+    let run = |extended| {
+        let mut cmd = command(root, "en");
+        cmd.args([
+            "metadata",
+            "role-rights",
+            "--object",
+            "document:Заявка",
+            "--role",
+            "role:Operator",
+        ]);
+        if extended {
+            cmd.arg("--restrictions");
+        }
+        cmd.output().unwrap()
+    };
+    let old = success(&run(false));
+    let mut read = success(&run(true));
+    let detail = read["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("restrictions")
+        .unwrap();
+    assert_eq!(old, read);
+    assert_eq!(
+        detail["rights"][0]["blocks"][0]["fields"],
+        json!(["Number", "Ref"])
+    );
+    let denied = read["result"]["rights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Read")
+        .unwrap();
+    assert_eq!(denied["declared"], true);
+    assert_eq!(denied["enabled"], false);
+    fs::write(&manifest, version.replace("8.5.4.2072", "8.5.4.2028")).unwrap();
+    assert!(run(false).status.success());
+    assert!(!run(true).status.success());
+    for (path, text) in files {
+        assert_eq!(fs::read(src.join(path)).unwrap(), text.as_bytes());
+    }
+}
+
+#[test]
+fn cli_role_direct_relations_reads_explicit_false_rls_without_writes() {
+    let body = include_str!("../fixtures/role-restrictions-2.20/explicit-false.xml");
+    let (dir, parts) = cli_restriction_fixture(body);
+    let root = &dir.0;
+    let run = |args: &[&str]| {
+        command(root, "en")
+            .args(["metadata", "role-direct-relations"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let objects = success(&run(&["--role", "role:Operator"]));
+    assert_eq!(objects["result"]["complete"], true);
+    assert_eq!(objects["result"]["matches"][0]["id"], "document:Заявка");
+    let roles = success(&run(&["--object", "document:Заявка"]));
+    assert_eq!(roles["result"]["complete"], true);
+    assert_eq!(roles["result"]["matches"][0]["id"], "role:Operator");
+    assert!(!run(&[]).status.success());
+    assert!(
+        !run(&["--role", "role:Operator", "--object", "document:Заявка"])
+            .status
+            .success()
+    );
+    for (rel, text) in parts {
+        assert_eq!(
+            fs::read(root.join("src").join(rel)).unwrap(),
+            text.as_bytes()
+        );
+    }
+}

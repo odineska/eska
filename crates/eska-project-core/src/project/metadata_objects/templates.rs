@@ -34,12 +34,11 @@ pub fn required_properties_at(
     kind: MetadataKind,
     id: &crate::project::metadata_model::ObjectId,
 ) -> &'static [&'static str] {
-    if crate::project::metadata_edit::type_sets::scoped_domain(id)
-        == Some(crate::project::metadata_edit::TypeDomain::CubeDimension)
-    {
-        &["Type"]
-    } else {
-        required_properties(kind)
+    use crate::project::metadata_edit::{TypeDomain, type_sets};
+    match type_sets::scoped_domain(id) {
+        Some(TypeDomain::CubeDimension) => &["Type"],
+        Some(TypeDomain::CubeMeasure) => &["NameInDataSource"],
+        _ => required_properties(kind),
     }
 }
 
@@ -355,7 +354,10 @@ fn defaults(kind: MetadataKind, name: &str, creation_variant: Option<&str>) -> S
         K::CommonPicture => "<AvailabilityForChoice>false</AvailabilityForChoice><AvailabilityForAppearance>false</AvailabilityForAppearance>".to_owned(),
         K::XDTOPackage => format!("<Namespace>urn:eska:{name}</Namespace>"),
         K::ExternalDataTable if creation_variant == Some("Expression") => "<TableType>Expression</TableType><NameInDataSource/><ExpressionInDataSource/><TableDataType>NonobjectData</TableDataType><KeyFields/><ReadOnly>true</ReadOnly>".to_owned(),
-        K::ExternalDataTable => format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>ObjectData</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>"),
+        K::ExternalDataTable => {
+            let data_type = if creation_variant == Some("NonobjectData") { "NonobjectData" } else { "ObjectData" };
+            format!("<TableType>Table</TableType><NameInDataSource>{name}</NameInDataSource><ExpressionInDataSource/><TableDataType>{data_type}</TableDataType><KeyFields/><ReadOnly>false</ReadOnly>")
+        }
         K::ExternalDataCube => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultRecordForm/><DefaultListForm/>"),
         K::ExternalDimensionTable => format!("<NameInDataSource>{name}</NameInDataSource><UseStandardCommands>false</UseStandardCommands><DefaultObjectForm/><DefaultListForm/><DefaultChoiceForm/>"),
         K::ExternalDataFunction => "<ReturnValue>false</ReturnValue><Type/><ExpressionInDataSource/>".to_owned(),

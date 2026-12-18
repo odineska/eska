@@ -234,6 +234,7 @@ fn inspect_status_entries(
     let mut versions_reader = None;
     let mut files = Vec::new();
     let mut display = BTreeMap::new();
+    let mut references = Vec::new();
     for entry in entries {
         let Some(path) =
             project_relative_path(repository.work_dir(), project.root(), entry.path.as_bstr())
@@ -262,6 +263,7 @@ fn inspect_status_entries(
             .flatten();
             record_metadata_stage(
                 &mut display,
+                &mut references,
                 &base,
                 entry.index,
                 versions.as_ref().and_then(|value| value.head.as_deref()),
@@ -270,6 +272,7 @@ fn inspect_status_entries(
             );
             record_metadata_stage(
                 &mut display,
+                &mut references,
                 &base,
                 entry.worktree,
                 versions.as_ref().and_then(|value| value.index.as_deref()),
@@ -291,6 +294,19 @@ fn inspect_status_entries(
             index: entry.index,
             worktree: entry.worktree,
         });
+    }
+    for (target, state, index) in references {
+        let row = display.entry(target.clone()).or_insert(DisplayChange {
+            target,
+            index: None,
+            worktree: None,
+        });
+        (if index {
+            &mut row.index
+        } else {
+            &mut row.worktree
+        })
+        .get_or_insert(state);
     }
     ProjectDiff {
         files,
@@ -479,6 +495,7 @@ fn revision_diff_from_entries(
 ) -> RevisionProjectDiff {
     let mut files = Vec::new();
     let mut display = BTreeMap::new();
+    let mut references = Vec::new();
     for entry in changes {
         let Some(path) =
             project_relative_path(repository.work_dir(), project.root(), entry.path.as_bstr())
@@ -507,17 +524,18 @@ fn revision_diff_from_entries(
             } else {
                 None
             };
-            for metadata_path in refined_metadata_paths(
+            for (metadata_path, state, reference_only) in refined_metadata_changes(
                 &base,
                 entry.change,
                 versions.as_ref().map(|value| value.0.as_slice()),
                 versions.as_ref().map(|value| value.1.as_slice()),
             ) {
-                record_revision_display(
-                    &mut display,
-                    DisplayTarget::Metadata(metadata_path),
-                    entry.change,
-                );
+                let target = DisplayTarget::Metadata(metadata_path);
+                if reference_only {
+                    references.push((target, state));
+                } else {
+                    record_revision_display(&mut display, target, state);
+                }
             }
         } else {
             record_revision_display(
@@ -530,6 +548,11 @@ fn revision_diff_from_entries(
             path,
             change: entry.change,
         });
+    }
+    for (target, change) in references {
+        display
+            .entry(target.clone())
+            .or_insert(RevisionDisplayChange { target, change });
     }
     RevisionProjectDiff {
         comparison,
@@ -627,6 +650,7 @@ fn source_relative_path(
 /// Refine a modified descriptor into changed child identities when both snapshots parse.
 fn record_metadata_stage(
     display: &mut BTreeMap<DisplayTarget, DisplayChange>,
+    references: &mut Vec<(DisplayTarget, Change, bool)>,
     base: &MetadataPath,
     change: Option<Change>,
     before: Option<&[u8]>,
@@ -636,11 +660,15 @@ fn record_metadata_stage(
     let Some(change) = change else {
         return;
     };
-    for path in refined_metadata_paths(base, change, before, after) {
+    for (path, state, reference_only) in refined_metadata_changes(base, change, before, after) {
+        if reference_only {
+            references.push((DisplayTarget::Metadata(path), state, index));
+            continue;
+        }
         let (index_change, worktree_change) = if index {
-            (Some(change), None)
+            (Some(state), None)
         } else {
-            (None, Some(change))
+            (None, Some(state))
         };
         record_display(
             display,
@@ -651,29 +679,42 @@ fn record_metadata_stage(
     }
 }
 
-/// Refine a modified owner descriptor into exact changed children when both blobs parse.
-fn refined_metadata_paths(
+/// Refine a parsed descriptor without removing independent owner changes or ambiguous registration.
+fn refined_metadata_changes(
     base: &MetadataPath,
     change: Change,
     before: Option<&[u8]>,
     after: Option<&[u8]>,
-) -> Vec<MetadataPath> {
-    if change != Change::Modified {
-        return vec![base.clone()];
+) -> Vec<(MetadataPath, Change, bool)> {
+    if let (Change::Modified, Some(before), Some(after)) = (change, before, after)
+        && let Some(paths) = metadata::changed_children(before, after)
+    {
+        if !paths.is_empty() {
+            return paths
+                .iter()
+                .map(|suffix| (base.with_suffix(suffix), change, false))
+                .collect();
+        }
+        if let Some(references) = metadata::changed_child_references(before, after)
+            && !references.is_empty()
+        {
+            return references
+                .into_iter()
+                .map(|(child, added)| {
+                    (
+                        base.with_suffix(&[child]),
+                        if added {
+                            Change::Added
+                        } else {
+                            Change::Deleted
+                        },
+                        true,
+                    )
+                })
+                .collect();
+        }
     }
-    before
-        .zip(after)
-        .and_then(|(before, after)| metadata::changed_children(before, after))
-        .filter(|paths| !paths.is_empty())
-        .map_or_else(
-            || vec![base.clone()],
-            |paths| {
-                paths
-                    .iter()
-                    .map(|suffix| base.with_suffix(suffix))
-                    .collect()
-            },
-        )
+    vec![(base.clone(), change, false)]
 }
 
 /// Merge backing files that represent one logical target in a revision comparison.
@@ -772,6 +813,7 @@ mod tests {
         let mut display = std::collections::BTreeMap::new();
         record_metadata_stage(
             &mut display,
+            &mut Vec::new(),
             &base,
             Some(Change::Modified),
             Some(before.as_bytes()),

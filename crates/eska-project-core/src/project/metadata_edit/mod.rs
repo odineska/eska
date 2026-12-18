@@ -24,7 +24,7 @@ pub(crate) mod references;
 mod schema;
 pub(in crate::project) use schema::style_rgb_schema;
 mod standard;
-mod style_font_height;
+pub(crate) mod style_font_height;
 pub(crate) mod type_links;
 pub(crate) mod type_sets;
 pub(crate) mod types;

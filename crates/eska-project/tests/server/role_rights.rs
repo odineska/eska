@@ -6828,3 +6828,869 @@ fn denied_accounting_totals_descriptors(xml: &str) -> [(String, bool); 6] {
         ),
     ]
 }
+
+fn open_restriction_session(root: &Path, minor: u32, writable: bool) -> (Client, Value) {
+    let mut client = Client::new(root, "ru");
+    let hello = client.request(
+        "initialize",
+        &json!({
+            "apiVersion":{"major":1,"minor":minor},
+            "client":{"name":"restrictions","version":"1"}, "allowPropertyEdits":writable
+        }),
+    );
+    assert_eq!(
+        hello["capabilities"]["roleRestrictionsRead"] == true,
+        minor >= 117
+    );
+    assert_eq!(
+        hello["capabilities"]["roleRestrictionEditing"] == true,
+        minor >= 118 && writable
+    );
+    let open = client.request("workspace/open", &json!({
+        "start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+    }));
+    let p = &open["projects"][0];
+    (
+        client,
+        json!({"sessionId":open["sessionId"],"projectId":p["projectId"],"generation":p["generation"],
+        "objectId":"document:Заявка","roleId":"role:Operator"}),
+    )
+}
+
+#[test]
+fn role_restrictions_preserve_native_declarations_and_check_old_contract() {
+    let mut fixture = NativeRoleProfile::new(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        "<Document>Заявка</Document>",
+        String::new(),
+    );
+    let descriptor = include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml");
+    let doc = write_role_profile_file(&fixture.root, "Documents/Заявка.xml", descriptor);
+    let fields = include_str!("../fixtures/role-restrictions-2.20/two-fields.xml");
+    fixture.old_rights = fields.to_owned();
+    fixture.write_rights();
+    let (mut old, mut args) = open_restriction_session(&fixture.root, 116, false);
+    assert!(
+        !old.request("metadata/roleRights", &args)
+            .as_object()
+            .unwrap()
+            .contains_key("restrictions")
+    );
+    args["includeRestrictions"] = json!(true);
+    assert_eq!(
+        old.response("metadata/roleRights", &args)["error"]["code"],
+        -32601
+    );
+    old.finish();
+    let (mut client, mut args) = open_restriction_session(&fixture.root, 117, false);
+    let baseline = client.request("metadata/roleRights", &args);
+    args["includeRestrictions"] = json!(true);
+    let mut extra = client.request("metadata/roleRights", &args);
+    let restrictions = extra
+        .as_object_mut()
+        .unwrap()
+        .remove("restrictions")
+        .unwrap();
+    assert_eq!(extra, baseline);
+    assert_eq!(restrictions["writable"], false);
+    assert_eq!(
+        restrictions["rights"][0]["blocks"][0]["fields"],
+        json!(["Number", "Ref"])
+    );
+    assert_restriction_cases(&fixture, &mut client, &args);
+    assert_restriction_opaque(&fixture, &mut client, &args, fields);
+    assert_restriction_profile_denied(&fixture, &mut client, &args, fields);
+    assert_eq!(fs::read_to_string(doc).unwrap(), descriptor);
+    assert_eq!(
+        fs::read_to_string(&fixture.config).unwrap(),
+        fixture.config_xml
+    );
+    assert_eq!(fs::read_to_string(&fixture.role).unwrap(), fixture.role_xml);
+    client.finish();
+}
+
+fn assert_restriction_cases(fixture: &NativeRoleProfile, client: &mut Client, args: &Value) {
+    for (xml, enabled, fields, provenance) in [
+        (
+            include_str!("../fixtures/role-restrictions-2.20/two-blocks.xml"),
+            true,
+            vec![json!([]), json!(["Ref"])],
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.20/fieldless.xml"),
+            true,
+            vec![json!([])],
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.20/explicit-false.xml"),
+            false,
+            vec![json!(["Number", "Ref"])],
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.20/local-template.xml"),
+            true,
+            vec![json!([])],
+            Some("localDefinition"),
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.20/missing.xml"),
+            true,
+            vec![json!([])],
+            Some("noLocalDefinition"),
+        ),
+    ] {
+        fs::write(&fixture.body, xml).unwrap();
+        let state = client.request("metadata/roleRights", args);
+        let right = state["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "Read")
+            .unwrap();
+        assert_eq!(right["enabled"], enabled);
+        assert_eq!(right["declared"], true);
+        assert_eq!(right["editable"], false);
+        assert_eq!(right["restricted"], true);
+        let rls = &state["restrictions"];
+        let blocks = rls["rights"][0]["blocks"].as_array().unwrap();
+        assert_eq!(
+            blocks
+                .iter()
+                .map(|b| b["fields"].clone())
+                .collect::<Vec<_>>(),
+            fields
+        );
+        assert_eq!(
+            blocks[0]["templateReference"]["provenance"].as_str(),
+            provenance
+        );
+        if blocks.len() == 2 {
+            assert_eq!(blocks[0]["condition"], "ГДЕ ИСТИНА");
+            assert_eq!(blocks[1]["condition"], "ГДЕ ЛОЖЬ");
+        }
+        if provenance == Some("localDefinition") {
+            assert_eq!(
+                rls["templates"],
+                json!([{"name":"ProbeRule","condition":"ГДЕ ИСТИНА","unmodeledXml":false}])
+            );
+        }
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), xml);
+    }
+}
+
+fn assert_restriction_opaque(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+    fields: &str,
+) {
+    let source = fields.replace("<field>Number</field>", "<field>Ref</field><vendor:extra xmlns:vendor='urn:fixture'/>")
+        .replace("<field>Ref</field>\r\n\t\t\t\t<condition>", "<field>Number</field>\r\n\t\t\t\t<condition>")
+        .replace("ГДЕ ИСТИНА", "#МойШаблон()")
+        .replace("</Rights>", "<restrictionTemplate><name>МойШаблон</name><condition>ГДЕ ИСТИНА</condition></restrictionTemplate><restrictionTemplate><name>МойШаблон</name><condition>ГДЕ ЛОЖЬ</condition></restrictionTemplate></Rights>");
+    for (xml, provenance) in [
+        (
+            source.clone(),
+            json!({"name":"МойШаблон","provenance":"ambiguousLocalDefinition"}),
+        ),
+        (source.replace("#МойШаблон()", "#МойШаблон(1)"), Value::Null),
+    ] {
+        fs::write(&fixture.body, &xml).unwrap();
+        let state = client.request("metadata/roleRights", args);
+        let block = &state["restrictions"]["rights"][0]["blocks"][0];
+        assert_eq!(block["fields"], json!(["Ref", "Number"]));
+        assert_eq!(block["templateReference"], provenance);
+        assert_eq!(block["unmodeledXml"], true);
+        assert_eq!(
+            state["restrictions"]["templates"].as_array().unwrap().len(),
+            2
+        );
+        let read = state["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Read")
+            .unwrap();
+        assert_eq!(read["editable"], false);
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), xml);
+    }
+    let missing_call = include_str!("../fixtures/role-restrictions-2.20/missing-call.xml");
+    fs::write(&fixture.body, missing_call).unwrap();
+    let state = client.request("metadata/roleRights", args);
+    assert_eq!(
+        state["restrictions"]["rights"][0]["blocks"][0]["templateReference"]["provenance"],
+        "noLocalDefinition"
+    );
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), missing_call);
+}
+
+fn assert_restriction_profile_denied(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+    fields: &str,
+) {
+    let mut missing = args.clone();
+    missing.as_object_mut().unwrap().remove("objectId");
+    assert!(
+        client
+            .response("metadata/roleRights", &missing)
+            .get("error")
+            .is_some()
+    );
+    let unexpected = fields.replace("setForNewObjects>false", "setForNewObjects>true");
+    fs::write(&fixture.body, &unexpected).unwrap();
+    assert!(
+        client
+            .response("metadata/roleRights", args)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), unexpected);
+    fs::write(&fixture.body, fields).unwrap();
+    let alternate = fixture.config_xml.replace(
+        "InterfaceCompatibilityMode>Taxi",
+        "InterfaceCompatibilityMode>Version8_2",
+    );
+    fs::write(&fixture.config, &alternate).unwrap();
+    assert!(
+        client
+            .response("metadata/roleRights", args)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), fields);
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), alternate);
+    fs::write(&fixture.config, &fixture.config_xml).unwrap();
+}
+
+#[test]
+fn role_restriction_writes_only_the_reviewed_native_literal() {
+    check_restriction_write(
+        include_str!("../fixtures/role-restrictions-2.20/write-fieldless-before.xml"),
+        include_str!("../fixtures/role-restrictions-2.20/write-fieldless-after.xml"),
+        json!({"blockIndex":0,"before":"ГДЕ ИСТИНА","condition":"ГДЕ ЛОЖЬ"}),
+        &json!([]),
+    );
+    check_restriction_write(
+        include_str!("../fixtures/role-restrictions-2.20/write-two-fields-before.xml"),
+        include_str!("../fixtures/role-restrictions-2.20/write-two-fields-after.xml"),
+        json!({"blockIndex":1,"before":"ГДЕ ЛОЖЬ","condition":"ГДЕ ИСТИНА"}),
+        &json!(["Number", "Ref"]),
+    );
+}
+
+fn check_restriction_write(old: &str, expected: &str, change: Value, fields: &Value) {
+    let fixture = NativeRoleProfile::new(
+        "2.20",
+        "8.3.27.2342",
+        "Version8_3_27",
+        "<Document>Заявка</Document>",
+        old.to_owned(),
+    );
+    let descriptor = include_str!("../fixtures/role-rights-document-input-string-2.20/Заявка.xml");
+    let doc = write_role_profile_file(&fixture.root, "Documents/Заявка.xml", descriptor);
+    fixture.write_rights();
+    for (minor, enabled) in [(117, true), (118, false)] {
+        let (mut client, mut args) = open_restriction_session(&fixture.root, minor, enabled);
+        refresh_role_review(&mut client, &mut args);
+        args["change"] = change.clone();
+        let err = client.response("metadata/roleRestrictionPreview", &args);
+        assert!(err.get("error").is_some(), "{err}");
+        if minor < 118 {
+            assert_eq!(err["error"]["code"], -32601);
+        }
+        client.finish();
+    }
+    let (mut client, mut args) = open_restriction_session(&fixture.root, 118, true);
+    refresh_role_review(&mut client, &mut args);
+    args["change"] = change;
+    assert_restriction_forgery_denied(&fixture, &mut client, &args);
+    let planned = client.request("metadata/roleRestrictionPreview", &args);
+    assert_eq!(planned["right"], "Read");
+    assert_eq!(planned.get("fields"), Some(fields));
+    assert_eq!(planned["blockIndex"], args["change"]["blockIndex"]);
+    assert_eq!(planned["before"], args["change"]["before"]);
+    assert_eq!(planned["after"], args["change"]["condition"]);
+    assert_only_operator_rights_written(&planned);
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), old);
+    assert!(
+        client
+            .response("metadata/roleRestrictionApply", &args)
+            .get("error")
+            .is_some()
+    );
+    args["outputSnapshot"] = planned["outputSnapshot"].clone();
+    assert_restriction_stale_denied(&fixture, &mut client, &args);
+    let applied = client.request("metadata/roleRestrictionApply", &args);
+    for key in [
+        "snapshot",
+        "outputSnapshot",
+        "right",
+        "blockIndex",
+        "fields",
+        "before",
+        "after",
+        "paths",
+    ] {
+        assert_eq!(applied[key], planned[key], "{key}");
+    }
+    assert_ne!(applied["generation"], planned["generation"]);
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), expected);
+    assert_eq!(fs::read_to_string(doc).unwrap(), descriptor);
+    assert_eq!(
+        fs::read_to_string(&fixture.config).unwrap(),
+        fixture.config_xml
+    );
+    assert_eq!(fs::read_to_string(&fixture.role).unwrap(), fixture.role_xml);
+    client.finish();
+}
+
+fn assert_restriction_forgery_denied(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+) {
+    for (key, value) in [
+        ("condition", json!("")),
+        ("condition", json!("#ProbeRule()")),
+        ("condition", json!("ГДЕ ИМЯ = 1")),
+        ("condition", args["change"]["before"].clone()),
+        ("blockIndex", json!(99)),
+        ("right", json!("Update")),
+    ] {
+        let mut bad = args.clone();
+        bad["change"][key] = value;
+        assert!(
+            client
+                .response("metadata/roleRestrictionPreview", &bad)
+                .get("error")
+                .is_some()
+        );
+    }
+    let mut bad = args.clone();
+    bad["objectId"] = json!("document:Another");
+    assert!(
+        client
+            .response("metadata/roleRestrictionPreview", &bad)
+            .get("error")
+            .is_some()
+    );
+    let mut legacy = args.clone();
+    legacy["changes"] = json!([{"name":"Read","enabled":false}]);
+    assert!(
+        client
+            .response("metadata/roleRightsPreview", &legacy)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.body).unwrap(),
+        fixture.old_rights
+    );
+}
+
+fn assert_restriction_stale_denied(fixture: &NativeRoleProfile, client: &mut Client, args: &Value) {
+    let base = fixture.old_rights.as_str();
+    let mut output_forged = args.clone();
+    output_forged["outputSnapshot"] = json!("forged");
+    assert!(
+        client
+            .response("metadata/roleRestrictionApply", &output_forged)
+            .get("error")
+            .is_some()
+    );
+    let config_edit = fixture.config_xml.replace(
+        "InterfaceCompatibilityMode>Taxi",
+        "InterfaceCompatibilityMode>Version8_2",
+    );
+    fs::write(&fixture.config, &config_edit).unwrap();
+    assert!(
+        client
+            .response("metadata/roleRestrictionApply", args)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(fs::read_to_string(&fixture.config).unwrap(), config_edit);
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), base);
+    fs::write(&fixture.config, &fixture.config_xml).unwrap();
+    for xml in [
+        base.replace("ГДЕ 1 = 1", "ГДЕ 2 = 2"),
+        base.replace("<condition>ГДЕ", "<condition xmlns='urn:unknown'>ГДЕ"),
+        base.replace("ГДЕ 1 = 1", "#ProbeRule()"),
+        base.replace("setForNewObjects>false", "setForNewObjects>true"),
+        base.replace(
+            "<value>true</value>\r\n\t\t\t<restrictionByCondition>",
+            "<value>false</value>\r\n\t\t\t<restrictionByCondition>",
+        ),
+        base.replace(
+            "<condition>ГДЕ 1 = 1</condition>",
+            "<condition>ГДЕ 1 = 1</condition><extension/>",
+        ),
+    ] {
+        assert_ne!(xml, base);
+        fs::write(&fixture.body, &xml).unwrap();
+        assert!(
+            client
+                .response("metadata/roleRestrictionApply", args)
+                .get("error")
+                .is_some()
+        );
+        let mut fresh = args.clone();
+        refresh_role_review(client, &mut fresh);
+        assert!(
+            client
+                .response("metadata/roleRestrictionPreview", &fresh)
+                .get("error")
+                .is_some()
+        );
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), xml);
+    }
+    fs::write(&fixture.body, base).unwrap();
+}
+
+#[test]
+fn role_restrictions_reads_windows_854_but_never_enables_its_writer() {
+    let source = include_str!("../fixtures/role-restrictions-2.22/two-blocks.xml");
+    let fixture = NativeRoleProfile::new(
+        "2.22",
+        "8.5.4.2072",
+        "Version8_5_4",
+        "<Document>Заявка</Document>",
+        source.to_owned(),
+    );
+    let descriptor = include_str!("../fixtures/role-restrictions-2.22/Заявка.xml");
+    let doc = write_role_profile_file(&fixture.root, "Documents/Заявка.xml", descriptor);
+    fixture.write_rights();
+    let (mut client, mut args) = open_restriction_session(&fixture.root, 118, true);
+    let ordinary = client.request("metadata/roleRights", &args);
+    args["includeRestrictions"] = json!(true);
+    let mut result = client.request("metadata/roleRights", &args);
+    let detail = result
+        .as_object_mut()
+        .unwrap()
+        .remove("restrictions")
+        .unwrap();
+    assert_eq!(ordinary, result);
+    assert_eq!(detail["writable"], false);
+    assert_eq!(
+        detail["rights"][0]["blocks"],
+        json!([
+            {"fields":[],"condition":"ГДЕ ИСТИНА","unmodeledXml":false},
+            {"fields":["Ref"],"condition":"ГДЕ ЛОЖЬ","unmodeledXml":false}
+        ])
+    );
+    assert_windows_restriction_records(&fixture, &mut client, &args);
+    assert_windows_restriction_boundaries(&fixture, &mut client, &args, (&doc, descriptor));
+    client.finish();
+}
+
+fn assert_windows_restriction_records(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+) {
+    for (xml, enabled, fields, provenance) in [
+        (
+            include_str!("../fixtures/role-restrictions-2.22/two-fields.xml"),
+            true,
+            json!(["Number", "Ref"]),
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/fieldless.xml"),
+            true,
+            json!([]),
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/explicit-false.xml"),
+            false,
+            json!(["Number", "Ref"]),
+            None,
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/local-template-call.xml"),
+            true,
+            json!([]),
+            Some("localDefinition"),
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/missing-call.xml"),
+            true,
+            json!([]),
+            Some("noLocalDefinition"),
+        ),
+        (
+            include_str!("../fixtures/role-restrictions-2.22/missing.xml"),
+            true,
+            json!([]),
+            Some("noLocalDefinition"),
+        ),
+    ] {
+        fs::write(&fixture.body, xml).unwrap();
+        let data = client.request("metadata/roleRights", args);
+        let read = data["rights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "Read")
+            .unwrap();
+        assert_eq!(read["declared"], true);
+        assert_eq!(read["enabled"], enabled);
+        assert_eq!(read["editable"], false);
+        assert_eq!(read["restricted"], true);
+        let block = &data["restrictions"]["rights"][0]["blocks"][0];
+        assert_eq!(block["fields"], fields);
+        assert_eq!(
+            block["templateReference"]["provenance"].as_str(),
+            provenance
+        );
+        if provenance == Some("localDefinition") {
+            assert_eq!(data["restrictions"]["templates"][0]["name"], "ProbeRule");
+        }
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), xml);
+    }
+}
+
+fn assert_windows_restriction_boundaries(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    args: &Value,
+    (doc, descriptor): (&Path, &str),
+) {
+    // Match the exact structural writer gate from 2.20, so that the test can only reject
+    // because of the authoring-version check, not an unmatched sibling condition.
+    let write_shaped = fixture.old_rights.replace("ГДЕ ЛОЖЬ", "ГДЕ 1 = 1");
+    assert_ne!(write_shaped, fixture.old_rights);
+    for xml in [&fixture.old_rights, &write_shaped] {
+        fs::write(&fixture.body, xml).unwrap();
+        let read = client.request("metadata/roleRights", args);
+        let mut edit = args.clone();
+        edit["snapshot"] = read["snapshot"].clone();
+        edit["change"] = json!({"blockIndex":0,"before":"ГДЕ ИСТИНА","condition":"ГДЕ ЛОЖЬ"});
+        let preview = client.response("metadata/roleRestrictionPreview", &edit);
+        assert_eq!(
+            preview["error"]["data"]["details"]["reason"], "unsupported_role_restrictions_edit",
+            "{preview}"
+        );
+        edit["outputSnapshot"] = json!("invalid");
+        let applied = client.response("metadata/roleRestrictionApply", &edit);
+        assert_eq!(
+            applied["error"]["data"]["details"]["reason"], "unsupported_role_restrictions_edit",
+            "{applied}"
+        );
+        assert_eq!(fs::read_to_string(&fixture.body).unwrap(), *xml);
+    }
+    for (path, old, updated) in [
+        (
+            fixture.body.as_path(),
+            write_shaped.as_str(),
+            write_shaped.replace("setForNewObjects>false", "setForNewObjects>true"),
+        ),
+        (
+            fixture.config.as_path(),
+            fixture.config_xml.as_str(),
+            fixture.config_xml.replace(
+                "ConfigurationExtensionCompatibilityMode>Version8_5_4",
+                "ConfigurationExtensionCompatibilityMode>DontUse",
+            ),
+        ),
+        (
+            doc,
+            descriptor,
+            descriptor.replace(
+                "<Name>Заявка</Name>",
+                "<Name>Заявка</Name><ObjectBelonging>Adopted</ObjectBelonging>",
+            ),
+        ),
+    ] {
+        assert_ne!(old, updated);
+        fs::write(path, &updated).unwrap();
+        assert!(
+            client
+                .response("metadata/roleRights", args)
+                .get("error")
+                .is_some()
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), updated);
+        fs::write(path, old).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&fixture.body).unwrap(), write_shaped);
+}
+
+#[test]
+fn role_direct_relations_filter_declared_pairs_and_reports_incomplete() {
+    check_direct_relations("2.20", "8.3.27.2342", "Version8_3_27");
+    check_direct_relations("2.22", "8.5.4.2072", "Version8_5_4");
+}
+
+fn direct_relations_fixture(version: &str, build: &str, compatibility: &str) -> NativeRoleProfile {
+    let rights = |body: &str| {
+        format!(
+            r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="{version}"><setForNewObjects>true</setForNewObjects>{body}</Rights>"#
+        )
+    };
+    let primary = rights(
+        r"<object><name>Configuration.Test</name><right><name>ThinClient</name><value>false</value></right></object>
+        <object><name>Catalog.People</name><right><name>Read</name><value>false</value><restrictionByCondition><condition>ГДЕ ИСТИНА</condition></restrictionByCondition></right></object>
+        <object><name>Catalog.Nothing</name><right><name>Posting</name><value>true</value></right><right><name>FutureRight</name><value>true</value></right></object>
+        <object><name>Catalog.Nothing.Attribute.Tag</name><right><name>View</name><value>true</value></right></object>",
+    );
+    let fixture = NativeRoleProfile::new(
+        version,
+        build,
+        compatibility,
+        "<Catalog>People</Catalog><Catalog>Nothing</Catalog><Role>Reader</Role><Role>Default</Role><Role>Unknown</Role><Role>Broken</Role><Role>Missing</Role><Role>Ambiguous</Role><Role>Ambiguous</Role><Role>NoDescriptor</Role><Role>TooLarge</Role>",
+        primary,
+    );
+    let descriptor = |kind, name, suffix: u8| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><{kind} uuid="22222222-2222-4222-8222-2222222222{suffix:02}"><Properties><Name>{name}</Name></Properties></{kind}></MetaDataObject>"#
+        )
+    };
+    for (i, name) in ["People", "Nothing"].iter().enumerate() {
+        write_role_profile_file(
+            &fixture.root,
+            &format!("Catalogs/{name}.xml"),
+            &descriptor("Catalog", name, u8::try_from(i + 10).unwrap()),
+        );
+    }
+    for (i, name) in [
+        "Reader",
+        "Default",
+        "Unknown",
+        "Broken",
+        "Missing",
+        "Ambiguous",
+        "TooLarge",
+    ]
+    .iter()
+    .enumerate()
+    {
+        write_role_profile_file(
+            &fixture.root,
+            &format!("Roles/{name}.xml"),
+            &descriptor("Role", name, u8::try_from(i + 20).unwrap()),
+        );
+    }
+    for (name, body) in [
+        (
+            "Reader",
+            rights(
+                r"<object><name>Catalog.People</name><right><name>Read</name><value>true</value></right></object>",
+            ),
+        ),
+        ("Default", rights("")),
+        (
+            "Unknown",
+            rights(
+                r"<object><name>Catalog.People</name><right><name>FutureRight</name><value>true</value></right></object><object><name>Catalog.People.Attribute.Sub</name><right><name>Read</name><value>true</value></right></object>",
+            ),
+        ),
+        ("Broken", "<broken>".to_owned()),
+        ("Ambiguous", rights("")),
+    ] {
+        write_role_profile_file(
+            &fixture.root,
+            &format!("Roles/{name}/Ext/Rights.xml"),
+            &body,
+        );
+    }
+    let large = write_role_profile_file(&fixture.root, "Roles/TooLarge/Ext/Rights.xml", "");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(large)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    fixture.write_rights();
+    fixture
+}
+
+fn direct_relation_context(root: &Path, minor: u32) -> (Client, Value) {
+    let mut client = Client::new(root, "ru");
+    let hello = client.request(
+        "initialize",
+        &json!({
+            "apiVersion":{"major":1,"minor":minor},"allowPropertyEdits":false,
+            "client":{"name":"direct-role-relations","version":"1"}
+        }),
+    );
+    assert_eq!(
+        hello["capabilities"]["roleDirectRelations"] == true,
+        minor >= 119
+    );
+    let open = client.request("workspace/open", &json!({
+        "start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false
+    }));
+    let project = &open["projects"][0];
+    let args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"]});
+    (client, args)
+}
+
+fn relation_ids(result: &Value, key: &str) -> Vec<String> {
+    result[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn check_direct_relations(version: &str, build: &str, compatibility: &str) {
+    let fixture = direct_relations_fixture(version, build, compatibility);
+    let (mut client, args) = direct_relation_context(&fixture.root, 119);
+    let mut role = args.clone();
+    role["roleId"] = json!("role:Operator");
+    let result = client.request("metadata/roleDirectRelations", &role);
+    assert_eq!(result["complete"], true);
+    assert_eq!(
+        relation_ids(&result, "matches"),
+        ["catalog:People", "configuration:Test"]
+    );
+    assert_eq!(result["matches"][1]["scope"], "configuration");
+    assert_eq!(result["truncated"], false);
+    let mut object = args.clone();
+    object["objectId"] = json!("catalog:People");
+    let result = client.request("metadata/roleDirectRelations", &object);
+    assert_eq!(result["complete"], false);
+    assert_eq!(result["truncated"], false);
+    assert_eq!(
+        relation_ids(&result, "matches"),
+        ["role:Operator", "role:Reader"]
+    );
+    let faults: Vec<_> = result["incomplete"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap(), row["reason"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        faults,
+        [
+            ("role:Ambiguous", "registryAmbiguous"),
+            ("role:Broken", "rightsInvalid"),
+            ("role:Missing", "rightsUnavailable"),
+            ("role:NoDescriptor", "descriptorUnavailable"),
+            ("role:TooLarge", "rightsUnavailable")
+        ]
+    );
+    assert_role_relation_freshness(&fixture, &mut client, &object, &role);
+    assert!(
+        client
+            .response("metadata/roleDirectRelations", &args)
+            .get("error")
+            .is_some()
+    );
+    object["roleId"] = json!("role:Reader");
+    assert!(
+        client
+            .response("metadata/roleDirectRelations", &object)
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.body).unwrap(),
+        fixture.old_rights
+    );
+    client.finish();
+
+    let (mut legacy, mut old) = direct_relation_context(&fixture.root, 118);
+    old["roleId"] = json!("role:Operator");
+    assert_eq!(
+        legacy.response("metadata/roleDirectRelations", &old)["error"]["code"],
+        -32601
+    );
+    let plain = legacy.request("metadata/roleRights", &old);
+    assert!(plain["roles"].is_array() && plain.get("matches").is_none());
+    legacy.finish();
+}
+
+fn assert_role_relation_freshness(
+    fixture: &NativeRoleProfile,
+    client: &mut Client,
+    object: &Value,
+    role: &Value,
+) {
+    let reader = fixture
+        .body
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join("Reader/Ext/Rights.xml");
+    let raw = fs::read_to_string(&reader).unwrap();
+    let changed = raw.replace("Catalog.People", "Catalog.Nothing");
+    fs::write(&reader, &changed).unwrap();
+    let fresh = client.request("metadata/roleDirectRelations", object);
+    assert_eq!(relation_ids(&fresh, "matches"), ["role:Operator"]);
+    let mut nothing = object.clone();
+    nothing["objectId"] = json!("catalog:Nothing");
+    let added = client.request("metadata/roleDirectRelations", &nothing);
+    assert_eq!(relation_ids(&added, "matches"), ["role:Reader"]);
+    let mut broken = role.clone();
+    broken["roleId"] = json!("role:Broken");
+    let failure = client.request("metadata/roleDirectRelations", &broken);
+    assert_eq!(failure["complete"], false);
+    assert_eq!(failure["matches"], json!([]));
+    assert_eq!(failure["incomplete"][0]["reason"], "rightsInvalid");
+    assert_eq!(fs::read_to_string(&reader).unwrap(), changed);
+}
+#[test]
+fn extension_creation_rpc_registers_a_role_without_assigning_any_rights() {
+    assert_extension_creation_rpc("Customization");
+    assert_extension_creation_rpc("AddOn");
+}
+
+fn assert_extension_creation_rpc(purpose: &str) {
+    let stand = support::TestDir::new();
+    let source = stand.0.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        stand.0.join("eska.toml"),
+        "[project]\ntype='extension'\n[build]\nplatform_version='8.3.27.2342'\n",
+    )
+    .unwrap();
+    let file = source.join("Configuration.xml");
+    let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><NamePrefix>F_</NamePrefix></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
+    let xml = xml.replace(">Customization<", &format!(">{purpose}<"));
+    fs::write(&file, &xml).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":120},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
+    let open = client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &open["projects"][0];
+    let mut ctx = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"]});
+    let schema = client.request("metadata/objectSchema", &ctx);
+    assert!(schema["kinds"].as_array().unwrap().contains(&json!("Role")));
+    assert_eq!(schema["namePrefix"], "F_");
+    let mut request = ctx.clone();
+    request["request"] = json!({"operation":"create","kind":"Role","name":"F_Review"});
+    let preview = client.request("metadata/previewObject", &request);
+    assert_eq!(preview["objectId"], "role:F_Review");
+    assert_eq!(preview["files"].as_array().unwrap().len(), 3);
+    assert_eq!(fs::read_to_string(&file).unwrap(), xml);
+    let payload = source.join("Roles/F_Review/Ext/Rights.xml");
+    assert!(!payload.exists());
+    ctx["prepared"] = preview["prepared"].clone();
+    let mut forged = ctx.clone();
+    forged["prepared"]["expectedOutputSnapshot"] = "wrong".into();
+    assert!(client.response("metadata/applyObject", &forged)["error"].is_object());
+    assert!(!payload.exists());
+    let applied = client.request("metadata/applyObject", &ctx);
+    assert_eq!(applied["objectId"], "role:F_Review");
+    let rights = fs::read_to_string(payload).unwrap();
+    assert!(rights.contains("<setForNewObjects>false</setForNewObjects>"));
+    assert!(!rights.contains("<object>") && !rights.contains("<right>"));
+    assert!(
+        fs::read_to_string(file)
+            .unwrap()
+            .contains("<Role>F_Review</Role>")
+    );
+    assert!(client.response("metadata/applyObject", &ctx)["error"].is_object());
+    client.finish();
+}
