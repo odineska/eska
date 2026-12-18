@@ -7643,6 +7643,11 @@ fn assert_role_relation_freshness(
 }
 #[test]
 fn extension_creation_rpc_registers_a_role_without_assigning_any_rights() {
+    assert_extension_creation_rpc("Customization");
+    assert_extension_creation_rpc("AddOn");
+}
+
+fn assert_extension_creation_rpc(purpose: &str) {
     let stand = support::TestDir::new();
     let source = stand.0.join("src");
     fs::create_dir_all(&source).unwrap();
@@ -7653,7 +7658,8 @@ fn extension_creation_rpc_registers_a_role_without_assigning_any_rights() {
     .unwrap();
     let file = source.join("Configuration.xml");
     let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><NamePrefix>F_</NamePrefix></Properties><ChildObjects/></Configuration></MetaDataObject>"#;
-    fs::write(&file, xml).unwrap();
+    let xml = xml.replace(">Customization<", &format!(">{purpose}<"));
+    fs::write(&file, &xml).unwrap();
     let mut client = Client::new(&stand.0, "ru");
     client.request("initialize",&json!({"apiVersion":{"major":1,"minor":120},"client":{"name":"roles","version":"1"},"allowPropertyEdits":true}));
     let open = client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));

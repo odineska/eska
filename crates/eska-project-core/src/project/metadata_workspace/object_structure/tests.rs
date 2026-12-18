@@ -4168,6 +4168,49 @@ fn extension_own_common_picture_creates_descriptor_without_payload() {
     );
 }
 
+fn extension_role_profile_stand(
+    xml: &str,
+    compatibility: &str,
+    purpose: &str,
+    platform: &str,
+) -> (Stand, String) {
+    let stand = extension_stand(compatibility);
+    fs::write(
+        stand.0.join("eska.toml"),
+        format!("[project]\ntype='extension'\n[build]\nplatform_version='{platform}'\n"),
+    )
+    .unwrap();
+    let path = stand.source().join("Configuration.xml");
+    let original = fs::read_to_string(&path)
+        .unwrap()
+        .replace(r#"version="2.20""#, &format!(r#"version="{xml}""#))
+        .replace(">Customization<", &format!(">{purpose}<"));
+    fs::write(&path, &original).unwrap();
+    (stand, original)
+}
+
+#[test]
+fn patch_extension_remains_read_only_for_role_creation() {
+    let (stand, original) =
+        extension_role_profile_stand("2.20", "Version8_3_27", "Patch", "8.3.27.2342");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    assert!(matches!(
+        project.object_schema(None),
+        Err(ObjectError::Edit(EditError::ReadOnly))
+    ));
+    assert!(
+        project
+            .preview_object(&create_request(MetadataKind::Role, "F_Review", None))
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(stand.source().join("Configuration.xml")).unwrap(),
+        original
+    );
+    assert!(!stand.source().join("Roles").exists());
+}
+
 #[test]
 fn extension_role_creation_requires_the_confirmed_empty_rights_profile() {
     for (xml, compatibility, purpose, platform, allowed) in [
@@ -4192,7 +4235,8 @@ fn extension_role_creation_requires_the_confirmed_empty_rights_profile() {
             "8.3.27.2342",
             false,
         ),
-        ("2.20", "Version8_3_27", "AddOn", "8.3.27.2342", false),
+        ("2.20", "Version8_3_27", "AddOn", "8.3.27.2342", true),
+        ("2.22", "Version8_3_27", "AddOn", "8.3.27.2342", false),
         (
             "2.20",
             "Version8_3_27",
@@ -4202,18 +4246,8 @@ fn extension_role_creation_requires_the_confirmed_empty_rights_profile() {
         ),
         ("2.20", "Version8_3_27", "Customization", "8.3.27", false),
     ] {
-        let stand = extension_stand(compatibility);
-        fs::write(
-            stand.0.join("eska.toml"),
-            format!("[project]\ntype='extension'\n[build]\nplatform_version='{platform}'\n"),
-        )
-        .unwrap();
+        let (stand, original) = extension_role_profile_stand(xml, compatibility, purpose, platform);
         let path = stand.source().join("Configuration.xml");
-        let original = fs::read_to_string(&path)
-            .unwrap()
-            .replace(r#"version="2.20""#, &format!(r#"version="{xml}""#))
-            .replace(">Customization<", &format!(">{purpose}<"));
-        fs::write(&path, &original).unwrap();
         let mut workspace = stand.workspace();
         let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
         assert_eq!(

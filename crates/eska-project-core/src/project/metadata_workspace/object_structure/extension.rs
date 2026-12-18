@@ -402,7 +402,10 @@ fn extension_profile(
         && compatibility >= [8, 3, 11]
         && platform.is_none_or(|value| value.series_components() >= [8, 3, 11]);
     let empty_role_220 = own_resources_220
-        && single("ConfigurationExtensionPurpose") == Some("Customization")
+        && matches!(
+            single("ConfigurationExtensionPurpose"),
+            Some("Customization" | "AddOn")
+        )
         && single("ConfigurationExtensionCompatibilityMode") == Some("Version8_3_27")
         && platform.is_some_and(|value| value.as_str() == "8.3.27.2342");
     Ok(ExtensionProfile {
