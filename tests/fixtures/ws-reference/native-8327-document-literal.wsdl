@@ -1,0 +1,87 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+		xmlns:soap12bind="http://schemas.xmlsoap.org/wsdl/soap12/"
+		xmlns:soapbind="http://schemas.xmlsoap.org/wsdl/soap/"
+		xmlns:tns="urn:eska:offline"
+		xmlns:wsp="http://schemas.xmlsoap.org/ws/2004/09/policy"
+		xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"
+		xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+		xmlns:xsd1="urn:eska:offline"
+		targetNamespace="urn:eska:offline">
+	<types>
+		<xsd:schema xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+				xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
+				targetNamespace="urn:eska:offline"
+				elementFormDefault="qualified">
+			<xsd:element name="EchoInput"
+					type="xsd:string"/>
+			<xsd:element name="EchoOutput"
+					type="xsd:string"/>
+			<xsd:element name="ProbeInput"
+					type="xsd:string"/>
+			<xsd:element name="ProbeOutput"
+					type="xsd:string"/>
+		</xsd:schema>
+	</types>
+	<message name="EchoIn">
+		<part name="input"
+				element="tns:EchoInput"/>
+	</message>
+	<message name="EchoOut">
+		<part name="output"
+				element="tns:EchoOutput"/>
+	</message>
+	<message name="ProbeIn">
+		<part name="input"
+				element="tns:ProbeInput"/>
+	</message>
+	<message name="ProbeOut">
+		<part name="output"
+				element="tns:ProbeOutput"/>
+	</message>
+	<portType name="ProbePortType">
+		<operation name="Echo">
+			<input name="EchoRequest"
+					message="tns:EchoIn"/>
+			<output name="EchoResponse"
+					message="tns:EchoOut"/>
+		</operation>
+		<operation name="Probe">
+			<input name="ProbeRequest"
+					message="tns:ProbeIn"/>
+			<output name="ProbeResponse"
+					message="tns:ProbeOut"/>
+		</operation>
+	</portType>
+	<binding name="ProbeBinding"
+			type="tns:ProbePortType">
+		<soapbind:binding style="document"
+				transport="http://schemas.xmlsoap.org/soap/http"/>
+		<operation name="Echo">
+			<soapbind:operation style="document"
+					soapAction="urn:eska:offline#Echo"/>
+			<input>
+				<soapbind:body use="literal"/>
+			</input>
+			<output>
+				<soapbind:body use="literal"/>
+			</output>
+		</operation>
+		<operation name="Probe">
+			<soapbind:operation style="document"
+					soapAction="urn:eska:offline#Probe"/>
+			<input>
+				<soapbind:body use="literal"/>
+			</input>
+			<output>
+				<soapbind:body use="literal"/>
+			</output>
+		</operation>
+	</binding>
+	<service name="ProbeService">
+		<port name="ProbePort"
+				binding="tns:ProbeBinding">
+			<soapbind:address location="http://127.0.0.1:1/offline-test"/>
+		</port>
+	</service>
+</definitions>
