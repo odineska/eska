@@ -7,6 +7,12 @@ use super::{EditError, EditPlan, Replacement, patch, schema};
 const UI: &str = "http://v8.1c.ru/8.1/data/ui";
 const SYSTEM_FONTS: &str = "http://v8.1c.ru/8.1/data/ui/fonts/system";
 
+fn matches_qname(node: Node<'_, '_>, token: &str, namespace: &str, name: &str) -> bool {
+    token.split_once(':').is_some_and(|(prefix, local)| {
+        local == name && node.lookup_namespace_uri(Some(prefix)) == Some(namespace)
+    })
+}
+
 /// Restrict this editor to 1–72 pt, with one optional fractional digit.
 pub fn canonical(input: &str) -> Option<String> {
     let (whole, fraction) = input
@@ -35,10 +41,7 @@ pub fn canonical(input: &str) -> Option<String> {
         })
 }
 
-pub fn height<'a, 'input>(
-    input: &str,
-    value: Node<'a, 'input>,
-) -> Option<Attribute<'a, 'input>> {
+pub fn height<'a, 'input>(input: &str, value: Node<'a, 'input>) -> Option<Attribute<'a, 'input>> {
     let properties = value.parent_element()?;
     let owner = properties.parent_element()?;
     let root = owner.parent_element()?;
@@ -57,7 +60,7 @@ pub fn height<'a, 'input>(
         || kind.text() != Some("Font")
         || kind.attributes().len() != 0
         || kind.children().count() != 1
-        || !matches!(value.attribute((schema::XSI, "type"))?.split_once(':'), Some((prefix, "Font")) if value.lookup_namespace_uri(Some(prefix)) == Some(UI))
+        || !matches_qname(value, value.attribute((schema::XSI, "type"))?, UI, "Font")
     {
         return None;
     }
@@ -70,13 +73,13 @@ pub fn literal_height<'a, 'input>(
     value: Node<'a, 'input>,
     has_type: bool,
 ) -> Option<Attribute<'a, 'input>> {
-    let qname = |token: &str, namespace, local_name| {
-        token.split_once(':').is_some_and(|(prefix, local)| {
-            local == local_name && value.lookup_namespace_uri(Some(prefix)) == Some(namespace)
-        })
-    };
     if value.children().next().is_some()
-        || !qname(value.attribute("ref")?, SYSTEM_FONTS, "DefaultGUIFont")
+        || !matches_qname(
+            value,
+            value.attribute("ref")?,
+            SYSTEM_FONTS,
+            "DefaultGUIFont",
+        )
         || value.attribute("kind") != Some("WindowsFont")
         || value
             .attributes()
