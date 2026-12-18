@@ -34,12 +34,11 @@ pub fn required_properties_at(
     kind: MetadataKind,
     id: &crate::project::metadata_model::ObjectId,
 ) -> &'static [&'static str] {
-    if crate::project::metadata_edit::type_sets::scoped_domain(id)
-        == Some(crate::project::metadata_edit::TypeDomain::CubeDimension)
-    {
-        &["Type"]
-    } else {
-        required_properties(kind)
+    use crate::project::metadata_edit::{TypeDomain, type_sets};
+    match type_sets::scoped_domain(id) {
+        Some(TypeDomain::CubeDimension) => &["Type"],
+        Some(TypeDomain::CubeMeasure) => &["NameInDataSource"],
+        _ => required_properties(kind),
     }
 }
 

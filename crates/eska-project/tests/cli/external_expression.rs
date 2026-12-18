@@ -106,3 +106,79 @@ fn change(root: &Path, object: &str, field: &str, change: &Value, resource: &Pat
     assert!(!run("apply").status.success());
     assert_eq!(fs::read(resource).unwrap(), applied);
 }
+
+#[test]
+fn cube_resource_create_requires_an_external_name() {
+    let fixture = TestDir::new();
+    let root = fixture.0.join("src");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        fixture.0.join("eska.toml"),
+        "[project]\ntype='configuration'\n",
+    )
+    .unwrap();
+    fs::write(root.join("Configuration.xml"),format!("<MetaDataObject xmlns='{MD}' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects/></Configuration></MetaDataObject>")).unwrap();
+    let create = |args: &[&str]| {
+        command(&fixture.0, "en")
+            .args(["metadata", "create", "--no-input", "--format", "json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    success(&create(&[
+        "--kind",
+        "external-data-source",
+        "--name",
+        "Remote",
+    ]));
+    success(&create(&[
+        "--kind",
+        "external-data-cube",
+        "--name",
+        "Sales",
+        "--parent",
+        "external-data-source:Remote",
+        "--set",
+        "NameInDataSource=sales",
+    ]));
+    let descriptor = root.join("ExternalDataSources/Remote/Cubes/Sales.xml");
+    let before = fs::read(&descriptor).unwrap();
+    let args = [
+        "--kind",
+        "resource",
+        "--name",
+        "Amount",
+        "--parent",
+        "external-data-source:Remote/external-data-cube:Sales",
+        "--type",
+        "Type=xs:decimal",
+    ];
+    assert!(!create(&args).status.success());
+    assert_eq!(fs::read(&descriptor).unwrap(), before);
+    for value in ["NameInDataSource= ", "NameInDataSource=  "] {
+        let mut invalid = args.to_vec();
+        invalid.extend(["--set", value]);
+        assert!(!create(&invalid).status.success());
+        assert_eq!(fs::read(&descriptor).unwrap(), before);
+    }
+    let mut valid = args.to_vec();
+    valid.extend(["--set", "NameInDataSource=actual_amount"]);
+    success(&create(&valid));
+    assert!(
+        fs::read_to_string(&descriptor)
+            .unwrap()
+            .contains("<NameInDataSource>actual_amount</NameInDataSource>")
+    );
+    let editing = read(
+        &fixture.0,
+        "external-data-source:Remote/external-data-cube:Sales/resource:Amount",
+    );
+    assert!(
+        editing["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["schema"]["domain"] == "externalDataPhysicalName"
+                && f["value"] == "actual_amount")
+    );
+}
