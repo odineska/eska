@@ -437,6 +437,15 @@ fn resource_command(
         | MetadataCommand::CommonSpreadsheetTemplateCreateApply(_) => {
             spreadsheet_template_command(project, command)
         }
+        _ => return non_template_resource_command(project, command),
+    })
+}
+
+fn non_template_resource_command(
+    project: &mut ProjectSession,
+    command: &MetadataCommand,
+) -> Option<Result<Value, Value>> {
+    Some(match command {
         MetadataCommand::RoleRights(_)
         | MetadataCommand::RoleRightsPreview(_)
         | MetadataCommand::RoleRightsApply(_)

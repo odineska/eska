@@ -705,12 +705,13 @@ fn append_semantic_event_groups(
 /// Routines show their kind in the target already.
 const fn semantic_detail_key(kind: SemanticEventKind) -> Option<&'static str> {
     match kind {
-        SemanticEventKind::ObjectAdded | SemanticEventKind::ObjectRemoved => None,
         SemanticEventKind::ObjectChanged => Some("diff-semantic-detail-object"),
         SemanticEventKind::MetadataAttributeChanged => Some("diff-semantic-detail-properties"),
         SemanticEventKind::ModuleChanged => Some("diff-semantic-detail-module"),
         SemanticEventKind::FormChanged => Some("diff-semantic-detail-form"),
-        SemanticEventKind::MethodAdded
+        SemanticEventKind::ObjectAdded
+        | SemanticEventKind::ObjectRemoved
+        | SemanticEventKind::MethodAdded
         | SemanticEventKind::MethodRemoved
         | SemanticEventKind::MethodChanged
         | SemanticEventKind::FunctionAdded
