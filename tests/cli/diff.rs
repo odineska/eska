@@ -987,57 +987,7 @@ fn semantic_groups_follow_configurator_order_in_both_locales() {
 #[test]
 fn diff_keeps_declared_objects_across_mixed_statuses() {
     let (_fixture, root) = project();
-    let directory = root.join("src/Documents");
-    fs::create_dir(&directory).expect("document directory");
-    let configuration = |names: &[&str]| {
-        let children = format!(
-            "<Document>{}</Document>",
-            names.join("</Document><Document>")
-        );
-        let xml = semantic_object_descriptor("Configuration", "Demo", "root").replace(
-            "</Properties>",
-            &format!(
-                "<Comment>{}</Comment></Properties><ChildObjects>{children}</ChildObjects>",
-                names.join(" ")
-            ),
-        );
-        fs::write(root.join("src/Configuration.xml"), xml).expect("configuration descriptor");
-    };
-    let document = |name: &str, comment: &str| {
-        let mut xml = semantic_object_descriptor("Document", name, name)
-            .replace("</Name>", &format!("</Name><Comment>{comment}</Comment>"));
-        if name == "Zulu" {
-            let forms = directory.join("Zulu/Forms");
-            fs::create_dir_all(&forms).expect("forms directory");
-            xml = xml.replace(
-                "</Document>",
-                "<ChildObjects><Form>Second</Form><Form>First</Form></ChildObjects></Document>",
-            );
-            for form in ["First", "Second"] {
-                let descriptor = semantic_object_descriptor("Form", form, form)
-                    .replace("</Name>", &format!("</Name><Comment>{comment}</Comment>"));
-                fs::write(forms.join(format!("{form}.xml")), descriptor).expect("form descriptor");
-            }
-        }
-        fs::write(directory.join(format!("{name}.xml")), xml).expect("document");
-    };
-    configuration(&["Zulu", "OldZ", "OldA", "Alpha"]);
-    for name in ["Zulu", "OldZ", "OldA", "Alpha"] {
-        document(name, "base");
-    }
-    git(&root, &["add", "."]);
-    git(&root, &["commit", "-m", "declared order"]);
-    git(&root, &["branch", "develop"]);
-    for name in ["OldZ", "OldA"] {
-        fs::remove_file(directory.join(format!("{name}.xml"))).expect("remove fixture");
-    }
-    configuration(&["Zulu", "New", "Alpha"]);
-    for name in ["Zulu", "Alpha", "New"] {
-        document(name, "target");
-    }
-    git(&root, &["add", "."]);
-    git(&root, &["commit", "-m", "mixed changes"]);
-    configuration(&["Alpha", "Zulu", "New"]);
+    prepare_mixed_order_revisions(&root);
     for (locale, root_title, kind, child, statuses) in [
         (
             "ru",
@@ -1099,6 +1049,60 @@ fn diff_keeps_declared_objects_across_mixed_statuses() {
             assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
         }
     }
+}
+
+fn prepare_mixed_order_revisions(root: &std::path::Path) {
+    let directory = root.join("src/Documents");
+    fs::create_dir(&directory).expect("document directory");
+    let configuration = |names: &[&str]| {
+        let children = format!(
+            "<Document>{}</Document>",
+            names.join("</Document><Document>")
+        );
+        let xml = semantic_object_descriptor("Configuration", "Demo", "root").replace(
+            "</Properties>",
+            &format!(
+                "<Comment>{}</Comment></Properties><ChildObjects>{children}</ChildObjects>",
+                names.join(" ")
+            ),
+        );
+        fs::write(root.join("src/Configuration.xml"), xml).expect("configuration descriptor");
+    };
+    let document = |name: &str, comment: &str| {
+        let mut xml = semantic_object_descriptor("Document", name, name)
+            .replace("</Name>", &format!("</Name><Comment>{comment}</Comment>"));
+        if name == "Zulu" {
+            let forms = directory.join("Zulu/Forms");
+            fs::create_dir_all(&forms).expect("forms directory");
+            xml = xml.replace(
+                "</Document>",
+                "<ChildObjects><Form>Second</Form><Form>First</Form></ChildObjects></Document>",
+            );
+            for form in ["First", "Second"] {
+                let descriptor = semantic_object_descriptor("Form", form, form)
+                    .replace("</Name>", &format!("</Name><Comment>{comment}</Comment>"));
+                fs::write(forms.join(format!("{form}.xml")), descriptor).expect("form descriptor");
+            }
+        }
+        fs::write(directory.join(format!("{name}.xml")), xml).expect("document");
+    };
+    configuration(&["Zulu", "OldZ", "OldA", "Alpha"]);
+    for name in ["Zulu", "OldZ", "OldA", "Alpha"] {
+        document(name, "base");
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "declared order"]);
+    git(root, &["branch", "develop"]);
+    for name in ["OldZ", "OldA"] {
+        fs::remove_file(directory.join(format!("{name}.xml"))).expect("remove fixture");
+    }
+    configuration(&["Zulu", "New", "Alpha"]);
+    for name in ["Zulu", "Alpha", "New"] {
+        document(name, "target");
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "mixed changes"]);
+    configuration(&["Alpha", "Zulu", "New"]);
 }
 
 /// A registered child and its backing file are one row, not a parent plus a child.
