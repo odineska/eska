@@ -25,7 +25,7 @@ mod runtime;
 mod server;
 mod source_labels;
 
-pub(crate) const API_MINOR: u32 = 120;
+pub(crate) const API_MINOR: u32 = 130;
 
 /// Run a persistent framed protocol session without human output on stdout.
 pub fn run() -> std::process::ExitCode {

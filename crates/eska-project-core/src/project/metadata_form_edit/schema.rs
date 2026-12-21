@@ -61,7 +61,15 @@ pub struct FormDefinitionSchema {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormEditSchema {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choice_links: Vec<super::EditableFormChoiceLink>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choice_link_adds: Vec<super::choice_link::ChoiceLinkAdd>,
     pub additional_columns: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub use_always_paths: std::collections::BTreeMap<String, bool>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub list_use_always_paths: std::collections::BTreeMap<String, bool>,
     pub form: ObjectId,
     pub path: PathBuf,
     pub snapshot: String,
@@ -99,7 +107,11 @@ pub fn inspect(
         dynamic_list_appearance,
     } = inspect_draft(input, writable)?;
     Ok(FormEditSchema {
+        choice_links: Vec::new(),
+        choice_link_adds: Vec::new(),
         additional_columns: true,
+        use_always_paths: std::collections::BTreeMap::new(),
+        list_use_always_paths: std::collections::BTreeMap::new(),
         form: form.clone(),
         path,
         snapshot: snapshot(input),

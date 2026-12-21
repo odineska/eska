@@ -34,6 +34,23 @@ use template_payload::{
 };
 
 impl ProjectSession {
+    pub(super) fn can_preview_module_creation(&mut self, owner: &ObjectId) -> bool {
+        let roles = if self.structural_extension() {
+            self.extension_module_roles(owner)
+        } else {
+            self.missing_module_roles(owner)
+        };
+        roles.is_ok_and(|roles| {
+            roles.into_iter().any(|role| {
+                self.preview_object(&ObjectRequest::CreateModule {
+                    owner: owner.clone(),
+                    role,
+                })
+                .is_ok()
+            })
+        })
+    }
+
     /// Discover valid owner/kind pairs from the existing configurator schema.
     ///
     /// # Errors

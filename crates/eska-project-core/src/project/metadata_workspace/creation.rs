@@ -1,5 +1,8 @@
 //! Child creation resolves fresh declarations, permissions and references through the shared session.
 
+mod defined_type;
+use defined_type::DefinedReferenceTargets;
+
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     ProjectType,
@@ -20,7 +23,8 @@ impl ProjectSession {
     /// # Errors
     /// Rejects unavailable owners, unsupported project contexts and invalid source descriptors.
     pub fn creation_schema(&mut self, owner: &ObjectId) -> Result<CreationSchema, CreationError> {
-        self.creation_current()?.creation_schema_current(owner)
+        self.creation_current()?
+            .creation_schema_current(owner, true)
     }
 
     /// Allocate native identities and compute a complete source plan from semantic input.
@@ -35,6 +39,8 @@ impl ProjectSession {
             request: request.clone(),
             identity: CreationIdentity::generate(request.kind)?,
             expected_output_snapshot: String::new(),
+            defined_type_snapshot: None,
+            defined_type_target_snapshot: None,
         };
         let mut plan = self.plan_creation(&prepared)?;
         plan.prepared.expected_output_snapshot = snapshot(plan.output());
@@ -50,7 +56,10 @@ impl ProjectSession {
         prepared: &PreparedCreate,
     ) -> Result<CreationPlan, CreationError> {
         let plan = self.plan_creation(prepared)?;
-        if snapshot(plan.output()) != prepared.expected_output_snapshot {
+        if snapshot(plan.output()) != prepared.expected_output_snapshot
+            || plan.prepared.defined_type_snapshot != prepared.defined_type_snapshot
+            || plan.prepared.defined_type_target_snapshot != prepared.defined_type_target_snapshot
+        {
             return Err(EditError::Conflict.into());
         }
         Ok(plan)
@@ -68,11 +77,18 @@ impl ProjectSession {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
         let plan = self.preview_prepared_create(prepared)?;
-        let _lease = SourceLease::acquire(
-            self.project().root(),
-            &[self.project().source().join(&plan.path)],
-        )
-        .map_err(creation_lock_error)?;
+        let paths: Vec<_> = std::iter::once(&plan.path)
+            .chain(plan.defined_type_sources.iter().map(|(path, _)| path))
+            .map(|path| self.project().source().join(path))
+            .collect();
+        let _lease =
+            SourceLease::acquire(self.project().root(), &paths).map_err(creation_lock_error)?;
+        for (path, expected) in &plan.defined_type_sources {
+            let current = self.source.read_xml(path).map_err(WorkspaceError::Source)?;
+            if current.as_deref().map(snapshot).as_ref() != Some(expected) {
+                return Err(EditError::Conflict.into());
+            }
+        }
         self.generation
             .checked_add(1)
             .ok_or(WorkspaceError::GenerationExhausted)?;
@@ -105,6 +121,7 @@ impl ProjectSession {
     fn creation_schema_current(
         &mut self,
         owner: &ObjectId,
+        include_defined_types: bool,
     ) -> Result<CreationSchema, CreationError> {
         let object = self.reveal_declared_object(owner)?;
         let kinds = metadata_create::kinds_for_owner(object.kind);
@@ -129,19 +146,44 @@ impl ProjectSession {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
             Err(error) => return Err(EditError::Io(error).into()),
         };
-        let writable = lease_available
+        let named_only = object.kind == MetadataKind::InformationRegister;
+        let defined_profile =
+            (named_only || include_defined_types) && self.supports_defined_type(owner, &input);
+        let mut writable = (!named_only || defined_profile)
+            && lease_available
             && self.can_edit(owner, &location.path)?
             && !std::fs::metadata(self.project().source().join(&location.path))
                 .map_err(EditError::Io)?
                 .permissions()
                 .readonly();
-        let references = self.creation_references();
+        let mut references = if named_only {
+            Vec::new()
+        } else {
+            self.creation_references()
+        };
+        if writable && include_defined_types && defined_profile {
+            let mut targets = DefinedReferenceTargets::default();
+            references.extend(
+                self.objects
+                    .values()
+                    .filter(|object| object.kind == MetadataKind::DefinedType)
+                    .filter_map(|object| {
+                        self.defined_choice(&object.id, named_only, &mut targets)
+                            .map(|item| item.reference)
+                    }),
+            );
+        }
+        let mut capabilities = metadata_create::capabilities();
+        if named_only {
+            capabilities.primitive_types.clear();
+            writable &= !include_defined_types || !references.is_empty();
+        }
         let languages = self.creation_languages()?;
         Ok(CreationSchema {
             owner: owner.clone(),
             snapshot: snapshot(&input),
             writable,
-            capabilities: metadata_create::capabilities(),
+            capabilities,
             kinds: kinds.to_vec(),
             references,
             languages,
@@ -204,23 +246,55 @@ impl ProjectSession {
 
     fn plan_creation(&self, prepared: &PreparedCreate) -> Result<CreationPlan, CreationError> {
         let mut current = self.creation_current()?;
-        let schema = current.creation_schema_current(&prepared.request.owner)?;
+        let mut schema = current.creation_schema_current(&prepared.request.owner, false)?;
         if !schema.writable {
             return Err(EditError::ReadOnly.into());
         }
         if schema.snapshot != prepared.request.snapshot {
             return Err(EditError::Conflict.into());
         }
-        current.validate_creation_choices(prepared, &schema)?;
         let (location, input) = current.editing_source(&prepared.request.owner)?;
+        let resource = prepared.request.kind == metadata_create::CreationKind::Resource;
+        let definition = if matches!(
+            prepared.request.kind,
+            metadata_create::CreationKind::Attribute | metadata_create::CreationKind::Resource
+        ) && let [CreateType::Reference { object }] =
+            prepared.request.types.as_slice()
+            && object.as_str().starts_with("defined-type:")
+            && current.supports_defined_type(&prepared.request.owner, &input)
+        {
+            current.defined_choice(object, resource, &mut DefinedReferenceTargets::default())
+        } else {
+            None
+        };
+        if resource && definition.is_none() {
+            return Err(CreationError::Invalid {
+                field: "types",
+                reason: "unknown_reference",
+            });
+        }
+        if let Some(choice) = &definition {
+            schema.references.push(choice.reference.clone());
+        }
+        current.validate_creation_choices(prepared, &schema)?;
         let context = current.editing_document(&prepared.request.owner, &location, &input)?;
         let (object_id, edit) =
             metadata_create::plan(&input, context.parent, prepared, &schema.references)?;
+        let mut prepared = prepared.clone();
+        prepared.defined_type_snapshot = definition.as_ref().map(|choice| choice.snapshot.clone());
+        prepared.defined_type_target_snapshot = definition
+            .as_ref()
+            .and_then(|choice| choice.target.as_ref().map(|(_, hash)| hash.clone()));
+        let defined_type_sources = definition
+            .into_iter()
+            .flat_map(|choice| std::iter::once((choice.path, choice.snapshot)).chain(choice.target))
+            .collect();
         Ok(CreationPlan {
-            prepared: prepared.clone(),
+            prepared,
             object_id,
             path: location.path,
             edit,
+            defined_type_sources,
         })
     }
 

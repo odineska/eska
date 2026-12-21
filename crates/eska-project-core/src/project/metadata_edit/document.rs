@@ -38,6 +38,13 @@ pub enum PropertyChange {
     Types {
         keys: Vec<PropertyKey>,
     },
+    AddChoiceLink {
+        name: String,
+        source: String,
+    },
+    RemoveChoiceLink {
+        name: String,
+    },
 }
 
 /// An existing scalar and its backend-owned editing domain.
@@ -57,6 +64,7 @@ pub struct PropertyEditing {
     pub snapshot: String,
     pub profile: &'static str,
     pub read_only_properties: Vec<ReadOnlyProperty>,
+    pub choice_link_list: Option<FieldStep>,
     pub fields: Vec<EditableField>,
 }
 
@@ -82,16 +90,8 @@ impl EditingDocument<'_> {
     /// Inspect known existing leaves without inventing missing XML fields or collection items.
     pub fn inspect(&self) -> Result<PropertyEditing, EditError> {
         let parsed = self.parsed(self.input)?;
-        let object = parsed
-            .objects
-            .iter()
-            .find(|object| object.metadata.id() == self.id)
-            .ok_or(EditError::UnsupportedValue)?;
         let document = roxmltree::Document::parse(self.input).map_err(|_| EditError::InvalidXml)?;
-        let node = document
-            .descendants()
-            .find(|node| node.is_element() && node.range() == object.range)
-            .ok_or(EditError::UnsupportedValue)?;
+        let node = self.descriptor_node(&document, &parsed)?;
         if self.predefined {
             return Ok(self.inspect_predefined(node));
         }
@@ -178,6 +178,7 @@ impl EditingDocument<'_> {
         Ok(PropertyEditing {
             snapshot: snapshot(self.input),
             profile: self.profile.name(),
+            choice_link_list: super::choice_links::list_address(properties, self.profile),
             read_only_properties,
             fields,
         })
@@ -269,6 +270,7 @@ impl EditingDocument<'_> {
         PropertyEditing {
             snapshot: snapshot(self.input),
             profile: self.profile.name(),
+            choice_link_list: None,
             read_only_properties,
             fields,
         }
@@ -295,16 +297,8 @@ impl EditingDocument<'_> {
             .ok_or(EditError::UnsupportedValue)?;
         validate_change(field, change)?;
         let parsed = self.parsed(self.input)?;
-        let object = parsed
-            .objects
-            .iter()
-            .find(|object| object.metadata.id() == self.id)
-            .ok_or(EditError::UnsupportedValue)?;
         let document = roxmltree::Document::parse(self.input).map_err(|_| EditError::InvalidXml)?;
-        let node = document
-            .descendants()
-            .find(|node| node.is_element() && node.range() == object.range)
-            .ok_or(EditError::UnsupportedValue)?;
+        let node = self.descriptor_node(&document, &parsed)?;
         let mut node = if self.predefined {
             node
         } else {
@@ -325,6 +319,9 @@ impl EditingDocument<'_> {
                 .ok_or(EditError::UnsupportedValue)?;
         }
         let plan = match change {
+            PropertyChange::AddChoiceLink { .. } | PropertyChange::RemoveChoiceLink { .. } => {
+                return Err(EditError::UnsupportedValue);
+            }
             PropertyChange::Types { keys } => {
                 let ScalarSchema::Types { domain, .. } = &field.schema else {
                     return Err(EditError::InvalidValue);
@@ -463,6 +460,22 @@ impl EditingDocument<'_> {
         Ok(Some(plan))
     }
 
+    pub(super) fn descriptor_node<'a, 'input>(
+        &self,
+        document: &'a roxmltree::Document<'input>,
+        parsed: &ParsedDescriptor,
+    ) -> Result<Node<'a, 'input>, EditError> {
+        let object = parsed
+            .objects
+            .iter()
+            .find(|object| object.metadata.id() == self.id)
+            .ok_or(EditError::UnsupportedValue)?;
+        document
+            .descendants()
+            .find(|node| node.is_element() && node.range() == object.range)
+            .ok_or(EditError::UnsupportedValue)
+    }
+
     /// Core parsing keeps object identity and inline descriptor handling identical to reading.
     pub(super) fn parsed(&self, input: &str) -> Result<ParsedDescriptor, EditError> {
         let result = if self.predefined {
@@ -563,7 +576,10 @@ impl EditingDocument<'_> {
         if path.len() == 1
             && node.has_tag_name((schema::MD, "Type"))
             && let Some(rule) = super::type_sets::rule(self.id, "Type")
-            && rule.domain == super::TypeDomain::ExternalTableColumn
+            && matches!(
+                rule.domain,
+                super::TypeDomain::ExternalTableColumn | super::TypeDomain::DimensionField
+            )
             && super::type_sets::schema(rule, Some(node)).is_err()
         {
             return;
@@ -1036,7 +1052,9 @@ fn validate_change(field: &EditableField, change: &PropertyChange) -> Result<(),
             _,
             PropertyChange::Value { .. }
             | PropertyChange::References { .. }
-            | PropertyChange::Types { .. },
+            | PropertyChange::Types { .. }
+            | PropertyChange::AddChoiceLink { .. }
+            | PropertyChange::RemoveChoiceLink { .. },
         ) => {
             return Err(EditError::InvalidValue);
         }

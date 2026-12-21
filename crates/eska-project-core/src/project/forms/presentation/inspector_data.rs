@@ -10,25 +10,51 @@ use super::{
 };
 use crate::project::forms::{FormPreview, MAX_FORM_ELEMENTS};
 
-/// A query-free dynamic list exposes the columns of its actual native main table.
-fn simple_list_target(attribute: &EffectiveDefinition, value_type: &FieldType) -> Option<ObjectId> {
-    if !super::super::commands::is_dynamic_list(value_type) {
-        return None;
-    }
-    let settings = &attribute.property("Settings")?.property;
-    let native_field = |name| {
-        let field = record(&settings.value, name)?;
-        (field.key.namespace.as_deref() == Some(super::super::FORM_NAMESPACE))
-            .then(|| appearance::text(&field.value))
-            .flatten()
-    };
-    if !matches!(native_field("ManualQuery"), Some("false" | "0")) {
-        return None;
-    }
-    let (kind, name) = native_field("MainTable")?.split_once('.')?;
+use crate::project::metadata_form_edit::use_always::manual_projection;
+
+fn list_settings(attribute: &EffectiveDefinition) -> Option<&MetadataValue> {
+    super::super::commands::is_dynamic_list(&definition_type(attribute))
+        .then(|| {
+            attribute
+                .property("Settings")
+                .map(|settings| &settings.property.value)
+        })
+        .flatten()
+}
+
+fn list_setting<'a>(settings: &'a MetadataValue, name: &str) -> Option<&'a str> {
+    let field = record(settings, name)?;
+    (field.key.namespace.as_deref() == Some(super::super::FORM_NAMESPACE))
+        .then(|| appearance::text(&field.value))
+        .flatten()
+}
+
+fn list_target(table: &str) -> Option<ObjectId> {
+    let (kind, name) = table.split_once('.')?;
     let kind = references::type_kind(kind)?;
     (matches!(kind, MetadataKind::Catalog | MetadataKind::Document) && !name.is_empty())
         .then(|| ObjectId::from_parts(None, kind.as_str(), name))
+}
+
+/// A query-free dynamic list exposes the columns of its actual native main table.
+fn simple_list_target(attribute: &EffectiveDefinition) -> Option<ObjectId> {
+    let settings = list_settings(attribute)?;
+    if !matches!(list_setting(settings, "ManualQuery"), Some("false" | "0")) {
+        return None;
+    }
+    list_target(list_setting(settings, "MainTable")?)
+}
+
+type Projection<'a> = (ObjectId, Vec<(&'a str, &'a str)>);
+
+fn projected_list(attribute: &EffectiveDefinition) -> Option<Projection<'_>> {
+    let settings = list_settings(attribute)?;
+    if list_setting(settings, "ManualQuery") != Some("true") {
+        return None;
+    }
+    let table = list_setting(settings, "MainTable")?;
+    let columns = manual_projection(list_setting(settings, "QueryText")?, table)?;
+    Some((list_target(table)?, columns))
 }
 
 /// Resolve only the explicitly requested branch. A self-reference consumes a path segment;
@@ -59,20 +85,35 @@ fn targets(
         .iter()
         .filter_map(references::metadata_type_id)
         .collect();
-    if current.is_empty()
-        && consumed == 0
-        && let Some(target) = simple_list_target(attribute, &value_type)
-    {
-        current.push(target);
+    let mut projected_fields = None;
+    if current.is_empty() && consumed == 0 {
+        if let Some(target) = simple_list_target(attribute) {
+            current.push(target);
+        } else if let Some((target, fields)) = projected_list(attribute) {
+            current.push(target);
+            projected_fields = Some(fields);
+        }
     }
     for part in &remaining[consumed..] {
+        let projected = projected_fields.take();
+        let column = if let Some(fields) = &projected {
+            let Some((column, _)) = fields.iter().find(|(_, alias)| alias == part) else {
+                return (Vec::new(), missing);
+            };
+            *column
+        } else {
+            part
+        };
         let mut next = Vec::new();
         for target in current {
             let Some((_, owner)) = effective_metadata(&target, resources) else {
                 missing.push(target);
                 continue;
             };
-            if let Some((_, child)) = super::metadata_child(owner, part, resources) {
+            if let Some((_, child)) = super::metadata_child(owner, column, resources) {
+                if projected.is_some() && child.metadata.kind() != MetadataKind::Attribute {
+                    continue;
+                }
                 if child.metadata.kind() == MetadataKind::TabularSection {
                     next.push(child.metadata.id().clone());
                 } else if let Some(field) = metadata_property(child, "Type", resources) {
@@ -83,7 +124,7 @@ fn targets(
                             .filter_map(references::metadata_type_id),
                     );
                 }
-            } else if standard_fields(owner, resources).contains(part) {
+            } else if projected.is_none() && standard_fields(owner, resources).contains(part) {
                 next.extend(
                     standard_type(part, owner, resources)
                         .types
@@ -164,8 +205,10 @@ impl FormPreview {
                 let value_type = definition_type(attribute);
                 if let Some(target) = single_type_target(&value_type) {
                     data.metadata(&target, &mut path, true);
-                } else if let Some(target) = simple_list_target(attribute, &value_type) {
+                } else if let Some(target) = simple_list_target(attribute) {
                     data.metadata(&target, &mut path, false);
+                } else if let Some((target, projection)) = projected_list(attribute) {
+                    data.projected(&target, &projection, &mut path);
                 }
             }
         }
@@ -195,10 +238,16 @@ impl FormPreview {
             }
         }
         for path in &self.expanded_data {
+            let attribute = path.first().and_then(|name| attributes.get(name.as_str()));
+            if path.len() == 1
+                && attribute.is_some_and(|attribute| projected_list(attribute).is_some())
+            {
+                // Its projected columns were enumerated above. Do not add
+                // all physical columns merely because the list was expanded.
+                continue;
+            }
             let list_root = path.len() == 1
-                && attributes.get(path[0].as_str()).is_some_and(|attribute| {
-                    simple_list_target(attribute, &definition_type(attribute)).is_some()
-                });
+                && attribute.is_some_and(|attribute| simple_list_target(attribute).is_some());
             for target in targets(&self.form, &self.resources, path).0 {
                 data.metadata(&target, &mut path.clone(), !list_root);
             }
@@ -387,6 +436,27 @@ impl<'a> DataFields<'a> {
                     self.metadata(child.metadata.id(), path, true);
                 }
             }
+            path.pop();
+        }
+    }
+
+    fn projected(&mut self, id: &ObjectId, fields: &[(&str, &str)], path: &mut Vec<String>) {
+        let resources = &self.preview.resources;
+        let Some((_, owner)) = effective_metadata(id, resources) else {
+            return;
+        };
+        for &(column, alias) in fields {
+            let Some((resource, child)) = super::metadata_child(owner, column, resources) else {
+                continue;
+            };
+            if child.metadata.kind() != MetadataKind::Attribute {
+                continue;
+            }
+            let binding = metadata_field(resource, child, resources);
+            path.push(alias.to_owned());
+            // The alias belongs to the query, not to the source requisite.
+            // In particular, avoid exposing editing/renaming of source info here.
+            self.push(path, None, binding.value_type, None, None);
             path.pop();
         }
     }

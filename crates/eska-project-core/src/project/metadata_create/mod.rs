@@ -16,7 +16,7 @@ use super::{
 };
 
 pub(crate) use identities::allocate_uuid;
-pub(crate) use schema::{MD, XS};
+pub(crate) use schema::{CORE, MD, XS};
 pub use schema::{capabilities, kinds_for_owner, supported_owner_kinds};
 pub(crate) use xml::plan;
 
@@ -25,6 +25,7 @@ pub(crate) use xml::plan;
 #[serde(rename_all = "kebab-case")]
 pub enum CreationKind {
     Attribute,
+    Resource,
     TablePart,
 }
 
@@ -34,6 +35,7 @@ impl CreationKind {
     pub const fn metadata_kind(self) -> MetadataKind {
         match self {
             Self::Attribute => MetadataKind::Attribute,
+            Self::Resource => MetadataKind::Resource,
             Self::TablePart => MetadataKind::TabularSection,
         }
     }
@@ -129,6 +131,10 @@ pub struct PreparedCreate {
     pub request: CreateRequest,
     pub identity: CreationIdentity,
     pub expected_output_snapshot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defined_type_snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defined_type_target_snapshot: Option<String>,
 }
 
 /// Preview retains the exact bytes for presentation; publication always rebuilds it from typed input.
@@ -138,6 +144,7 @@ pub struct CreationPlan {
     pub object_id: ObjectId,
     pub path: PathBuf,
     pub(crate) edit: EditPlan,
+    pub(crate) defined_type_sources: Vec<(PathBuf, String)>,
 }
 
 impl CreationPlan {

@@ -195,6 +195,32 @@ impl ProjectSession {
         if domain == TypeDomain::ExternalTableColumn {
             choices.extend(self.external_table_type_choices(owner)?);
         }
+        if domain == TypeDomain::DimensionField {
+            let source = owner
+                .parent()
+                .and_then(|table| table.parent())
+                .and_then(|cube| cube.parent())
+                .ok_or(EditError::UnsupportedValue)?;
+            self.children(
+                &super::NodeId::Object(source.clone()),
+                crate::project::configurator::TreeOptions::default(),
+            )?;
+            let cubes: Vec<_> = self
+                .objects
+                .values()
+                .filter(|object| {
+                    object.kind == MetadataKind::ExternalDataCube
+                        && object.parent.as_ref() == Some(&source)
+                })
+                .map(|object| object.id.clone())
+                .collect();
+            let mut references = Vec::new();
+            for cube in cubes {
+                references.extend(self.dimension_table_choices(&cube)?);
+            }
+            references.sort_by(|left, right| left.key.name.cmp(&right.key.name));
+            choices.extend(references);
+        }
         for (family, kind) in type_sets::families(domain) {
             if domain == TypeDomain::EventSource && kind != MetadataKind::DefinedType {
                 choices.push(PropertyTypeChoice {
@@ -270,6 +296,13 @@ impl ProjectSession {
         owner: &ObjectId,
     ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
         let cube = owner.parent().ok_or(EditError::UnsupportedValue)?;
+        self.dimension_table_choices(&cube)
+    }
+
+    fn dimension_table_choices(
+        &mut self,
+        cube: &ObjectId,
+    ) -> Result<Vec<PropertyTypeChoice>, PropertyEditError> {
         self.children(
             &super::NodeId::Object(cube.clone()),
             crate::project::configurator::TreeOptions::default(),
@@ -278,7 +311,7 @@ impl ProjectSession {
             .objects
             .values()
             .filter(|object| {
-                object.parent.as_ref() == Some(&cube)
+                object.parent.as_ref() == Some(cube)
                     && object.kind == MetadataKind::ExternalDimensionTable
             })
             .filter_map(|object| {
@@ -321,6 +354,40 @@ impl ProjectSession {
         if !self.can_edit(id, &location.path)? {
             return Err(EditError::ReadOnly.into());
         }
+        if matches!(
+            change,
+            PropertyChange::AddChoiceLink { .. } | PropertyChange::RemoveChoiceLink { .. }
+        ) {
+            if self.project().configuration().project_type()
+                != crate::project::ProjectType::Configuration
+            {
+                return Err(EditError::UnsupportedValue.into());
+            }
+            let document = self.editing_document(id, &location, &input)?;
+            let plan = document.plan_choice_link(expected, path, change)?;
+            if let PropertyChange::AddChoiceLink { source, .. } = change
+                && !self
+                    .property_link_fields(id, path)?
+                    .into_iter()
+                    .any(|choice| choice.standard_attribute.is_none() && choice.value == *source)
+            {
+                return Err(EditError::InvalidValue.into());
+            }
+            return Ok(Self::scalar_property_plan(id, location.path, plan));
+        }
+        self.plan_existing_property(id, expected, context, path, change, (location, input))
+    }
+
+    fn plan_existing_property(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        context: Option<&str>,
+        path: &[FieldStep],
+        change: &PropertyChange,
+        source: (SourceLocation, String),
+    ) -> Result<PropertyEditPlan, PropertyEditError> {
+        let (location, input) = source;
         if let PropertyChange::DataType { key } = change {
             self.validate_property_type(key)?;
         }
@@ -365,11 +432,9 @@ impl ProjectSession {
             for key in keys {
                 if let Some(parts) = crate::project::metadata_edit::type_sets::target(domain, key) {
                     let target = self.property_reference(&parts)?;
-                    if domain == crate::project::metadata_edit::TypeDomain::CubeDimension
-                        && target.parent != id.parent()
-                    {
-                        return Err(EditError::InvalidValue.into());
-                    }
+                    crate::project::metadata_edit::type_sets::validate_dimension_scope(
+                        domain, id, &target.id,
+                    )?;
                     if domain == crate::project::metadata_edit::TypeDomain::ExternalTableColumn {
                         let (_, input) = self.editing_source(&target.id)?;
                         if target.parent != id.parent().and_then(|table| table.parent())
@@ -522,10 +587,16 @@ impl ProjectSession {
     ) -> Result<EditingSnapshot, PropertyEditError> {
         self.reveal_declared_object(id)?;
         let (location, input) = self.editing_source(id)?;
-        let properties = self.editing_document(id, &location, &input)?.inspect()?;
+        let mut properties = self.editing_document(id, &location, &input)?.inspect()?;
         let writable = self.can_edit(id, &location.path)?
             && std::fs::metadata(self.project().source().join(&location.path))
                 .is_ok_and(|metadata| !metadata.permissions().readonly());
+        if !writable
+            || self.project().configuration().project_type()
+                != crate::project::ProjectType::Configuration
+        {
+            properties.choice_link_list = None;
+        }
         let history = self
             .edit_history
             .get(&super::editing_history::EditedSource::Descriptor(

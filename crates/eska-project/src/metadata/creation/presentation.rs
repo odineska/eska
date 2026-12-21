@@ -221,6 +221,7 @@ pub(super) fn equivalent(request: &CreateRequest, selected: Option<&str>, locale
         "add".into(),
         match request.kind {
             CreationKind::Attribute => "attribute".into(),
+            CreationKind::Resource => "resource".into(),
             CreationKind::TablePart => "table-part".into(),
         },
     ];

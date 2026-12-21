@@ -311,6 +311,11 @@ pub fn descriptor(
         && matches!(kind, MetadataKind::Dimension | MetadataKind::Attribute)
     {
         "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned()
+    } else if kind == MetadataKind::Dimension && parent_kind == MetadataKind::InformationRegister {
+        let length = crate::project::metadata_edit::types::REGISTER_DIMENSION_STRING_LENGTH;
+        format!(
+            "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>"
+        )
     } else {
         defaults(kind, &name, creation_variant)
     };
@@ -363,7 +368,12 @@ fn defaults(kind: MetadataKind, name: &str, creation_variant: Option<&str>) -> S
         K::ExternalDataFunction => "<ReturnValue>false</ReturnValue><Type/><ExpressionInDataSource/>".to_owned(),
         K::ExternalDataField => format!("<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><NameInDataSource>{name}</NameInDataSource><ReadOnly>false</ReadOnly><AllowNull>false</AllowNull>"),
         K::Parameter => "<XDTOValueType>xs:string</XDTOValueType>".to_owned(),
-        K::Constant | K::SessionParameter | K::DefinedType | K::CommonAttribute | K::Attribute | K::Dimension | K::Resource | K::AddressingAttribute | K::AccountingFlag | K::ExtDimensionAccountingFlag => "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),
+        // A task indexes its addressing fields; the unlimited string default is not indexable.
+        K::AddressingAttribute => {
+            let length = crate::project::metadata_edit::types::TASK_ADDRESS_STRING_LENGTH;
+            format!("<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>")
+        }
+        K::Constant | K::SessionParameter | K::DefinedType | K::CommonAttribute | K::Attribute | K::Dimension | K::Resource | K::AccountingFlag | K::ExtDimensionAccountingFlag => "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),
         _ => String::new(),
     }
 }

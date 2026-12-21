@@ -212,6 +212,18 @@ impl Server {
     }
 
     fn authoring_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 130 {
+            capabilities["formChoiceLinkAdd"] = json!(self.property_editing);
+        }
+        if self.client_minor >= 129 {
+            capabilities["formChoiceLinkSource"] = json!(self.property_editing);
+        }
+        if self.client_minor >= 128 {
+            capabilities["choiceLinkRows"] = json!(self.property_editing);
+        }
+        if self.client_minor >= 127 {
+            capabilities["formUseAlways"] = json!(self.property_editing);
+        }
         if self.client_minor >= 120 {
             capabilities["styleFontHeightOverride"] = json!(self.property_editing);
         }
@@ -231,6 +243,8 @@ impl Server {
             capabilities["styleColorOverride"] = json!(self.property_editing);
         }
         if self.client_minor >= 48 {
+            capabilities["definedStringCreation"] = json!(self.property_editing);
+            capabilities["definedResourceCreation"] = json!(self.property_editing);
             capabilities["metadataCreation"] = json!({
                 "schemaVersion":1,"enabled":self.property_editing,
                 "preparedPlans":true,
@@ -332,6 +346,7 @@ impl Server {
             result["capabilities"]["standardAttributes"] = json!(true);
             result["capabilities"]["sourceLabels"] = json!(true);
         }
+        result["capabilities"]["emptyModuleCollections"] = json!(true);
         self.authoring_capabilities(&mut result["capabilities"]);
         if self.client_minor >= 114 {
             result["capabilities"]["documentFormWizard"] = json!(self.property_editing);

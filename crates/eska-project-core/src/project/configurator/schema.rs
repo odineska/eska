@@ -107,7 +107,7 @@ impl ConfiguratorSchema {
 
     /// Only the actual external-object root bypasses the module group, never a nested descriptor root.
     #[must_use]
-    pub(super) fn has_direct_modules(&self, owner: &ObjectId) -> bool {
+    pub(in crate::project) fn has_direct_modules(&self, owner: &ObjectId) -> bool {
         self.root.as_ref() == Some(owner)
             && matches!(
                 self.project_type,

@@ -4,6 +4,9 @@ use super::{
     sole_object, verify_registration, xml,
 };
 use crate::project::metadata_model::{NodeId, ProjectScope};
+use crate::project::metadata_objects::xml::{
+    ignorable_profile_node, profile_scalar, variable_string_type,
+};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1571,10 +1574,6 @@ fn empty_profile_fields(node: Node<'_, '_>, keys: &[&str]) -> bool {
     })
 }
 
-fn ignorable_profile_node(node: Node<'_, '_>) -> bool {
-    node.is_comment() || (node.is_text() && node.text().is_some_and(|text| text.trim().is_empty()))
-}
-
 // Match only requested declarations in one pass over the already captured root.
 fn journal_registration(root: Node<'_, '_>, members: &BTreeSet<String>) -> Result<(), ObjectError> {
     let owner = sole_object(root, "Configuration")?;
@@ -1643,46 +1642,16 @@ fn verified_exchange_content(
     descriptor: &std::path::Path,
     version: &str,
 ) -> Option<PathBuf> {
-    const EXT: &str = "http://v8.1c.ru/8.3/xcf/extrnprops";
     let path = descriptor.with_extension("").join("Ext/Content.xml");
     let bytes = inputs.read_with_limit(root, &path, 64 * 1024).ok()??;
     let doc = xml::document(std::str::from_utf8(&bytes).ok()?).ok()?;
-    let content = doc.root_element();
-    if !content.has_tag_name((EXT, "ExchangePlanContent"))
-        || content.attributes().len() != 1
-        || content.attribute("version") != Some(version)
-    {
+    let xml::SimpleExchangeContent::Document(member) =
+        xml::simple_exchange_content(doc.root_element(), version)?
+    else {
         return None;
-    }
-    let mut items = content
-        .children()
-        .filter(|child| !ignorable_profile_node(*child));
-    let item = items.next()?;
-    if items.next().is_some() || !item.has_tag_name((EXT, "Item")) || item.attributes().len() != 0 {
-        return None;
-    }
-    let mut fields = item
-        .children()
-        .filter(|child| !ignorable_profile_node(*child));
-    let member = profile_scalar(fields.next()?, (EXT, "Metadata"))?.strip_prefix("Document.")?;
-    if member.is_empty()
-        || member.contains('.')
-        || profile_scalar(fields.next()?, (EXT, "AutoRecord"))? != "Deny"
-        || fields.next().is_some()
-    {
-        return None;
-    }
+    };
     verify_registration(configuration, "Configuration", "Document", member).ok()?;
     Some(path)
-}
-
-fn profile_scalar<'a>(node: Node<'a, '_>, tag: (&str, &str)) -> Option<&'a str> {
-    if !node.has_tag_name(tag) || node.attributes().len() != 0 {
-        return None;
-    }
-    let mut text = node.children().filter(|child| !child.is_comment());
-    let value = text.next().filter(Node::is_text)?.text()?.trim();
-    text.next().is_none().then_some(value)
 }
 
 fn typed_reference(
@@ -2226,42 +2195,6 @@ fn simple_characteristic_chart(node: Node<'_, '_>) -> Result<bool, ObjectError> 
             "ExecuteAfterWriteDataHistoryVersionProcessing",
             "false",
         )?)
-}
-
-fn variable_string_type(node: Node<'_, '_>) -> bool {
-    const V8: &str = "http://v8.1c.ru/8.1/data/core";
-    const XS: &str = "http://www.w3.org/2001/XMLSchema";
-    let mut children = node
-        .children()
-        .filter(|child| !ignorable_profile_node(*child));
-    let (Some(kind), Some(qualifiers), None) = (children.next(), children.next(), children.next())
-    else {
-        return false;
-    };
-    let Some((prefix, local)) =
-        profile_scalar(kind, (V8, "Type")).and_then(|text| text.split_once(':'))
-    else {
-        return false;
-    };
-    if local != "string"
-        || kind.lookup_namespace_uri(Some(prefix)) != Some(XS)
-        || !qualifiers.has_tag_name((V8, "StringQualifiers"))
-        || qualifiers.attributes().len() != 0
-    {
-        return false;
-    }
-    let mut fields = qualifiers
-        .children()
-        .filter(|child| !ignorable_profile_node(*child));
-    fields
-        .next()
-        .and_then(|field| profile_scalar(field, (V8, "Length")))
-        == Some("0")
-        && fields
-            .next()
-            .and_then(|field| profile_scalar(field, (V8, "AllowedLength")))
-            == Some("Variable")
-        && fields.next().is_none()
 }
 
 fn explicit_information_register_profile(

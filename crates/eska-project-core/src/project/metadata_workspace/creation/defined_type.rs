@@ -1,0 +1,256 @@
+//! Named-type creation for supported own attribute profiles backed by one verified member.
+
+use std::{collections::BTreeMap, path::PathBuf};
+
+use roxmltree::{Document, Node};
+
+use super::ProjectSession;
+use crate::project::{
+    ProjectType,
+    metadata_create::{CORE, CreationReference, MD, XS},
+    metadata_edit::{snapshot, types::CFG},
+    metadata_model::{MetadataKind, ObjectId, PropertyKey},
+};
+
+type TargetSnapshot = (PathBuf, String);
+
+/// One discovery request may contain many named types pointing to the same descriptor.
+/// This is deliberately never kept across previews, apply requests or schema refreshes.
+#[derive(Default)]
+pub(super) struct DefinedReferenceTargets(BTreeMap<(MetadataKind, String), Option<TargetSnapshot>>);
+
+pub(super) struct DefinedChoice {
+    pub reference: CreationReference,
+    pub path: PathBuf,
+    pub snapshot: String,
+    pub target: Option<TargetSnapshot>,
+}
+
+impl ProjectSession {
+    pub(super) fn supports_defined_type(&self, owner: &ObjectId, input: &str) -> bool {
+        if self.project().configuration().project_type() != ProjectType::Configuration {
+            return false;
+        }
+        let Some(object) = self.objects.get(owner) else {
+            return false;
+        };
+        let (descriptor, column_owner) = match (object.kind, &object.parent) {
+            (
+                MetadataKind::Catalog | MetadataKind::Document | MetadataKind::InformationRegister,
+                None,
+            ) => (object, None),
+            (MetadataKind::TabularSection, Some(parent)) => {
+                let Some(parent) = self.objects.get(parent).filter(|parent| {
+                    matches!(parent.kind, MetadataKind::Catalog | MetadataKind::Document)
+                        && parent.parent.is_none()
+                }) else {
+                    return false;
+                };
+                (parent, Some(object.name.as_str()))
+            }
+            _ => return false,
+        };
+        let tag = descriptor.kind.designer_tag();
+        Document::parse(input).is_ok_and(|doc| {
+            let root = doc.root_element();
+            root.has_tag_name((MD, "MetaDataObject"))
+                && root.attribute("version") == Some("2.20")
+                && one(root, MD, tag).is_some_and(|item| match descriptor.kind {
+                    MetadataKind::InformationRegister => independent_register(item),
+                    _ => column_owner.is_none_or(|name| declared_tabular_section(item, name)),
+                })
+        })
+    }
+
+    pub(super) fn defined_choice(
+        &self,
+        id: &ObjectId,
+        resource: bool,
+        targets: &mut DefinedReferenceTargets,
+    ) -> Option<DefinedChoice> {
+        let object = self.objects.get(id)?;
+        if object.kind != MetadataKind::DefinedType || object.parent.is_some() {
+            return None;
+        }
+        let location = self.source.object_descriptor(id).ok()??;
+        let input = self.source.read_xml(&location.path).ok()??;
+        let doc = Document::parse(&input).ok()?;
+        let root = doc.root_element();
+        if !root.has_tag_name((MD, "MetaDataObject")) || root.attribute("version") != Some("2.20") {
+            return None;
+        }
+        let description = type_description(root, &object.name)?;
+        let target = if variable_string(description).is_some_and(|length| !resource || length > 0)
+            || bounded_decimal(description).is_some()
+        {
+            None
+        } else {
+            let (kind, name) = reference_identity(description, resource)?;
+            Some(
+                targets
+                    .0
+                    .entry((kind, name.to_owned()))
+                    .or_insert_with(|| self.reference_target(kind, name))
+                    .as_ref()?
+                    .clone(),
+            )
+        };
+        Some(DefinedChoice {
+            reference: CreationReference {
+                object: id.clone(),
+                kind: object.kind,
+                name: object.name.clone(),
+                key: PropertyKey {
+                    namespace: Some(CFG.to_owned()),
+                    name: format!("DefinedType.{}", object.name),
+                },
+            },
+            path: location.path,
+            snapshot: snapshot(&input),
+            target,
+        })
+    }
+
+    fn reference_target(&self, kind: MetadataKind, name: &str) -> Option<TargetSnapshot> {
+        let id = ObjectId::from_parts(None, kind.as_str(), name);
+        let target = self.objects.get(&id)?;
+        if target.kind != kind || target.parent.is_some() || target.name != name {
+            return None;
+        }
+        let location = self.source.object_descriptor(&id).ok()??;
+        let input = self.source.read_xml(&location.path).ok()??;
+        let doc = Document::parse(&input).ok()?;
+        let root = doc.root_element();
+        if !root.has_tag_name((MD, "MetaDataObject")) || root.attribute("version") != Some("2.20") {
+            return None;
+        }
+        let item = one(root, MD, kind.designer_tag())?;
+        let properties = one(item, MD, "Properties")?;
+        if scalar(one(properties, MD, "Name")?)? != name || has_borrowed_identity(properties) {
+            return None;
+        }
+        Some((location.path, snapshot(&input)))
+    }
+}
+
+fn reference_identity<'a>(
+    description: Node<'a, '_>,
+    resource: bool,
+) -> Option<(MetadataKind, &'a str)> {
+    if !plain_children(description, 1) {
+        return None;
+    }
+    let member = one(description, CORE, "Type")?;
+    let (prefix, local) = scalar(member)?.split_once(':')?;
+    if member.lookup_namespace_uri(Some(prefix)) != Some(CFG) {
+        return None;
+    }
+    let (family, name) = local.split_once('.')?;
+    let kind = match family {
+        "CatalogRef" => MetadataKind::Catalog,
+        "DocumentRef" if !resource => MetadataKind::Document,
+        _ => return None,
+    };
+    Some((kind, name))
+}
+
+fn independent_register(item: Node<'_, '_>) -> bool {
+    one(item, MD, "Properties").is_some_and(|properties| {
+        !has_borrowed_identity(properties)
+            && one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar)
+                == Some("Nonperiodical")
+            && one(properties, MD, "WriteMode").and_then(scalar) == Some("Independent")
+    })
+}
+
+fn declared_tabular_section(document: Node<'_, '_>, name: &str) -> bool {
+    one(document, MD, "ChildObjects").is_some_and(|children| {
+        children
+            .children()
+            .filter(|child| child.has_tag_name((MD, "TabularSection")))
+            .filter(|child| {
+                one(*child, MD, "Properties").is_some_and(|properties| {
+                    !has_borrowed_identity(properties)
+                        && one(properties, MD, "Name").and_then(scalar) == Some(name)
+                })
+            })
+            .count()
+            == 1
+    })
+}
+
+fn one<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Option<Node<'a, 'i>> {
+    let mut children = node
+        .children()
+        .filter(|child| child.has_tag_name((ns, name)));
+    let first = children.next()?;
+    children.next().is_none().then_some(first)
+}
+
+fn scalar<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    if node.attributes().len() != 0 || node.children().any(|child| !child.is_text()) {
+        return None;
+    }
+    node.text()
+}
+
+fn type_description<'a, 'i>(root: Node<'a, 'i>, expected: &str) -> Option<Node<'a, 'i>> {
+    let object = one(root, MD, "DefinedType")?;
+    let properties = one(object, MD, "Properties")?;
+    if scalar(one(properties, MD, "Name")?)? != expected || has_borrowed_identity(properties) {
+        return None;
+    }
+    one(properties, MD, "Type")
+}
+
+fn has_borrowed_identity(properties: Node<'_, '_>) -> bool {
+    properties.children().any(|child| {
+        child.has_tag_name((MD, "ObjectBelonging"))
+            || child.has_tag_name((MD, "ExtendedConfigurationObject"))
+    })
+}
+
+fn variable_string(description: Node<'_, '_>) -> Option<u32> {
+    let member = one(description, CORE, "Type")?;
+    let (prefix, local) = scalar(member)?.split_once(':')?;
+    if local != "string" || member.lookup_namespace_uri(Some(prefix)) != Some(XS) {
+        return None;
+    }
+    let qualifiers = one(description, CORE, "StringQualifiers")?;
+    let length = scalar(one(qualifiers, CORE, "Length")?)?
+        .parse::<u32>()
+        .ok()?;
+    (plain_children(description, 2)
+        && plain_children(qualifiers, 2)
+        && length <= 1024
+        && scalar(one(qualifiers, CORE, "AllowedLength")?)? == "Variable")
+        .then_some(length)
+}
+
+// Both signs are native-tested with the installed 15.2 profile; do not infer other formats.
+fn bounded_decimal(description: Node<'_, '_>) -> Option<()> {
+    let member = one(description, CORE, "Type")?;
+    let (prefix, local) = scalar(member)?.split_once(':')?;
+    if local != "decimal" || member.lookup_namespace_uri(Some(prefix)) != Some(XS) {
+        return None;
+    }
+    let qualifiers = one(description, CORE, "NumberQualifiers")?;
+    (plain_children(description, 2)
+        && plain_children(qualifiers, 3)
+        && scalar(one(qualifiers, CORE, "Digits")?)? == "15"
+        && scalar(one(qualifiers, CORE, "FractionDigits")?)? == "2"
+        && matches!(
+            scalar(one(qualifiers, CORE, "AllowedSign")?)?,
+            "Any" | "Nonnegative"
+        ))
+    .then_some(())
+}
+
+fn plain_children(node: Node<'_, '_>, count: usize) -> bool {
+    node.attributes().len() == 0
+        && node.children().filter(Node::is_element).count() == count
+        && node.children().all(|child| {
+            child.is_element()
+                || (child.is_text() && child.text().is_some_and(|value| value.trim().is_empty()))
+        })
+}

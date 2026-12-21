@@ -9,6 +9,7 @@ use crate::localization::Localizer;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum CreationKind {
     Attribute,
+    Resource,
     TablePart,
 }
 

@@ -16,7 +16,9 @@ impl ProjectSession {
     ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
         let (location, input) = self.editing_source(id)?;
         let document = self.editing_document(id, &location, &input)?;
-        if self.object(id)?.kind == MetadataKind::Constant {
+        if !crate::project::metadata_edit::choice_links::list_path(path)
+            && self.object(id)?.kind == MetadataKind::Constant
+        {
             return self.constant_choice_fields(id, path);
         }
         let root_id = self.source.root().id();

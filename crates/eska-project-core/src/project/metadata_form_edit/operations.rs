@@ -51,12 +51,12 @@ pub(super) fn apply(
         values: assigned,
     };
     match operation {
-        FormOperation::SetConditionalAppearance { rules } => {
-            super::appearance::change(input, xml.root_element(), rules)
-        }
-        FormOperation::SetListConditionalAppearance { attribute, rules } => {
-            super::appearance::change_list(input, xml, attribute, rules)
-        }
+        FormOperation::SetConditionalAppearance { .. }
+        | FormOperation::SetListConditionalAppearance { .. }
+        | FormOperation::AddChoiceLink { .. }
+        | FormOperation::RemoveChoiceLink { .. }
+        | FormOperation::SetChoiceLinkSource { .. }
+        | FormOperation::SetUseAlways { .. } => edit_control(input, xml, operation),
         FormOperation::SetProperty { target, property } => {
             properties::set(input, document::target(xml, target)?, property)
         }
@@ -142,6 +142,38 @@ pub(super) fn apply(
             Ok(changes)
         }
         FormOperation::Remove { target, force } => remove(xml, target, *force, removed),
+    }
+}
+
+fn edit_control(
+    input: &str,
+    xml: &Document<'_>,
+    operation: &FormOperation,
+) -> Result<Vec<Replacement>, FormEditError> {
+    match operation {
+        FormOperation::SetConditionalAppearance { rules } => {
+            super::appearance::change(input, xml.root_element(), rules)
+        }
+        FormOperation::SetListConditionalAppearance { attribute, rules } => {
+            super::appearance::change_list(input, xml, attribute, rules)
+        }
+        FormOperation::AddChoiceLink {
+            target,
+            parameter,
+            source,
+        } => super::choice_link::add(input, document::target(xml, target)?, parameter, source),
+        FormOperation::RemoveChoiceLink { target, parameter } => {
+            super::choice_link::remove(input, document::target(xml, target)?, parameter)
+        }
+        FormOperation::SetChoiceLinkSource {
+            target,
+            parameter,
+            source,
+        } => super::choice_link::set(input, document::target(xml, target)?, parameter, source),
+        FormOperation::SetUseAlways { path, enabled } => {
+            super::use_always::set(input, xml.root_element(), path, *enabled)
+        }
+        _ => Err(invalid("operation", "unsupported_control")),
     }
 }
 

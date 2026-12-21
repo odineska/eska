@@ -46,35 +46,7 @@ pub(in crate::ide) fn query(
                 .map(|plan| super::object_plan(&plan))
                 .map_err(super::object_failure)
         }
-        "metadata/formEditSchema" => {
-            let form: ObjectId = params::decode(&args["form"])?;
-            let include_types = args
-                .get("includeTypes")
-                .map(params::decode::<bool>)
-                .transpose()?
-                .unwrap_or(false);
-            project
-                .form_edit_schema(&form)
-                .map(|schema| {
-                    let mut result = super::form_schema(labels, &schema);
-                    if include_types {
-                        let options = super::form_type_options(labels, project);
-                        if let Some(known) = args.get("ifTypeOptionsHash") {
-                            let hash = eska_project_core::project::metadata_edit::snapshot(
-                                &options.to_string(),
-                            );
-                            if known.as_str() != Some(hash.as_str()) {
-                                result["typeOptions"] = options;
-                            }
-                            result["typeOptionsHash"] = json!(hash);
-                        } else {
-                            result["typeOptions"] = options;
-                        }
-                    }
-                    result
-                })
-                .map_err(super::form_failure)
-        }
+        "metadata/formEditSchema" => form_schema(labels, project, args),
         "metadata/previewFormEdit" => {
             let request: FormEditRequest = params::decode(&args["request"])?;
             let include_draft = args
@@ -108,6 +80,47 @@ pub(in crate::ide) fn query(
         }
         _ => Err(error(-32601)),
     }
+}
+
+fn form_schema(
+    labels: &Labels,
+    project: &mut ProjectSession,
+    args: &Value,
+) -> Result<Value, Value> {
+    let form: ObjectId = params::decode(&args["form"])?;
+    let enabled = |key| -> Result<bool, Value> {
+        Ok(args
+            .get(key)
+            .map(params::decode::<bool>)
+            .transpose()?
+            .unwrap_or(false))
+    };
+    let include_types = enabled("includeTypes")?;
+    project
+        .form_edit_schema_with_controls(
+            &form,
+            enabled("includeUseAlways")?,
+            enabled("includeChoiceLinks")?,
+            enabled("includeChoiceLinkAdds")?,
+        )
+        .map(|schema| {
+            let mut result = super::form_schema(labels, &schema);
+            if include_types {
+                let options = super::form_type_options(labels, project);
+                if let Some(known) = args.get("ifTypeOptionsHash") {
+                    let hash =
+                        eska_project_core::project::metadata_edit::snapshot(&options.to_string());
+                    if known.as_str() != Some(hash.as_str()) {
+                        result["typeOptions"] = options;
+                    }
+                    result["typeOptionsHash"] = json!(hash);
+                } else {
+                    result["typeOptions"] = options;
+                }
+            }
+            result
+        })
+        .map_err(super::form_failure)
 }
 
 pub(in crate::ide) fn apply(

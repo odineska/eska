@@ -20,6 +20,7 @@ pub const fn supported_owner_kinds() -> &'static [MetadataKind] {
         MetadataKind::DataProcessor,
         MetadataKind::Report,
         MetadataKind::TabularSection,
+        MetadataKind::InformationRegister,
     ]
 }
 
@@ -32,6 +33,7 @@ pub const fn kinds_for_owner(kind: MetadataKind) -> &'static [CreationKind] {
         | MetadataKind::DataProcessor
         | MetadataKind::Report => &[CreationKind::Attribute, CreationKind::TablePart],
         MetadataKind::TabularSection => &[CreationKind::Attribute],
+        MetadataKind::InformationRegister => &[CreationKind::Resource],
         _ => &[],
     }
 }
@@ -48,7 +50,11 @@ pub fn capabilities() -> CreationCapabilities {
     };
     CreationCapabilities {
         owner_kinds: supported_owner_kinds().to_vec(),
-        kinds: vec![CreationKind::Attribute, CreationKind::TablePart],
+        kinds: vec![
+            CreationKind::Attribute,
+            CreationKind::TablePart,
+            CreationKind::Resource,
+        ],
         primitive_types: vec![
             primitive(
                 "string",

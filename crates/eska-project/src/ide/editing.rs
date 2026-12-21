@@ -72,6 +72,11 @@ pub(super) fn retain_legacy_fields(schema: &mut Value, minor: u32) {
             }
         }
     }
+    if minor < 128
+        && let Some(schema) = schema.as_object_mut()
+    {
+        schema.remove("choiceLinkList");
+    }
     if minor < 49
         && let Some(schema) = schema.as_object_mut()
     {
@@ -129,7 +134,10 @@ pub fn describe(
             if let ScalarSchema::References { values, .. } = &field.schema {
                 value["options"] = json!(values.iter().map(|value| json!({"value":value,"caption":paired(labels, |locale| reference_caption(locale, value))})).collect::<Vec<_>>());
             }
-            if let ScalarSchema::Types { keys, .. } = &field.schema {
+            if let ScalarSchema::Types { domain, keys } = &field.schema {
+                if domain.requires_single_type() {
+                    value["schema"]["singleType"] = json!(true);
+                }
                 value["options"] = json!(keys.iter().map(|key| json!({"key":key,"caption":type_caption(labels,key)})).collect::<Vec<_>>());
             }
             if let ScalarSchema::Value { key, types, .. } = &field.schema {
@@ -165,6 +173,7 @@ pub fn describe(
         "undoLinked":state.undo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Linked),"redoLinked":state.redo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Linked),
         "profile":state.properties.profile,"readOnlyProperties":state.properties.read_only_properties,"fields":fields,"undo":state.undo.is_some(),"redo":state.redo.is_some(),"addRemove":false,
         "referenceLists":state.properties.fields.iter().any(|field| matches!(field.schema, ScalarSchema::References { .. })),
+        "choiceLinkList":state.properties.choice_link_list.as_ref().map(|step| [step]),
         "typeLists":state.properties.fields.iter().any(|field| matches!(field.schema, ScalarSchema::Types { .. })),
         "renameAvailable":rename_available,"predefinedMoveAvailable":state.writable && project.predefined_move_available(id),"undoRename":state.undo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename),"redoRename":state.redo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename)}),
     )

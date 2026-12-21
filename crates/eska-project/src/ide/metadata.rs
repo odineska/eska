@@ -172,6 +172,10 @@ impl Server {
                     .resource_import
                     .request(action, args, &session.id, state, project, events)
             })
+        } else if method == "metadata/children" {
+            check_metadata_request(project, state, method, args).and_then(|()| {
+                metadata_children(&self.labels, project, args, self.property_editing)
+            })
         } else {
             metadata_request(
                 &self.labels,
@@ -209,15 +213,22 @@ impl Server {
                 attach_context(&mut result, &session.id, state, project.generation());
                 Ok(result)
             })
-            .map_err(|mut failure| {
-                if let Some(data) = failure.get_mut("data") {
-                    data["sessionId"] = json!(session.id);
-                    data["projectId"] = json!(state.id);
-                    data["generation"] = json!(project.generation().to_string());
-                }
-                failure
-            })
+            .map_err(|failure| metadata_context_error(failure, &session.id, state, project))
     }
+}
+
+fn metadata_context_error(
+    mut failure: Value,
+    session_id: &str,
+    state: &ProjectState,
+    project: &ProjectSession,
+) -> Value {
+    if let Some(data) = failure.get_mut("data") {
+        data["sessionId"] = json!(session_id);
+        data["projectId"] = json!(state.id);
+        data["generation"] = json!(project.generation().to_string());
+    }
+    failure
 }
 
 fn attach_context(result: &mut Value, session_id: &str, state: &ProjectState, generation: u64) {
@@ -443,6 +454,34 @@ fn required_minor(method: &str, args: &Value) -> u32 {
     }
 }
 
+fn check_form_control_versions(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
+    for (since, flag, operation) in [
+        (127, "includeUseAlways", "setUseAlways"),
+        (129, "includeChoiceLinks", "setChoiceLinkSource"),
+        (129, "includeChoiceLinks", "removeChoiceLink"),
+        (130, "includeChoiceLinkAdds", "addChoiceLink"),
+    ] {
+        if minor < since
+            && (method == "metadata/formEditSchema" && args.get(flag).is_some()
+                || matches!(
+                    method,
+                    "metadata/previewFormEdit" | "metadata/applyFormEdit"
+                ) && [
+                    &args["request"]["operations"],
+                    &args["prepared"]["request"]["operations"],
+                ]
+                .iter()
+                .any(|ops| {
+                    ops.as_array()
+                        .is_some_and(|ops| ops.iter().any(|op| op["kind"] == operation))
+                }))
+        {
+            return Err(error(-32602));
+        }
+    }
+    Ok(())
+}
+
 fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
     if minor < 54 && is_standard_node(&args["node"]) {
         return Err(error(-32602));
@@ -463,6 +502,7 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
     {
         return Err(error(-32602));
     }
+    check_form_control_versions(minor, method, args)?;
     if minor < 59
         && matches!(
             method,
@@ -498,6 +538,19 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         }) {
             return Err(error(-32602));
         }
+    }
+    if minor < 128
+        && ((matches!(
+            method,
+            "metadata/previewProperty" | "metadata/updateProperty"
+        ) && matches!(
+            args["change"]["kind"].as_str(),
+            Some("addChoiceLink" | "removeChoiceLink")
+        )) || (method == "metadata/propertyReferenceChoices"
+            && args["path"].as_array().is_some_and(|path| path.len() == 1)
+            && args["path"][0]["key"]["name"] == "ChoiceParameterLinks"))
+    {
+        return Err(error(-32602));
     }
     if minor < 49
         && matches!(
@@ -635,6 +688,13 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
 }
 
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    if method == "metadata/formEditSchema"
+        && !writable
+        && let Some(fields) = result.as_object_mut()
+    {
+        fields.remove("useAlwaysPaths");
+        fields.remove("listUseAlwaysPaths");
+    }
     if method == "metadata/documentFormWizard" && !writable {
         result["supported"] = json!(false);
     }
@@ -701,6 +761,9 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
         result.get_mut("editing")
     };
     if let Some(schema) = schema {
+        if !writable && let Some(schema) = schema.as_object_mut() {
+            schema.remove("choiceLinkList");
+        }
         if minor < 9
             && let Some(schema) = schema.as_object_mut()
         {
@@ -1119,6 +1182,31 @@ fn check_metadata_request(
     Ok(())
 }
 
+fn metadata_children(
+    labels: &dto::Labels,
+    project: &mut ProjectSession,
+    args: &Value,
+    writable: bool,
+) -> Result<Value, Value> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Options {
+        hide_empty_root_sections: Option<bool>,
+    }
+    let options: Options = params::decode(args)?;
+    let id = params::node(&args["node"])?;
+    let nodes = project
+        .children_for_authoring(
+            &id,
+            TreeOptions {
+                hide_empty_root_sections: options.hide_empty_root_sections.unwrap_or(true),
+            },
+            writable,
+        )
+        .map_err(|failure| errors::workspace(&failure))?;
+    Ok(json!({"nodes":nodes.into_iter().map(|node|labels.node(node)).collect::<Vec<_>>()}))
+}
+
 fn metadata_read(
     labels: &dto::Labels,
     session: &str,
@@ -1147,24 +1235,6 @@ fn metadata_read(
         "metadata/root" => Ok(
             json!({"node":labels.node(project.node(project.root()).map_err(|failure| errors::workspace(&failure))?)}),
         ),
-        "metadata/children" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Options {
-                hide_empty_root_sections: Option<bool>,
-            }
-            let options: Options = params::decode(args)?;
-            let id = params::node(&args["node"])?;
-            let nodes = project
-                .children(
-                    &id,
-                    TreeOptions {
-                        hide_empty_root_sections: options.hide_empty_root_sections.unwrap_or(true),
-                    },
-                )
-                .map_err(|failure| errors::workspace(&failure))?;
-            Ok(json!({"nodes":nodes.into_iter().map(|node|labels.node(node)).collect::<Vec<_>>()}))
-        }
         "metadata/get" => {
             let id: ObjectId = params::decode(&args["objectId"])?;
             Ok(

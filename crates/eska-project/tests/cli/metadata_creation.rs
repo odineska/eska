@@ -167,6 +167,697 @@ fn creation_discovery_is_read_only_and_independent_of_locale() {
 }
 
 #[test]
+fn new_document_and_catalog_attributes_keep_a_single_named_string_type() {
+    for (domain, relative) in [
+        ("document:Sale", "Documents/Sale.xml"),
+        ("catalog:Goods", "Catalogs/Goods.xml"),
+    ] {
+        assert_named_string_creation(domain, relative);
+    }
+}
+
+#[test]
+fn named_metadata_references_check_the_target_even_without_target_changes_in_the_plan() {
+    for (reference, target_name, target_path, target_id, owner_path, owner_id) in [
+        (
+            "CatalogRef.Goods",
+            "Goods",
+            "Catalogs/Goods.xml",
+            "catalog:Goods",
+            "Documents/Sale.xml",
+            "document:Sale",
+        ),
+        (
+            "DocumentRef.Sale",
+            "Sale",
+            "Documents/Sale.xml",
+            "document:Sale",
+            "Catalogs/Goods.xml",
+            "catalog:Goods",
+        ),
+    ] {
+        assert_named_reference_guard(
+            reference,
+            target_name,
+            target_path,
+            target_id,
+            owner_path,
+            owner_id,
+        );
+    }
+}
+
+fn declare_shared_reference_type(root: &TestDir, reference: &str) -> (std::path::PathBuf, String) {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let original_config = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        original_config.replace(
+            "<Document>Sale</Document>",
+            "<DefinedType>SharedReference</DefinedType><Document>Sale</Document>",
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    let definition = source.join("DefinedTypes/SharedReference.xml");
+    let named = descriptor(
+        "DefinedType",
+        "SharedReference",
+        6,
+        &format!(
+            "<Type xmlns:own='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>own:{reference}</v8:Type></Type>"
+        ),
+        "",
+    );
+    fs::write(&definition, &named).unwrap();
+    (definition, named)
+}
+
+fn assert_named_reference_guard(
+    reference: &str,
+    target_name: &str,
+    target_path: &str,
+    target_id: &str,
+    owner_path: &str,
+    owner_id: &str,
+) {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, named) = declare_shared_reference_type(&root, reference);
+    let target = source.join(target_path);
+    let original_target = fs::read_to_string(&target).unwrap();
+    let owner = source.join(owner_path);
+    let original_owner = fs::read_to_string(&owner).unwrap();
+    let offered = |owner| offers_named_type(&root, owner, "defined-type:SharedReference");
+    assert!(offered(target_id));
+    assert!(offered(owner_id));
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner_id,
+        "--name",
+        "Related",
+        "--type",
+        "reference",
+        "--reference",
+        "defined-type:SharedReference",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let plan = json_output(&root, "en", &args, None, true);
+    assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
+    let replacement = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert!(replacement.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+    assert!(!replacement.contains(reference));
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    fs::write(
+        &target,
+        original_target.replace("</Properties>", "<Comment>changed</Comment></Properties>"),
+    )
+    .unwrap();
+    let stale = json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(stale["error"]["kind"], "property_conflict");
+    fs::write(
+        &target,
+        original_target.replace(&format!("<Name>{target_name}</Name>"), "<Name>Other</Name>"),
+    )
+    .unwrap();
+    assert!(!offered(owner_id));
+    json_output(&root, "en", &apply, Some(&plan), false);
+    fs::write(
+        &target,
+        original_target.replace(
+            "</Properties>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+        ),
+    )
+    .unwrap();
+    assert!(!offered(owner_id));
+    fs::write(&target, &original_target).unwrap();
+    fs::write(
+        &definition,
+        named.replace(
+            "http://v8.1c.ru/8.1/data/enterprise/current-config",
+            "urn:not-config",
+        ),
+    )
+    .unwrap();
+    assert!(!offered(owner_id));
+    fs::write(
+        &definition,
+        named.replace("</Type>", "<v8:Type>xs:string</v8:Type></Type>"),
+    )
+    .unwrap();
+    assert!(!offered(owner_id));
+    fs::write(&definition, &named).unwrap();
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]
+        .as_object_mut()
+        .unwrap()
+        .remove("definedTypeTargetSnapshot");
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), original_owner);
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(fs::read_to_string(&owner).unwrap().contains(replacement));
+    assert_eq!(fs::read_to_string(&target).unwrap(), original_target);
+    let mut self_args = args;
+    self_args[3] = target_id;
+    let self_plan = json_output(&root, "en", &self_args, None, true);
+    assert_eq!(
+        self_plan["result"]["prepared"]["definedTypeTargetSnapshot"],
+        self_plan["result"]["prepared"]["request"]["snapshot"]
+    );
+    json_output(&root, "en", &apply, Some(&self_plan), true);
+    assert!(
+        fs::read_to_string(&target)
+            .unwrap()
+            .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+    );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
+fn a_catalog_can_use_a_named_reference_to_itself_without_duplicate_leases() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let decl = fs::read_to_string(&config).unwrap().replace(
+        "<Catalog>Goods</Catalog>",
+        "<DefinedType>SharedCatalog</DefinedType><Catalog>Goods</Catalog>",
+    );
+    fs::write(config, decl).unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    let definition = source.join("DefinedTypes/SharedCatalog.xml");
+    let named = descriptor(
+        "DefinedType",
+        "SharedCatalog",
+        6,
+        "<Type xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type>",
+        "",
+    );
+    fs::write(&definition, &named).unwrap();
+    let target = source.join("Catalogs/Goods.xml");
+    let before = fs::read_to_string(&target).unwrap();
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        "catalog:Goods",
+        "--name",
+        "Related",
+        "--type",
+        "reference",
+        "--reference",
+        "defined-type:SharedCatalog",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let plan = json_output(&root, "en", &args, None, true);
+    assert_eq!(fs::read_to_string(&target).unwrap(), before);
+    assert_eq!(
+        plan["result"]["prepared"]["definedTypeTargetSnapshot"],
+        plan["result"]["prepared"]["request"]["snapshot"]
+    );
+    json_output(
+        &root,
+        "en",
+        &["add", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        true,
+    );
+    let after = fs::read_to_string(&target).unwrap();
+    assert_eq!(
+        after
+            .matches("<v8:TypeSet>cfg:DefinedType.SharedCatalog</v8:TypeSet>")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
+fn document_and_catalog_columns_can_preserve_supported_named_types() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let declaration = fs::read_to_string(&config).unwrap().replace("<Document>Sale</Document>",
+        "<DefinedType>SharedCatalog</DefinedType><DefinedType>SharedText</DefinedType><DefinedType>SharedAmount</DefinedType><DefinedType>SharedDocument</DefinedType><Document>Sale</Document>");
+    fs::write(config, declaration).unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    fs::write(source.join("DefinedTypes/SharedCatalog.xml"),
+        descriptor("DefinedType", "SharedCatalog", 6, "<Type xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type>", "")).unwrap();
+    fs::write(source.join("DefinedTypes/SharedText.xml"), descriptor("DefinedType", "SharedText", 7,
+        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>37</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>", "")).unwrap();
+    fs::write(
+        source.join("DefinedTypes/SharedAmount.xml"),
+        descriptor(
+            "DefinedType",
+            "SharedAmount",
+            8,
+            &named_decimal_xml("Nonnegative", 15, 2),
+            "",
+        ),
+    )
+    .unwrap();
+    fs::write(source.join("DefinedTypes/SharedDocument.xml"),
+        descriptor("DefinedType", "SharedDocument", 9, "<Type xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>cfg:DocumentRef.Sale</v8:Type></Type>", "")).unwrap();
+    for (owner, path) in [
+        ("document:Sale", "Documents/Sale.xml"),
+        ("catalog:Goods", "Catalogs/Goods.xml"),
+    ] {
+        json_output(
+            &root,
+            "en",
+            &[
+                "add",
+                "table-part",
+                "--owner",
+                owner,
+                "--name",
+                "Items",
+                "--no-input",
+                "--format",
+                "json",
+            ],
+            None,
+            true,
+        );
+        let part = format!("{owner}/tabular-section:Items");
+        for (id, field, expected) in [
+            ("defined-type:SharedCatalog", "Buyer", "SharedCatalog"),
+            ("defined-type:SharedText", "Memo", "SharedText"),
+            ("defined-type:SharedAmount", "Amount", "SharedAmount"),
+            ("defined-type:SharedDocument", "Related", "SharedDocument"),
+        ] {
+            assert!(offers_named_type(&root, &part, id));
+            json_output(
+                &root,
+                "en",
+                &[
+                    "add",
+                    "attribute",
+                    "--owner",
+                    &part,
+                    "--name",
+                    field,
+                    "--type",
+                    "reference",
+                    "--reference",
+                    id,
+                    "--no-input",
+                    "--format",
+                    "json",
+                ],
+                None,
+                true,
+            );
+            let text = fs::read_to_string(source.join(path)).unwrap();
+            let (_, columns) = text.split_once("<TabularSection ").unwrap();
+            assert!(columns.contains(&format!(
+                "<v8:TypeSet>cfg:DefinedType.{expected}</v8:TypeSet>"
+            )));
+            assert!(!columns.contains("NumberQualifiers"));
+        }
+    }
+}
+
+#[test]
+fn only_independent_nonperiodical_resources_accept_one_named_catalog_reference() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let decl = fs::read_to_string(&config).unwrap().replace("<Document>Sale</Document>",
+        "<InformationRegister>Codes</InformationRegister><DefinedType>SharedCatalog</DefinedType><Document>Sale</Document>");
+    fs::write(config, decl).unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    fs::create_dir_all(source.join("InformationRegisters")).unwrap();
+    let definition = source.join("DefinedTypes/SharedCatalog.xml");
+    let named = descriptor(
+        "DefinedType",
+        "SharedCatalog",
+        6,
+        "<Type xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type>",
+        "",
+    );
+    fs::write(&definition, &named).unwrap();
+    let path = source.join("InformationRegisters/Codes.xml");
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let reg = descriptor(
+        "InformationRegister",
+        "Codes",
+        7,
+        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode>",
+        dimension,
+    );
+    fs::write(&path, &reg).unwrap();
+    let owner = "information-register:Codes";
+    assert!(offers_named_type(
+        &root,
+        owner,
+        "defined-type:SharedCatalog"
+    ));
+    let args = |name| {
+        [
+            "add",
+            "resource",
+            "--owner",
+            owner,
+            "--name",
+            "Buyer",
+            "--type",
+            "reference",
+            "--reference",
+            name,
+            "--dry-run",
+            "--no-input",
+            "--format",
+            "json",
+        ]
+    };
+    json_output(&root, "en", &args("catalog:Goods"), None, false);
+    for value in [
+        reg.replace("Nonperiodical", "Day"),
+        reg.replace("Independent", "RecorderSubordinate"),
+    ] {
+        fs::write(&path, value).unwrap();
+        json_output(
+            &root,
+            "en",
+            &args("defined-type:SharedCatalog"),
+            None,
+            false,
+        );
+    }
+    fs::write(&path, &reg).unwrap();
+    let plan = json_output(&root, "en", &args("defined-type:SharedCatalog"), None, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), reg);
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert!(fragment.contains("<v8:TypeSet>cfg:DefinedType.SharedCatalog</v8:TypeSet>"));
+    assert!(fragment.contains("<Indexing>DontIndex</Indexing>"));
+    assert!(!fragment.contains("Dimension"));
+    json_output(
+        &root,
+        "en",
+        &["add", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        true,
+    );
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.find("<Resource ").unwrap() < after.find("<Dimension ").unwrap());
+    assert!(after.contains(dimension));
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+    // A different reference family requires its own native resource proof.
+    fs::write(
+        &definition,
+        named.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+    )
+    .unwrap();
+    assert!(!offers_named_type(
+        &root,
+        "information-register:Codes",
+        "defined-type:SharedCatalog"
+    ));
+}
+
+fn named_decimal_xml(sign: &str, digits: u32, scale: u32) -> String {
+    format!(
+        "<Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>{digits}</v8:Digits><v8:FractionDigits>{scale}</v8:FractionDigits><v8:AllowedSign>{sign}</v8:AllowedSign></v8:NumberQualifiers></Type>"
+    )
+}
+
+#[test]
+fn numeric_definitions_preserve_scale_and_require_the_reviewed_definition() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let decl = fs::read_to_string(&config).unwrap().replace("<Document>Sale</Document>",
+        "<InformationRegister>Codes</InformationRegister><DefinedType>SharedAmount</DefinedType><Document>Sale</Document>");
+    fs::write(config, decl).unwrap();
+    for directory in ["DefinedTypes", "InformationRegisters"] {
+        fs::create_dir_all(source.join(directory)).unwrap();
+    }
+    let reg = source.join("InformationRegisters/Codes.xml");
+    let original = descriptor(
+        "InformationRegister",
+        "Codes",
+        7,
+        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode>",
+        "",
+    );
+    fs::write(&reg, &original).unwrap();
+    let definition = source.join("DefinedTypes/SharedAmount.xml");
+    let xml = |sign, digits, scale| {
+        descriptor(
+            "DefinedType",
+            "SharedAmount",
+            6,
+            &named_decimal_xml(sign, digits, scale),
+            "",
+        )
+    };
+    let owner = "information-register:Codes";
+    let id = "defined-type:SharedAmount";
+    let args = [
+        "add",
+        "resource",
+        "--owner",
+        owner,
+        "--name",
+        "Amount",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for unsupported in [xml("Any", 18, 6), xml("Any", 15, 0), xml("Mixed", 15, 2)] {
+        fs::write(&definition, unsupported).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+    }
+    fs::write(&definition, xml("Any", 15, 2)).unwrap();
+    assert!(offers_named_type(&root, owner, id));
+    let stale = json_output(&root, "en", &args, None, true);
+    assert!(
+        stale["result"]["prepared"]
+            .get("definedTypeTargetSnapshot")
+            .is_none()
+    );
+    let next = xml("Nonnegative", 15, 2);
+    fs::write(&definition, &next).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let refused = json_output(&root, "en", &apply, Some(&stale), false);
+    assert_eq!(refused["error"]["kind"], "property_conflict");
+    assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    let current = json_output(&root, "en", &args, None, true);
+    json_output(&root, "en", &apply, Some(&current), true);
+    let after = fs::read_to_string(&reg).unwrap();
+    assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedAmount</v8:TypeSet>"));
+    assert!(!after.contains("NumberQualifiers"));
+    for (owner, path) in [
+        ("document:Sale", "Documents/Sale.xml"),
+        ("catalog:Goods", "Catalogs/Goods.xml"),
+    ] {
+        assert!(offers_named_type(&root, owner, id));
+        let mut attribute_args = args;
+        attribute_args[1] = "attribute";
+        attribute_args[3] = owner;
+        let plan = json_output(&root, "en", &attribute_args, None, true);
+        assert!(plan["result"]["prepared"]["definedTypeSnapshot"].is_string());
+        assert!(
+            plan["result"]["prepared"]
+                .get("definedTypeTargetSnapshot")
+                .is_none()
+        );
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let updated = fs::read_to_string(source.join(path)).unwrap();
+        assert!(updated.contains("<v8:TypeSet>cfg:DefinedType.SharedAmount</v8:TypeSet>"));
+        assert!(!updated.contains("NumberQualifiers"));
+    }
+    assert_eq!(fs::read_to_string(&definition).unwrap(), next);
+}
+
+#[test]
+fn resource_string_definitions_keep_bounded_variable_length_and_the_reviewed_definition() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let decl = fs::read_to_string(&config).unwrap().replace("<Document>Sale</Document>",
+        "<InformationRegister>Codes</InformationRegister><DefinedType>SharedText</DefinedType><Document>Sale</Document>");
+    fs::write(config, decl).unwrap();
+    for directory in ["DefinedTypes", "InformationRegisters"] {
+        fs::create_dir_all(source.join(directory)).unwrap();
+    }
+    let reg = source.join("InformationRegisters/Codes.xml");
+    let original = descriptor(
+        "InformationRegister",
+        "Codes",
+        7,
+        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode>",
+        "",
+    );
+    fs::write(&reg, &original).unwrap();
+    let definition = source.join("DefinedTypes/SharedText.xml");
+    let xml = |length, allowed| {
+        descriptor(
+            "DefinedType",
+            "SharedText",
+            6,
+            &format!(
+                "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>{allowed}</v8:AllowedLength></v8:StringQualifiers></Type>"
+            ),
+            "",
+        )
+    };
+    let owner = "information-register:Codes";
+    let id = "defined-type:SharedText";
+    let args = [
+        "add",
+        "resource",
+        "--owner",
+        owner,
+        "--name",
+        "Label",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for unsupported in [xml(0, "Variable"), xml(1025, "Variable"), xml(19, "Fixed")] {
+        fs::write(&definition, unsupported).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+    }
+    fs::write(&definition, xml(19, "Variable")).unwrap();
+    assert!(offers_named_type(&root, owner, id));
+    assert!(offers_named_type(&root, "document:Sale", id));
+    let stale = json_output(&root, "en", &args, None, true);
+    assert!(
+        stale["result"]["prepared"]
+            .get("definedTypeTargetSnapshot")
+            .is_none()
+    );
+    let next = xml(37, "Variable");
+    fs::write(&definition, &next).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let refused = json_output(&root, "en", &apply, Some(&stale), false);
+    assert_eq!(refused["error"]["kind"], "property_conflict");
+    assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    let current = json_output(&root, "en", &args, None, true);
+    json_output(&root, "en", &apply, Some(&current), true);
+    let after = fs::read_to_string(&reg).unwrap();
+    assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedText</v8:TypeSet>"));
+    assert!(!after.contains("StringQualifiers"));
+    assert_eq!(fs::read_to_string(&definition).unwrap(), next);
+}
+
+fn offers_named_type(root: &TestDir, owner: &str, id: &str) -> bool {
+    let response = json_output(
+        root,
+        "en",
+        &["create-schema", "--owner", owner, "--format", "json"],
+        None,
+        true,
+    );
+    response["result"]["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|choice| choice["object"] == id)
+}
+
+fn assert_named_string_creation(domain: &str, relative: &str) {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let declaration = fs::read_to_string(&config).unwrap().replace(
+        "<Document>Sale</Document>",
+        "<DefinedType>SharedText</DefinedType><Document>Sale</Document>",
+    );
+    fs::write(&config, declaration).unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    let definition = source.join("DefinedTypes/SharedText.xml");
+    let initial = descriptor(
+        "DefinedType",
+        "SharedText",
+        6,
+        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>37</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>",
+        "",
+    );
+    fs::write(&definition, &initial).unwrap();
+    let owner = source.join(relative);
+    let original = fs::read_to_string(&owner).unwrap();
+    assert!(offers_named_type(&root, domain, "defined-type:SharedText"));
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        domain,
+        "--name",
+        "NamedRemark",
+        "--type",
+        "reference",
+        "--reference",
+        "defined-type:SharedText",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let plan = json_output(&root, "ru", &args, None, true);
+    assert!(plan["result"]["prepared"]["definedTypeSnapshot"].is_string());
+    assert_eq!(fs::read_to_string(&owner).unwrap(), original);
+    let replacement = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert!(replacement.contains("<v8:TypeSet>cfg:DefinedType.SharedText</v8:TypeSet>"));
+    assert!(!replacement.contains("StringQualifiers"));
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let updated = initial.replace(">37<", ">19<");
+    fs::write(&definition, &updated).unwrap();
+    let refused = json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(refused["error"]["kind"], "property_conflict");
+    assert_eq!(fs::read_to_string(&owner).unwrap(), original);
+    fs::write(&definition, &initial).unwrap();
+    let mut without_proof = plan.clone();
+    without_proof["result"]["prepared"]
+        .as_object_mut()
+        .unwrap()
+        .remove("definedTypeSnapshot");
+    json_output(&root, "ru", &apply, Some(&without_proof), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), original);
+    let path22 = original.replace("version=\"2.20\"", "version=\"2.22\"");
+    fs::write(&owner, path22).unwrap();
+    json_output(&root, "ru", &args, None, false);
+    fs::write(&owner, &original).unwrap();
+    let unqualified = initial.replace("xs:string", "xs:decimal");
+    fs::write(&definition, unqualified).unwrap();
+    json_output(&root, "ru", &args, None, false);
+    fs::write(&definition, &initial).unwrap();
+    assert_eq!(fs::read_to_string(&owner).unwrap(), original);
+    json_output(&root, "ru", &apply, Some(&plan), true);
+    assert!(fs::read_to_string(&owner).unwrap().contains(replacement));
+    assert_eq!(fs::read_to_string(&definition).unwrap(), initial);
+}
+
+#[test]
 fn saved_creation_plan_preserves_reviewed_ids_and_exact_bytes() {
     for locale in ["ru", "en"] {
         let root = fixture();
@@ -514,4 +1205,760 @@ fn human_preview_and_help_are_localized_without_changing_legacy_json() {
         assert_eq!(legacy.stdout, [] as [u8; 0]);
         json_output(&root, locale, &["inspect"], None, true);
     }
+}
+#[test]
+fn business_process_creation_requires_a_registered_task_and_leaves_route_map_absent() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let configuration = source.join("Configuration.xml");
+    let process = source.join("BusinessProcesses/ProbeProcess.xml");
+    let original = fs::read(&configuration).unwrap();
+    let args = [
+        "create",
+        "--kind",
+        "business-process",
+        "--name",
+        "ProbeProcess",
+        "--set",
+        "Task=Task.ProbeTask",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    json_output(&root, "ru", &args, None, false);
+    assert_eq!(fs::read(&configuration).unwrap(), original);
+    assert!(!process.exists());
+
+    json_output(
+        &root,
+        "en",
+        &[
+            "create",
+            "--kind",
+            "task",
+            "--name",
+            "ProbeTask",
+            "--no-input",
+            "--format",
+            "json",
+        ],
+        None,
+        true,
+    );
+    let task = source.join("Tasks/ProbeTask.xml");
+    let original_task = fs::read(&task).unwrap();
+    let registered_task = fs::read(&configuration).unwrap();
+    let plan = json_output(&root, "ru", &args, None, true);
+    assert_eq!(fs::read(&configuration).unwrap(), registered_task);
+    assert!(!process.exists());
+
+    json_output(
+        &root,
+        "en",
+        &["create", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        true,
+    );
+    assert!(
+        fs::read_to_string(process)
+            .unwrap()
+            .contains("<Task>Task.ProbeTask</Task>")
+    );
+    assert!(
+        fs::read_to_string(configuration)
+            .unwrap()
+            .contains("<BusinessProcess>ProbeProcess</BusinessProcess>")
+    );
+    assert_eq!(fs::read(task).unwrap(), original_task);
+    assert!(
+        !source
+            .join("BusinessProcesses/ProbeProcess/Ext/Flowchart.xml")
+            .exists()
+    );
+}
+
+#[test]
+fn task_address_field_creation_and_type_changes_default_to_an_indexable_string() {
+    let root = fixture();
+    let create = |kind, name, extra: &[&str]| {
+        let args = [
+            "create",
+            "--no-input",
+            "--format",
+            "json",
+            "--kind",
+            kind,
+            "--name",
+            name,
+        ];
+        json_output(&root, "en", &[args.as_slice(), extra].concat(), None, true)
+    };
+    create("task", "ProbeTask", &[]);
+    create(
+        "addressing-attribute",
+        "ProbeAddress",
+        &["--parent", "task:ProbeTask"],
+    );
+    let xml = fs::read_to_string(root.0.join("src/Tasks/ProbeTask.xml")).unwrap();
+    assert!(xml.contains("<v8:Type>xs:string</v8:Type>"));
+    assert!(xml.contains("<v8:Length>64</v8:Length>"));
+
+    create(
+        "addressing-attribute",
+        "ExistingBoolean",
+        &["--parent", "task:ProbeTask", "--type", "Type=xs:boolean"],
+    );
+    let path = root.0.join("src/Tasks/ProbeTask.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let id = "task:ProbeTask/addressing-attribute:ExistingBoolean";
+    let inspected = json_output(
+        &root,
+        "en",
+        &["inspect", "--object", id, "--format", "json"],
+        None,
+        true,
+    );
+    let editing = &inspected["result"]["editing"];
+    let field = editing["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["path"][0]["key"]["name"] == "Type")
+        .unwrap();
+    assert_eq!(
+        field["schema"]["keys"],
+        json!([{"namespace":"http://www.w3.org/2001/XMLSchema","name":"boolean"}])
+    );
+    let req = json!({"schemaVersion":1,"objectId":id,"snapshot":editing["snapshot"],
+        "contextSnapshot":editing["contextSnapshot"],"path":field["path"],
+        "change":{"kind":"types","keys":[{"namespace":"http://www.w3.org/2001/XMLSchema","name":"string"}]}});
+    let preview = json_output(
+        &root,
+        "en",
+        &["check", "-", "--format", "json"],
+        Some(&req),
+        true,
+    );
+    assert_eq!(preview["result"]["valid"], true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    json_output(
+        &root,
+        "ru",
+        &["apply", "-", "--format", "json"],
+        Some(&req),
+        true,
+    );
+    let after = fs::read_to_string(&path).unwrap();
+    assert_eq!(after.matches("<v8:Length>64</v8:Length>").count(), 2);
+    assert!(!after.contains("<v8:Length>0</v8:Length>"));
+}
+
+#[test]
+fn form_use_always_updates_one_direct_document_field() {
+    check_use_always_direct_document("2.20");
+}
+
+#[test]
+fn form_use_always_updates_one_direct_windows_854_document_field() {
+    check_use_always_direct_document("2.22");
+}
+
+fn check_use_always_direct_document(version: &str) {
+    let root = fixture();
+    let (desc, path, owner, original) = use_always_versioned_fixture(&root, "Document", version);
+    let form = "document:Sale/form:Card";
+    let inspect = || {
+        json_output(
+            &root,
+            "en",
+            &["form-schema", "--form", form, "--format", "json"],
+            None,
+            true,
+        )["result"]
+            .clone()
+    };
+    let schema = inspect();
+    assert_eq!(
+        schema["useAlwaysPaths"],
+        json!({"Object.One":true,"Object.Two":true})
+    );
+    let apply = |request: &Value, dry_run, success| {
+        let mut args = vec!["form-edit", "--input", "-", "--format", "json"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        json_output(
+            &root,
+            "en",
+            &args,
+            Some(&json!({"schemaVersion":1,"request":request})),
+            success,
+        )
+    };
+    let mut request = json!({"form":form,"snapshot":schema["snapshot"],"operations":[{"kind":"setUseAlways","path":"Object.One","enabled":false}]});
+    let plan = apply(&request, true, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    for field in [
+        "Object.Missing",
+        "Object.One.Nested",
+        "Other.One",
+        "Object.one",
+    ] {
+        request["operations"][0]["path"] = json!(field);
+        apply(&request, true, false);
+    }
+    request["operations"][0]["path"] = json!("Object.One");
+    let plan_path = root.0.join("reviewed.json");
+    fs::write(&plan_path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    fs::write(&desc, format!("{owner}\n")).unwrap();
+    json_output(
+        &root,
+        "en",
+        &[
+            "form-edit",
+            "--plan",
+            plan_path.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+        false,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    fs::write(&desc, &owner).unwrap();
+    json_output(
+        &root,
+        "en",
+        &[
+            "form-edit",
+            "--plan",
+            plan_path.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+        None,
+        true,
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original.replace("</UseAlways>", "<Field>Object.One</Field></UseAlways>")
+    );
+    let updated = inspect();
+    assert_eq!(
+        updated["useAlwaysPaths"],
+        json!({"Object.One":false,"Object.Two":true})
+    );
+    request["snapshot"] = updated["snapshot"].clone();
+    request["operations"][0]["enabled"] = json!(true);
+    apply(&request, false, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(fs::read_to_string(&desc).unwrap(), owner);
+    let negative = original.replace("Object.RegisterRecords", "~Object.One");
+    fs::write(&path, &negative).unwrap();
+    let blocked = inspect();
+    assert_eq!(blocked["useAlwaysPaths"], json!({"Object.Two":true}));
+    request["snapshot"] = blocked["snapshot"].clone();
+    apply(&request, true, false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), negative);
+}
+
+#[test]
+fn form_use_always_updates_only_a_declared_document_column() {
+    check_form_use_always_column("Document", "document:Sale/form:Card", "2.20");
+}
+
+#[test]
+fn form_use_always_updates_only_a_declared_catalog_column() {
+    check_form_use_always_column("Catalog", "catalog:Goods/form:Card", "2.20");
+}
+
+#[test]
+fn form_use_always_updates_verified_windows_854_document_column() {
+    check_form_use_always_column("Document", "document:Sale/form:Card", "2.22");
+}
+
+#[test]
+fn form_use_always_updates_verified_windows_854_catalog_column() {
+    check_form_use_always_column("Catalog", "catalog:Goods/form:Card", "2.22");
+}
+
+fn check_form_use_always_column(kind: &str, form: &str, version: &str) {
+    let root = fixture();
+    let (desc, path, owner, original) = use_always_versioned_fixture(&root, kind, version);
+    let owner = owner.replace("<Form>Card</Form>", &format!(
+        "<TabularSection uuid=\"00000000-0000-4000-8000-000000000301\"><Properties><Name>Lines</Name></Properties><ChildObjects>{}</ChildObjects></TabularSection><Form>Card</Form>",
+        descriptor_item("Note")
+    ));
+    fs::write(&desc, &owner).unwrap();
+    let field = "Object.Lines.Note";
+    let inspect = || {
+        json_output(
+            &root,
+            "ru",
+            &["form-schema", "--form", form, "--format", "json"],
+            None,
+            true,
+        )["result"]
+            .clone()
+    };
+    let apply = |schema: &Value, field: &str, enabled, dry_run, success| {
+        let mut args = vec!["form-edit", "--input", "-", "--format", "json"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        json_output(
+            &root,
+            "ru",
+            &args,
+            Some(&json!({"schemaVersion":1,"request":{
+                "form":form,"snapshot":schema["snapshot"],"operations":[{"kind":"setUseAlways","path":field,"enabled":enabled}]
+            }})),
+            success,
+        )
+    };
+    let schema = inspect();
+    assert_eq!(schema["useAlwaysPaths"][field], true);
+    for invalid in [
+        "Object.Lines",
+        "Object.Lines.LineNumber",
+        "Object.Lines.note",
+        "Object.Lines.Note.More",
+        "Object.Missing.Note",
+    ] {
+        apply(&schema, invalid, false, true, false);
+    }
+    apply(&schema, field, false, true, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    apply(&schema, field, false, false, true);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original.replace(
+            "</UseAlways>",
+            "<Field>Object.Lines.Note</Field></UseAlways>"
+        )
+    );
+    let schema = inspect();
+    assert_eq!(schema["useAlwaysPaths"][field], false);
+    assert_eq!(schema["useAlwaysPaths"]["Object.One"], true);
+    apply(&schema, field, true, false, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(fs::read_to_string(&desc).unwrap(), owner);
+    for parent in ["Object.Lines", "~Object.Lines", "object.lines"] {
+        let parent_excluded = original.replace("Object.RegisterRecords", parent);
+        fs::write(&path, &parent_excluded).unwrap();
+        let blocked = inspect();
+        assert!(blocked["useAlwaysPaths"].get(field).is_none());
+        apply(&blocked, field, false, true, false);
+        assert_eq!(fs::read_to_string(&path).unwrap(), parent_excluded);
+    }
+    if version == "2.22" {
+        fs::write(&path, &original).unwrap();
+        let config = root.0.join("eska.toml");
+        let wrong_build = fs::read_to_string(&config)
+            .unwrap()
+            .replace("8.5.4.2072", "8.5.4.2028");
+        fs::write(config, wrong_build).unwrap();
+        let unsupported = inspect();
+        assert!(unsupported.get("useAlwaysPaths").is_none());
+        apply(&unsupported, field, false, false, false);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn form_use_always_uses_positive_inclusion_only_for_verified_automatic_document_lists() {
+    check_list_use_always("Document", "Sale", "document:Sale/form:Card", false, "2.20");
+}
+
+#[test]
+fn form_use_always_uses_positive_inclusion_only_for_verified_automatic_catalog_lists() {
+    check_list_use_always("Catalog", "Goods", "catalog:Goods/form:Card", false, "2.20");
+}
+
+#[test]
+fn form_use_always_uses_exact_manual_catalog_output_alias_only() {
+    check_list_use_always("Catalog", "Goods", "catalog:Goods/form:Card", true, "2.20");
+}
+
+#[test]
+fn form_use_always_uses_exact_manual_document_output_alias_only() {
+    check_list_use_always("Document", "Sale", "document:Sale/form:Card", true, "2.20");
+}
+
+#[test]
+fn form_use_always_uses_verified_windows_854_document_list_profile() {
+    check_list_use_always("Document", "Sale", "document:Sale/form:Card", false, "2.22");
+}
+
+fn check_list_use_always(kind: &str, name: &str, form: &str, manual: bool, version: &str) {
+    let root = fixture();
+    let (desc, path, owner, _) = use_always_versioned_fixture(&root, kind, version);
+    let original = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20"><ChildItems><Table id="5" name="Grid"><DataPath>Rows</DataPath></Table></ChildItems><Attributes><Attribute name="Rows" id="1"><Type><v8:Type>cfg:DynamicList</v8:Type></Type><MainAttribute>true</MainAttribute><Settings xsi:type="DynamicList"><ManualQuery>false</ManualQuery><DynamicDataRead>true</DynamicDataRead><MainTable>Document.Sale</MainTable><ListSettings/></Settings></Attribute></Attributes></Form>"#;
+    let main_table = format!("{kind}.{name}");
+    let original = original
+        .replace("Document.Sale", &main_table)
+        .replace("2.20", version);
+    let inspect = || {
+        json_output(
+            &root,
+            "en",
+            &["form-schema", "--form", form, "--format", "json"],
+            None,
+            true,
+        )["result"]
+            .clone()
+    };
+    let apply = |schema: &Value, field: &str, enabled, dry_run, success| {
+        let mut args = vec!["form-edit", "--input", "-", "--format", "json"];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        json_output(
+            &root,
+            "en",
+            &args,
+            Some(&json!({"schemaVersion":1,"request":{
+                "form":form,"snapshot":schema["snapshot"],"operations":[{"kind":"setUseAlways","path":field,"enabled":enabled}]
+            }})),
+            success,
+        )
+    };
+    if manual {
+        check_manual_list_use_always(&path, &desc, &owner, &original, &main_table, inspect, apply);
+        return;
+    }
+    fs::write(&path, &original).unwrap();
+    let schema = inspect();
+    assert!(schema.get("useAlwaysPaths").is_none());
+    assert_eq!(
+        schema["listUseAlwaysPaths"],
+        json!({"Rows.One":false,"Rows.Two":false})
+    );
+    for invalid in [
+        "Rows.one",
+        "Rows.Reference",
+        "Rows.One.Attribute",
+        "Wrong.One",
+    ] {
+        apply(&schema, invalid, true, true, false);
+    }
+    apply(&schema, "Rows.One", true, true, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    apply(&schema, "Rows.One", true, false, true);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original.replace(
+            "<Settings",
+            "<UseAlways><Field>Rows.One</Field></UseAlways><Settings"
+        )
+    );
+    let schema = inspect();
+    assert_eq!(
+        schema["listUseAlwaysPaths"],
+        json!({"Rows.One":true,"Rows.Two":false})
+    );
+    apply(&schema, "Rows.One", false, false, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(fs::read_to_string(&desc).unwrap(), owner);
+    for (old, new) in [
+        ("<ManualQuery>false", "<ManualQuery>true"),
+        (main_table.as_str(), "Document.Other"),
+        (main_table.as_str(), "Catalog.Other"),
+        ("<DataPath>Rows", "<DataPath>Other"),
+        ("<ListSettings/>", "<ListSettings><Unused/></ListSettings>"),
+        ("<ListSettings/>", "<ListSettings xsi:nil=\"true\"/>"),
+    ] {
+        let unsupported = original.replace(old, new);
+        fs::write(&path, &unsupported).unwrap();
+        let schema = inspect();
+        assert!(schema.get("listUseAlwaysPaths").is_none(), "{new}");
+        apply(&schema, "Rows.One", true, true, false);
+        assert_eq!(fs::read_to_string(&path).unwrap(), unsupported);
+    }
+}
+
+fn check_manual_list_use_always(
+    path: &std::path::Path,
+    desc: &std::path::Path,
+    owner: &str,
+    original: &str,
+    main_table: &str,
+    inspect: impl Fn() -> Value,
+    apply: impl Fn(&Value, &str, bool, bool, bool) -> Value,
+) {
+    let (family, name) = main_table.split_once('.').unwrap();
+    let family = if family == "Catalog" {
+        "Справочник"
+    } else {
+        "Документ"
+    };
+    let table = format!("{family}.{name}");
+    let query = format!(
+        "ВЫБРАТЬ Записи.Ссылка КАК Ссылка, Записи.One КАК СкрытоеПолеТовара ИЗ {table} КАК Записи"
+    );
+    let manual = original
+        .replace("<ManualQuery>false", "<ManualQuery>true")
+        .replace(
+            "<ListSettings/>",
+            &format!("<QueryText>{query}</QueryText><ListSettings/>"),
+        );
+    fs::write(path, &manual).unwrap();
+    let schema = inspect();
+    let field = "Rows.СкрытоеПолеТовара";
+    assert_eq!(schema["listUseAlwaysPaths"], json!({(field):false}));
+    for unsupported in [
+        "Rows.One",
+        "Rows.Two",
+        "Rows.Ссылка",
+        "Rows.скрытоеПолеТовара",
+    ] {
+        apply(&schema, unsupported, true, true, false);
+    }
+    apply(&schema, field, true, true, true);
+    assert_eq!(fs::read_to_string(path).unwrap(), manual);
+    apply(&schema, field, true, false, true);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        manual.replace(
+            "<Settings",
+            "<UseAlways><Field>Rows.СкрытоеПолеТовара</Field></UseAlways><Settings"
+        )
+    );
+    let saved = inspect();
+    assert_eq!(saved["listUseAlwaysPaths"], json!({(field):true}));
+    apply(&saved, field, false, false, true);
+    assert_eq!(fs::read_to_string(path).unwrap(), manual);
+    assert_eq!(fs::read_to_string(desc).unwrap(), owner);
+    let changed = manual.replace("Записи.One", "Записи.Two");
+    fs::write(path, &changed).unwrap();
+    let schema = inspect();
+    assert_eq!(schema["listUseAlwaysPaths"], json!({(field):false}));
+    let prior = schema;
+    fs::write(path, &manual).unwrap();
+    apply(&prior, field, true, false, false);
+    assert_eq!(fs::read_to_string(path).unwrap(), manual);
+    check_manual_list_default_settings(path, &manual, field, &inspect, &apply);
+    for candidate in [
+        format!("{query}; ВЫБРАТЬ 1"),
+        query.replace("Записи.One", "Записи.One + 1"),
+        query.replace("КАК Ссылка,", "КАК скрытоеполетовара,"),
+        query.replace(&table, &format!("{family}.Other")),
+        query.replace("Записи.One", "Другие.One"),
+    ] {
+        let input = manual.replace(&query, &candidate);
+        fs::write(path, &input).unwrap();
+        let schema = inspect();
+        assert!(schema.get("listUseAlwaysPaths").is_none(), "{candidate}");
+        apply(&schema, field, true, true, false);
+        assert_eq!(fs::read_to_string(path).unwrap(), input);
+    }
+}
+
+fn check_manual_list_default_settings(
+    path: &std::path::Path,
+    manual: &str,
+    field: &str,
+    inspect: impl Fn() -> Value,
+    apply: impl Fn(&Value, &str, bool, bool, bool) -> Value,
+) {
+    use std::fmt::Write as _;
+
+    let dcs = "http://v8.1c.ru/8.1/data-composition-system/settings";
+    let mut default_settings = format!(r#"<ListSettings xmlns:dcs="{dcs}">"#);
+    for (index, name) in ["filter", "order", "conditionalAppearance"]
+        .into_iter()
+        .enumerate()
+    {
+        write!(default_settings,
+            "<dcs:{name}><dcs:viewMode>Normal</dcs:viewMode><dcs:userSettingID>00000000-0000-0000-0000-00000000000{index}</dcs:userSettingID></dcs:{name}>"
+        ).unwrap();
+    }
+    default_settings.push_str("<dcs:itemsViewMode>Normal</dcs:itemsViewMode><dcs:itemsUserSettingID>00000000-0000-0000-0000-000000000003</dcs:itemsUserSettingID></ListSettings>");
+    let configured = manual.replace("<ListSettings/>", &default_settings);
+    fs::write(path, &configured).unwrap();
+    let schema = inspect();
+    assert_eq!(schema["listUseAlwaysPaths"], json!({(field):false}));
+    apply(&schema, field, true, true, true);
+    assert_eq!(fs::read_to_string(path).unwrap(), configured);
+    apply(&schema, field, true, false, true);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        configured.replace(
+            "<Settings",
+            "<UseAlways><Field>Rows.СкрытоеПолеТовара</Field></UseAlways><Settings"
+        )
+    );
+    apply(&inspect(), field, false, false, true);
+    assert_eq!(fs::read_to_string(path).unwrap(), configured);
+    let prior = inspect();
+    let changed_settings = configured.replace("000000000003", "000000000004");
+    fs::write(path, &changed_settings).unwrap();
+    apply(&prior, field, true, false, false);
+    assert_eq!(fs::read_to_string(path).unwrap(), changed_settings);
+    for settings in [
+        default_settings.replace("Normal", "QuickAccess"),
+        default_settings.replace("<dcs:order>", "<dcs:order><dcs:item/>"),
+        default_settings.replace(dcs, "urn:unknown"),
+        default_settings.replace("000000000003", "000000000000"),
+        default_settings.replace("000000000003", "00000000000Z"),
+    ] {
+        let input = manual.replace("<ListSettings/>", &settings);
+        fs::write(path, &input).unwrap();
+        let schema = inspect();
+        assert!(schema.get("listUseAlwaysPaths").is_none(), "{settings}");
+        apply(&schema, field, true, true, false);
+        assert_eq!(fs::read_to_string(path).unwrap(), input);
+    }
+}
+
+fn use_always_versioned_fixture(
+    root: &TestDir,
+    kind: &str,
+    version: &str,
+) -> (std::path::PathBuf, std::path::PathBuf, String, String) {
+    let (desc, path, owner, original) = use_always_fixture_for_kind(root, kind);
+    if version == "2.20" {
+        return (desc, path, owner, original);
+    }
+    let owner = owner.replace("2.20", version);
+    let original = original.replace("2.20", version);
+    fs::write(&desc, &owner).unwrap();
+    fs::write(&path, &original).unwrap();
+    fs::write(
+        root.0.join("eska.toml"),
+        "[project]\ntype='configuration'\nsource='src'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    (desc, path, owner, original)
+}
+
+fn use_always_fixture_for_kind(
+    root: &TestDir,
+    kind: &str,
+) -> (std::path::PathBuf, std::path::PathBuf, String, String) {
+    let source = root.0.join("src");
+    let (folder, name) = if kind == "Catalog" {
+        ("Catalogs", "Goods")
+    } else {
+        ("Documents", "Sale")
+    };
+    let desc = source.join(folder).join(format!("{name}.xml"));
+    let owner = descriptor(
+        kind,
+        name,
+        2,
+        "",
+        &format!(
+            "{}{}<Form>Card</Form>",
+            descriptor_item("One"),
+            descriptor_item("Two")
+        ),
+    );
+    fs::write(&desc, &owner).unwrap();
+    let form_dir = source.join(folder).join(name).join("Forms");
+    let path = form_dir.join("Card/Ext/Form.xml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        form_dir.join("Card.xml"),
+        descriptor("Form", "Card", 99, "<FormType>Managed</FormType>", ""),
+    )
+    .unwrap();
+    let original = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20"><Attributes><Attribute name="Object" id="1"><Type><v8:Type>cfg:DocumentObject.Sale</v8:Type></Type><MainAttribute>true</MainAttribute><UseAlways><Field>Object.RegisterRecords</Field></UseAlways></Attribute></Attributes></Form>"#;
+    let original = original.replace("DocumentObject.Sale", &format!("{kind}Object.{name}"));
+    fs::write(&path, &original).unwrap();
+    (desc, path, owner, original)
+}
+
+fn descriptor_item(name: &str) -> String {
+    let last = if name == "One" { 101 } else { 102 };
+    format!(
+        r#"<Attribute uuid="00000000-0000-4000-8000-{last:012}"><Properties><Name>{name}</Name></Properties></Attribute>"#
+    )
+}
+
+#[test]
+fn form_use_always_defaults_on_first_binding_only() {
+    for (kind, form, version) in [
+        ("Document", "document:Sale/form:Card", "2.20"),
+        ("Document", "document:Sale/form:Card", "2.22"),
+        ("Catalog", "catalog:Goods/form:Card", "2.20"),
+        ("Catalog", "catalog:Goods/form:Card", "2.22"),
+    ] {
+        check_use_always_default(kind, form, version);
+    }
+}
+
+fn check_use_always_default(kind: &str, form: &str, version: &str) {
+    let root = fixture();
+    let (desc, path, owner, original) = use_always_versioned_fixture(&root, kind, version);
+    let inspect = || {
+        json_output(
+            &root,
+            "en",
+            &["form-schema", "--form", form, "--format", "json"],
+            None,
+            true,
+        )["result"]
+            .clone()
+    };
+    let run = |snapshot: &Value, operations: Value, args: &[&str]| {
+        json_output(
+            &root,
+            "en",
+            args,
+            Some(
+                &json!({"schemaVersion":1,"request":{"form":form,"snapshot":snapshot,"operations":operations}}),
+            ),
+            true,
+        )
+    };
+    let add = |name: &str, path: &str| {
+        json!({
+            "kind":"addElement","parent":{"kind":"root"},"element":{"kind":"InputField","name":name,
+            "properties":[{"key":{"namespace":"http://v8.1c.ru/8.3/xcf/logform","name":"DataPath"},"qualifiers":[],"value":{"Text":path}}]}
+        })
+    };
+    let on = ["form-edit", "--input", "-", "--format", "json"];
+    let preview = ["form-edit", "--input", "-", "--format", "json", "--dry-run"];
+    run(
+        &inspect()["snapshot"],
+        json!([add("First", "Object.One")]),
+        &preview,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    run(
+        &inspect()["snapshot"],
+        json!([add("First", "Object.One")]),
+        &on,
+    );
+    let changed = fs::read_to_string(&path).unwrap();
+    assert!(changed.contains("<DataPath>Object.One</DataPath>"));
+    assert!(changed.contains("<Field>Object.RegisterRecords</Field>"));
+    assert!(!changed.contains("<Field>Object.One</Field>"));
+    assert_eq!(
+        inspect()["useAlwaysPaths"],
+        json!({"Object.One":true,"Object.Two":true})
+    );
+
+    run(
+        &inspect()["snapshot"],
+        json!([{"kind":"setUseAlways","path":"Object.One","enabled":false}]),
+        &on,
+    );
+    run(
+        &inspect()["snapshot"],
+        json!([add("Second", "Object.One"),add("Third", "Object.Two"),
+        {"kind":"setUseAlways","path":"Object.Two","enabled":false}]),
+        &on,
+    );
+    let changed = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        changed.matches("<DataPath>Object.One</DataPath>").count(),
+        2
+    );
+    assert!(changed.contains("<DataPath>Object.Two</DataPath>"));
+    assert!(changed.contains("<Field>Object.One</Field>"));
+    assert!(changed.contains("<Field>Object.Two</Field>"));
+    assert_eq!(fs::read_to_string(&desc).unwrap(), owner);
 }

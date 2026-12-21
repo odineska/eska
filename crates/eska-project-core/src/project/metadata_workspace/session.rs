@@ -7,8 +7,8 @@ use super::{WorkspaceError, cache::DescriptorCache};
 use crate::project::{
     Project,
     configurator::{
-        ChildrenState, ConfiguratorSchema, ConfiguratorTree, ModuleAvailability, TreeNode,
-        TreeOptions,
+        ChildrenState, ConfiguratorSchema, ConfiguratorTree, ModuleAvailability, TreeLabel,
+        TreeNode, TreeOptions,
     },
     designer_source::{DesignerSource, SourceLocation, SourceRole},
     metadata_model::{CollectionKind, LocalizedText, MetadataKind, NodeId, ObjectId, ProjectScope},
@@ -130,6 +130,11 @@ impl ProjectSession {
         id: &NodeId,
         options: TreeOptions,
     ) -> Result<Vec<&TreeNode>, WorkspaceError> {
+        self.ensure_children(id)?;
+        self.visible_children(id, options)
+    }
+
+    fn ensure_children(&mut self, id: &NodeId) -> Result<(), WorkspaceError> {
         self.node(id)?;
         if let NodeId::Object(owner) = id
             && !self.expanded.contains(owner)
@@ -170,6 +175,14 @@ impl ProjectSession {
             }
             return Err(error);
         }
+        Ok(())
+    }
+
+    fn visible_children(
+        &self,
+        id: &NodeId,
+        options: TreeOptions,
+    ) -> Result<Vec<&TreeNode>, WorkspaceError> {
         Ok(self
             .node(id)?
             .children
@@ -181,6 +194,67 @@ impl ProjectSession {
                     && node.state == ChildrenState::Empty)
             })
             .collect())
+    }
+
+    /// Expose a creation target only for the selected, editable IDE branch.
+    ///
+    /// Pure tree consumers see existing sources only. A binary module is never
+    /// shown as BSL, nor offered as missing merely because it has no BSL file.
+    ///
+    /// # Errors
+    /// Returns the same source and navigation failures as regular child lookup.
+    pub fn children_for_authoring(
+        &mut self,
+        id: &NodeId,
+        options: TreeOptions,
+        writable: bool,
+    ) -> Result<Vec<&TreeNode>, WorkspaceError> {
+        self.ensure_children(id)?;
+        let NodeId::Object(owner) = id else {
+            return self.visible_children(id, options);
+        };
+        if self.schema.has_direct_modules(owner) {
+            return self.visible_children(id, options);
+        }
+        let collection = NodeId::Collection {
+            owner: owner.clone(),
+            kind: CollectionKind::Modules,
+        };
+        let available =
+            writable && self.node(id)?.module_creation && self.can_preview_module_creation(owner);
+        if let Some(node) = self.nodes.get_mut(&collection) {
+            if available || node.state != ChildrenState::Empty {
+                node.module_creation = available;
+            } else {
+                self.nodes.remove(&collection);
+                if let Some(parent) = self.nodes.get_mut(id) {
+                    parent.children.retain(|child| child != &collection);
+                }
+            }
+        } else if available {
+            self.nodes.insert(
+                collection.clone(),
+                TreeNode {
+                    id: collection.clone(),
+                    metadata_kind: None,
+                    parent: Some(id.clone()),
+                    label: TreeLabel::Key("tree-collection-modules".into()),
+                    children: Vec::new(),
+                    state: ChildrenState::Empty,
+                    expanded_by_default: false,
+                    root_section: false,
+                    module_creation: true,
+                    diagnostics: Vec::new(),
+                },
+            );
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.children.insert(0, collection);
+                if node.state == ChildrenState::Empty {
+                    node.state = ChildrenState::NonEmpty;
+                }
+            }
+        }
+        self.visible_children(id, options)
     }
 
     /// Return the inclusive root-to-node presentation path, including virtual collections.

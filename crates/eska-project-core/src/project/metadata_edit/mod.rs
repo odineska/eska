@@ -2,7 +2,7 @@
 
 pub(super) mod catalog;
 pub(crate) mod choice_fields;
-mod choice_links;
+pub(crate) mod choice_links;
 pub(crate) mod choice_parameters;
 mod document;
 pub(crate) mod ext_dimensions;
