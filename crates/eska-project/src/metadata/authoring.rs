@@ -150,7 +150,7 @@ fn execute(
             )
         }
         MetadataCommand::FormSchema(args) => project
-            .form_edit_schema(&input::object_id(&args.form)?)
+            .form_edit_schema_with_controls(&input::object_id(&args.form)?, true, true, true)
             .map(|schema| {
                 let mut result = shared::form_schema(&labels, &schema);
                 result["typeOptions"] = shared::form_type_options(&labels, project);

@@ -214,7 +214,7 @@ fn insert(
     let anchor = last.or_else(|| {
         let kind_position = match kind {
             CreationKind::Attribute => 0,
-            CreationKind::TablePart => 1,
+            CreationKind::TablePart | CreationKind::Resource => 1,
         };
         (!missing_group)
             .then(|| {
@@ -222,6 +222,7 @@ fn insert(
                     child.tag_name().namespace() == Some(MD)
                         && match child.tag_name().name() {
                             "TabularSection" => kind_position < 1,
+                            "Dimension" => kind == CreationKind::Resource,
                             "Form" | "Template" | "Command" => true,
                             _ => false,
                         }

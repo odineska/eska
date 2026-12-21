@@ -16,6 +16,7 @@ pub(super) fn object_id(value: &str) -> Result<ObjectId, Value> {
 pub(super) const fn kind(value: ArgumentKind) -> CreationKind {
     match value {
         ArgumentKind::Attribute => CreationKind::Attribute,
+        ArgumentKind::Resource => CreationKind::Resource,
         ArgumentKind::TablePart => CreationKind::TablePart,
     }
 }
@@ -34,13 +35,13 @@ pub(super) const fn type_name(value: &CreateType) -> &'static str {
 pub(super) fn request(args: &AddArgs, schema: &CreationSchema) -> Result<CreateRequest, Value> {
     let kind = args.kind.map(kind).ok_or_else(|| required(&["kind"]))?;
     let name = args.name.clone().ok_or_else(|| required(&["name"]))?;
-    let types = if kind == CreationKind::Attribute {
-        vec![value_type(args, schema)?]
-    } else {
+    let types = if kind == CreationKind::TablePart {
         if args.type_args.value_type.is_some() || has_qualifiers(args) {
             return Err(input_error("type", "not_applicable"));
         }
         Vec::new()
+    } else {
+        vec![value_type(args, schema)?]
     };
     let synonyms = args
         .synonym
@@ -176,7 +177,10 @@ pub(super) fn missing(args: &AddArgs) -> Vec<&'static str> {
     if args.name.is_none() {
         missing.push("name");
     }
-    if args.kind == Some(ArgumentKind::Attribute) {
+    if matches!(
+        args.kind,
+        Some(ArgumentKind::Attribute | ArgumentKind::Resource)
+    ) {
         if args.type_args.value_type.is_none() {
             missing.push("type");
         } else if args.type_args.value_type.as_deref() == Some("reference")

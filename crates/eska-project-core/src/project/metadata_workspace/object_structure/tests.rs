@@ -2325,6 +2325,77 @@ fn external_cube_and_dimension_table_own_their_descriptors_and_managers() {
 }
 
 #[test]
+fn dimension_field_choices_and_preview_use_the_same_source_boundary() {
+    use crate::project::{metadata_edit::PropertyChange, metadata_workspace::PropertyEditError};
+    use MetadataKind::{
+        ExternalDataCube, ExternalDataField, ExternalDataSource, ExternalDimensionTable,
+    };
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let table = |project: &mut ProjectSession, source: &ObjectId, cube: &str| {
+        let cube = create_with_properties(
+            project,
+            ExternalDataCube,
+            cube,
+            Some(source),
+            &[("NameInDataSource", "native_cube")],
+        );
+        create_with_properties(
+            project,
+            ExternalDimensionTable,
+            "Places",
+            Some(&cube),
+            &[("NameInDataSource", "native_places")],
+        )
+    };
+    let source = create_with_properties(project, ExternalDataSource, "Remote", None, &[]);
+    let foreign = create_with_properties(project, ExternalDataSource, "Foreign", None, &[]);
+    let owner = table(project, &source, "Sales");
+    let target = table(project, &source, "Other");
+    let unrelated = table(project, &foreign, "Other");
+    let field = create_with_properties(project, ExternalDataField, "Title", Some(&owner), &[]);
+    let editing = project.property_editing(&field).unwrap();
+    let path = editing
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path.len() == 1 && field.path[0].key.name == "Type")
+        .unwrap()
+        .path
+        .clone();
+    let choices = project.property_type_choices(&field, &path).unwrap();
+    let key_for = |table| crate::project::metadata_edit::type_sets::dimension_key(table).unwrap();
+    assert!(
+        [&owner, &target]
+            .into_iter()
+            .all(|id| { choices.iter().any(|choice| choice.key == key_for(id)) })
+    );
+    assert!(
+        !choices
+            .iter()
+            .any(|choice| choice.key == key_for(&unrelated))
+    );
+    let preview = |project: &mut ProjectSession, id| {
+        project.preview_property(
+            &field,
+            &editing.properties.snapshot,
+            editing.context_snapshot.as_deref(),
+            &path,
+            &PropertyChange::Types {
+                keys: vec![key_for(id)],
+            },
+        )
+    };
+    assert!(preview(project, &target).is_ok());
+    assert!(matches!(
+        preview(project, &unrelated),
+        Err(PropertyEditError::Edit(EditError::InvalidValue))
+    ));
+}
+
+#[test]
 fn external_tables_choose_one_binding_without_executing_or_touching_other_tables() {
     use crate::project::metadata_edit::EditingDocument;
     let stand = Stand::new();
@@ -4328,4 +4399,810 @@ fn extension_role_creation_requires_the_confirmed_empty_rights_profile() {
         );
         assert!(project.apply_object(&plan.prepared).is_err());
     }
+}
+
+#[test]
+fn extension_own_document_modules_require_the_native_profile_and_own_descriptors() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let manifest = stand.0.join("eska.toml");
+    let unset = fs::read_to_string(&manifest).unwrap();
+    let pinned = format!("{unset}\n[build]\nplatform_version='8.3.27.2342'\n");
+    fs::write(&manifest, &pinned).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = create_with_properties(project, MetadataKind::Document, "F_Probe", None, &[]);
+    let form = create_with_properties(project, MetadataKind::Form, "Probe", Some(&owner), &[]);
+    let request = |owner: &ObjectId, role| ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role,
+    };
+    let descriptor = stand.source().join("Documents/F_Probe.xml");
+    let body = stand
+        .source()
+        .join("Documents/F_Probe/Forms/Probe/Ext/Form.xml");
+    let before = fs::read_to_string(&descriptor).unwrap();
+    let before_body = fs::read(&body).unwrap();
+    assert!(
+        project
+            .preview_object(&request(&owner, ModuleRole::Module))
+            .is_err()
+    );
+
+    let manager = request(&owner, ModuleRole::Manager);
+    let stale = project.preview_object(&manager).unwrap();
+    let adopted = before.replace(
+        "<Properties>",
+        "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+    );
+    assert_ne!(before, adopted);
+    fs::write(&descriptor, &adopted).unwrap();
+    assert!(project.apply_object(&stale.prepared).is_err());
+    assert_eq!(
+        project.object_schema(Some(&owner)).unwrap().module_roles,
+        [] as [ModuleRole; 0]
+    );
+    assert!(
+        project
+            .preview_object(&request(&form, ModuleRole::Module))
+            .is_err()
+    );
+    fs::write(&descriptor, &before).unwrap();
+
+    for not_pinned in [unset, pinned.replace("8.3.27.2342", "8.5.4.2072")] {
+        fs::write(&manifest, not_pinned).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        assert_eq!(
+            project.object_schema(Some(&form)).unwrap().module_roles,
+            [] as [ModuleRole; 0]
+        );
+        assert!(project.preview_object(&manager).is_err());
+    }
+    fs::write(&manifest, &pinned).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    for (id, role, relative) in [
+        (
+            &owner,
+            ModuleRole::Object,
+            "Documents/F_Probe/Ext/ObjectModule.bsl",
+        ),
+        (
+            &owner,
+            ModuleRole::Manager,
+            "Documents/F_Probe/Ext/ManagerModule.bsl",
+        ),
+        (
+            &form,
+            ModuleRole::Module,
+            "Documents/F_Probe/Forms/Probe/Ext/Form/Module.bsl",
+        ),
+    ] {
+        assert!(
+            project
+                .object_schema(Some(id))
+                .unwrap()
+                .module_roles
+                .contains(&role)
+        );
+        let request = request(id, role);
+        let plan = project.preview_object(&request).unwrap();
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].path, Path::new(relative));
+        let output = stand.source().join(relative);
+        assert!(!output.exists());
+        project.apply_object(&plan.prepared).unwrap();
+        assert_eq!(fs::read(output).unwrap(), b"");
+        assert!(project.preview_object(&request).is_err());
+    }
+    assert_eq!(fs::read_to_string(&descriptor).unwrap(), before);
+    assert_eq!(fs::read(body).unwrap(), before_body);
+}
+
+#[test]
+fn information_register_creation_bounds_only_dimension_strings() {
+    let stand = extension_stand("Version8_3_27");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = create_with_properties(
+        project,
+        MetadataKind::InformationRegister,
+        "F_Probe",
+        None,
+        &[],
+    );
+    for (kind, name) in [
+        (MetadataKind::Dimension, "Key"),
+        (MetadataKind::Resource, "Value"),
+    ] {
+        create_with_properties(project, kind, name, Some(&owner), &[]);
+    }
+    let xml = fs::read_to_string(stand.source().join("InformationRegisters/F_Probe.xml")).unwrap();
+    let root = roxmltree::Document::parse(&xml).unwrap();
+    for (kind, length) in [("Dimension", "10"), ("Resource", "0")] {
+        let field = root
+            .descendants()
+            .find(|node| node.has_tag_name(kind))
+            .unwrap();
+        assert_eq!(
+            field
+                .descendants()
+                .find(|node| node.has_tag_name("Length"))
+                .and_then(|node| node.text()),
+            Some(length),
+        );
+    }
+}
+
+#[test]
+fn extension_recorder_register_modules_require_owned_live_document_link() {
+    for periodicity in [
+        "Nonperiodical",
+        "Second",
+        "Day",
+        "Month",
+        "Quarter",
+        "Year",
+        "RecorderPosition",
+    ] {
+        verify_extension_recorder_register_module_link(
+            MetadataKind::InformationRegister,
+            periodicity,
+        );
+    }
+}
+
+#[test]
+fn own_forms_on_adopted_catalog_and_document_capture_explicit_read_only_base() {
+    verify_mixed_form_base_checks(MetadataKind::Catalog, "Catalogs");
+    verify_mixed_form_base_checks(MetadataKind::Document, "Documents");
+}
+
+fn verify_mixed_form_base_checks(kind: MetadataKind, folder: &str) {
+    use crate::project::metadata_model::ModuleRole;
+    let base = Stand::new();
+    let extension = Stand::new();
+    let locator = format!("../{}/src", base.0.file_name().unwrap().to_string_lossy());
+    let manifest = format!(
+        "[project]\ntype='extension'\n[build]\nplatform_version='8.3.27.2342'\n[analysis.configuration]\nsource='{locator}'"
+    );
+    fs::write(extension.0.join("eska.toml"), manifest).unwrap();
+    let tag = kind.designer_tag();
+    let owner_path = format!("{folder}/Borrowed.xml");
+    let base_cfg = descriptor(
+        "Configuration",
+        "Main",
+        91,
+        "<CompatibilityMode>Version8_3_27</CompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode>",
+        &format!("<{tag}>Borrowed</{tag}>"),
+    );
+    let base_catalog = descriptor(
+        tag,
+        "Borrowed",
+        92,
+        "<Comment/>",
+        "<Form>BorrowedForm</Form>",
+    );
+    base.write("Configuration.xml", &base_cfg);
+    base.write(&owner_path, &base_catalog);
+    let (adopted, form) = write_mixed_form_extension(&extension, tag, folder);
+    let body_path = format!("{folder}/Borrowed/Forms/F_Own/Ext/Form.xml");
+    let mut workspace = extension.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let catalog = id(kind, "Borrowed", None);
+    let own = id(MetadataKind::Form, "F_Own", Some(&catalog));
+    let sibling = id(MetadataKind::Form, "BorrowedForm", Some(&catalog));
+    let request = ObjectRequest::CreateModule {
+        owner: own.clone(),
+        role: ModuleRole::Module,
+    };
+    let roles = |project: &mut ProjectSession, owner| {
+        project.object_schema(Some(owner)).unwrap().module_roles
+    };
+    assert_eq!(roles(project, &catalog), []);
+    assert_eq!(roles(project, &sibling), []);
+    assert_eq!(roles(project, &own), [ModuleRole::Module]);
+    let plan = project.preview_object(&request).unwrap();
+    base.write(
+        &owner_path,
+        &base_catalog.replace("<Comment/>", "<Comment>Edited</Comment>"),
+    );
+    assert!(project.apply_object(&plan.prepared).is_err());
+    base.write(
+        &owner_path,
+        &base_catalog.replace(
+            "<Form>BorrowedForm</Form>",
+            "<Form>BorrowedForm</Form><Form>f_own</Form>",
+        ),
+    );
+    assert!(project.preview_object(&request).is_err());
+    base.write(&owner_path, &base_catalog);
+    extension.write(&body_path, &form.replace("/>", "><BaseForm/></Form>"));
+    assert!(project.preview_object(&request).is_err());
+    extension.write(&body_path, form);
+    let module = format!("{folder}/Borrowed/Forms/F_Own/Ext/Form/Module.bsl");
+    assert!(!extension.source().join(&module).exists());
+    let plan = project.preview_object(&request).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    assert_eq!(plan.files[0].path, Path::new(&module));
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(
+        fs::read(extension.source().join(&module)).unwrap(),
+        [] as [u8; 0]
+    );
+    assert_eq!(
+        fs::read_to_string(base.source().join(&owner_path)).unwrap(),
+        base_catalog
+    );
+    assert_eq!(
+        fs::read_to_string(extension.source().join(&owner_path)).unwrap(),
+        adopted
+    );
+}
+
+fn write_mixed_form_extension(
+    extension: &Stand,
+    tag: &str,
+    folder: &str,
+) -> (String, &'static str) {
+    let ext_cfg = descriptor(
+        "Configuration",
+        "Extension",
+        93,
+        "<NamePrefix>F_</NamePrefix><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose><ConfigurationExtensionCompatibilityMode>Version8_3_27</ConfigurationExtensionCompatibilityMode><KeepMappingToExtendedConfigurationObjectsByIDs>false</KeepMappingToExtendedConfigurationObjectsByIDs>",
+        &format!("<{tag}>Borrowed</{tag}>"),
+    );
+    extension.write("Configuration.xml", &ext_cfg);
+    let adopted = descriptor(
+        tag,
+        "Borrowed",
+        94,
+        "<ObjectBelonging>Adopted</ObjectBelonging>",
+        "<Form>BorrowedForm</Form><Form>F_Own</Form>",
+    );
+    extension.write(&format!("{folder}/Borrowed.xml"), &adopted);
+    extension.write(
+        &format!("{folder}/Borrowed/Forms/BorrowedForm.xml"),
+        &descriptor(
+            "Form",
+            "BorrowedForm",
+            95,
+            "<ObjectBelonging>Adopted</ObjectBelonging><FormType>Managed</FormType>",
+            "",
+        ),
+    );
+    extension.write(
+        &format!("{folder}/Borrowed/Forms/F_Own.xml"),
+        &descriptor("Form", "F_Own", 96, "<FormType>Managed</FormType>", ""),
+    );
+    let body_path = format!("{folder}/Borrowed/Forms/F_Own/Ext/Form.xml");
+    let form = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"/>"#;
+    extension.write(&body_path, form);
+    (adopted, form)
+}
+
+#[test]
+fn extension_chart_modules_preserve_profile_ownership_and_missing_payload() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let manifest = stand.0.join("eska.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{original}\n[build]\nplatform_version='8.3.27.2342'\n"),
+    )
+    .unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let cases = [
+        (
+            MetadataKind::ChartOfAccounts,
+            "ChartsOfAccounts",
+            "<MaxExtDimensionCount>0</MaxExtDimensionCount><ExtDimensionTypes/>",
+            ">0<",
+            ">1<",
+        ),
+        (
+            MetadataKind::ChartOfCalculationTypes,
+            "ChartsOfCalculationTypes",
+            "<DependenceOnCalculationTypes>DontUse</DependenceOnCalculationTypes><ActionPeriodUse>false</ActionPeriodUse><BaseCalculationTypes/>",
+            ">DontUse<",
+            ">Use<",
+        ),
+        (
+            MetadataKind::ChartOfCharacteristicTypes,
+            "ChartsOfCharacteristicTypes",
+            r#"<Hierarchical>false</Hierarchical><CharacteristicExtValues/><Type xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:v8="http://v8.1c.ru/8.1/data/core"><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>"#,
+            ">xs:string<",
+            ">xs:decimal<",
+        ),
+    ];
+    for (kind, folder, fields, accepted, unsupported) in cases {
+        let owner = create_with_properties(project, kind, "F_Chart", None, &[]);
+        let descriptor = stand.source().join(folder).join("F_Chart.xml");
+        let body = fs::read_to_string(&descriptor).unwrap();
+        let start = body.find("<Properties>").unwrap();
+        let end = body.find("</Properties>").unwrap() + "</Properties>".len();
+        let native = format!(
+            "{}<Properties><Name>F_Chart</Name><UseStandardCommands>true</UseStandardCommands><Characteristics/>{fields}</Properties>{}",
+            &body[..start],
+            &body[end..]
+        );
+        let native = if native.contains("<ChildObjects") {
+            native
+        } else {
+            native.replacen(
+                &format!("</{}>", kind.designer_tag()),
+                &format!("<ChildObjects/></{}>", kind.designer_tag()),
+                1,
+            )
+        };
+        fs::write(&descriptor, &native).unwrap();
+        let roles = |project: &mut ProjectSession| {
+            project.object_schema(Some(&owner)).unwrap().module_roles
+        };
+        assert_eq!(roles(project), [ModuleRole::Object, ModuleRole::Manager]);
+        let req = ObjectRequest::CreateModule {
+            owner: owner.clone(),
+            role: ModuleRole::Object,
+        };
+        let plan = project.preview_object(&req).unwrap();
+        for changed in [
+            native.replacen(accepted, unsupported, 1),
+            native.replacen(
+                "<Properties>",
+                "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+                1,
+            ),
+        ] {
+            assert_ne!(native, changed);
+            fs::write(&descriptor, changed).unwrap();
+            assert_eq!(roles(project), [] as [ModuleRole; 0]);
+            assert!(project.apply_object(&plan.prepared).is_err());
+        }
+        fs::write(&descriptor, &native).unwrap();
+        let predefined = descriptor.with_extension("").join("Ext/Predefined.xml");
+        fs::create_dir_all(predefined.parent().unwrap()).unwrap();
+        fs::write(&predefined, "<Predefined/>").unwrap();
+        assert_eq!(roles(project), [] as [ModuleRole; 0]);
+        assert!(project.apply_object(&plan.prepared).is_err());
+        assert!(!predefined.with_file_name("ObjectModule.bsl").exists());
+        verify_simple_predefined_chart_preservation(project, &owner, &req, &plan, &predefined);
+        assert_eq!(roles(project), [ModuleRole::Manager]);
+        assert_eq!(fs::read_to_string(descriptor).unwrap(), native);
+    }
+}
+
+fn verify_simple_predefined_chart_preservation(
+    project: &mut ProjectSession,
+    owner: &ObjectId,
+    req: &ObjectRequest,
+    earlier: &crate::project::metadata_objects::ObjectPlan,
+    path: &std::path::Path,
+) {
+    use crate::project::{metadata_edit::predefined::OwnerKind, metadata_model::ModuleRole};
+    let (kind, _) = OwnerKind::from_id(owner).unwrap();
+    let extra = match kind {
+        OwnerKind::Accounts => {
+            "<AccountType>ActivePassive</AccountType><OffBalance>false</OffBalance><Order/><AccountingFlags/>"
+        }
+        OwnerKind::CalculationTypes => "<ActionPeriodIsBase>false</ActionPeriodIsBase>",
+        OwnerKind::Characteristics => {
+            "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><IsFolder>false</IsFolder>"
+        }
+        OwnerKind::Catalog => unreachable!(),
+    };
+    let xml = format!(
+        r#"<PredefinedData xmlns="http://v8.1c.ru/8.3/xcf/predef" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20" xsi:type="{}"><Item id="8bd9fddc-44a8-58cf-a5ba-81f7c35aa4bb"><Name>Entry</Name><Code>01</Code><Description>{}</Description>{extra}</Item></PredefinedData>"#,
+        kind.payload_type(),
+        "Запись"
+    );
+    fs::write(path, &xml).unwrap();
+    let roles =
+        |project: &mut ProjectSession| project.object_schema(Some(owner)).unwrap().module_roles;
+    assert_eq!(roles(project), [ModuleRole::Object, ModuleRole::Manager]);
+    assert!(project.apply_object(&earlier.prepared).is_err());
+    let plan = project.preview_object(req).unwrap();
+    fs::write(path, xml.replace("Запись", "Изменённая запись")).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    fs::write(path, xml.replace("2.20", "2.22")).unwrap();
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    fs::write(path, xml.replace("</Item>", "<ChildItems/></Item>")).unwrap();
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    fs::write(path, &xml).unwrap();
+    let plan = project.preview_object(req).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), xml);
+}
+
+#[test]
+fn extension_exchange_modules_gate_payload_and_owned_member() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let manifest = stand.0.join("eska.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{original}\n[build]\nplatform_version='8.3.27.2342'\n"),
+    )
+    .unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner =
+        create_with_properties(project, MetadataKind::ExchangePlan, "F_Exchange", None, &[]);
+    create_with_properties(project, MetadataKind::Document, "F_Member", None, &[]);
+    let descriptor = stand.source().join("ExchangePlans/F_Exchange.xml");
+    let old = fs::read_to_string(&descriptor).unwrap();
+    let old = old.replace("<UseStandardCommands>true</UseStandardCommands>", "");
+    let accepted = old.replacen("</Properties>",
+        "<DistributedInfoBase>false</DistributedInfoBase><IncludeConfigurationExtensions>false</IncludeConfigurationExtensions><UseStandardCommands>false</UseStandardCommands></Properties>", 1);
+    fs::write(&descriptor, &accepted).unwrap();
+    let ext = stand.source().join("ExchangePlans/F_Exchange/Ext");
+    fs::create_dir_all(&ext).unwrap();
+    let path = ext.join("Content.xml");
+    let content = |items: &str| {
+        format!(
+            r#"<ExchangePlanContent xmlns="http://v8.1c.ru/8.3/xcf/extrnprops" version="2.20">{items}</ExchangePlanContent>"#
+        )
+    };
+    let canonical =
+        r"<Item><Metadata>Document.F_Member</Metadata><AutoRecord>Deny</AutoRecord></Item>";
+    let roles =
+        |project: &mut ProjectSession| project.object_schema(Some(&owner)).unwrap().module_roles;
+    let req = ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role: ModuleRole::Object,
+    };
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    fs::write(&path, content("")).unwrap();
+    assert_eq!(roles(project), [ModuleRole::Object, ModuleRole::Manager]);
+    let empty_plan = project.preview_object(&req).unwrap();
+    fs::write(&path, content(canonical)).unwrap();
+    assert!(project.apply_object(&empty_plan.prepared).is_err());
+    let populated_plan = project.preview_object(&req).unwrap();
+    for invalid in [
+        content(&canonical.replace("Deny", "Allow")),
+        content(&canonical.replace("F_Member", "Other")),
+        content(&canonical.replace("Document.", "Catalog.")),
+        content(&format!("{canonical}{canonical}")),
+        content(canonical).replace("2.20", "2.22"),
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert_eq!(roles(project), [] as [ModuleRole; 0]);
+        assert!(project.apply_object(&populated_plan.prepared).is_err());
+    }
+    fs::write(&path, content(canonical)).unwrap();
+    let document = stand.source().join("Documents/F_Member.xml");
+    let doc = fs::read_to_string(&document).unwrap();
+    fs::write(
+        &document,
+        doc.replacen(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+            1,
+        ),
+    )
+    .unwrap();
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    assert!(project.apply_object(&populated_plan.prepared).is_err());
+    fs::write(&document, doc).unwrap();
+    fs::write(
+        &descriptor,
+        accepted.replace("<DistributedInfoBase>false", "<DistributedInfoBase>true"),
+    )
+    .unwrap();
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    assert!(!ext.join("ObjectModule.bsl").exists());
+    fs::write(&descriptor, accepted).unwrap();
+    let plan = project.preview_object(&req).unwrap();
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(roles(project), [ModuleRole::Manager]);
+    assert_eq!(fs::read_to_string(path).unwrap(), content(canonical));
+}
+
+#[test]
+fn extension_accumulation_register_modules_require_owned_live_document_link() {
+    for profile in ["Balance", "Turnovers"] {
+        verify_extension_recorder_register_module_link(MetadataKind::AccumulationRegister, profile);
+    }
+}
+
+#[test]
+fn extension_accounting_and_calculation_modules_require_owned_live_chart_and_registrar() {
+    verify_extension_recorder_register_module_link(MetadataKind::AccountingRegister, "false");
+    verify_extension_recorder_register_module_link(MetadataKind::CalculationRegister, "Month");
+}
+
+fn verify_extension_recorder_register_module_link(kind: MetadataKind, profile: &str) {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let manifest = stand.0.join("eska.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{original}\n[build]\nplatform_version='8.3.27.2342'\n"),
+    )
+    .unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let register = create_with_properties(project, kind, "F_Probe", None, &[]);
+    create_with_properties(project, MetadataKind::Document, "F_Recorder", None, &[]);
+    let type_name = kind.designer_tag();
+    let (properties, chart) =
+        extension_register_test_profile(project, &stand.source(), kind, profile);
+    let register_path = stand.source().join(format!("{type_name}s/F_Probe.xml"));
+    let register_xml = fs::read_to_string(&register_path).unwrap().replacen(
+        "<Properties>",
+        &format!("<Properties>{properties}"),
+        1,
+    );
+    fs::write(&register_path, &register_xml).unwrap();
+    let doc_path = stand.source().join("Documents/F_Recorder.xml");
+    let original_doc = fs::read_to_string(&doc_path).unwrap();
+    let roles =
+        |project: &mut ProjectSession| project.object_schema(Some(&register)).unwrap().module_roles;
+    let req = ObjectRequest::CreateModule {
+        owner: register.clone(),
+        role: ModuleRole::RecordSet,
+    };
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    assert!(project.preview_object(&req).is_err());
+    let registrar = original_doc.replacen(
+        "</Properties>",
+        &format!(r#"<Posting>Allow</Posting><RegisterRecords><xr:Item xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xr:MDObjectRef">{type_name}.F_Probe</xr:Item></RegisterRecords></Properties>"#),
+        1,
+    );
+    fs::write(&doc_path, &registrar).unwrap();
+    assert_eq!(roles(project), [ModuleRole::Manager, ModuleRole::RecordSet]);
+    let plan = project.preview_object(&req).unwrap();
+    for variant in [
+        original_doc,
+        registrar.replace(".F_Probe", ".Other"),
+        registrar.replace(type_name, "Catalog"),
+        registrar.replace("xr:MDObjectRef", "xs:MDObjectRef"),
+        registrar.replace("<Posting>Allow", "<Posting>Deny"),
+        registrar.replace(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+        ),
+    ] {
+        fs::write(&doc_path, variant).unwrap();
+        assert_eq!(roles(project), [] as [ModuleRole; 0]);
+        assert!(project.apply_object(&plan.prepared).is_err());
+    }
+    fs::write(&doc_path, &registrar).unwrap();
+    if let Some(chart) = chart {
+        verify_extension_module_chart_guards(
+            project,
+            &req,
+            &plan,
+            &register_path,
+            &register_xml,
+            chart,
+        );
+    }
+    let plan = project.preview_object(&req).unwrap();
+    fs::write(
+        &register_path,
+        register_xml.replace(&format!(">{profile}<"), ">Unknown<"),
+    )
+    .unwrap();
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    assert!(project.apply_object(&plan.prepared).is_err());
+    fs::write(&register_path, &register_xml).unwrap();
+    let plan = project.preview_object(&req).unwrap();
+    assert_eq!(plan.files.len(), 1);
+    project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(fs::read_to_string(&doc_path).unwrap(), registrar);
+    assert_eq!(fs::read_to_string(register_path).unwrap(), register_xml);
+    assert_eq!(roles(project), [ModuleRole::Manager]);
+}
+
+struct ModuleTestChart {
+    tag: &'static str,
+    path: std::path::PathBuf,
+    xml: String,
+}
+
+fn extension_register_test_profile(
+    project: &mut ProjectSession,
+    source: &std::path::Path,
+    kind: MetadataKind,
+    profile: &str,
+) -> (String, Option<ModuleTestChart>) {
+    let mut chart_kind = None;
+    let properties = match kind {
+        MetadataKind::InformationRegister => format!(
+            "<WriteMode>RecorderSubordinate</WriteMode><InformationRegisterPeriodicity>{profile}</InformationRegisterPeriodicity>"
+        ),
+        MetadataKind::AccumulationRegister => format!("<RegisterType>{profile}</RegisterType>"),
+        MetadataKind::AccountingRegister => {
+            chart_kind = Some(MetadataKind::ChartOfAccounts);
+            format!(
+                "<Correspondence>{profile}</Correspondence><ChartOfAccounts>ChartOfAccounts.F_Chart</ChartOfAccounts>"
+            )
+        }
+        MetadataKind::CalculationRegister => {
+            chart_kind = Some(MetadataKind::ChartOfCalculationTypes);
+            format!(
+                "<Periodicity>{profile}</Periodicity><ActionPeriod>false</ActionPeriod><BasePeriod>false</BasePeriod><Schedule/><ScheduleValue/><ScheduleDate/><ChartOfCalculationTypes>ChartOfCalculationTypes.F_Chart</ChartOfCalculationTypes>"
+            )
+        }
+        _ => unreachable!(),
+    };
+    let chart = chart_kind.map(|kind| {
+        create_with_properties(project, kind, "F_Chart", None, &[]);
+        let folder = match kind {
+            MetadataKind::ChartOfAccounts => "ChartsOfAccounts",
+            MetadataKind::ChartOfCalculationTypes => "ChartsOfCalculationTypes",
+            _ => unreachable!(),
+        };
+        let path = source.join(folder).join("F_Chart.xml");
+        let bytes = fs::read_to_string(&path).unwrap();
+        ModuleTestChart {
+            tag: kind.designer_tag(),
+            path,
+            xml: bytes,
+        }
+    });
+    (properties, chart)
+}
+
+fn verify_extension_module_chart_guards(
+    project: &mut ProjectSession,
+    req: &ObjectRequest,
+    prepared_plan: &crate::project::metadata_objects::ObjectPlan,
+    register_path: &std::path::Path,
+    register_xml: &str,
+    chart: ModuleTestChart,
+) {
+    use crate::project::metadata_model::ModuleRole;
+    let ModuleTestChart {
+        tag,
+        path,
+        xml: original,
+    } = chart;
+    let config_path = register_path
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("Configuration.xml");
+    let ObjectRequest::CreateModule { owner, .. } = req else {
+        unreachable!()
+    };
+    let roles =
+        |project: &mut ProjectSession| project.object_schema(Some(owner)).unwrap().module_roles;
+    let config = fs::read_to_string(&config_path).unwrap();
+    let declaration = format!("<{tag}>F_Chart</{tag}>");
+    assert!(config.contains(&declaration));
+    fs::write(&config_path, config.replace(&declaration, "")).unwrap();
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    assert!(project.apply_object(&prepared_plan.prepared).is_err());
+    fs::write(&config_path, config).unwrap();
+    let plan = project.preview_object(req).unwrap();
+    let changed = original.replacen(
+        "</Properties>",
+        "<Comment>Изменён план</Comment></Properties>",
+        1,
+    );
+    assert_ne!(original, changed);
+    fs::write(&path, changed).unwrap();
+    assert!(project.apply_object(&plan.prepared).is_err());
+    fs::write(&path, original).unwrap();
+    let wrong_chart = register_xml.replace(&format!(">{tag}.F_Chart<"), ">Catalog.F_Chart<");
+    fs::write(register_path, wrong_chart).unwrap();
+    assert_eq!(roles(project), [] as [ModuleRole; 0]);
+    assert!(project.preview_object(req).is_err());
+    fs::write(register_path, register_xml).unwrap();
+    assert!(
+        !register_path
+            .with_extension("")
+            .join("Ext/RecordSetModule.bsl")
+            .exists()
+    );
+}
+
+#[test]
+fn extension_own_information_register_modules_are_profile_bound() {
+    use crate::project::metadata_model::ModuleRole;
+    let stand = extension_stand("Version8_3_27");
+    let manifest = stand.0.join("eska.toml");
+    let before_manifest = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        format!("{before_manifest}\n[build]\nplatform_version='8.3.27.2342'\n"),
+    )
+    .unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = create_with_properties(
+        project,
+        MetadataKind::InformationRegister,
+        "F_Probe",
+        None,
+        &[],
+    );
+    let descriptor = stand.source().join("InformationRegisters/F_Probe.xml");
+    let request = |role| ObjectRequest::CreateModule {
+        owner: owner.clone(),
+        role,
+    };
+    let schema =
+        |project: &mut ProjectSession| project.object_schema(Some(&owner)).unwrap().module_roles;
+    assert_eq!(schema(project), [] as [ModuleRole; 0], "undeclared profile");
+    let native_shape = fs::read_to_string(&descriptor).unwrap().replacen(
+        "<Properties>",
+        "<Properties><WriteMode>Independent</WriteMode><InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity>",
+        1,
+    );
+    fs::write(&descriptor, &native_shape).unwrap();
+    assert_eq!(
+        schema(project),
+        [ModuleRole::Manager, ModuleRole::RecordSet]
+    );
+
+    let stale = project
+        .preview_object(&request(ModuleRole::RecordSet))
+        .unwrap();
+    for invalid in [
+        native_shape.replace("Nonperiodical", "RecorderPosition"),
+        native_shape.replace("Nonperiodical", "Unknown"),
+        native_shape.replace("Nonperiodical", " Day "),
+        native_shape.replace("Independent", "RecorderSubordinate"),
+        native_shape.replace(
+            "<WriteMode>",
+            "<WriteMode>Independent</WriteMode><WriteMode>",
+        ),
+        native_shape.replacen(
+            "<Properties>",
+            "<Properties><ObjectBelonging>Adopted</ObjectBelonging>",
+            1,
+        ),
+    ] {
+        assert_ne!(native_shape, invalid);
+        fs::write(&descriptor, invalid).unwrap();
+        assert_eq!(schema(project), [] as [ModuleRole; 0]);
+        assert!(project.apply_object(&stale.prepared).is_err());
+    }
+    for period in ["Second", "Day", "Month", "Quarter", "Year"] {
+        fs::write(&descriptor, native_shape.replace("Nonperiodical", period)).unwrap();
+        assert_eq!(
+            schema(project),
+            [ModuleRole::Manager, ModuleRole::RecordSet],
+            "{period}"
+        );
+        assert!(project.apply_object(&stale.prepared).is_err(), "{period}");
+    }
+    let native_shape = native_shape.replace("Nonperiodical", "Day");
+    fs::write(&descriptor, &native_shape).unwrap();
+    assert!(
+        project
+            .preview_object(&request(ModuleRole::Object))
+            .is_err()
+    );
+
+    for (role, relative) in [
+        (
+            ModuleRole::RecordSet,
+            "InformationRegisters/F_Probe/Ext/RecordSetModule.bsl",
+        ),
+        (
+            ModuleRole::Manager,
+            "InformationRegisters/F_Probe/Ext/ManagerModule.bsl",
+        ),
+    ] {
+        let request = request(role);
+        let plan = project.preview_object(&request).unwrap();
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].path, Path::new(relative));
+        assert!(!stand.source().join(relative).exists());
+        project.apply_object(&plan.prepared).unwrap();
+        assert_eq!(fs::read(stand.source().join(relative)).unwrap(), b"");
+        assert!(project.preview_object(&request).is_err());
+    }
+    assert_eq!(fs::read_to_string(descriptor).unwrap(), native_shape);
+    assert_eq!(schema(project), [] as [ModuleRole; 0]);
 }

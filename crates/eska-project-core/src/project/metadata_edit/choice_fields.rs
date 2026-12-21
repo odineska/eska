@@ -70,6 +70,7 @@ impl EditingDocument<'_> {
             .ok_or(EditError::UnsupportedValue)?;
         let current_node = object_node(&document, current)?;
         let properties = child(current_node, "Properties").ok_or(EditError::UnsupportedValue)?;
+        let structural_list = choice_links::list_path(path);
         let node = path
             .iter()
             .try_fold(properties, |parent, step| {
@@ -81,22 +82,13 @@ impl EditingDocument<'_> {
                     })
                     .nth(step.occurrence)
             })
-            .filter(|node| is_path(*node) || super::type_links::is_link(*node))
+            .filter(|node| {
+                is_path(*node)
+                    || super::type_links::is_link(*node)
+                    || (structural_list && choice_links::writable_list(*node))
+            })
             .ok_or(EditError::UnsupportedValue)?;
-        let (list, used) = if super::type_links::is_link(node) {
-            (node, Vec::new())
-        } else {
-            let link = node.parent().ok_or(EditError::InvalidXml)?;
-            let list = link.parent().ok_or(EditError::InvalidXml)?;
-            let used = list
-                .children()
-                .filter(|other| *other != link)
-                .flat_map(|other| other.children())
-                .filter(|node| is_path(*node))
-                .filter_map(|node| node.text())
-                .collect();
-            (list, used)
-        };
+        let (list, used) = used_sources(node)?;
         let standard = list
             .parent()
             .filter(|node| node.has_tag_name((READABLE, "StandardAttribute")))
@@ -116,7 +108,9 @@ impl EditingDocument<'_> {
             .find(|object| object.metadata.id() == scope_id)
             .ok_or(EditError::UnsupportedValue)?;
         let mut scopes = vec![scope];
-        if scope.metadata.kind() == MetadataKind::TabularSection {
+        // Structural writes support only the native-tested same-row source; keep
+        // owner-level choices for editing already existing scalar paths.
+        if scope.metadata.kind() == MetadataKind::TabularSection && !structural_list {
             let parent = parsed
                 .objects
                 .iter()
@@ -157,6 +151,29 @@ impl EditingDocument<'_> {
         result.sort_by(|left, right| left.value.cmp(&right.value));
         Ok(result)
     }
+}
+
+fn used_sources<'a, 'input>(
+    node: Node<'a, 'input>,
+) -> Result<(Node<'a, 'input>, Vec<&'a str>), EditError> {
+    Ok(if super::type_links::is_link(node) {
+        (node, Vec::new())
+    } else {
+        let link = is_path(node).then(|| node.parent()).flatten();
+        let list = if let Some(link) = link {
+            link.parent().ok_or(EditError::InvalidXml)?
+        } else {
+            node
+        };
+        let used = list
+            .children()
+            .filter(|other| Some(*other) != link)
+            .flat_map(|other| other.children())
+            .filter(|node| is_path(*node))
+            .filter_map(|node| node.text())
+            .collect();
+        (list, used)
+    })
 }
 
 /// Features offered by the installed EDT field provider are distinct from commands and forms.

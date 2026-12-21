@@ -29,6 +29,31 @@ impl ProjectSession {
     /// # Errors
     /// Returns ownership, format, containment or malformed form errors.
     pub fn form_edit_schema(&mut self, form: &ObjectId) -> Result<FormEditSchema, FormEditError> {
+        self.form_edit_schema_with_use_always(form, false)
+    }
+
+    /// Opt in to verified document and catalog paths for the "Use always" control.
+    ///
+    /// # Errors
+    /// Returns the usual form authoring inspection errors.
+    pub fn form_edit_schema_with_use_always(
+        &mut self,
+        form: &ObjectId,
+        include: bool,
+    ) -> Result<FormEditSchema, FormEditError> {
+        self.form_edit_schema_with_controls(form, include, false, false)
+    }
+
+    /// Discover only validated choices for the requested form controls.
+    /// # Errors
+    /// Returns the usual form authoring inspection errors.
+    pub fn form_edit_schema_with_controls(
+        &mut self,
+        form: &ObjectId,
+        use_always: bool,
+        choice_links: bool,
+        choice_link_adds: bool,
+    ) -> Result<FormEditSchema, FormEditError> {
         let mut current = self.form_authoring_current()?;
         let (path, input) = current.form_authoring_source(form)?;
         // The isolated reader must resolve current ownership, paths and policy. Its
@@ -36,7 +61,29 @@ impl ProjectSession {
         current.swap_support_parses(self);
         let writable = current.form_authoring_writable(form, &path);
         current.swap_support_parses(self);
-        metadata_form_edit::inspect(form, path, &input, writable?)
+        let mut schema = metadata_form_edit::inspect(form, path, &input, writable?)?;
+        if use_always
+            && schema.writable
+            && let Some(owner) = current.form_use_always_paths(form, &input)
+        {
+            if owner.list {
+                schema.list_use_always_paths = owner.fields;
+            } else {
+                schema.use_always_paths = owner.fields;
+            }
+        }
+        if choice_links
+            && schema.writable
+            && let Some((_, links)) = current.form_choice_link_fields(form, &input)
+        {
+            schema.choice_links = links;
+        }
+        if choice_link_adds && schema.writable {
+            schema.choice_link_adds = current
+                .form_choice_link_adds(form, &input, None)
+                .map_or_default(|(choices, _)| choices);
+        }
+        Ok(schema)
     }
 
     /// Export selected elements and the bindings to review before a cross-form paste.
@@ -88,6 +135,9 @@ impl ProjectSession {
         } = metadata_form_edit::plan_with_steps(&input, request, boundaries)?;
         current.form_new_type_references(&input, edit.output())?;
         let mut inputs = BTreeMap::from([(path.clone(), snapshot(&input))]);
+        current.check_form_use_always(request, &input, edit.output(), &mut inputs)?;
+        current.check_form_choice_links(request, &input, edit.output(), &mut inputs)?;
+        current.check_form_choice_link_addition(request, &input, edit.output(), &mut inputs)?;
         current.form_removed_references(&request.form, &removed, &mut inputs)?;
         current.form_paste_handlers(request, &mut inputs)?;
         let plan = FormEditPlan {
@@ -315,6 +365,489 @@ impl ProjectSession {
         Ok(())
     }
 
+    fn check_form_use_always(
+        &mut self,
+        request: &FormEditRequest,
+        before: &str,
+        after: &str,
+        inputs: &mut BTreeMap<PathBuf, String>,
+    ) -> Result<(), FormEditError> {
+        let paths: BTreeMap<_, _> = request
+            .operations
+            .iter()
+            .filter_map(|op| match op {
+                FormOperation::SetUseAlways { path, enabled } => Some((path, enabled)),
+                _ => None,
+            })
+            .collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let unsupported = || FormEditError::Invalid {
+            field: "useAlways",
+            reason: "unsupported_path",
+        };
+        let first = self
+            .form_use_always_paths(&request.form, before)
+            .ok_or_else(unsupported)?;
+        let last = self
+            .form_use_always_paths(&request.form, after)
+            .ok_or_else(unsupported)?;
+        if first.signature != last.signature
+            || first.list != last.list
+            || !paths.into_iter().all(|(path, enabled)| {
+                first.fields.contains_key(path) && last.fields.get(path) == Some(enabled)
+            })
+        {
+            return Err(unsupported());
+        }
+        inputs.insert(first.descriptor, first.signature);
+        Ok(())
+    }
+
+    fn check_form_choice_links(
+        &mut self,
+        request: &FormEditRequest,
+        before: &str,
+        after: &str,
+        inputs: &mut BTreeMap<PathBuf, String>,
+    ) -> Result<(), FormEditError> {
+        let changes: Vec<_> = request
+            .operations
+            .iter()
+            .filter_map(|op| match op {
+                FormOperation::SetChoiceLinkSource {
+                    target,
+                    parameter,
+                    source,
+                } => Some((target, parameter, Some(source))),
+                FormOperation::RemoveChoiceLink { target, parameter } => {
+                    Some((target, parameter, None))
+                }
+                _ => None,
+            })
+            .collect();
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let unsupported = || FormEditError::Invalid {
+            field: "choiceLink",
+            reason: "unsupported_source",
+        };
+        let (first_deps, first) = self
+            .form_choice_link_fields(&request.form, before)
+            .ok_or_else(unsupported)?;
+        if let [(target, parameter, None)] = changes.as_slice() {
+            // Removal is an exclusive operation. The XML editor has already verified
+            // the singleton and removed exactly the container; the descriptor anchors its scope.
+            if request.operations.len() != 1
+                || !first.iter().any(|link| {
+                    &link.site.target == *target
+                        && &link.site.parameter == *parameter
+                        && link.site.removable
+                })
+            {
+                return Err(unsupported());
+            }
+            inputs.extend(first_deps);
+            return Ok(());
+        }
+        let (last_deps, last) = self
+            .form_choice_link_fields(&request.form, after)
+            .ok_or_else(unsupported)?;
+        if first_deps != last_deps
+            || !changes.into_iter().all(|(target, parameter, source)| {
+                let Some(source) = source else { return false };
+                first.iter().any(|link| {
+                    &link.site.target == target
+                        && &link.site.parameter == parameter
+                        && link.sources.contains(source)
+                }) && last.iter().any(|link| {
+                    &link.site.target == target
+                        && &link.site.parameter == parameter
+                        && &link.site.source == source
+                })
+            })
+        {
+            return Err(unsupported());
+        }
+        inputs.extend(first_deps);
+        Ok(())
+    }
+
+    fn check_form_choice_link_addition(
+        &mut self,
+        request: &FormEditRequest,
+        before: &str,
+        after: &str,
+        inputs: &mut BTreeMap<PathBuf, String>,
+    ) -> Result<(), FormEditError> {
+        if !request
+            .operations
+            .iter()
+            .any(|op| matches!(op, FormOperation::AddChoiceLink { .. }))
+        {
+            return Ok(());
+        }
+        let unsupported = || FormEditError::Invalid {
+            field: "choiceLink",
+            reason: "unsupported_addition",
+        };
+        let [
+            FormOperation::AddChoiceLink {
+                target,
+                parameter,
+                source,
+            },
+        ] = request.operations.as_slice()
+        else {
+            return Err(unsupported());
+        };
+        let (choices, deps) = self
+            .form_choice_link_adds(&request.form, before, Some(target))
+            .ok_or_else(unsupported)?;
+        if !choices.iter().any(|choice| {
+            &choice.target == target
+                && &choice.parameter == parameter
+                && choice.sources.contains(source)
+        }) || !self
+            .form_choice_link_fields(&request.form, after)
+            .is_some_and(|(_, links)| {
+                links.iter().any(|link| {
+                    &link.site.target == target
+                        && &link.site.parameter == parameter
+                        && &link.site.source == source
+                })
+            })
+        {
+            return Err(unsupported());
+        }
+        inputs.extend(deps);
+        Ok(())
+    }
+
+    fn form_choice_link_adds(
+        &mut self,
+        form: &ObjectId,
+        input: &str,
+        only: Option<&FormTarget>,
+    ) -> Option<ChoiceLinkAdds> {
+        use crate::project::metadata_form_edit::choice_link::{
+            ChoiceLinkAdd, ChoicePolicy, OWNER_FILTER, empty_fields,
+        };
+        if self.project().configuration().project_type()
+            != crate::project::ProjectType::Configuration
+        {
+            return None;
+        }
+        let owner = form.parent()?;
+        let object = self.reveal_declared_object(&owner).ok()?;
+        let (kind, reference) = form_object_kind(object.kind)?;
+        let sites = empty_fields(input, &format!("{reference}.{}", object.name))?;
+        let catalog_form = object.kind == MetadataKind::Catalog;
+        if catalog_form && sites.xml_version != "2.20" {
+            return None;
+        }
+        if sites.fields.is_empty() {
+            return None;
+        }
+        let owner_path = self.source.object_descriptor(&owner).ok()??.path;
+        let owner_xml = self.source.read_xml(&owner_path).ok()??;
+        let doc = crate::project::metadata_objects::xml::document(&owner_xml).ok()?;
+        let attrs = typed_choice_attributes(choice_descriptor_children(
+            doc.root_element(),
+            kind,
+            sites.xml_version,
+        )?)?;
+        let qualified_owner = format!("{kind}.{}", object.name);
+        let mut deps = BTreeMap::from([(owner_path, snapshot(&owner_xml))]);
+        let mut catalogs = BTreeMap::new();
+        let mut choices = Vec::new();
+        for site in sites
+            .fields
+            .into_iter()
+            .filter(|site| only.is_none_or(|only| only == &site.target))
+        {
+            if catalog_form && site.policy != ChoicePolicy::DontChange {
+                continue;
+            }
+            let Some((parameter, sources)) = self.verified_choice_sources(
+                &attrs,
+                &qualified_owner,
+                &site.object,
+                &site.binding,
+                site.policy,
+                &sites.unavailable,
+                sites.xml_version,
+                &mut catalogs,
+                &mut deps,
+            ) else {
+                continue;
+            };
+            if site.owner_filter_only && parameter != OWNER_FILTER {
+                continue;
+            }
+            choices.push(ChoiceLinkAdd {
+                target: site.target,
+                policy: site.policy,
+                parameter: parameter.into(),
+                sources,
+            });
+        }
+        Some((choices, deps))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verified_choice_sources<'a>(
+        &mut self,
+        attrs: &ChoiceAttributes<'a, '_>,
+        owner: &str,
+        object: &str,
+        binding_path: &str,
+        policy: crate::project::metadata_form_edit::choice_link::ChoicePolicy,
+        unavailable: &std::collections::BTreeSet<String>,
+        xml_version: &str,
+        catalogs: &mut BTreeMap<&'a str, Option<ChoiceCatalog>>,
+        deps: &mut BTreeMap<PathBuf, String>,
+    ) -> Option<(&'a str, Vec<String>)> {
+        use crate::project::metadata_form_edit::choice_link::{ChoicePolicy, direct_field};
+        let binding = direct_field(binding_path, object)?;
+        let (attr, ChoiceAttributeType::CatalogRef(catalog)) = attrs.get(binding)? else {
+            return None;
+        };
+        let (parameter, fallback, fallback_policy) = choice_attribute_fallback(*attr, owner)?;
+        if unavailable.contains(&binding_path.to_lowercase())
+            || unavailable.contains(&format!("{object}.{fallback}").to_lowercase())
+            || fallback_policy != policy
+            || fallback == binding
+        {
+            return None;
+        }
+        let source_type = attrs.get(fallback)?.1;
+        if !matches!(
+            (policy, source_type),
+            (ChoicePolicy::DontChange, ChoiceAttributeType::String)
+                | (ChoicePolicy::Clear, ChoiceAttributeType::CatalogRef(_))
+        ) || !catalogs.contains_key(catalog) && catalogs.len() >= 8
+        {
+            return None;
+        }
+
+        let proof = catalogs
+            .entry(catalog)
+            .or_insert_with(|| self.choice_catalog_fields(catalog, xml_version))
+            .as_mut()?;
+        let field = parameter.strip_prefix("Отбор.")?;
+        let mut owner_dep = None;
+        if field.to_lowercase() == "владелец" {
+            let ChoiceAttributeType::CatalogRef(owner_name) = source_type else {
+                return None;
+            };
+            if field != "Владелец"
+                || policy != ChoicePolicy::Clear
+                || proof.owner.as_deref() != Some(owner_name)
+                || owner_name == *catalog
+                || proof
+                    .fields
+                    .keys()
+                    .any(|key| key.to_lowercase() == "владелец")
+            {
+                return None;
+            }
+            owner_dep = Some(
+                proof
+                    .owner_descriptor
+                    .get_or_init(|| self.choice_owner_descriptor(owner_name))
+                    .as_ref()?,
+            );
+        } else if proof.fields.get(field)?.borrowed() != source_type {
+            return None;
+        }
+        let sources: Vec<_> = attrs
+            .iter()
+            .filter(|(name, (_, ty))| **name != binding && *ty == source_type)
+            .map(|(field, _)| format!("{object}.{field}"))
+            .filter(|path| !unavailable.contains(&path.to_lowercase()))
+            .take(129)
+            .collect();
+        if sources.is_empty() || sources.len() > 128 {
+            return None;
+        }
+        deps.insert(proof.path.clone(), proof.signature.clone());
+        if let Some((path, signature)) = owner_dep {
+            deps.insert(path.clone(), signature.clone());
+        }
+        Some((parameter, sources))
+    }
+
+    fn choice_catalog_fields(&mut self, name: &str, version: &str) -> Option<ChoiceCatalog> {
+        let (path, source) = self.choice_catalog_source(name)?;
+        let doc = crate::project::metadata_objects::xml::document(&source).ok()?;
+        let node = choice_catalog_node(doc.root_element(), name, version)?;
+        let fields = typed_choice_attributes(unique_md_child(node, "ChildObjects")?)?
+            .into_iter()
+            .map(|(name, (_, ty))| (name.to_owned(), OwnedChoiceAttributeType::from(ty)))
+            .collect();
+        Some(ChoiceCatalog {
+            path,
+            signature: snapshot(&source),
+            fields,
+            owner: native_choice_owner(node).map(str::to_owned),
+            owner_descriptor: std::cell::OnceCell::new(),
+        })
+    }
+
+    fn choice_catalog_source(&mut self, name: &str) -> Option<(PathBuf, String)> {
+        crate::project::metadata_rename::validate_name(name).ok()?;
+        let id = ObjectId::from_parts(None, "catalog", name);
+        let object = self.reveal_declared_object(&id).ok()?;
+        if object.kind != MetadataKind::Catalog || object.name != name {
+            return None;
+        }
+        let path = self.source.object_descriptor(&id).ok()??.path;
+        let source = self.source.read_xml(&path).ok()??;
+        Some((path, source))
+    }
+
+    fn choice_owner_descriptor(&mut self, name: &str) -> Option<(PathBuf, String)> {
+        let (path, source) = self.choice_catalog_source(name)?;
+        let doc = crate::project::metadata_objects::xml::document(&source).ok()?;
+        let node = choice_catalog_node(doc.root_element(), name, "2.20")?;
+        let properties = unique_md_child(node, "Properties")?;
+        let md = crate::project::metadata_objects::xml::MD;
+        if crate::project::metadata_objects::xml::profile_scalar(
+            unique_md_child(properties, "Hierarchical")?,
+            (md, "Hierarchical"),
+        ) != Some("false")
+        {
+            return None;
+        }
+        let owners = unique_md_child(properties, "Owners")?;
+        if owners.attributes().len() != 0
+            || owners.children().any(|child| {
+                !child.is_text() || !child.text().is_some_and(|text| text.trim().is_empty())
+            })
+        {
+            return None;
+        }
+        Some((path, snapshot(&source)))
+    }
+
+    fn form_choice_link_fields(
+        &mut self,
+        form: &ObjectId,
+        input: &str,
+    ) -> Option<(
+        BTreeMap<PathBuf, String>,
+        Vec<metadata_form_edit::EditableFormChoiceLink>,
+    )> {
+        use crate::project::{
+            metadata_form_edit::choice_link::ChoicePolicy, metadata_objects::xml,
+        };
+        if self.project().configuration().project_type()
+            != crate::project::ProjectType::Configuration
+        {
+            return None;
+        }
+        let owner = form.parent()?;
+        let object = self.reveal_declared_object(&owner).ok()?;
+        let (kind, reference) = form_object_kind(object.kind)?;
+        let sites =
+            metadata_form_edit::choice_link::sites(input, &format!("{reference}.{}", object.name))?;
+        if sites.links.is_empty() {
+            return None;
+        }
+        let descriptor = self.source.object_descriptor(&owner).ok()??.path;
+        let source = self.source.read_xml(&descriptor).ok()??;
+        let doc = xml::document(&source).ok()?;
+        let children = choice_descriptor_children(doc.root_element(), kind, sites.xml_version)?;
+        let attrs = typed_choice_attributes(children)?;
+        let mut deps = BTreeMap::from([(descriptor, snapshot(&source))]);
+        let mut catalogs = BTreeMap::new();
+        let qualified_owner = format!("{kind}.{}", object.name);
+        let mut links = Vec::new();
+        for site in sites.links {
+            let sources = match site.policy {
+                ChoicePolicy::DontChange if sites.xml_version == "2.20" => {
+                    legacy_choice_sources(&attrs, &sites.unavailable, &site)
+                }
+                ChoicePolicy::DontChange | ChoicePolicy::Clear
+                    if object.kind == MetadataKind::Document =>
+                {
+                    self.verified_choice_sources(
+                        &attrs,
+                        &qualified_owner,
+                        &site.object,
+                        &site.binding,
+                        site.policy,
+                        &sites.unavailable,
+                        sites.xml_version,
+                        &mut catalogs,
+                        &mut deps,
+                    )
+                    .filter(|(parameter, sources)| {
+                        *parameter == site.parameter && sources.contains(&site.source)
+                    })
+                    .map(|(_, sources)| sources)
+                }
+                _ => None,
+            };
+            if let Some(sources) = sources {
+                links.push(metadata_form_edit::EditableFormChoiceLink { site, sources });
+            }
+        }
+        Some((deps, links))
+    }
+
+    // Inspect one declared owner descriptor; don't infer availability from a DataPath or scan the project.
+    fn form_use_always_paths(&mut self, form: &ObjectId, input: &str) -> Option<UseAlwaysOwner> {
+        use crate::project::metadata_objects::xml::{self, MD};
+        if self.project().configuration().project_type()
+            != crate::project::ProjectType::Configuration
+        {
+            return None;
+        }
+        let owner = form.parent()?;
+        let object = self.reveal_declared_object(&owner).ok()?;
+        let (kind, reference) = form_object_kind(object.kind)?;
+        let table = format!("{kind}.{}", object.name);
+        let scope = metadata_form_edit::use_always::inspect(
+            input,
+            &format!("{reference}.{}", object.name),
+            &table,
+        )?;
+        if scope.xml_version == "2.22"
+            && self
+                .project()
+                .configuration()
+                .build_settings()
+                .platform_version()?
+                .as_str()
+                != "8.5.4.2072"
+        {
+            return None;
+        }
+        let descriptor = self.source.object_descriptor(&owner).ok()??.path;
+        let source = self.source.read_xml(&descriptor).ok()??;
+        let doc = xml::document(&source).ok()?;
+        let root = doc.root_element();
+        if !root.has_tag_name((MD, "MetaDataObject"))
+            || root.attribute("version") != Some(scope.xml_version)
+        {
+            return None;
+        }
+        let owner = unique_md_child(root, kind)?;
+        let children = unique_md_child(owner, "ChildObjects")?;
+        let list = scope.list;
+        let fields = use_always_md_fields(scope, children)?;
+        Some(UseAlwaysOwner {
+            descriptor,
+            signature: snapshot(&source),
+            fields,
+            list,
+        })
+    }
+
     fn form_authoring_source(
         &mut self,
         form: &ObjectId,
@@ -498,4 +1031,317 @@ fn lock_error(error: std::io::Error) -> EditError {
     } else {
         EditError::Io(error)
     }
+}
+
+const fn form_object_kind(kind: MetadataKind) -> Option<(&'static str, &'static str)> {
+    match kind {
+        MetadataKind::Document => Some(("Document", "DocumentObject")),
+        MetadataKind::Catalog => Some(("Catalog", "CatalogObject")),
+        _ => None,
+    }
+}
+
+type ChoiceLinkAdds = (
+    Vec<metadata_form_edit::choice_link::ChoiceLinkAdd>,
+    BTreeMap<PathBuf, String>,
+);
+struct ChoiceCatalog {
+    path: PathBuf,
+    signature: String,
+    fields: BTreeMap<String, OwnedChoiceAttributeType>,
+    owner: Option<String>,
+    owner_descriptor: std::cell::OnceCell<Option<(PathBuf, String)>>,
+}
+
+fn choice_catalog_node<'a, 'i>(
+    root: roxmltree::Node<'a, 'i>,
+    name: &str,
+    version: &str,
+) -> Option<roxmltree::Node<'a, 'i>> {
+    use crate::project::metadata_objects::xml::MD;
+    if !root.has_tag_name((MD, "MetaDataObject")) || root.attribute("version") != Some(version) {
+        return None;
+    }
+    let catalog = unique_md_child(root, "Catalog")?;
+    (use_always_md_name(catalog)? == name).then_some(catalog)
+}
+
+/// Owner is a standard field; its exact type comes from one declared catalog.
+fn native_choice_owner<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
+    use crate::project::metadata_objects::xml::{MD, profile_scalar};
+    const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
+    const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+    let properties = unique_md_child(node, "Properties")?;
+    let property = |key| profile_scalar(unique_md_child(properties, key)?, (MD, key));
+    if property("SubordinationUse") != Some("ToItems")
+        || !matches!(
+            (property("Hierarchical"), property("HierarchyType")),
+            (Some("false"), _) | (Some("true"), Some("HierarchyOfItems"))
+        )
+    {
+        return None;
+    }
+    let owners = unique_md_child(properties, "Owners")?;
+    if owners.attributes().len() != 0 {
+        return None;
+    }
+    let mut members = owners.children().filter(|child| {
+        !child.is_text() || !child.text().is_some_and(|text| text.trim().is_empty())
+    });
+    let catalog = members.next()?;
+    if members.next().is_some()
+        || !catalog.has_tag_name((XR, "Item"))
+        || catalog.attributes().len() != 1
+        || catalog.children().any(|child| !child.is_text())
+    {
+        return None;
+    }
+    let (prefix, kind) = catalog.attribute((XSI, "type"))?.split_once(':')?;
+    if kind != "MDObjectRef" || catalog.lookup_namespace_uri(Some(prefix)) != Some(XR) {
+        return None;
+    }
+    let name = catalog.text()?.strip_prefix("Catalog.")?;
+    crate::project::metadata_rename::validate_name(name).ok()?;
+    Some(name)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ChoiceAttributeType<'a> {
+    String,
+    CatalogRef(&'a str),
+}
+
+enum OwnedChoiceAttributeType {
+    String,
+    CatalogRef(String),
+}
+
+impl OwnedChoiceAttributeType {
+    fn from(value: ChoiceAttributeType<'_>) -> Self {
+        match value {
+            ChoiceAttributeType::String => Self::String,
+            ChoiceAttributeType::CatalogRef(name) => Self::CatalogRef(name.to_owned()),
+        }
+    }
+
+    fn borrowed(&self) -> ChoiceAttributeType<'_> {
+        match self {
+            Self::String => ChoiceAttributeType::String,
+            Self::CatalogRef(name) => ChoiceAttributeType::CatalogRef(name),
+        }
+    }
+}
+
+fn choice_descriptor_children<'a, 'i>(
+    root: roxmltree::Node<'a, 'i>,
+    kind: &str,
+    version: &str,
+) -> Option<roxmltree::Node<'a, 'i>> {
+    use crate::project::metadata_objects::xml::MD;
+    if !root.has_tag_name((MD, "MetaDataObject")) || root.attribute("version") != Some(version) {
+        return None;
+    }
+    unique_md_child(unique_md_child(root, kind)?, "ChildObjects")
+}
+
+fn choice_attribute_fallback<'a>(
+    attr: roxmltree::Node<'a, '_>,
+    owner: &str,
+) -> Option<(
+    &'a str,
+    &'a str,
+    crate::project::metadata_form_edit::choice_link::ChoicePolicy,
+)> {
+    let list = unique_md_child(unique_md_child(attr, "Properties")?, "ChoiceParameterLinks")?;
+    let (parameter, path, policy) = metadata_form_edit::choice_link::singleton(list)?;
+    let full = path.text()?;
+    let name = full.strip_prefix(owner)?.strip_prefix(".Attribute.")?;
+    crate::project::metadata_rename::validate_name(name).ok()?;
+    Some((parameter, name, policy))
+}
+
+type ChoiceAttributes<'a, 'i> =
+    BTreeMap<&'a str, (roxmltree::Node<'a, 'i>, ChoiceAttributeType<'a>)>;
+
+fn typed_choice_attributes<'a, 'i>(
+    children: roxmltree::Node<'a, 'i>,
+) -> Option<ChoiceAttributes<'a, 'i>> {
+    use crate::project::{
+        metadata_edit::types::CFG,
+        metadata_objects::xml::{MD, profile_scalar},
+    };
+    const V8: &str = "http://v8.1c.ru/8.1/data/core";
+    const XS: &str = "http://www.w3.org/2001/XMLSchema";
+    let mut fields = BTreeMap::new();
+    let mut names = std::collections::BTreeSet::new();
+    for field in children
+        .children()
+        .filter(|node| node.has_tag_name((MD, "Attribute")))
+    {
+        let name = use_always_md_name(field)?;
+        if names.len() >= 2048 || !names.insert(name.to_lowercase()) {
+            return None;
+        }
+        let Some(types) =
+            unique_md_child(field, "Properties").and_then(|node| unique_md_child(node, "Type"))
+        else {
+            continue;
+        };
+        let mut members = types
+            .children()
+            .filter(|node| node.has_tag_name((V8, "Type")));
+        let Some(member) = members.next() else {
+            continue;
+        };
+        if members.next().is_some() {
+            continue;
+        }
+        let Some((prefix, kind)) =
+            profile_scalar(member, (V8, "Type")).and_then(|text| text.split_once(':'))
+        else {
+            continue;
+        };
+        let ty = match (member.lookup_namespace_uri(Some(prefix)), kind) {
+            (Some(XS), "string")
+                if types
+                    .children()
+                    .filter(roxmltree::Node::is_element)
+                    .all(|node| node == member || node.has_tag_name((V8, "StringQualifiers"))) =>
+            {
+                ChoiceAttributeType::String
+            }
+            (Some(CFG), kind)
+                if types.children().filter(roxmltree::Node::is_element).count() == 1 =>
+            {
+                let Some(catalog) = kind.strip_prefix("CatalogRef.") else {
+                    continue;
+                };
+                ChoiceAttributeType::CatalogRef(catalog)
+            }
+            _ => continue,
+        };
+        fields.insert(name, (field, ty));
+    }
+    Some(fields)
+}
+
+fn legacy_choice_sources(
+    fields: &ChoiceAttributes<'_, '_>,
+    unavailable: &std::collections::BTreeSet<String>,
+    site: &metadata_form_edit::choice_link::LinkSite,
+) -> Option<Vec<String>> {
+    use crate::project::metadata_form_edit::choice_link::direct_field;
+    let binding = direct_field(&site.binding, &site.object)?;
+    let source = direct_field(&site.source, &site.object)?;
+    if !matches!(fields.get(binding)?.1, ChoiceAttributeType::CatalogRef(_))
+        || fields.get(source)?.1 != ChoiceAttributeType::String
+        || unavailable.contains(&site.source.to_lowercase())
+        || unavailable.contains(&site.binding.to_lowercase())
+    {
+        return None;
+    }
+    let sources: Vec<_> = fields
+        .iter()
+        .filter(|(_, (_, ty))| *ty == ChoiceAttributeType::String)
+        .map(|(name, _)| format!("{}.{name}", site.object))
+        .filter(|path| !unavailable.contains(&path.to_lowercase()))
+        .take(129)
+        .collect();
+    (sources.len() <= 128).then_some(sources)
+}
+
+fn use_always_md_fields(
+    scope: metadata_form_edit::use_always::Scope,
+    children: roxmltree::Node<'_, '_>,
+) -> Option<BTreeMap<String, bool>> {
+    use crate::project::metadata_objects::xml::MD;
+    let metadata_form_edit::use_always::Scope {
+        name,
+        values,
+        list,
+        projection,
+        ..
+    } = scope;
+    let mut fields = BTreeMap::new();
+    let mut spelling_counts = BTreeMap::<_, usize>::new();
+    for value in &values {
+        *spelling_counts.entry(value.to_lowercase()).or_default() += 1;
+    }
+    let ambiguous = |path: &str| {
+        let lower = path.to_lowercase();
+        spelling_counts.contains_key(&format!("~{lower}"))
+            || spelling_counts.get(&lower).copied().unwrap_or(0)
+                > usize::from(values.contains(path))
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut register = |path: &str| {
+        if seen.len() >= 2048 || !seen.insert(path.to_lowercase()) {
+            return None;
+        }
+        if !ambiguous(path) {
+            fields.insert(path.to_owned(), values.contains(path) == list);
+        }
+        Some(())
+    };
+    let mut owner_names = std::collections::BTreeSet::new();
+    for child in children.children().filter(|node| {
+        node.has_tag_name((MD, "Attribute")) || node.has_tag_name((MD, "TabularSection"))
+    }) {
+        let field = use_always_md_name(child)?;
+        if owner_names.len() >= 2048 || !owner_names.insert(field.to_lowercase()) {
+            return None;
+        }
+        let path = format!("{name}.{field}");
+        if child.has_tag_name((MD, "Attribute")) {
+            if let Some(projected) = &projection {
+                for (_, alias) in projected.iter().filter(|(column, _)| column == field) {
+                    register(&format!("{name}.{alias}"))?;
+                }
+            } else {
+                register(&path)?;
+            }
+            continue;
+        }
+        if list {
+            continue;
+        }
+        // Only declared custom columns were verified in the native
+        // client. An explicitly configured whole section is a separate case.
+        if ambiguous(&path) || values.contains(&path) {
+            continue;
+        }
+        if let Some(columns) = unique_md_child(child, "ChildObjects") {
+            for column in columns
+                .children()
+                .filter(|node| node.has_tag_name((MD, "Attribute")))
+            {
+                register(&format!("{path}.{}", use_always_md_name(column)?))?;
+            }
+        }
+    }
+    Some(fields)
+}
+
+struct UseAlwaysOwner {
+    list: bool,
+    descriptor: PathBuf,
+    signature: String,
+    fields: BTreeMap<String, bool>,
+}
+
+fn use_always_md_name<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
+    let name = unique_md_child(unique_md_child(node, "Properties")?, "Name")?.text()?;
+    crate::project::metadata_rename::validate_name(name).ok()?;
+    Some(name)
+}
+
+fn unique_md_child<'a, 'i>(
+    node: roxmltree::Node<'a, 'i>,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'i>> {
+    let mut matches = node
+        .children()
+        .filter(|child| child.has_tag_name((crate::project::metadata_objects::xml::MD, name)));
+    let child = matches.next()?;
+    matches.next().is_none().then_some(child)
 }

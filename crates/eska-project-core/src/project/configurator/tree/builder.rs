@@ -258,8 +258,16 @@ fn build_modules(
         group(tree, owner, CollectionKind::Modules, &parent, false)
     };
     if let Some(node) = tree.nodes.get_mut(&id) {
+        node.module_creation = roles.iter().any(|role| {
+            !matches!(availability, ModuleAvailability::Loaded(present) if present.contains(role))
+        });
         node.state = match availability {
-            ModuleAvailability::Loaded(_) => ChildrenState::NonEmpty,
+            ModuleAvailability::Loaded(present)
+                if roles.iter().any(|role| present.contains(role)) =>
+            {
+                ChildrenState::NonEmpty
+            }
+            ModuleAvailability::Loaded(_) => ChildrenState::Empty,
             ModuleAvailability::Unloaded => ChildrenState::Unloaded,
             ModuleAvailability::Failed => ChildrenState::Error,
         };

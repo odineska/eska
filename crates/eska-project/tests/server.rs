@@ -39,8 +39,12 @@ mod forms;
 
 #[path = "server/binary_template_import.rs"]
 mod binary_template_import;
+#[path = "server/choice_link_rows.rs"]
+mod choice_link_rows;
 #[path = "server/external_key.rs"]
 mod external_key;
+#[path = "server/form_choice_link_source.rs"]
+mod form_choice_link_source;
 #[path = "server/picture_import.rs"]
 mod picture_import;
 #[path = "server/spreadsheet_template_import.rs"]

@@ -27,6 +27,26 @@ impl ProjectSession {
         id: &ObjectId,
         path: &[FieldStep],
     ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
+        if crate::project::metadata_edit::choice_links::list_path(path) {
+            if self.project().configuration().project_type()
+                != crate::project::ProjectType::Configuration
+            {
+                return Err(EditError::UnsupportedValue.into());
+            }
+            return Ok(self
+                .property_link_fields(id, path)?
+                .into_iter()
+                .filter(|choice| choice.standard_attribute.is_none())
+                .collect());
+        }
+        self.property_scalar_reference_choices(id, path)
+    }
+
+    fn property_scalar_reference_choices(
+        &mut self,
+        id: &ObjectId,
+        path: &[FieldStep],
+    ) -> Result<Vec<PropertyReferenceChoice>, PropertyEditError> {
         let editing = self.property_fields(id)?;
         let field = editing
             .properties

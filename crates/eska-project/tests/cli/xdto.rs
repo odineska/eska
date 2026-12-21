@@ -3,6 +3,11 @@ use serde_json::json;
 
 #[test]
 fn xdto_edit_resolves_reviewed_payload_and_does_not_touch_descriptor() {
+    verify_xdto_payload_edit("2.20");
+    verify_xdto_payload_edit("2.22");
+}
+
+fn verify_xdto_payload_edit(version: &str) {
     let stand = TestDir::new();
     let source = stand.0.join("src");
     let payload = source.join("XDTOPackages/Requests/Ext/Package.bin");
@@ -13,9 +18,9 @@ fn xdto_edit_resolves_reviewed_payload_and_does_not_touch_descriptor() {
     )
     .unwrap();
     let root = source.join("Configuration.xml");
-    fs::write(&root, r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects><XDTOPackage>Requests</XDTOPackage></ChildObjects></Configuration></MetaDataObject>"#).unwrap();
+    fs::write(&root, format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects><XDTOPackage>Requests</XDTOPackage></ChildObjects></Configuration></MetaDataObject>"#)).unwrap();
     let descriptor = source.join("XDTOPackages/Requests.xml");
-    fs::write(&descriptor, r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.22"><XDTOPackage uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Requests</Name><Namespace>urn:requests</Namespace></Properties></XDTOPackage></MetaDataObject>"#).unwrap();
+    fs::write(&descriptor, format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="{version}"><XDTOPackage uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>Requests</Name><Namespace>urn:requests</Namespace></Properties></XDTOPackage></MetaDataObject>"#)).unwrap();
     let before_root = fs::read(&root).unwrap();
     let before_descriptor = fs::read(&descriptor).unwrap();
     let before = "\u{feff}<package xmlns=\"http://v8.1c.ru/8.1/xdto\" targetNamespace=\"urn:requests\">\r\n</package>\r\n";

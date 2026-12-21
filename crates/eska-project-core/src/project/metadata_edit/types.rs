@@ -6,9 +6,13 @@ use roxmltree::Node;
 
 use super::{
     EditError, EditPlan, Replacement, patch,
-    schema::{CORE, XS},
+    schema::{CORE, MD, XS},
 };
 use crate::project::metadata_model::PropertyKey;
+
+/// Indexed fields must not start with the generic unlimited string.
+pub const REGISTER_DIMENSION_STRING_LENGTH: &str = "10";
+pub const TASK_ADDRESS_STRING_LENGTH: &str = "64";
 
 pub const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
 
@@ -90,6 +94,46 @@ pub fn qualifier(
     }
 }
 
+/// Select defaults only for a newly created qualifier group; retain stored qualifiers.
+pub(super) fn new_qualifier(
+    scope: Node<'_, '_>,
+    key: &PropertyKey,
+) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+    if key.namespace.as_deref() == Some(XS) && key.name == "string" {
+        let field = scope
+            .ancestors()
+            .find(|node| node.has_tag_name((MD, "Properties")))
+            .and_then(|props| props.parent_element());
+        let owner = field
+            .and_then(|node| node.parent_element())
+            .filter(|node| node.has_tag_name((MD, "ChildObjects")))
+            .and_then(|node| node.parent_element());
+        if let Some((field, owner)) = field.zip(owner) {
+            if field.has_tag_name((MD, "AddressingAttribute")) && owner.has_tag_name((MD, "Task")) {
+                return Some((
+                    "StringQualifiers",
+                    &[
+                        ("Length", TASK_ADDRESS_STRING_LENGTH),
+                        ("AllowedLength", "Variable"),
+                    ],
+                ));
+            }
+            if field.has_tag_name((MD, "Dimension"))
+                && owner.has_tag_name((MD, "InformationRegister"))
+            {
+                return Some((
+                    "StringQualifiers",
+                    &[
+                        ("Length", REGISTER_DIMENSION_STRING_LENGTH),
+                        ("AllowedLength", "Variable"),
+                    ],
+                ));
+            }
+        }
+    }
+    qualifier(key)
+}
+
 /// Compute the type and qualifier edits together; callers validate target metadata beforehand.
 pub(super) fn replace(
     input: &str,
@@ -161,7 +205,7 @@ fn qualifier_edits(
                 .find(|child| child.has_tag_name((CORE, name)))
         })
         .copied();
-    let new = qualifier(target);
+    let new = new_qualifier(node, target);
     if let Some((name, _)) = new
         && children
             .iter()
@@ -375,7 +419,10 @@ pub(super) fn qualifier_xml(
 }
 
 /// A node on its own line owns that line's indentation; inline nodes own only their XML bytes.
-pub(super) fn line_range(input: &str, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+pub(in crate::project) fn line_range(
+    input: &str,
+    range: std::ops::Range<usize>,
+) -> std::ops::Range<usize> {
     if let Some(indent) = indentation(input, range.start) {
         let after = &input[range.end..];
         let ending = if after.starts_with("\r\n") {
@@ -450,6 +497,17 @@ mod tests {
             plan(&input, XS, "boolean").is_err(),
             "duplicate existing type"
         );
+    }
+
+    #[test]
+    fn changing_one_task_address_type_does_not_create_unlimited_text() {
+        let input = format!(
+            "<Task xmlns='{MD}' xmlns:v8='{CORE}' xmlns:xs='{XS}'><ChildObjects><AddressingAttribute><Properties><Type><v8:Type>xs:boolean</v8:Type></Type></Properties></AddressingAttribute></ChildObjects></Task>"
+        );
+        let edited = plan(&input, XS, "string").expect("address type");
+        assert!(edited.output().contains("<v8:Length>64</v8:Length>"));
+        let explicit = edited.output().replace("<v8:Length>64", "<v8:Length>77");
+        assert!(plan(&explicit, XS, "string").unwrap().is_empty());
     }
 
     #[test]

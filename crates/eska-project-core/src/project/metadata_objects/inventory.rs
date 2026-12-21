@@ -23,6 +23,13 @@ pub struct Inputs {
     pub directories: BTreeMap<PathBuf, bool>,
     pub observed: BTreeMap<PathBuf, String>,
     inventories: BTreeMap<PathBuf, InventoryCheck>,
+    references: BTreeMap<(PathBuf, PathBuf, PathBuf), ReferenceCheck>,
+}
+
+#[derive(Clone, Debug)]
+struct ReferenceCheck {
+    limit: u64,
+    hash: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +44,7 @@ pub struct InputChecks {
     files: BTreeMap<PathBuf, Option<String>>,
     directories: BTreeMap<PathBuf, bool>,
     inventories: BTreeMap<PathBuf, InventoryCheck>,
+    references: BTreeMap<(PathBuf, PathBuf, PathBuf), ReferenceCheck>,
 }
 
 impl InputChecks {
@@ -67,11 +75,25 @@ impl InputChecks {
             files,
             directories: inputs.directories.clone(),
             inventories: inputs.inventories.clone(),
+            references: inputs.references.clone(),
         })
     }
 
     /// Check exactly the preview dependencies after acquiring their lease, without parsing XML/BSL.
     pub fn verify(&self, root: &Path) -> Result<(), ObjectError> {
+        for ((locator, canonical, path), expected) in &self.references {
+            if fs::canonicalize(locator).ok().as_ref() != Some(canonical) {
+                return Err(EditError::Conflict.into());
+            }
+            let bytes = Inputs::default().read_with_limit(canonical, path, expected.limit)?;
+            if bytes
+                .as_deref()
+                .map(crate::project::metadata_edit::snapshot_bytes)
+                != expected.hash
+            {
+                return Err(EditError::Conflict.into());
+            }
+        }
         for (directory, expected) in &self.inventories {
             if !directory.as_os_str().is_empty() {
                 checked_ancestry(root, directory)?;
@@ -110,6 +132,33 @@ impl InputChecks {
 }
 
 impl Inputs {
+    /// Capture read-only source evidence outside the writable source journal and leases.
+    pub fn read_reference(
+        &mut self,
+        locator: &Path,
+        canonical: &Path,
+        path: &Path,
+        limit: u64,
+    ) -> Result<Option<Vec<u8>>, ObjectError> {
+        if fs::canonicalize(locator).ok().as_deref() != Some(canonical) {
+            return Err(EditError::Conflict.into());
+        }
+        let bytes = Self::default().read_with_limit(canonical, path, limit)?;
+        let hash = bytes
+            .as_deref()
+            .map(crate::project::metadata_edit::snapshot_bytes);
+        let key = (locator.to_owned(), canonical.to_owned(), path.to_owned());
+        if self
+            .references
+            .get(&key)
+            .is_some_and(|check| check.hash != hash)
+        {
+            return Err(EditError::Conflict.into());
+        }
+        self.references.insert(key, ReferenceCheck { limit, hash });
+        Ok(bytes)
+    }
+
     pub fn read(&mut self, root: &Path, path: &Path) -> Result<Option<Vec<u8>>, ObjectError> {
         self.read_with_limit(root, path, MAX_XML_BYTES)
     }
@@ -251,6 +300,14 @@ impl Inputs {
             digest.update(path.to_string_lossy().as_bytes());
             digest.update([0]);
             digest.update(hash.as_bytes());
+        }
+        for ((locator, canonical, path), check) in &self.references {
+            digest.update(b"reference\0");
+            for part in [locator, canonical, path] {
+                digest.update(part.as_os_str().as_encoded_bytes());
+                digest.update([0]);
+            }
+            digest.update(check.hash.as_deref().unwrap_or("").as_bytes());
         }
         for (root, inventory) in &self.inventories {
             digest.update(b"inventory\0");

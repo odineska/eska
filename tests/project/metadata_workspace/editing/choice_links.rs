@@ -196,6 +196,47 @@ fn choice_links_reject_conflicting_names_and_unknown_modes_without_writes() {
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
 }
 
+/// An equally named static parameter is the runtime fallback, not a dynamic-list duplicate.
+#[test]
+fn choice_link_rename_preserves_same_named_static_parameter() {
+    let (directory, workspace, id, file, input) = fixture(false);
+    drop(workspace);
+    let static_parameter = concat!(
+        "<ChoiceParameters xmlns:a='http://v8.1c.ru/8.2/managed-application/core'",
+        " xmlns:s='http://www.w3.org/2001/XMLSchema-instance'",
+        " xmlns:x='http://www.w3.org/2001/XMLSchema'>",
+        "<a:item name='Отбор.Группа'><a:value s:type='x:string'>A</a:value></a:item>",
+        "</ChoiceParameters>"
+    );
+    let original = input.replace(
+        "</ChoiceParameterLinks>",
+        &format!("</ChoiceParameterLinks>{static_parameter}"),
+    );
+    fs::write(&file, &original).unwrap();
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let state = project.property_editing(&id).unwrap();
+    let name = field(&state.properties.fields, "Name", 0);
+    let change = PropertyChange::Text {
+        value: "Отбор.Группа".into(),
+    };
+    let expected = original.replace(">Отбор.Source<", ">Отбор.Группа<");
+    let preview = project
+        .preview_property(&id, &state.properties.snapshot, None, &name.path, &change)
+        .unwrap();
+    assert_eq!(preview.output(), expected);
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    project
+        .update_property(&id, &state.properties.snapshot, None, &name.path, &change)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    let state = project.property_editing(&id).unwrap();
+    project
+        .undo_property(&id, &state.properties.snapshot, None, true)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+}
+
 /// Unknown writer shapes cannot gain a writable Name merely through a matching local XML tag.
 #[test]
 fn choice_link_wrapper_requires_exact_namespace_and_record_fields() {

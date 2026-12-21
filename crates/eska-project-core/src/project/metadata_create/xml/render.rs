@@ -201,8 +201,11 @@ pub(super) fn declaration(
     xml.scalar(&format!("{}Name", names.md), &prepared.request.name)?;
     synonyms(&mut xml, &names, prepared)?;
     xml.scalar(&format!("{}Comment", names.md), &prepared.request.comment)?;
-    if prepared.request.kind == CreationKind::Attribute {
+    if prepared.request.kind != CreationKind::TablePart {
         value_types(&mut xml, &names, prepared, type_keys)?;
+    }
+    if prepared.request.kind == CreationKind::Resource {
+        xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
     }
     xml.close(&properties);
     if prepared.request.kind == CreationKind::TablePart {
@@ -306,13 +309,14 @@ fn value_types(
     let tag = format!("{}Type", names.md);
     xml.open(&tag, "");
     for key in keys {
-        let prefix = match key.namespace.as_deref() {
-            Some(XS) => &names.xs,
-            Some(CFG) => &names.cfg,
+        let (prefix, member) = match key.namespace.as_deref() {
+            Some(XS) => (&names.xs, "Type"),
+            Some(CFG) if key.name.starts_with("DefinedType.") => (&names.cfg, "TypeSet"),
+            Some(CFG) => (&names.cfg, "Type"),
             _ => return Err(EditError::UnsupportedValue),
         };
         xml.scalar(
-            &format!("{}Type", names.core),
+            &format!("{}{member}", names.core),
             &format!("{prefix}{}", key.name),
         )?;
     }

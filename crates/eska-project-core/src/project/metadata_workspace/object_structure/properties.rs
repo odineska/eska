@@ -345,11 +345,9 @@ impl ProjectSession {
         for key in keys {
             if let Some(parts) = crate::project::metadata_edit::type_sets::target(domain, key) {
                 let object = self.property_reference(&parts)?;
-                if domain == crate::project::metadata_edit::TypeDomain::CubeDimension
-                    && object.parent != target.id.parent()
-                {
-                    return Err(EditError::InvalidValue.into());
-                }
+                crate::project::metadata_edit::type_sets::validate_dimension_scope(
+                    domain, target.id, &object.id,
+                )?;
                 if domain == crate::project::metadata_edit::TypeDomain::ExternalTableColumn {
                     if object.parent != target.id.parent().and_then(|table| table.parent()) {
                         return Err(EditError::InvalidValue.into());

@@ -1,11 +1,13 @@
 //! Semantic managed-form changes over the existing lossless form/property models.
 
 mod appearance;
+pub(crate) mod choice_link;
 mod document;
 mod operations;
 mod render;
 mod schema;
 mod types;
+pub(crate) mod use_always;
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +25,7 @@ use crate::project::{
 };
 
 pub use appearance::AppearanceRule;
+pub use choice_link::EditableFormChoiceLink;
 pub(crate) use document::empty_form_for_script_variant;
 pub use document::{empty_form, plan};
 pub(crate) use document::{plan_with_steps, removed_targets};
@@ -137,6 +140,24 @@ pub enum FormOperation {
     SetListConditionalAppearance {
         attribute: String,
         rules: Vec<AppearanceRule>,
+    },
+    AddChoiceLink {
+        target: FormTarget,
+        parameter: String,
+        source: String,
+    },
+    RemoveChoiceLink {
+        target: FormTarget,
+        parameter: String,
+    },
+    SetChoiceLinkSource {
+        target: FormTarget,
+        parameter: String,
+        source: String,
+    },
+    SetUseAlways {
+        path: String,
+        enabled: bool,
     },
     SetProperty {
         target: FormTarget,

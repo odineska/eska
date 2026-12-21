@@ -36,6 +36,7 @@ pub(super) fn request(
             "metadata-create-kind-prompt",
             &[
                 ("attribute".into(), locale.text("platform-kind-attribute")),
+                ("resource".into(), locale.text("platform-kind-resource")),
                 (
                     "table-part".into(),
                     locale.text("platform-kind-tabular-section"),
@@ -43,10 +44,10 @@ pub(super) fn request(
             ],
             None,
         )?;
-        filled.kind = Some(if value == "attribute" {
-            ArgumentKind::Attribute
-        } else {
-            ArgumentKind::TablePart
+        filled.kind = Some(match value.as_str() {
+            "attribute" => ArgumentKind::Attribute,
+            "resource" => ArgumentKind::Resource,
+            _ => ArgumentKind::TablePart,
         });
     }
     if filled.owner.is_none() {
@@ -65,7 +66,10 @@ pub(super) fn request(
     if filled.name.is_none() {
         filled.name = Some(required_text(locale, "metadata-create-name-prompt")?);
     }
-    if filled.kind == Some(ArgumentKind::Attribute) {
+    if matches!(
+        filled.kind,
+        Some(ArgumentKind::Attribute | ArgumentKind::Resource)
+    ) {
         fill_type(&mut filled, &schema, locale)?;
     }
     if filled.synonym.is_empty() && !schema.languages.is_empty() {
@@ -90,12 +94,22 @@ pub(super) fn request(
     arguments::request(&filled, &schema)
 }
 
+fn choose_owner(choices: &mut [(String, String)], locale: &Localizer) -> Result<String, Value> {
+    if choices.is_empty() {
+        return Err(failure("creation_no_owners"));
+    }
+    choices.sort_by(|left, right| left.1.cmp(&right.1));
+    choose(locale, "metadata-create-owner-prompt", choices, None)
+}
+
 /// Root discovery reads declaration lists; only the selected descriptor is opened for table parts.
 fn owner(
     project: &mut ProjectSession,
     args: &AddArgs,
     locale: &Localizer,
 ) -> Result<String, Value> {
+    use eska_project_core::project::metadata_create::kinds_for_owner;
+    let selected_kind = arguments::kind(args.kind.ok_or_else(|| arguments::required(&["kind"]))?);
     let kinds = capabilities().owner_kinds;
     let mut pending = vec![project.root().clone()];
     let mut choices = Vec::new();
@@ -104,7 +118,7 @@ fn owner(
             let summary = project
                 .object(id)
                 .map_err(|error| editing::failure(error.into()))?;
-            if kinds.contains(&summary.kind) {
+            if kinds_for_owner(summary.kind).contains(&selected_kind) {
                 choices.push((
                     id.to_string(),
                     owner_caption(summary.kind, &summary.name, locale),
@@ -138,11 +152,7 @@ fn owner(
             }
         }
     }
-    if choices.is_empty() {
-        return Err(failure("creation_no_owners"));
-    }
-    choices.sort_by(|left, right| left.1.cmp(&right.1));
-    let selected = choose(locale, "metadata-create-owner-prompt", &choices, None)?;
+    let selected = choose_owner(&mut choices, locale)?;
     if args.kind != Some(ArgumentKind::Attribute) {
         return Ok(selected);
     }

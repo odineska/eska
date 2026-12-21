@@ -22,6 +22,17 @@ pub enum TypeDomain {
     PredefinedCharacteristic,
 }
 
+impl TypeDomain {
+    /// Whether this property requires exactly one native type.
+    #[must_use]
+    pub const fn requires_single_type(self) -> bool {
+        matches!(
+            self,
+            Self::CubeDimension | Self::CubeMeasure | Self::DimensionField
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Rule {
     pub property: &'static str,
@@ -52,12 +63,12 @@ pub fn primitive(domain: TypeDomain, namespace: &str, name: &str) -> bool {
     match domain {
         TypeDomain::Value => types::PRIMITIVES.contains(&(namespace, name)),
         TypeDomain::CubeMeasure => namespace == schema::XS && matches!(name, "string" | "decimal"),
-        TypeDomain::ExternalTableColumn => {
+        TypeDomain::ExternalTableColumn | TypeDomain::DimensionField => {
             external_union_type(namespace, name)
                 || (namespace == schema::CORE && name == "UUID")
                 || (namespace == schema::XS && name == "base64Binary")
         }
-        TypeDomain::DimensionField | TypeDomain::FunctionReturn => {
+        TypeDomain::FunctionReturn => {
             namespace == schema::XS && matches!(name, "string" | "decimal" | "boolean" | "dateTime")
         }
         _ => false,
@@ -97,6 +108,28 @@ pub fn dimension_key(id: &ObjectId) -> Option<PropertyKey> {
         namespace: Some(types::CFG.to_owned()),
         name: format!("{DIMENSION_REFERENCE}.{source}.{cube}.{table}"),
     })
+}
+
+/// A cube dimension points within its cube; fields can reference another cube of the same source.
+pub fn validate_dimension_scope(
+    domain: TypeDomain,
+    owner: &ObjectId,
+    target: &ObjectId,
+) -> Result<(), EditError> {
+    let scope = match domain {
+        TypeDomain::CubeDimension => owner.parent().zip(target.parent()),
+        TypeDomain::DimensionField => owner
+            .parent()
+            .and_then(|table| table.parent())
+            .and_then(|cube| cube.parent())
+            .zip(target.parent().and_then(|cube| cube.parent())),
+        _ => return Ok(()),
+    };
+    if scope.is_some_and(|(owner, target)| owner == target) {
+        Ok(())
+    } else {
+        Err(EditError::InvalidValue)
+    }
 }
 
 /// The reviewed property catalog is also the source of missing optional type containers.
@@ -218,7 +251,10 @@ pub fn target(domain: TypeDomain, key: &PropertyKey) -> Option<Vec<(MetadataKind
             (MetadataKind::ExternalDataTable, table),
         ]);
     }
-    if domain == TypeDomain::CubeDimension {
+    if matches!(
+        domain,
+        TypeDomain::CubeDimension | TypeDomain::DimensionField
+    ) {
         if family != DIMENSION_REFERENCE {
             return None;
         }
@@ -252,13 +288,6 @@ fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
     {
         return true;
     }
-    if domain == TypeDomain::CubeDimension {
-        return target(domain, key).is_some_and(|parts| {
-            parts
-                .iter()
-                .all(|(_, name)| crate::project::metadata_rename::validate_name(name).is_ok())
-        });
-    }
     if key
         .namespace
         .as_deref()
@@ -266,7 +295,10 @@ fn accepts(domain: TypeDomain, key: &PropertyKey) -> bool {
     {
         return true;
     }
-    if domain == TypeDomain::ExternalTableColumn {
+    if matches!(
+        domain,
+        TypeDomain::CubeDimension | TypeDomain::DimensionField | TypeDomain::ExternalTableColumn
+    ) {
         return target(domain, key).is_some_and(|parts| {
             parts
                 .iter()
@@ -318,12 +350,9 @@ pub fn validate(domain: TypeDomain, keys: &[PropertyKey]) -> Result<(), EditErro
                     }))))
         || (matches!(
             domain,
-            TypeDomain::EventSource
-                | TypeDomain::DimensionField
-                | TypeDomain::PredefinedCharacteristic
+            TypeDomain::EventSource | TypeDomain::PredefinedCharacteristic
         ) && keys.is_empty())
-        || (matches!(domain, TypeDomain::CubeDimension | TypeDomain::CubeMeasure)
-            && keys.len() != 1)
+        || (domain.requires_single_type() && keys.len() != 1)
     {
         return Err(EditError::InvalidValue);
     }
@@ -528,8 +557,10 @@ fn content(
     let mut qualifiers: Vec<_> = keys
         .iter()
         .filter_map(|key| {
-            if domain == TypeDomain::ExternalTableColumn
-                && key.namespace.as_deref() == Some(schema::XS)
+            if matches!(
+                domain,
+                TypeDomain::ExternalTableColumn | TypeDomain::DimensionField
+            ) && key.namespace.as_deref() == Some(schema::XS)
                 && key.name == "base64Binary"
             {
                 Some((
@@ -537,7 +568,7 @@ fn content(
                     &[("Length", "0"), ("AllowedLength", "Variable")][..],
                 ))
             } else {
-                types::qualifier(key)
+                types::new_qualifier(scope, key)
             }
         })
         .collect();
@@ -642,6 +673,49 @@ mod tests {
     }
 
     #[test]
+    fn dimension_fields_require_a_single_type_and_limit_reference_scope() {
+        let domain = TypeDomain::DimensionField;
+        let boolean = key(schema::XS, "boolean");
+        let string = key(schema::XS, "string");
+        let binary = key(schema::XS, "base64Binary");
+        for scalar in [&boolean, &string, &binary, &key(schema::CORE, "UUID")] {
+            assert!(validate(domain, std::slice::from_ref(scalar)).is_ok());
+        }
+        assert!(validate(domain, &[]).is_err());
+        assert!(validate(domain, &[boolean, string]).is_err());
+        assert!(validate(domain, &[key(types::CFG, "CatalogRef.Markets")]).is_err());
+
+        let table_id = |source, cube, table| {
+            let source = ObjectId::from_parts(None, "external-data-source", source);
+            let cube = ObjectId::from_parts(Some(&source), "external-data-cube", cube);
+            ObjectId::from_parts(Some(&cube), "external-dimension-table", table)
+        };
+        let markets = table_id("Remote", "Sales", "Markets");
+        let owner = ObjectId::from_parts(Some(&markets), "external-data-field", "Market");
+        for (source, allowed) in [("Remote", true), ("Foreign", false)] {
+            let table = table_id(source, "Other", "Places");
+            let reference = dimension_key(&table).unwrap();
+            assert!(validate(domain, std::slice::from_ref(&reference)).is_ok());
+            assert_eq!(target(domain, &reference).unwrap()[0].1, source);
+            assert_eq!(
+                validate_dimension_scope(domain, &owner, &table).is_ok(),
+                allowed
+            );
+        }
+        let input = "<root><Type/></root>";
+        let doc = roxmltree::Document::parse(input).unwrap();
+        let node = doc.root_element().first_element_child().unwrap();
+        let plan = replace(input, node, domain, std::slice::from_ref(&binary)).unwrap();
+        let output = plan.output();
+        assert!(output.contains("t:base64Binary"));
+        assert!(output.contains("<v8:Length>0</v8:Length>"));
+        assert!(output.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
+        let parsed = roxmltree::Document::parse(output).unwrap();
+        let node = parsed.root_element().first_element_child().unwrap();
+        assert!(replace(output, node, domain, &[binary]).unwrap().is_empty());
+    }
+
+    #[test]
     fn external_column_type_sets_accept_unions_only_of_simple_primitives() {
         let domain = TypeDomain::ExternalTableColumn;
         let reference = key(types::CFG, "ExternalDataSourceTableRef.Remote.Items");
@@ -703,6 +777,57 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn indexed_type_membership_is_bounded_without_changing_existing_qualifiers() {
+        for (owner, kind, expected) in [
+            ("InformationRegister", "Dimension", "10"),
+            ("InformationRegister", "Resource", "0"),
+            ("Task", "AddressingAttribute", "64"),
+            ("Task", "Attribute", "0"),
+        ] {
+            let input = format!(
+                "<{owner} xmlns='{}' xmlns:v8='{}' xmlns:xs='{}'><ChildObjects><{kind}><Properties><Type><v8:Type>xs:boolean</v8:Type></Type></Properties></{kind}></ChildObjects></{owner}>",
+                schema::MD,
+                schema::CORE,
+                schema::XS,
+            );
+            let doc = roxmltree::Document::parse(&input).unwrap();
+            let field = doc
+                .descendants()
+                .find(|node| node.has_tag_name((schema::MD, "Type")))
+                .unwrap();
+            let string = key(schema::XS, "string");
+            let plan = replace(
+                &input,
+                field,
+                TypeDomain::Value,
+                std::slice::from_ref(&string),
+            )
+            .unwrap();
+            assert!(
+                plan.output()
+                    .contains(&format!("<v8:Length>{expected}</v8:Length>"))
+            );
+            let existing = plan.output().replace(
+                &format!("<v8:Length>{expected}</v8:Length>"),
+                "<v8:Length>77</v8:Length>",
+            );
+            let doc = roxmltree::Document::parse(&existing).unwrap();
+            let field = doc
+                .descendants()
+                .find(|node| node.has_tag_name((schema::MD, "Type")))
+                .unwrap();
+            let plan = replace(
+                &existing,
+                field,
+                TypeDomain::Value,
+                &[string, key(schema::XS, "boolean")],
+            )
+            .unwrap();
+            assert!(plan.output().contains("<v8:Length>77</v8:Length>"));
+        }
     }
 
     #[test]

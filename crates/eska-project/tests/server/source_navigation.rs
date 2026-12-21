@@ -75,3 +75,61 @@ fn source_navigation_protocol_is_lazy_versioned_and_locale_independent() {
     assert_eq!(fs::read(descriptor).unwrap(), before);
     assert!(!root.join(".eska").exists());
 }
+
+#[test]
+fn authoring_module_groups_require_an_available_unprotected_role() {
+    let stand = support::TestDir::new();
+    let root = stand.0.join("module-groups");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let src = root.join("src");
+    fs::write(src.join("Configuration.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration uuid="11111111-1111-4111-8111-111111111111"><Properties><Name>Demo</Name></Properties><ChildObjects><Document>Empty</Document><Document>Binary</Document><Document>Mixed</Document></ChildObjects></Configuration></MetaDataObject>"#).unwrap();
+    for (n, name) in ["Empty", "Binary", "Mixed"].into_iter().enumerate() {
+        let dir = src.join("Documents").join(name);
+        fs::create_dir_all(dir.join("Ext")).unwrap();
+        fs::write(dir.with_extension("xml"), format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Document uuid="11111111-1111-4111-8111-{n:012}"><Properties><Name>{name}</Name></Properties><ChildObjects/></Document></MetaDataObject>"#)).unwrap();
+    }
+    let bin = src.join("Documents/Binary/Ext");
+    fs::write(bin.join("ManagerModule.bin"), [0_u8]).unwrap();
+    fs::write(bin.join("ObjectModule.bin"), [1_u8]).unwrap();
+    let mixed = src.join("Documents/Mixed/Ext");
+    fs::write(mixed.join("ManagerModule.bsl"), "// existing").unwrap();
+    fs::write(mixed.join("ObjectModule.bin"), [2_u8]).unwrap();
+    for writable in [false, true] {
+        let mut client = Client::new(&root, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":121},"client":{"name":"module-groups","version":"1"},"allowPropertyEdits":writable}));
+        let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let context = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"]});
+        for (name, expected) in [
+            ("Empty", writable.then_some(true)),
+            ("Binary", None),
+            ("Mixed", Some(false)),
+        ] {
+            let mut args = context.clone();
+            args["node"] = json!({"kind":"object","objectId":format!("document:{name}")});
+            let children = client.request("metadata/children", &args);
+            let group = children["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["id"]["collection"]["kind"] == "modules");
+            assert_eq!(
+                group.map(|node| node["objectCreation"].as_bool().unwrap()),
+                expected,
+                "{name}"
+            );
+            if let Some(group) = group {
+                args["node"] = group["id"].clone();
+                let modules = client.request("metadata/children", &args);
+                assert_eq!(
+                    modules["nodes"].as_array().unwrap().len(),
+                    usize::from(name == "Mixed")
+                );
+            }
+        }
+        client.finish();
+    }
+    assert_eq!(fs::read(bin.join("ManagerModule.bin")).unwrap(), [0_u8]);
+    assert!(!bin.join("ManagerModule.bsl").exists());
+    assert!(!src.join("Documents/Empty/Ext/ObjectModule.bsl").exists());
+}
