@@ -2,14 +2,15 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use super::ProjectSession;
+use super::{ProjectSession, reference_descriptor};
 use crate::project::{
     ProjectType,
     metadata_create::{CORE, CreationReference, MD, XS},
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
+    metadata_parser,
 };
 
 type TargetSnapshot = (PathBuf, String);
@@ -26,71 +27,108 @@ pub(super) struct DefinedChoice {
     pub target: Option<TargetSnapshot>,
 }
 
-impl ProjectSession {
-    pub(super) fn supports_defined_type(&self, owner: &ObjectId, input: &str) -> bool {
-        if self.project().configuration().project_type() != ProjectType::Configuration {
-            return false;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DefinedTypeProfile {
+    Attribute220,
+    RegisterResource220,
+    DocumentCatalogReference222,
+}
+
+impl DefinedTypeProfile {
+    const fn xml_version(self) -> &'static str {
+        match self {
+            Self::Attribute220 | Self::RegisterResource220 => "2.20",
+            Self::DocumentCatalogReference222 => "2.22",
         }
-        let Some(object) = self.objects.get(owner) else {
-            return false;
-        };
+    }
+}
+
+impl ProjectSession {
+    pub(super) fn defined_type_profile(
+        &self,
+        owner: &ObjectId,
+        input: &str,
+    ) -> Option<DefinedTypeProfile> {
+        if self.project().configuration().project_type() != ProjectType::Configuration {
+            return None;
+        }
+        let object = self.objects.get(owner)?;
         let (descriptor, column_owner) = match (object.kind, &object.parent) {
             (
                 MetadataKind::Catalog | MetadataKind::Document | MetadataKind::InformationRegister,
                 None,
             ) => (object, None),
             (MetadataKind::TabularSection, Some(parent)) => {
-                let Some(parent) = self.objects.get(parent).filter(|parent| {
+                let parent = self.objects.get(parent).filter(|parent| {
                     matches!(parent.kind, MetadataKind::Catalog | MetadataKind::Document)
                         && parent.parent.is_none()
-                }) else {
-                    return false;
-                };
+                })?;
                 (parent, Some(object.name.as_str()))
             }
-            _ => return false,
+            _ => return None,
         };
         let tag = descriptor.kind.designer_tag();
-        Document::parse(input).is_ok_and(|doc| {
-            let root = doc.root_element();
-            root.has_tag_name((MD, "MetaDataObject"))
-                && root.attribute("version") == Some("2.20")
-                && one(root, MD, tag).is_some_and(|item| match descriptor.kind {
-                    MetadataKind::InformationRegister => independent_register(item),
-                    _ => column_owner.is_none_or(|name| declared_tabular_section(item, name)),
-                })
-        })
+        let doc = metadata_parser::parse_xml(input, metadata_parser::MAX_DESCRIPTOR_NODES).ok()?;
+        let root = doc.root_element();
+        if !root.has_tag_name((MD, "MetaDataObject")) {
+            return None;
+        }
+        let item = one(root, MD, tag)?;
+        match (root.attribute("version")?, descriptor.kind, column_owner) {
+            ("2.20", MetadataKind::InformationRegister, None) if independent_register(item) => {
+                Some(DefinedTypeProfile::RegisterResource220)
+            }
+            ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
+                if column.is_none_or(|name| declared_tabular_section(item, name)) =>
+            {
+                Some(DefinedTypeProfile::Attribute220)
+            }
+            ("2.22", MetadataKind::Document, column)
+                if one(item, MD, "Properties")
+                    .is_some_and(|properties| !has_borrowed_identity(properties))
+                    && column.is_none_or(|name| declared_tabular_section(item, name)) =>
+            {
+                Some(DefinedTypeProfile::DocumentCatalogReference222)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn defined_choice(
         &self,
         id: &ObjectId,
-        resource: bool,
+        profile: DefinedTypeProfile,
         targets: &mut DefinedReferenceTargets,
     ) -> Option<DefinedChoice> {
         let object = self.objects.get(id)?;
         if object.kind != MetadataKind::DefinedType || object.parent.is_some() {
             return None;
         }
-        let location = self.source.object_descriptor(id).ok()??;
-        let input = self.source.read_xml(&location.path).ok()??;
-        let doc = Document::parse(&input).ok()?;
+        let (location, input) = metadata_parser::descriptor_source(&self.source, id).ok()?;
+        let doc = reference_descriptor(&input, &location.path, id).ok()?;
         let root = doc.root_element();
-        if !root.has_tag_name((MD, "MetaDataObject")) || root.attribute("version") != Some("2.20") {
+        if root.attribute("version") != Some(profile.xml_version()) {
             return None;
         }
         let description = type_description(root, &object.name)?;
-        let target = if variable_string(description).is_some_and(|length| !resource || length > 0)
-            || bounded_decimal(description).is_some()
+        let target = if profile != DefinedTypeProfile::DocumentCatalogReference222
+            && (variable_string(description).is_some_and(|length| {
+                profile != DefinedTypeProfile::RegisterResource220 || length > 0
+            }) || bounded_decimal(description).is_some())
         {
             None
         } else {
-            let (kind, name) = reference_identity(description, resource)?;
+            let (kind, name) = reference_identity(description)?;
+            if profile == DefinedTypeProfile::DocumentCatalogReference222
+                && kind != MetadataKind::Catalog
+            {
+                return None;
+            }
             Some(
                 targets
                     .0
                     .entry((kind, name.to_owned()))
-                    .or_insert_with(|| self.reference_target(kind, name))
+                    .or_insert_with(|| self.reference_target(kind, name, profile))
                     .as_ref()?
                     .clone(),
             )
@@ -111,17 +149,21 @@ impl ProjectSession {
         })
     }
 
-    fn reference_target(&self, kind: MetadataKind, name: &str) -> Option<TargetSnapshot> {
+    fn reference_target(
+        &self,
+        kind: MetadataKind,
+        name: &str,
+        profile: DefinedTypeProfile,
+    ) -> Option<TargetSnapshot> {
         let id = ObjectId::from_parts(None, kind.as_str(), name);
         let target = self.objects.get(&id)?;
         if target.kind != kind || target.parent.is_some() || target.name != name {
             return None;
         }
-        let location = self.source.object_descriptor(&id).ok()??;
-        let input = self.source.read_xml(&location.path).ok()??;
-        let doc = Document::parse(&input).ok()?;
+        let (location, input) = metadata_parser::descriptor_source(&self.source, &id).ok()?;
+        let doc = reference_descriptor(&input, &location.path, &id).ok()?;
         let root = doc.root_element();
-        if !root.has_tag_name((MD, "MetaDataObject")) || root.attribute("version") != Some("2.20") {
+        if root.attribute("version") != Some(profile.xml_version()) {
             return None;
         }
         let item = one(root, MD, kind.designer_tag())?;
@@ -133,10 +175,7 @@ impl ProjectSession {
     }
 }
 
-fn reference_identity<'a>(
-    description: Node<'a, '_>,
-    resource: bool,
-) -> Option<(MetadataKind, &'a str)> {
+fn reference_identity<'a>(description: Node<'a, '_>) -> Option<(MetadataKind, &'a str)> {
     if !plain_children(description, 1) {
         return None;
     }
@@ -148,7 +187,7 @@ fn reference_identity<'a>(
     let (family, name) = local.split_once('.')?;
     let kind = match family {
         "CatalogRef" => MetadataKind::Catalog,
-        "DocumentRef" if !resource => MetadataKind::Document,
+        "DocumentRef" => MetadataKind::Document,
         _ => return None,
     };
     Some((kind, name))

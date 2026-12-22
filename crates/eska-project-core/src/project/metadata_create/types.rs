@@ -5,15 +5,35 @@ use std::collections::BTreeSet;
 use super::{
     CreateRequest, CreateType, CreationError, CreationKind, CreationReference, capabilities,
 };
-use crate::project::metadata_model::PropertyKey;
+use crate::project::metadata_model::{MetadataKind, PropertyKey};
+
+#[derive(Default)]
+pub(super) struct ValidatedTypes {
+    pub keys: Vec<PropertyKey>,
+    pub native_fill_check: bool,
+}
+
+/// Only combinations verified by native Designer XML 2.20 round-trips are included.
+/// A named type enters the reference choices only after its profile and target are checked.
+fn native_fill_check_types(types: &[CreateType], references: &[MetadataKind]) -> bool {
+    use MetadataKind::{Catalog, DefinedType, Document, Enum};
+    match (types, references) {
+        ([_], [] | [Catalog | Document | Enum | DefinedType])
+        | ([_, _], [Catalog, Document | Enum] | [Document | Enum, Catalog]) => true,
+        ([_, _], [Catalog | Enum]) => types
+            .iter()
+            .any(|value| matches!(value, CreateType::String { fixed: false, .. })),
+        _ => false,
+    }
+}
 
 pub(super) fn validate(
     request: &CreateRequest,
     references: &[CreationReference],
-) -> Result<Vec<PropertyKey>, CreationError> {
+) -> Result<ValidatedTypes, CreationError> {
     if request.kind == CreationKind::TablePart {
         return if request.types.is_empty() {
-            Ok(Vec::new())
+            Ok(ValidatedTypes::default())
         } else {
             Err(invalid("not_applicable"))
         };
@@ -23,6 +43,7 @@ pub(super) fn validate(
     }
     let limits = capabilities().limits;
     let mut keys = Vec::with_capacity(request.types.len());
+    let mut reference_kinds = Vec::new();
     let mut unique = BTreeSet::new();
     for value in &request.types {
         let name = match value {
@@ -60,6 +81,7 @@ pub(super) fn validate(
                     return Err(invalid("duplicate"));
                 }
                 keys.push(reference.key.clone());
+                reference_kinds.push(reference.kind);
                 continue;
             }
         };
@@ -72,7 +94,10 @@ pub(super) fn validate(
         }
         keys.push(key);
     }
-    Ok(keys)
+    Ok(ValidatedTypes {
+        keys,
+        native_fill_check: native_fill_check_types(&request.types, &reference_kinds),
+    })
 }
 
 const fn invalid(reason: &'static str) -> CreationError {

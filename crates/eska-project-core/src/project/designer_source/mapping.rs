@@ -157,6 +157,31 @@ impl DesignerSource {
                 inline: locations.inline,
             }))
     }
+    /// Look up the exact managed form XML without probing unrelated modules or payloads.
+    pub(crate) fn managed_form_payload(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Option<PathBuf>, SourceError> {
+        let locations = self.locations(id)?;
+        if !locations.inline.is_empty()
+            || !matches!(
+                locations.kind,
+                MetadataKind::Form | MetadataKind::CommonForm
+            )
+        {
+            return Ok(None);
+        }
+        let Some(descriptor) = self.unique_existing(&locations.descriptors)? else {
+            return Ok(None);
+        };
+        let candidates = self
+            .artifact_bases(&descriptor, locations.root)
+            .into_iter()
+            .map(|base| base.join("Ext").join("Form.xml"))
+            .collect::<Vec<_>>();
+        self.unique_existing(&candidates)
+    }
+
     /// Resolve an object's existing descriptor, modules and primary payloads without reading BSL.
     ///
     /// # Errors

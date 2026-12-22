@@ -67,6 +67,7 @@ fn creation_preview_apply_and_invalidation_work_in_both_locales() {
             36
         );
         assert_eq!(preview["source"]["encoding"], "utf-8");
+        assert!(preview["prepared"].get("referenceSnapshots").is_none());
         let mut expected = String::from_utf8(original).unwrap();
         for change in preview["changes"].as_array().unwrap().iter().rev() {
             expected.replace_range(
@@ -103,6 +104,53 @@ fn creation_preview_apply_and_invalidation_work_in_both_locales() {
         assert_eq!(fs::read_to_string(&descriptor).unwrap(), expected);
         client.finish();
     }
+}
+
+#[test]
+fn rpc_creation_rechecks_direct_references_in_the_open_session() {
+    let directory = creation_source();
+    let source = directory.0.join("src");
+    let owner = source.join("Documents/Продажа.xml");
+    let before = fs::read(&owner).unwrap();
+    let target = source.join("Catalogs/Контрагенты.xml");
+    let xml = fs::read_to_string(&target).unwrap();
+    let mut client = Client::new("ru-RU");
+    initialize_creation(&mut client, 48, true);
+    let open = client.open(&directory.0);
+    let schema = client.ok(
+        "metadata/creationSchema",
+        context(&open, json!({"owner":"document:Продажа"})),
+    );
+    let id = "catalog:Контрагенты";
+    let mut input = request(&schema, "Покупатель");
+    input["types"] = json!([{"kind":"reference","object":id}]);
+    let preview = client.ok(
+        "metadata/previewCreate",
+        context(&open, json!({"request":input})),
+    );
+    let prepared = &preview["prepared"];
+    assert!(prepared["referenceSnapshots"][id].is_string());
+    let replacement = xml.replacen(
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        1,
+    );
+    assert_ne!(replacement, xml);
+    fs::write(&target, &replacement).unwrap();
+    let rejected = client.request(
+        "metadata/create",
+        context(&open, json!({"prepared":prepared})),
+    );
+    assert_eq!(rejected["error"]["data"]["kind"], "property_conflict");
+    assert_eq!(fs::read(&owner).unwrap(), before);
+    assert_eq!(fs::read_to_string(&target).unwrap(), replacement);
+    fs::write(&target, xml).unwrap();
+    let created = client.ok(
+        "metadata/create",
+        context(&open, json!({"prepared":prepared})),
+    );
+    assert_eq!(created["uuid"], prepared["identity"]["uuid"]);
+    client.finish();
 }
 
 #[test]

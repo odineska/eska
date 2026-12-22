@@ -126,7 +126,7 @@ pub fn describe(
                 );
             }
             if let ScalarSchema::DataType { key, .. } = &field.schema {
-                value["caption"] = type_caption(labels, key);
+                value["caption"] = labels.type_caption(key);
             }
             if matches!(field.schema, ScalarSchema::Reference { .. }) {
                 value["caption"] = paired(labels, |locale| reference_caption(locale, &field.value));
@@ -138,12 +138,12 @@ pub fn describe(
                 if domain.requires_single_type() {
                     value["schema"]["singleType"] = json!(true);
                 }
-                value["options"] = json!(keys.iter().map(|key| json!({"key":key,"caption":type_caption(labels,key)})).collect::<Vec<_>>());
+                value["options"] = json!(keys.iter().map(|key| json!({"key":key,"caption":labels.type_caption(key)})).collect::<Vec<_>>());
             }
             if let ScalarSchema::Value { key, types, .. } = &field.schema {
                 value["schema"]["types"] = json!(types.iter().map(|choice| {
                     let mut choice_json = json!(choice);
-                    choice_json["caption"] = type_caption(labels, &choice.key);
+                    choice_json["caption"] = labels.type_caption(&choice.key);
                     if matches!(choice.constraints, eska_project_core::project::metadata_edit::ValueConstraints::Boolean) {
                         choice_json["options"] = json!(["true", "false"].map(|token| json!({"value":token,"caption":paired(labels, |locale| locale.text(&format!("platform-presentation-boolean-{token}")))})));
                     }
@@ -403,17 +403,10 @@ pub(super) fn reference_caption(
     )
 }
 
-/// Primitive names use the platform dictionary; generated types retain user-provided names.
-fn type_caption(labels: &Labels, key: &PropertyKey) -> Value {
-    paired(labels, |locale| {
-        locale.type_caption(key).unwrap_or_else(|| key.name.clone())
-    })
-}
-
 /// Type choices show the owning metadata category and synonym without changing the stored key.
 pub(super) fn type_choice(labels: &Labels, choice: &PropertyTypeChoice) -> Value {
     let caption = choice.object.as_ref().map_or_else(
-        || type_caption(labels, &choice.key),
+        || labels.type_caption(&choice.key),
         |object| {
             paired(labels, |locale| {
                 let language = locale.locale().as_str();
@@ -435,6 +428,34 @@ pub(super) fn type_choice(labels: &Labels, choice: &PropertyTypeChoice) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_type_captions_use_platform_terms_without_changing_keys() {
+        let labels = Labels::new().unwrap();
+        let key = PropertyKey {
+            namespace: Some("http://v8.1c.ru/8.1/data/enterprise/current-config".into()),
+            name: "DocumentRef.Заявка".into(),
+        };
+        let caption = labels.type_caption(&key);
+        assert_eq!(
+            caption["ru-RU"],
+            "\u{2068}Документ\u{2069} · \u{2068}ссылка\u{2069}: Заявка"
+        );
+        assert_eq!(
+            caption["en-US"],
+            "\u{2068}Document\u{2069} · \u{2068}reference\u{2069}: Заявка"
+        );
+        let unknown = PropertyKey {
+            name: "UnknownType.Заявка".into(),
+            ..key
+        };
+        assert_eq!(labels.type_caption(&unknown)["ru-RU"], unknown.name);
+        let primitive = PropertyKey {
+            namespace: Some("http://www.w3.org/2001/XMLSchema".into()),
+            name: "string".into(),
+        };
+        assert_eq!(labels.type_caption(&primitive)["ru-RU"], "Строка");
+    }
 
     #[test]
     fn legacy_clients_keep_other_properties_without_olap_type_domains() {

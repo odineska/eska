@@ -1,6 +1,8 @@
 //! Discover only metadata needed by static captions, appearance and bound field types.
 
 mod command_candidates;
+#[cfg(test)]
+mod tests;
 
 use std::{
     borrow::Cow,
@@ -19,7 +21,7 @@ use super::{
 use crate::{
     application::{ContextSnapshot, SourceRole},
     project::{
-        designer_source::{self, DesignerSource},
+        designer_source::{self, DesignerSource, SnapshotFiles},
         metadata_edit::snapshot,
         metadata_model::{MetadataKind, MetadataValue, ObjectId, PropertyKey},
         metadata_parser::{
@@ -40,6 +42,17 @@ pub struct FormResource {
     pub retained_bytes: usize,
 }
 
+/// The revision view keeps exact point dependencies for fields, styles and
+/// authored commands. It must not enumerate the whole configuration merely
+/// to discover implicit commands on the form's standard toolbar.
+const MAX_SCM_AUTOMATIC_COMMAND_PROBES: usize = 32;
+
+pub(super) struct LoadedResources {
+    pub form: ComposedForm,
+    pub resources: Vec<FormResource>,
+    pub automatic_commands_omitted: bool,
+}
+
 pub(super) fn load(
     context: &ContextSnapshot,
     owner: &ObjectId,
@@ -47,10 +60,10 @@ pub(super) fn load(
     documents: &mut [super::FormDocument],
     dependencies: &mut Vec<FormDependency>,
     input: &super::FormPreviewInput<'_>,
-) -> Result<(ComposedForm, Vec<FormResource>), FormContextError> {
+) -> Result<LoadedResources, FormContextError> {
     let overlays = input.overlays;
     let previous = input.previous;
-    let owners = std::iter::successors(Some(owner.clone()), ObjectId::parent).collect::<Vec<_>>();
+    let parents = std::iter::successors(owner.parent(), ObjectId::parent).collect::<Vec<_>>();
     let mut loader = Loader {
         context,
         dependencies,
@@ -82,8 +95,18 @@ pub(super) fn load(
         // Roots stay local; their referenced styles/types must reach every applicable layer.
         loader.read(&mut reader, &root)?;
         if sources.composes(input) {
-            for owner in &owners {
+            // An undeclared SCM form must not contribute its leftover descriptor either.
+            // Its parent may still supply shared field metadata to the active form.
+            if sources.revision().is_none()
+                || loader.dependencies.iter().any(|dependency| {
+                    dependency.role == super::FormDependencyRole::Form
+                        && dependency.root == input.project().source()
+                })
+            {
                 loader.read(&mut reader, owner)?;
+            }
+            for parent in &parents {
+                loader.read(&mut reader, parent)?;
             }
         }
         readers.push(reader);
@@ -95,39 +118,30 @@ pub(super) fn load(
         .split_first()
         .ok_or(FormContextError::MissingForm)?;
     let form = compose(base, &extensions.iter().collect::<Vec<_>>());
-    if super::commands::autofill(&form.root)
-        && let Some(owner_type) = super::root_commands::object_type(&form)
-    {
+    let commands = super::commands::autofill(&form.root)
+        .then(|| super::root_commands::object_type(&form))
+        .flatten();
+    if let Some(owner_type) = &commands {
         order.sort(&mut readers, loader.dependencies, |reader| {
             &reader.layer_source
         })?;
-        loader.discover_automatic_commands(&readers, &form, &owner_type, previous)?;
-    }
-    let mut cursor = 0;
-    loop {
-        while cursor < loader.pending.len() {
-            let id = loader.pending[cursor].clone();
-            cursor += 1;
-            for reader in &mut readers {
-                loader.read(reader, &id)?;
-            }
-        }
-        order.sort(&mut loader.output, loader.dependencies, |resource| {
-            &resource.source
-        })?;
-        for target in presentation::binding_resource_requests(&form, &loader.output) {
-            loader.request(target)?;
-        }
-        for target in
-            presentation::inspector_resource_requests(&form, &loader.output, input.expanded_data)
-        {
-            loader.request(target)?;
-        }
-        if cursor == loader.pending.len() {
-            break;
+        if sources.revision().is_none() {
+            loader.discover_automatic_commands(&readers, &form, owner_type, previous)?;
         }
     }
-    Ok((form, loader.output))
+    loader.load_required(&mut readers, &order, &form, input.expanded_data)?;
+    // In a revision, finish every required dependency before spending the optional allowance.
+    let automatic_commands_omitted =
+        if let (Some(files), Some(owner_type)) = (sources.revision(), commands.as_ref()) {
+            loader.revision_commands(files, &mut readers, &order, &form, owner_type)?
+        } else {
+            false
+        };
+    Ok(LoadedResources {
+        form,
+        resources: loader.output,
+        automatic_commands_omitted,
+    })
 }
 
 struct Reader<'a> {
@@ -162,7 +176,125 @@ pub(super) fn has_readable_reference(value: &MetadataValue, reference: &str) -> 
     })
 }
 
+fn reverse_relation(
+    kind: MetadataKind,
+    basis: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match kind {
+        MetadataKind::DocumentJournal if basis.starts_with("Document.") => Some((
+            "RegisteredDocuments",
+            "</RegisteredDocuments",
+            ":RegisteredDocuments",
+        )),
+        kind if based_on::supports_creation(kind) => Some(("BasedOn", "</BasedOn", ":BasedOn")),
+        _ => None,
+    }
+}
+
 impl Loader<'_> {
+    fn exceeds_scm_command_budget(&self, readers: &[Reader<'_>], basis: Option<&str>) -> bool {
+        let layers = readers
+            .iter()
+            .filter(|reader| reader.role != SourceRole::ExternalObject)
+            .count();
+        let candidates_limit = MAX_SCM_AUTOMATIC_COMMAND_PROBES / layers.max(1);
+        // Keep this check on the already parsed root descriptors. Do not fetch
+        // candidates to find out that the number of point reads is too large.
+        self.output
+            .iter()
+            .flat_map(|resource| configuration_objects(&resource.descriptor))
+            .filter(|object| {
+                (object.kind == MetadataKind::CommonCommand && !self.requested.contains(&object.id))
+                    || basis.is_some_and(|basis| reverse_relation(object.kind, basis).is_some())
+            })
+            .take(candidates_limit + 1)
+            .count()
+            > candidates_limit
+    }
+
+    fn read_pending(
+        &mut self,
+        readers: &mut [Reader<'_>],
+        mut cursor: usize,
+    ) -> Result<(), FormContextError> {
+        while cursor < self.pending.len() {
+            let id = self.pending[cursor].clone();
+            cursor += 1;
+            for reader in &mut *readers {
+                self.read(reader, &id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_required(
+        &mut self,
+        readers: &mut [Reader<'_>],
+        order: &LayerOrder<'_>,
+        form: &ComposedForm,
+        expanded_data: &[Vec<String>],
+    ) -> Result<(), FormContextError> {
+        let mut cursor = 0;
+        loop {
+            self.read_pending(readers, cursor)?;
+            order.sort(&mut self.output, self.dependencies, |resource| {
+                &resource.source
+            })?;
+            cursor = self.pending.len();
+            for target in presentation::binding_resource_requests(form, &self.output) {
+                self.request(target)?;
+            }
+            for target in
+                presentation::inspector_resource_requests(form, &self.output, expanded_data)
+            {
+                self.request(target)?;
+            }
+            if cursor == self.pending.len() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// This final pass appends resources only. Keep the whole required projection intact if
+    /// probing or loading any selected command (including its transitive resources) runs out.
+    fn revision_commands(
+        &mut self,
+        files: &SnapshotFiles,
+        readers: &mut [Reader<'_>],
+        order: &LayerOrder<'_>,
+        form: &ComposedForm,
+        owner_type: &PropertyKey,
+    ) -> Result<bool, FormContextError> {
+        let basis = based_on::basis(owner_type);
+        if self.exceeds_scm_command_budget(readers, basis.as_deref()) {
+            return Ok(true);
+        }
+        let resources = self.output.len();
+        let dependencies = self.dependencies.len();
+        let cursor = self.pending.len();
+        let result = files
+            .with_read_budget(MAX_SCM_AUTOMATIC_COMMAND_PROBES, || {
+                self.discover_automatic_commands(readers, form, owner_type, &[])?;
+                self.read_pending(readers, cursor)
+            })
+            .map_err(FormContextError::Source)?;
+        match result {
+            None
+            | Some(Err(FormContextError::TooManyResources | FormContextError::InputTooLarge)) => {
+                self.output.truncate(resources);
+                self.dependencies.truncate(dependencies);
+                Ok(true)
+            }
+            Some(result) => {
+                result?;
+                order.sort(&mut self.output, self.dependencies, |resource| {
+                    &resource.source
+                })?;
+                Ok(false)
+            }
+        }
+    }
+
     fn discover_automatic_commands(
         &mut self,
         readers: &[Reader<'_>],
@@ -203,16 +335,9 @@ impl Loader<'_> {
                 continue;
             };
             for candidate in configuration_objects(&root.descriptor) {
-                let (relation, end_tag, qualified) = match candidate.kind {
-                    MetadataKind::DocumentJournal if basis.starts_with("Document.") => (
-                        "RegisteredDocuments",
-                        "</RegisteredDocuments",
-                        ":RegisteredDocuments",
-                    ),
-                    kind if based_on::supports_creation(kind) => {
-                        ("BasedOn", "</BasedOn", ":BasedOn")
-                    }
-                    _ => continue,
+                let Some((relation, end_tag, qualified)) = reverse_relation(candidate.kind, basis)
+                else {
+                    continue;
                 };
                 let Some((input, known)) = self.probe_input(reader, &candidate.id, known_paths)?
                 else {

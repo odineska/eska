@@ -9,7 +9,7 @@ use std::{collections::HashSet, ops::Range, path::PathBuf};
 use roxmltree::{Document, Node, ParsingOptions};
 
 use super::{
-    designer_source::{DesignerSource, SourceError},
+    designer_source::{DesignerSource, SourceError, SourceLocation},
     metadata_model::{LocalizedText, MetadataKind, MetadataObject, MetadataProperty, ObjectId},
 };
 
@@ -102,6 +102,22 @@ pub enum LoadError {
     ObjectNotFound(ObjectId),
 }
 
+/// Resolve and read once when a caller also needs to inspect the original descriptor bytes.
+pub(super) fn descriptor_source(
+    source: &DesignerSource,
+    id: &ObjectId,
+) -> Result<(SourceLocation, String), LoadError> {
+    let location = source
+        .object_descriptor(id)
+        .map_err(LoadError::Source)?
+        .ok_or_else(|| LoadError::MissingDescriptor(id.clone()))?;
+    let input = source
+        .read_xml(&location.path)
+        .map_err(LoadError::Source)?
+        .ok_or_else(|| LoadError::MissingDescriptor(id.clone()))?;
+    Ok((location, input))
+}
+
 /// Read exactly one owning descriptor, including inline ancestors, without opening children.
 ///
 /// # Errors
@@ -111,14 +127,7 @@ pub fn load(
     id: &ObjectId,
     mode: PropertiesMode,
 ) -> Result<ParsedDescriptor, LoadError> {
-    let location = source
-        .object_descriptor(id)
-        .map_err(LoadError::Source)?
-        .ok_or_else(|| LoadError::MissingDescriptor(id.clone()))?;
-    let input = source
-        .read_xml(&location.path)
-        .map_err(LoadError::Source)?
-        .ok_or_else(|| LoadError::MissingDescriptor(id.clone()))?;
+    let (location, input) = descriptor_source(source, id)?;
     let descriptor_id = location
         .descriptor_id(id)
         .ok_or_else(|| LoadError::ObjectNotFound(id.clone()))?;

@@ -177,6 +177,263 @@ fn new_document_and_catalog_attributes_keep_a_single_named_string_type() {
 }
 
 #[test]
+fn new_own_reference_can_be_made_required_without_platform_export() {
+    check_fill_for_new_field(&["--type", "reference", "--reference", "catalog:Goods"]);
+    check_fill_for_new_field(&["--type", "reference", "--reference", "document:Sale"]);
+}
+
+#[test]
+fn new_own_string_can_be_made_required_without_platform_export() {
+    check_fill_for_new_field(&["--type", "string", "--length", "20"]);
+}
+
+#[test]
+fn new_own_number_can_be_made_required_without_platform_export() {
+    check_fill_for_new_field(&[
+        "--type",
+        "number",
+        "--digits",
+        "15",
+        "--fraction-digits",
+        "2",
+    ]);
+    check_fill_for_new_field(&[
+        "--type",
+        "number",
+        "--digits",
+        "15",
+        "--fraction-digits",
+        "2",
+        "--nonnegative",
+    ]);
+}
+
+#[test]
+fn new_own_date_can_be_made_required_without_platform_export() {
+    for fractions in ["date", "date-time", "time"] {
+        check_fill_for_new_field(&["--type", "date", "--date-fractions", fractions]);
+    }
+}
+
+#[test]
+fn new_own_boolean_preserves_native_fill_setting_without_platform_export() {
+    check_fill_for_new_field(&["--type", "boolean"]);
+}
+
+fn check_fill_for_new_field(type_args: &[&str]) {
+    check_fill_for_new_field_with_setup(type_args, |_| {});
+}
+
+#[test]
+fn new_own_fixed_string_can_be_made_required_without_platform_export() {
+    check_fill_for_new_field(&["--type", "string", "--length", "10", "--fixed-length"]);
+}
+
+#[test]
+fn new_own_named_primitive_fields_have_native_fill_check_without_platform_export() {
+    for types in [
+        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>19</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),
+        named_decimal_xml("Any", 15, 2),
+        named_decimal_xml("Nonnegative", 15, 2),
+    ] {
+        check_fill_for_new_field_with_setup(
+            &["--type", "reference", "--reference", "defined-type:SharedPrimitive"],
+            |root| {
+                let source = root.0.join("src");
+                let config = source.join("Configuration.xml");
+                fs::write(&config, fs::read_to_string(&config).unwrap().replace(
+                    "<Document>Sale</Document>", "<DefinedType>SharedPrimitive</DefinedType><Document>Sale</Document>"
+                )).unwrap();
+                fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+                fs::write(source.join("DefinedTypes/SharedPrimitive.xml"),
+                    descriptor("DefinedType", "SharedPrimitive", 6, &types, "")).unwrap();
+            },
+        );
+    }
+}
+
+#[test]
+fn new_own_named_reference_fields_have_native_fill_check_without_platform_export() {
+    for reference in ["CatalogRef.Goods", "DocumentRef.Sale"] {
+        check_fill_for_new_field_with_setup(
+            &[
+                "--type",
+                "reference",
+                "--reference",
+                "defined-type:SharedReference",
+            ],
+            |root| {
+                declare_shared_reference_type(root, reference);
+            },
+        );
+    }
+}
+
+fn check_fill_for_new_field_with_setup(type_args: &[&str], setup: impl Fn(&TestDir)) {
+    check_fill_for_new_field_created(setup, |root, owner| {
+        let mut args = vec!["add", "attribute", "--owner", owner, "--name", "NewField"];
+        args.extend_from_slice(type_args);
+        args.extend(["--no-input", "--format", "json"]);
+        json_output(root, "en", &args, None, true);
+    });
+}
+
+#[test]
+fn new_own_composite_fields_have_native_fill_check_without_platform_export() {
+    for types in [
+        vec![
+            json!({"kind":"reference","object":"catalog:Goods"}),
+            json!({"kind":"reference","object":"document:Sale"}),
+        ],
+        vec![
+            json!({"kind":"string","length":19}),
+            json!({"kind":"reference","object":"catalog:Goods"}),
+        ],
+    ] {
+        check_fill_for_composite_field(types, |_| {});
+    }
+}
+
+fn check_fill_for_composite_field(mut types: Vec<Value>, setup: impl Fn(&TestDir)) {
+    for _ in 0..2 {
+        check_fill_for_new_field_created(&setup, |root, owner| {
+            let schema = json_output(root, "en", &["create-schema", "--owner", owner], None, true);
+            let request = json!({"schemaVersion":1,"request":{
+                "owner":owner,"snapshot":schema["result"]["snapshot"],"kind":"attribute","name":"NewField","types":types
+            }});
+            json_output(
+                root,
+                "en",
+                &["add", "--input", "-", "--no-input", "--format", "json"],
+                Some(&request),
+                true,
+            );
+        });
+        types.reverse();
+    }
+}
+
+fn declare_enum(root: &TestDir) {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<Document>Sale</Document>",
+            "<Enum>Status</Enum><Document>Sale</Document>",
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("Enums")).unwrap();
+    fs::write(
+        source.join("Enums/Status.xml"),
+        descriptor("Enum", "Status", 6, "", ""),
+    )
+    .unwrap();
+}
+
+#[test]
+fn new_own_enum_fields_have_native_fill_check_without_platform_export() {
+    check_fill_for_new_field_with_setup(
+        &["--type", "reference", "--reference", "enum:Status"],
+        declare_enum,
+    );
+    for types in [
+        vec![
+            json!({"kind":"reference","object":"enum:Status"}),
+            json!({"kind":"reference","object":"catalog:Goods"}),
+        ],
+        vec![
+            json!({"kind":"string","length":19}),
+            json!({"kind":"reference","object":"enum:Status"}),
+        ],
+    ] {
+        check_fill_for_composite_field(types, declare_enum);
+    }
+}
+
+fn check_fill_for_new_field_created(setup: impl Fn(&TestDir), create: impl Fn(&TestDir, &str)) {
+    let catalog = "src/Catalogs/Goods.xml";
+    let document = "src/Documents/Sale.xml";
+    for (owner, relative) in [
+        ("catalog:Goods", catalog),
+        ("catalog:Goods/tabular-section:Rows", catalog),
+        ("document:Sale", document),
+        ("document:Sale/tabular-section:Rows", document),
+    ] {
+        let root = fixture();
+        setup(&root);
+        let path = root.0.join(relative);
+        if let Some((parent, _)) = owner.split_once("/tabular-section:") {
+            json_output(
+                &root,
+                "en",
+                &[
+                    "add",
+                    "table-part",
+                    "--owner",
+                    parent,
+                    "--name",
+                    "Rows",
+                    "--no-input",
+                    "--format",
+                    "json",
+                ],
+                None,
+                true,
+            );
+        }
+        create(&root, owner);
+        let descriptor = fs::read_to_string(&path).unwrap();
+        let oid = format!("{owner}/attribute:NewField");
+        let view = json_output(
+            &root,
+            "en",
+            &["inspect", "--object", &oid, "--format", "json"],
+            None,
+            true,
+        );
+        let editing = &view["result"]["editing"];
+        let field = editing["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| {
+                field["path"].as_array().unwrap().last().unwrap()["key"]["name"] == "FillChecking"
+            })
+            .unwrap();
+        assert_eq!(field["value"], "DontCheck");
+        let request = json!({
+            "schemaVersion": 1, "objectId": oid, "path": field["path"],
+            "snapshot": editing["snapshot"], "change": {"kind":"text","value":"ShowError"},
+        });
+        json_output(
+            &root,
+            "en",
+            &["check", "-", "--format", "json"],
+            Some(&request),
+            true,
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), descriptor);
+        json_output(
+            &root,
+            "en",
+            &["apply", "-", "--format", "json"],
+            Some(&request),
+            true,
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            descriptor.replacen(
+                "<FillChecking>DontCheck</FillChecking>",
+                "<FillChecking>ShowError</FillChecking>",
+                1,
+            )
+        );
+    }
+}
+
+#[test]
 fn named_metadata_references_check_the_target_even_without_target_changes_in_the_plan() {
     for (reference, target_name, target_path, target_id, owner_path, owner_id) in [
         (
@@ -232,6 +489,150 @@ fn declare_shared_reference_type(root: &TestDir, reference: &str) -> (std::path:
     );
     fs::write(&definition, &named).unwrap();
     (definition, named)
+}
+
+fn declare_codes_register(root: &TestDir, children: &str) -> std::path::PathBuf {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<Document>Sale</Document>",
+            "<InformationRegister>Codes</InformationRegister><Document>Sale</Document>",
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("InformationRegisters")).unwrap();
+    let path = source.join("InformationRegisters/Codes.xml");
+    fs::write(
+        &path,
+        descriptor(
+            "InformationRegister",
+            "Codes",
+            7,
+            "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode>",
+            children,
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn resource_creation_rejects_dimension_and_resource_names_case_insensitively() {
+    let root = fixture();
+    declare_shared_reference_type(&root, "DocumentRef.Sale");
+    let path = declare_codes_register(
+        &root,
+        "<Resource uuid='00000000-0000-4000-8000-000000000008'><Properties><Name>Buyer</Name></Properties></Resource>\
+         <Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>",
+    );
+    let original = fs::read(&path).unwrap();
+    for (locale, name) in [("ru", "Code"), ("en", "code"), ("ru", "BUYER")] {
+        let response = json_output(
+            &root,
+            locale,
+            &[
+                "add",
+                "resource",
+                "--owner",
+                "information-register:Codes",
+                "--name",
+                name,
+                "--type",
+                "reference",
+                "--reference",
+                "defined-type:SharedReference",
+                "--no-input",
+                "--format",
+                "json",
+            ],
+            None,
+            false,
+        );
+        assert_eq!(response["error"]["kind"], "creation_collision", "{name}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn malformed_definitions_and_targets_are_unavailable_in_discovery_and_preview() {
+    let id = "defined-type:SharedReference";
+    for (owner, kind, reference, target) in [
+        (
+            "document:Sale",
+            "attribute",
+            "CatalogRef.Goods",
+            "Catalogs/Goods.xml",
+        ),
+        (
+            "information-register:Codes",
+            "resource",
+            "DocumentRef.Sale",
+            "Documents/Sale.xml",
+        ),
+    ] {
+        let root = fixture();
+        let source = root.0.join("src");
+        let (definition, _) = declare_shared_reference_type(&root, reference);
+        let target = source.join(target);
+        let path = if kind == "resource" {
+            declare_codes_register(&root, "")
+        } else {
+            let path = source.join("Documents/Sale.xml");
+            for file in [
+                &path,
+                &definition,
+                &target,
+                &source.join("Configuration.xml"),
+            ] {
+                fs::write(
+                    file,
+                    fs::read_to_string(file).unwrap().replace("2.20", "2.22"),
+                )
+                .unwrap();
+            }
+            path
+        };
+        let original = fs::read(&path).unwrap();
+        assert!(offers_named_type(&root, owner, id));
+        let preview = [
+            "add",
+            kind,
+            "--owner",
+            owner,
+            "--name",
+            "Related",
+            "--type",
+            "reference",
+            "--reference",
+            id,
+            "--dry-run",
+            "--no-input",
+            "--format",
+            "json",
+        ];
+        json_output(&root, "en", &preview, None, true);
+        for file in [&target, &definition] {
+            let xml = fs::read_to_string(file).unwrap();
+            let nested = format!("{}{}", "<Nested>".repeat(65), "</Nested>".repeat(65));
+            for malformed in [
+                xml.replacen(" uuid=", " missingUuid=", 1),
+                xml.replace("</MetaDataObject>", "<Enum uuid='other'><Properties><Name>Other</Name></Properties></Enum></MetaDataObject>"),
+                xml.replace("</Properties>", &format!("{nested}</Properties>")),
+            ] {
+                assert_ne!(malformed, xml);
+                fs::write(file, &malformed).unwrap();
+                assert!(!offers_named_type(&root, owner, id), "{owner}, {file:?}");
+                let rejected = json_output(&root, "ru", &preview, None, false);
+                assert_eq!(rejected["error"]["kind"], "creation_invalid");
+                assert_eq!(rejected["error"]["details"]["reason"], "unknown_reference");
+                assert_eq!(fs::read(&path).unwrap(), original);
+                assert_eq!(fs::read_to_string(file).unwrap(), malformed);
+            }
+            fs::write(file, xml).unwrap();
+        }
+    }
 }
 
 fn assert_named_reference_guard(
@@ -343,6 +744,123 @@ fn assert_named_reference_guard(
 }
 
 #[test]
+fn named_document_reference_preview_preserves_typeset_and_native_fill_check() {
+    let root = fixture();
+    declare_shared_reference_type(&root, "DocumentRef.Sale");
+    let plan = json_output(
+        &root,
+        "en",
+        &[
+            "add",
+            "attribute",
+            "--owner",
+            "document:Sale",
+            "--name",
+            "Related",
+            "--type",
+            "reference",
+            "--reference",
+            "defined-type:SharedReference",
+            "--dry-run",
+            "--no-input",
+            "--format",
+            "json",
+        ],
+        None,
+        true,
+    );
+    let replacement = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert!(replacement.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+    assert!(replacement.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
+}
+
+#[test]
+fn new_document_named_catalog_reference_has_native_fill_check_without_export() {
+    let root = fixture();
+    let (definition, named) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let path = root.0.join("src/Documents/Sale.xml");
+    let origin = fs::read_to_string(&path).unwrap();
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        "document:Sale",
+        "--name",
+        "NamedField",
+        "--type",
+        "reference",
+        "--reference",
+        "defined-type:SharedReference",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let plan = json_output(&root, "en", &args, None, true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), origin);
+    assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
+    let replacement = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert!(replacement.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+    assert!(replacement.contains("<FillChecking>DontCheck</FillChecking>"));
+    json_output(
+        &root,
+        "en",
+        &["add", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        true,
+    );
+    let id = "document:Sale/attribute:NamedField";
+    let view = json_output(
+        &root,
+        "en",
+        &["inspect", "--object", id, "--format", "json"],
+        None,
+        true,
+    );
+    let editing = &view["result"]["editing"];
+    let field = editing["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| {
+            field["path"].as_array().unwrap().last().unwrap()["key"]["name"] == "FillChecking"
+        })
+        .unwrap();
+    assert_eq!(field["value"], "DontCheck");
+    let request = json!({"schemaVersion":1,"objectId":id,"snapshot":editing["snapshot"],
+        "path":field["path"],"change":{"kind":"text","value":"ShowError"}});
+    let original = fs::read_to_string(&path).unwrap();
+    json_output(
+        &root,
+        "en",
+        &["check", "-", "--format", "json"],
+        Some(&request),
+        true,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    json_output(
+        &root,
+        "en",
+        &["apply", "-", "--format", "json"],
+        Some(&request),
+        true,
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        original.replace(
+            "<FillChecking>DontCheck</FillChecking>",
+            "<FillChecking>ShowError</FillChecking>"
+        )
+    );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
 fn a_catalog_can_use_a_named_reference_to_itself_without_duplicate_leases() {
     let root = fixture();
     let source = root.0.join("src");
@@ -400,6 +918,192 @@ fn a_catalog_can_use_a_named_reference_to_itself_without_duplicate_leases() {
             .count(),
         1
     );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
+fn xml_222_document_attribute_accepts_only_a_same_version_named_catalog_reference() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let document = source.join("Documents/Sale.xml");
+    let catalog = source.join("Catalogs/Goods.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<Document>Sale</Document>",
+            "<DefinedType>SharedCatalog</DefinedType><Document>Sale</Document>",
+        ),
+    )
+    .unwrap();
+    for path in [&config, &document, &catalog] {
+        fs::write(
+            path,
+            fs::read_to_string(path).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    fs::create_dir(source.join("DefinedTypes")).unwrap();
+    let definition = source.join("DefinedTypes/SharedCatalog.xml");
+    let named = descriptor(
+        "DefinedType",
+        "SharedCatalog",
+        6,
+        "<Type xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type>",
+        "",
+    );
+    let owner = "document:Sale";
+    let id = "defined-type:SharedCatalog";
+    let dry_run = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "Buyer",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    fs::write(&definition, &named).unwrap();
+    assert!(!offers_named_type(&root, owner, id));
+    json_output(&root, "en", &dry_run, None, false);
+    let named = named.replace("2.20", "2.22");
+    fs::write(
+        &definition,
+        named.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+    )
+    .unwrap();
+    assert!(!offers_named_type(&root, owner, id));
+    fs::write(&definition, &named).unwrap();
+    assert!(offers_named_type(&root, owner, id));
+    assert!(!offers_named_type(&root, "catalog:Goods", id));
+    let original = fs::read_to_string(&document).unwrap();
+    let target = fs::read_to_string(&catalog).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let plan = json_output(&root, "en", &dry_run, None, true);
+    assert_eq!(fs::read_to_string(&document).unwrap(), original);
+    fs::write(&catalog, target.replace("2.22", "2.20")).unwrap();
+    assert!(!offers_named_type(&root, owner, id));
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&document).unwrap(), original);
+    fs::write(&catalog, &target).unwrap();
+    let fresh = json_output(&root, "en", &dry_run, None, true);
+    json_output(&root, "en", &apply, Some(&fresh), true);
+    let after = fs::read_to_string(&document).unwrap();
+    assert!(after.contains("cfg:DefinedType.SharedCatalog"));
+    assert!(!after.contains("<FillChecking>"));
+    assert!(after.contains("untouched"));
+    assert_eq!(fs::read_to_string(&catalog).unwrap(), target);
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
+fn xml_222_document_column_keeps_the_named_catalog_reference_and_existing_fields() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let document = source.join("Documents/Sale.xml");
+    let catalog = source.join("Catalogs/Goods.xml");
+    for owner in ["document:Sale", "catalog:Goods"] {
+        json_output(
+            &root,
+            "en",
+            &[
+                "add",
+                "table-part",
+                "--owner",
+                owner,
+                "--name",
+                "Items",
+                "--no-input",
+                "--format",
+                "json",
+            ],
+            None,
+            true,
+        );
+    }
+    let owner = "document:Sale/tabular-section:Items";
+    json_output(
+        &root,
+        "en",
+        &[
+            "add",
+            "attribute",
+            "--owner",
+            owner,
+            "--name",
+            "Description",
+            "--type",
+            "string",
+            "--no-input",
+            "--format",
+            "json",
+        ],
+        None,
+        true,
+    );
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<Document>Sale</Document>",
+            "<DefinedType>SharedCatalog</DefinedType><Document>Sale</Document>",
+        ),
+    )
+    .unwrap();
+    for path in [&config, &document, &catalog] {
+        fs::write(
+            path,
+            fs::read_to_string(path).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    fs::create_dir(source.join("DefinedTypes")).unwrap();
+    let definition = source.join("DefinedTypes/SharedCatalog.xml");
+    let named = descriptor("DefinedType", "SharedCatalog", 6,
+        "<Type xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type>", "")
+        .replace("2.20", "2.22");
+    fs::write(&definition, &named).unwrap();
+    let id = "defined-type:SharedCatalog";
+    assert!(offers_named_type(&root, owner, id));
+    assert!(!offers_named_type(
+        &root,
+        "catalog:Goods/tabular-section:Items",
+        id
+    ));
+    let original = fs::read_to_string(&document).unwrap();
+    let dry_run = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "Buyer",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let fresh = json_output(&root, "en", &dry_run, None, true);
+    assert_eq!(fs::read_to_string(&document).unwrap(), original);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    json_output(&root, "en", &apply, Some(&fresh), true);
+    let after = fs::read_to_string(&document).unwrap();
+    let (original_head, _) = original.split_once("<TabularSection").unwrap();
+    let (new_head, column_contents) = after.split_once("<TabularSection").unwrap();
+    assert_eq!(original_head, new_head);
+    assert!(column_contents.contains("<Name>Description</Name>"));
+    assert!(column_contents.contains("cfg:DefinedType.SharedCatalog"));
     assert_eq!(fs::read_to_string(&definition).unwrap(), named);
 }
 
@@ -490,15 +1194,16 @@ fn document_and_catalog_columns_can_preserve_supported_named_types() {
 }
 
 #[test]
-fn only_independent_nonperiodical_resources_accept_one_named_catalog_reference() {
+fn only_independent_nonperiodical_resources_accept_one_named_reference() {
     let root = fixture();
     let source = root.0.join("src");
     let config = source.join("Configuration.xml");
-    let decl = fs::read_to_string(&config).unwrap().replace("<Document>Sale</Document>",
-        "<InformationRegister>Codes</InformationRegister><DefinedType>SharedCatalog</DefinedType><Document>Sale</Document>");
+    let decl = fs::read_to_string(&config).unwrap().replace(
+        "<Document>Sale</Document>",
+        "<DefinedType>SharedCatalog</DefinedType><Document>Sale</Document>",
+    );
     fs::write(config, decl).unwrap();
     fs::create_dir_all(source.join("DefinedTypes")).unwrap();
-    fs::create_dir_all(source.join("InformationRegisters")).unwrap();
     let definition = source.join("DefinedTypes/SharedCatalog.xml");
     let named = descriptor(
         "DefinedType",
@@ -508,16 +1213,9 @@ fn only_independent_nonperiodical_resources_accept_one_named_catalog_reference()
         "",
     );
     fs::write(&definition, &named).unwrap();
-    let path = source.join("InformationRegisters/Codes.xml");
     let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
-    let reg = descriptor(
-        "InformationRegister",
-        "Codes",
-        7,
-        "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode>",
-        dimension,
-    );
-    fs::write(&path, &reg).unwrap();
+    let path = declare_codes_register(&root, dimension);
+    let reg = fs::read_to_string(&path).unwrap();
     let owner = "information-register:Codes";
     assert!(offers_named_type(
         &root,
@@ -576,17 +1274,39 @@ fn only_independent_nonperiodical_resources_accept_one_named_catalog_reference()
     assert!(after.find("<Resource ").unwrap() < after.find("<Dimension ").unwrap());
     assert!(after.contains(dimension));
     assert_eq!(fs::read_to_string(&definition).unwrap(), named);
-    // A different reference family requires its own native resource proof.
+    fs::write(&path, &reg).unwrap();
     fs::write(
         &definition,
         named.replace("CatalogRef.Goods", "DocumentRef.Sale"),
     )
     .unwrap();
-    assert!(!offers_named_type(
+    assert!(offers_named_type(
         &root,
-        "information-register:Codes",
+        owner,
         "defined-type:SharedCatalog"
     ));
+    let plan = json_output(&root, "en", &args("defined-type:SharedCatalog"), None, true);
+    assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
+    assert_eq!(fs::read_to_string(&path).unwrap(), reg);
+    assert_stale_document_resource_plan_is_read_only(&root, &plan, &reg);
+}
+
+fn assert_stale_document_resource_plan_is_read_only(root: &TestDir, plan: &Value, original: &str) {
+    let source = root.0.join("src");
+    let document = source.join("Documents/Sale.xml");
+    let doc_xml = fs::read_to_string(&document).unwrap();
+    fs::write(&document, format!("{doc_xml}<!-- updated target -->")).unwrap();
+    json_output(
+        root,
+        "en",
+        &["add", "--plan", "-", "--no-input", "--format", "json"],
+        Some(plan),
+        false,
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("InformationRegisters/Codes.xml")).unwrap(),
+        original
+    );
 }
 
 fn named_decimal_xml(sign: &str, digits: u32, scale: u32) -> String {
@@ -972,6 +1692,75 @@ fn stale_and_tampered_creation_plans_never_write() {
     );
     assert_eq!(rejected["error"]["kind"], "property_conflict");
     assert_eq!(fs::read_to_string(path).unwrap(), changed);
+}
+
+#[test]
+fn direct_reference_plans_reject_replaced_targets_and_missing_snapshots() {
+    let root = fixture();
+    declare_enum(&root);
+    let source = root.0.join("src");
+    let owner = source.join("Documents/Sale.xml");
+    let original = fs::read(&owner).unwrap();
+    let schema = json_output(
+        &root,
+        "en",
+        &["create-schema", "--owner", "document:Sale"],
+        None,
+        true,
+    );
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let targets = [
+        ("catalog:Goods", "Catalogs/Goods.xml"),
+        ("enum:Status", "Enums/Status.xml"),
+    ];
+    for count in 1..=targets.len() {
+        let types: Vec<_> = targets[..count]
+            .iter()
+            .map(|(id, _)| json!({"kind":"reference", "object":id}))
+            .collect();
+        let input = json!({"schemaVersion":1,"request":{
+            "owner":"document:Sale","snapshot":schema["result"]["snapshot"],
+            "kind":"attribute","name":"Related","types":types
+        }});
+        let plan = json_output(
+            &root,
+            "ru",
+            &["add", "--input", "-", "--dry-run", "--format", "json"],
+            Some(&input),
+            true,
+        );
+        let snapshots = &plan["result"]["prepared"]["referenceSnapshots"];
+        assert_eq!(snapshots.as_object().unwrap().len(), count);
+        let mut stripped = plan.clone();
+        stripped["result"]["prepared"]
+            .as_object_mut()
+            .unwrap()
+            .remove("referenceSnapshots");
+        let rejected = json_output(&root, "en", &apply, Some(&stripped), false);
+        assert_eq!(rejected["error"]["kind"], "property_conflict");
+        for &(id, relative) in &targets[..count] {
+            assert!(snapshots[id].is_string());
+            let path = source.join(relative);
+            let xml = fs::read_to_string(&path).unwrap();
+            let replaced = xml.replacen("11111111-1111-4111-8111-", "22222222-2222-4222-8222-", 1);
+            assert_ne!(replaced, xml);
+            fs::write(&path, &replaced).unwrap();
+            let rejected = json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(rejected["error"]["kind"], "property_conflict", "{id}");
+            assert_eq!(fs::read(&owner).unwrap(), original);
+            assert_eq!(fs::read_to_string(&path).unwrap(), replaced);
+            fs::write(&path, xml).unwrap();
+        }
+        let replay = json_output(
+            &root,
+            "en",
+            &["add", "--plan", "-", "--dry-run", "--format", "json"],
+            Some(&plan),
+            true,
+        );
+        assert_eq!(replay, plan);
+    }
+    assert_eq!(fs::read(&owner).unwrap(), original);
 }
 
 #[test]

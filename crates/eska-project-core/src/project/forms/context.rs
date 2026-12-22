@@ -148,7 +148,7 @@ pub fn load(
     owner: &ObjectId,
     input: FormPreviewInput<'_>,
 ) -> Result<FormPreview, FormContextError> {
-    load_with_snapshot(context, selected, owner, input, None)
+    load_with_snapshot(context, selected, owner, input, None).map(|(preview, _)| preview)
 }
 
 pub(super) fn load_with_snapshot(
@@ -157,7 +157,7 @@ pub(super) fn load_with_snapshot(
     owner: &ObjectId,
     input: FormPreviewInput<'_>,
     files: Option<Arc<SnapshotFiles>>,
-) -> Result<FormPreview, FormContextError> {
+) -> Result<(FormPreview, bool), FormContextError> {
     let FormPreviewInput {
         overlays,
         previous,
@@ -191,7 +191,7 @@ pub(super) fn load_with_snapshot(
             owner,
             overlays,
             &mut input_bytes,
-            sources.files.is_some(),
+            &sources,
         )?
         else {
             continue;
@@ -224,7 +224,11 @@ pub(super) fn load_with_snapshot(
     if !selected_found {
         return Err(FormContextError::MissingForm);
     }
-    let (form, resources) = super::resources::load(
+    let super::resources::LoadedResources {
+        form,
+        resources,
+        automatic_commands_omitted,
+    } = super::resources::load(
         context,
         owner,
         &sources,
@@ -252,7 +256,7 @@ pub(super) fn load_with_snapshot(
         form_help_available,
     );
     preview.expanded_data = expanded_data.to_vec();
-    Ok(preview)
+    Ok((preview, automatic_commands_omitted))
 }
 
 /// Read one layer, accounting for its bytes before parsing or retaining it.
@@ -263,12 +267,25 @@ fn load_document(
     owner: &ObjectId,
     overlays: &[FormOverlay],
     input_bytes: &mut usize,
-    scm_identity: bool,
+    sources: &FormSources<'_>,
 ) -> Result<Option<(FormDocument, FormDependency)>, FormContextError> {
-    let Some(path) = managed_payload(source, owner)? else {
+    let path = if sources.revision().is_some() {
+        // The selected layer was checked together with its exact payload path.
+        if input.project().source() != sources.selected.project().source()
+            && !super::scm_snapshot::declared_form(source, owner)?
+        {
+            return Ok(None);
+        }
+        source
+            .managed_form_payload(owner)
+            .map_err(FormContextError::Source)?
+    } else {
+        managed_payload(source, owner)?
+    };
+    let Some(path) = path else {
         return Ok(None);
     };
-    let id = if scm_identity {
+    let id = if sources.revision().is_some() {
         // Ignore the scratch path and XML filename, but keep layers distinct:
         // base and adopted extension nodes can have colliding Designer IDs.
         input.member().map_or_else(
@@ -406,6 +423,10 @@ pub(super) struct FormSources<'a> {
 }
 
 impl<'a> FormSources<'a> {
+    pub(super) fn revision(&self) -> Option<&SnapshotFiles> {
+        self.files.as_deref()
+    }
+
     pub(super) fn new(
         context: &'a ContextSnapshot,
         selected: &Path,

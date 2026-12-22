@@ -11,19 +11,21 @@ use crate::{
     config::{FILE_NAME, ManifestConfig, WorkspaceConfig},
     project::{
         Project, ProjectType, SourceFormat,
-        designer_source::{self, SnapshotFiles},
+        designer_source::{self, DesignerSource, SnapshotFiles},
         discovery::discover_context_within,
-        metadata_model::{MetadataKind, NodeId, ObjectId, ProjectScope},
-        metadata_workspace::ProjectSession,
+        metadata_model::{MetadataKind, ObjectId, ProjectScope},
+        metadata_parser::{self, ParseIssue, PropertiesMode},
+        object_model::logical_path_for_source,
     },
 };
 
-use super::{FormPreview, FormPreviewInput, context::load_with_snapshot};
+use super::{FormContextError, FormPreview, FormPreviewInput, context::load_with_snapshot};
 
 /// A project-owned application resolved from the provided immutable input set.
 pub struct ScmFormSnapshot {
     pub preview: FormPreview,
     pub platform_854: bool,
+    pub automatic_commands_omitted: bool,
 }
 
 /// Reuse the normal form loader, fetching its point inputs from the selected repository side.
@@ -103,23 +105,20 @@ pub fn scm_snapshot(
         .is_some_and(|version| version.series_components() == [8, 5, 4]);
     let designer = designer_source::open_snapshot_project(project.clone(), scope, files.clone())
         .map_err(|_| invalid())?;
-    let mut session = ProjectSession::open(designer).map_err(|_| invalid())?;
-    let navigation = session
-        .reveal_source(relative)
-        .map_err(|_| invalid())?
-        .ok_or_else(invalid)?;
-    let owner: &ObjectId = match navigation.ancestry.last() {
-        Some(NodeId::Object(owner)) => owner,
-        _ => return Err(invalid()),
-    };
-    let object = session.object(owner).map_err(|_| invalid())?;
-    if !matches!(object.kind, MetadataKind::Form | MetadataKind::CommonForm) {
+    let owner = form_identity(&designer, relative).ok_or_else(invalid)?;
+    if !declared_form(&designer, &owner).map_err(|_| invalid())?
+        || designer
+            .managed_form_payload(&owner)
+            .map_err(|_| invalid())?
+            .as_deref()
+            != Some(relative)
+    {
         return Err(invalid());
     }
-    let preview = load_with_snapshot(
+    let (preview, automatic_commands_omitted) = load_with_snapshot(
         &context,
         project.source(),
-        owner,
+        &owner,
         FormPreviewInput::default(),
         Some(files),
     )
@@ -127,7 +126,69 @@ pub fn scm_snapshot(
     Ok(ScmFormSnapshot {
         preview,
         platform_854,
+        automatic_commands_omitted,
     })
+}
+
+/// A revision comparison needs the declaration chain, not the metadata tree.
+/// Expanding the tree also probes modules of unrelated leaf objects.
+fn form_identity(source: &DesignerSource, path: &Path) -> Option<ObjectId> {
+    let logical = logical_path_for_source(source.project().configuration().project_type(), path)?;
+    let mut owner = None;
+    for part in logical.parts {
+        let Some(kind) = MetadataKind::ALL
+            .iter()
+            .find(|kind| kind.as_str() == part.kind)
+        else {
+            break;
+        };
+        owner = Some(ObjectId::from_parts(
+            owner.as_ref(),
+            kind.as_str(),
+            part.name.as_deref()?,
+        ));
+    }
+    owner
+}
+
+/// Check each layer independently: physical files can outlive their declarations.
+/// Missing declarations exclude a layer; ambiguous declarations invalidate the context.
+pub(super) fn declared_form(
+    source: &DesignerSource,
+    owner: &ObjectId,
+) -> Result<bool, FormContextError> {
+    let invalid = || FormContextError::InvalidMetadata {
+        source: owner.to_string(),
+    };
+    let chain = std::iter::successors(Some(owner.clone()), ObjectId::parent).collect::<Vec<_>>();
+    let mut parent = source.root().id().clone();
+    let mut descriptor =
+        metadata_parser::load(source, &parent, PropertiesMode::Summary).map_err(|_| invalid())?;
+    for id in chain.into_iter().rev() {
+        // The parser deduplicates references and retains the ambiguity only as a diagnostic.
+        if descriptor.diagnostics.iter().any(|diagnostic| {
+            matches!(&diagnostic.issue, ParseIssue::DuplicateIdentity(duplicate) if duplicate == &id)
+        }) {
+            return Err(invalid());
+        }
+        if !descriptor
+            .references
+            .iter()
+            .any(|item| item.owner == parent && item.id == id)
+        {
+            return Ok(false);
+        }
+        descriptor =
+            metadata_parser::load(source, &id, PropertiesMode::Summary).map_err(|_| invalid())?;
+        parent = id;
+    }
+    Ok(descriptor.objects.first().is_some_and(|object| {
+        object.metadata.id() == owner
+            && matches!(
+                object.metadata.kind(),
+                MetadataKind::Form | MetadataKind::CommonForm
+            )
+    }))
 }
 
 fn manifest(files: &SnapshotFiles, path: &Path) -> io::Result<Option<ManifestConfig>> {

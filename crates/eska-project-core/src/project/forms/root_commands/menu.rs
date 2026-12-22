@@ -67,13 +67,16 @@ fn show_in_list(
 }
 
 fn journals(reference: &str, resources: &[FormResource]) -> Vec<AutoCommandItem> {
-    let mut seen = HashSet::new();
+    let mut loaded = resources
+        .iter()
+        .flat_map(|resource| &resource.descriptor.objects)
+        .filter(|object| object.metadata.kind() == MetadataKind::DocumentJournal)
+        .map(|object| object.metadata.id())
+        .collect::<HashSet<_>>();
     resources
         .iter()
         .flat_map(|resource| configuration_objects(&resource.descriptor))
-        .filter(|candidate| {
-            candidate.kind == MetadataKind::DocumentJournal && seen.insert(&candidate.id)
-        })
+        .filter(|candidate| loaded.remove(&candidate.id))
         .filter_map(|candidate| {
             let (resource, journal) = effective_metadata(&candidate.id, resources)?;
             let property = metadata_property(journal, "RegisteredDocuments", resources)?;
