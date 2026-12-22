@@ -11,10 +11,11 @@ use crate::{
     config::{FILE_NAME, ManifestConfig, WorkspaceConfig},
     project::{
         Project, ProjectType, SourceFormat,
-        designer_source::{self, SnapshotFiles},
+        designer_source::{self, DesignerSource, SnapshotFiles},
         discovery::discover_context_within,
-        metadata_model::{MetadataKind, NodeId, ObjectId, ProjectScope},
-        metadata_workspace::ProjectSession,
+        metadata_model::{MetadataKind, ObjectId, ProjectScope},
+        metadata_parser::{self, PropertiesMode},
+        object_model::logical_path_for_source,
     },
 };
 
@@ -24,6 +25,7 @@ use super::{FormPreview, FormPreviewInput, context::load_with_snapshot};
 pub struct ScmFormSnapshot {
     pub preview: FormPreview,
     pub platform_854: bool,
+    pub automatic_commands_omitted: bool,
 }
 
 /// Reuse the normal form loader, fetching its point inputs from the selected repository side.
@@ -103,23 +105,11 @@ pub fn scm_snapshot(
         .is_some_and(|version| version.series_components() == [8, 5, 4]);
     let designer = designer_source::open_snapshot_project(project.clone(), scope, files.clone())
         .map_err(|_| invalid())?;
-    let mut session = ProjectSession::open(designer).map_err(|_| invalid())?;
-    let navigation = session
-        .reveal_source(relative)
-        .map_err(|_| invalid())?
-        .ok_or_else(invalid)?;
-    let owner: &ObjectId = match navigation.ancestry.last() {
-        Some(NodeId::Object(owner)) => owner,
-        _ => return Err(invalid()),
-    };
-    let object = session.object(owner).map_err(|_| invalid())?;
-    if !matches!(object.kind, MetadataKind::Form | MetadataKind::CommonForm) {
-        return Err(invalid());
-    }
-    let preview = load_with_snapshot(
+    let owner = declared_form(&designer, relative).ok_or_else(invalid)?;
+    let (preview, automatic_commands_omitted) = load_with_snapshot(
         &context,
         project.source(),
-        owner,
+        &owner,
         FormPreviewInput::default(),
         Some(files),
     )
@@ -127,7 +117,51 @@ pub fn scm_snapshot(
     Ok(ScmFormSnapshot {
         preview,
         platform_854,
+        automatic_commands_omitted,
     })
+}
+
+/// A revision comparison needs the declaration chain, not the metadata tree.
+/// Expanding the tree also probes modules of unrelated leaf objects.
+fn declared_form(source: &DesignerSource, path: &Path) -> Option<ObjectId> {
+    let logical = logical_path_for_source(source.project().configuration().project_type(), path)?;
+    let mut parent = source.root().id().clone();
+    let mut descriptor = metadata_parser::load(source, &parent, PropertiesMode::Summary).ok()?;
+    let mut owner = None;
+    for part in logical.parts {
+        let Some(kind) = MetadataKind::ALL
+            .iter()
+            .find(|kind| kind.as_str() == part.kind)
+        else {
+            break;
+        };
+        let id = ObjectId::from_parts(owner.as_ref(), kind.as_str(), part.name.as_deref()?);
+        let mut declarations = descriptor
+            .references
+            .iter()
+            .filter(|item| item.owner == parent && item.id == id);
+        declarations.next()?;
+        if declarations.next().is_some() {
+            return None;
+        }
+        descriptor = metadata_parser::load(source, &id, PropertiesMode::Summary).ok()?;
+        parent = id.clone();
+        owner = Some(id);
+    }
+    let id = owner?;
+    let kind = descriptor
+        .objects
+        .iter()
+        .find(|object| object.metadata.id() == &id)?
+        .metadata
+        .kind();
+    if matches!(kind, MetadataKind::Form | MetadataKind::CommonForm)
+        && source.managed_form_payload(&id).ok()?.as_deref() == Some(path)
+    {
+        Some(id)
+    } else {
+        None
+    }
 }
 
 fn manifest(files: &SnapshotFiles, path: &Path) -> io::Result<Option<ManifestConfig>> {

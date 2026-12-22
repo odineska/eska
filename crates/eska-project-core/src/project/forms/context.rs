@@ -148,7 +148,7 @@ pub fn load(
     owner: &ObjectId,
     input: FormPreviewInput<'_>,
 ) -> Result<FormPreview, FormContextError> {
-    load_with_snapshot(context, selected, owner, input, None)
+    load_with_snapshot(context, selected, owner, input, None).map(|(preview, _)| preview)
 }
 
 pub(super) fn load_with_snapshot(
@@ -157,7 +157,7 @@ pub(super) fn load_with_snapshot(
     owner: &ObjectId,
     input: FormPreviewInput<'_>,
     files: Option<Arc<SnapshotFiles>>,
-) -> Result<FormPreview, FormContextError> {
+) -> Result<(FormPreview, bool), FormContextError> {
     let FormPreviewInput {
         overlays,
         previous,
@@ -224,7 +224,11 @@ pub(super) fn load_with_snapshot(
     if !selected_found {
         return Err(FormContextError::MissingForm);
     }
-    let (form, resources) = super::resources::load(
+    let super::resources::LoadedResources {
+        form,
+        resources,
+        automatic_commands_omitted,
+    } = super::resources::load(
         context,
         owner,
         &sources,
@@ -252,7 +256,7 @@ pub(super) fn load_with_snapshot(
         form_help_available,
     );
     preview.expanded_data = expanded_data.to_vec();
-    Ok(preview)
+    Ok((preview, automatic_commands_omitted))
 }
 
 /// Read one layer, accounting for its bytes before parsing or retaining it.
@@ -265,7 +269,14 @@ fn load_document(
     input_bytes: &mut usize,
     scm_identity: bool,
 ) -> Result<Option<(FormDocument, FormDependency)>, FormContextError> {
-    let Some(path) = managed_payload(source, owner)? else {
+    let path = if scm_identity {
+        source
+            .managed_form_payload(owner)
+            .map_err(FormContextError::Source)?
+    } else {
+        managed_payload(source, owner)?
+    };
+    let Some(path) = path else {
         return Ok(None);
     };
     let id = if scm_identity {
@@ -406,6 +417,10 @@ pub(super) struct FormSources<'a> {
 }
 
 impl<'a> FormSources<'a> {
+    pub(super) const fn is_revision(&self) -> bool {
+        self.files.is_some()
+    }
+
     pub(super) fn new(
         context: &'a ContextSnapshot,
         selected: &Path,

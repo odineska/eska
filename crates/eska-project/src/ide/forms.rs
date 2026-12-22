@@ -444,7 +444,8 @@ pub fn form_snapshot_context() -> std::process::ExitCode {
         model["unmapped"] = json!(residual);
         let profile = resolved_profile(&preview, result.platform_854);
         serde_json::to_vec(&json!({"type":"result","model":model,"profile":profile,
-            "limited":preview.limited_context}))
+            "limited":preview.limited_context || result.automatic_commands_omitted,
+            "automaticCommandsOmitted":result.automatic_commands_omitted}))
         .ok()
     }
     if let Some(bytes) = capture()

@@ -58,6 +58,14 @@ fn opaque_edits_and_mapped_extension_edits_remain_distinguishable() {
 type SideFiles = std::collections::BTreeMap<String, Vec<u8>>;
 
 fn workspace_snapshot(files: &SideFiles) -> Option<Value> {
+    contextual_snapshot(
+        files,
+        "first/src/CommonForms/ProbeCompose/Ext/Form.xml",
+        &mut Vec::new(),
+    )
+}
+
+fn contextual_snapshot(files: &SideFiles, form: &str, reads: &mut Vec<String>) -> Option<Value> {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::io::{BufRead, BufReader};
     let mut child = Command::new(env!("CARGO_BIN_EXE_eska-project"))
@@ -68,7 +76,7 @@ fn workspace_snapshot(files: &SideFiles) -> Option<Value> {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, "\"first/src/CommonForms/ProbeCompose/Ext/Form.xml\"").unwrap();
+    writeln!(stdin, "{}", serde_json::to_string(form).unwrap()).unwrap();
     let mut result = None;
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -78,6 +86,7 @@ fn workspace_snapshot(files: &SideFiles) -> Option<Value> {
             assert_eq!(message["type"], "read");
             let path = message["path"].as_str().unwrap();
             assert!(!path.starts_with('/') && !path.contains(".."));
+            reads.push(path.to_owned());
             let bytes = files.get(path).map(|value| STANDARD.encode(value));
             writeln!(stdin, "{}", serde_json::to_string(&bytes).unwrap()).unwrap();
         }
@@ -218,4 +227,69 @@ fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_res
     // an explicit SCM choice: don't pick the wrong base compared with the editor.
     files.insert("eska.toml".into(), format!("[analysis]\ndefault_application='review'\n{WORKSPACE_MANIFEST}\n[workspace.members.other]\nconfiguration='base'\n").into_bytes());
     assert!(workspace_snapshot(&files).is_none());
+}
+
+#[test]
+fn large_repository_form_uses_exact_owner_and_explicit_commands_without_enumerating_toolbar_candidates()
+ {
+    use std::{fmt::Write as _, path::Path};
+
+    fn descriptor(inner: &str) -> Vec<u8> {
+        format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">{inner}</MetaDataObject>"#).into_bytes()
+    }
+
+    let path = "src/Catalogs/Demo/Forms/Item/Ext/Form.xml";
+    let mut files = SideFiles::from([
+        ("eska.toml".into(), b"[project]\ntype='configuration'\n".to_vec()),
+        ("src/Catalogs/Demo.xml".into(), descriptor(r#"<Catalog uuid="demo"><Properties><Name>Demo</Name></Properties><ChildObjects><Form>Item</Form><Attribute uuid="attr"><Properties><Name>RawName</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Удобное имя</v8:content></v8:item></Synonym></Properties></Attribute></ChildObjects></Catalog>"#)),
+        ("src/Catalogs/Demo/Forms/Item.xml".into(), descriptor(r#"<Form uuid="item"><Properties><Name>Item</Name><FormType>Managed</FormType></Properties></Form>"#)),
+        ("src/CommonCommands/Explicit.xml".into(), descriptor(r#"<CommonCommand uuid="explicit"><Properties><Name>Explicit</Name><Group>FormCommandBarImportant</Group><CommandParameterType><v8:Type>cfg:CatalogRef.Demo</v8:Type></CommandParameterType></Properties></CommonCommand>"#)),
+        ("src/CommonCommands/Implicit0.xml".into(), descriptor(r#"<CommonCommand uuid="implicit"><Properties><Name>Implicit0</Name><Group>FormCommandBarImportant</Group><CommandParameterType><v8:Type>cfg:CatalogRef.Demo</v8:Type></CommandParameterType></Properties></CommonCommand>"#)),
+        (path.into(), "<Form xmlns='http://v8.1c.ru/8.3/xcf/logform' xmlns:v8='http://v8.1c.ru/8.1/data/core' xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><AutoCommandBar name='Bar' id='-1'/><ChildItems><InputField name='RawName' id='2'><DataPath>Object.RawName</DataPath></InputField><Button name='Go' id='3'><CommandName>CommonCommand.Explicit</CommandName></Button></ChildItems><Attributes><Attribute name='Object' id='1'><Type><v8:Type>cfg:CatalogObject.Demo</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute></Attributes></Form>".as_bytes().to_vec()),
+    ]);
+    for (count, omitted) in [(1, false), (1000, true)] {
+        let mut declarations = String::new();
+        for n in 0..count {
+            let _ = write!(declarations, "<CommonCommand>Implicit{n}</CommonCommand>");
+        }
+        files.insert("src/Configuration.xml".into(), descriptor(&format!(
+            r#"<Configuration uuid="cfg"><Properties><Name>DemoApp</Name></Properties><ChildObjects><Catalog>Demo</Catalog><CommonCommand>Explicit</CommonCommand>{declarations}</ChildObjects></Configuration>"#
+        )));
+        let mut reads = Vec::new();
+        let reply = contextual_snapshot(&files, path, &mut reads).unwrap();
+        assert_eq!(reply["automaticCommandsOmitted"], omitted);
+        assert!(reads.iter().any(|file| file == "src/Catalogs/Demo.xml"));
+        let commands = reads
+            .iter()
+            .filter(|file| {
+                file.starts_with("src/CommonCommands/")
+                    && Path::new(file)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            commands.iter().any(|file| file.ends_with("Explicit.xml")),
+            "{reads:?}"
+        );
+        assert_eq!(
+            commands.iter().any(|file| file.ends_with("Implicit0.xml")),
+            !omitted
+        );
+        assert_eq!(commands.len(), if omitted { 1 } else { 2 }, "{reads:?}");
+        let field = find(&reply["model"]["root"], "RawName").unwrap();
+        assert!(
+            field["presentation"].to_string().contains("Удобное имя"),
+            "{field}"
+        );
+    }
+
+    let catalog = files.get_mut("src/Catalogs/Demo.xml").unwrap();
+    *catalog = String::from_utf8(catalog.clone())
+        .unwrap()
+        .replace("<Form>Item</Form>", "")
+        .into_bytes();
+    let mut reads = Vec::new();
+    assert!(contextual_snapshot(&files, path, &mut reads).is_none());
+    assert!(!reads.iter().any(|name| name == path));
 }

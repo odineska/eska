@@ -40,6 +40,17 @@ pub struct FormResource {
     pub retained_bytes: usize,
 }
 
+/// The revision view keeps exact point dependencies for fields, styles and
+/// authored commands. It must not enumerate the whole configuration merely
+/// to discover implicit commands on the form's standard toolbar.
+const MAX_SCM_AUTOMATIC_COMMAND_PROBES: usize = 32;
+
+pub(super) struct LoadedResources {
+    pub form: ComposedForm,
+    pub resources: Vec<FormResource>,
+    pub automatic_commands_omitted: bool,
+}
+
 pub(super) fn load(
     context: &ContextSnapshot,
     owner: &ObjectId,
@@ -47,7 +58,7 @@ pub(super) fn load(
     documents: &mut [super::FormDocument],
     dependencies: &mut Vec<FormDependency>,
     input: &super::FormPreviewInput<'_>,
-) -> Result<(ComposedForm, Vec<FormResource>), FormContextError> {
+) -> Result<LoadedResources, FormContextError> {
     let overlays = input.overlays;
     let previous = input.previous;
     let owners = std::iter::successors(Some(owner.clone()), ObjectId::parent).collect::<Vec<_>>();
@@ -95,13 +106,19 @@ pub(super) fn load(
         .split_first()
         .ok_or(FormContextError::MissingForm)?;
     let form = compose(base, &extensions.iter().collect::<Vec<_>>());
+    let mut automatic_commands_omitted = false;
     if super::commands::autofill(&form.root)
         && let Some(owner_type) = super::root_commands::object_type(&form)
     {
         order.sort(&mut readers, loader.dependencies, |reader| {
             &reader.layer_source
         })?;
-        loader.discover_automatic_commands(&readers, &form, &owner_type, previous)?;
+        let basis = based_on::basis(&owner_type);
+        if sources.is_revision() && loader.exceeds_scm_command_budget(&readers, basis.as_deref()) {
+            automatic_commands_omitted = true;
+        } else {
+            loader.discover_automatic_commands(&readers, &form, &owner_type, previous)?;
+        }
     }
     let mut cursor = 0;
     loop {
@@ -127,7 +144,11 @@ pub(super) fn load(
             break;
         }
     }
-    Ok((form, loader.output))
+    Ok(LoadedResources {
+        form,
+        resources: loader.output,
+        automatic_commands_omitted,
+    })
 }
 
 struct Reader<'a> {
@@ -162,7 +183,42 @@ pub(super) fn has_readable_reference(value: &MetadataValue, reference: &str) -> 
     })
 }
 
+fn reverse_relation(
+    kind: MetadataKind,
+    basis: &str,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match kind {
+        MetadataKind::DocumentJournal if basis.starts_with("Document.") => Some((
+            "RegisteredDocuments",
+            "</RegisteredDocuments",
+            ":RegisteredDocuments",
+        )),
+        kind if based_on::supports_creation(kind) => Some(("BasedOn", "</BasedOn", ":BasedOn")),
+        _ => None,
+    }
+}
+
 impl Loader<'_> {
+    fn exceeds_scm_command_budget(&self, readers: &[Reader<'_>], basis: Option<&str>) -> bool {
+        let layers = readers
+            .iter()
+            .filter(|reader| reader.role != SourceRole::ExternalObject)
+            .count();
+        let candidates_limit = MAX_SCM_AUTOMATIC_COMMAND_PROBES / layers.max(1);
+        // Keep this check on the already parsed root descriptors. Do not fetch
+        // candidates to find out that the number of point reads is too large.
+        self.output
+            .iter()
+            .flat_map(|resource| configuration_objects(&resource.descriptor))
+            .filter(|object| {
+                (object.kind == MetadataKind::CommonCommand && !self.requested.contains(&object.id))
+                    || basis.is_some_and(|basis| reverse_relation(object.kind, basis).is_some())
+            })
+            .take(candidates_limit + 1)
+            .count()
+            > candidates_limit
+    }
+
     fn discover_automatic_commands(
         &mut self,
         readers: &[Reader<'_>],
@@ -203,16 +259,9 @@ impl Loader<'_> {
                 continue;
             };
             for candidate in configuration_objects(&root.descriptor) {
-                let (relation, end_tag, qualified) = match candidate.kind {
-                    MetadataKind::DocumentJournal if basis.starts_with("Document.") => (
-                        "RegisteredDocuments",
-                        "</RegisteredDocuments",
-                        ":RegisteredDocuments",
-                    ),
-                    kind if based_on::supports_creation(kind) => {
-                        ("BasedOn", "</BasedOn", ":BasedOn")
-                    }
-                    _ => continue,
+                let Some((relation, end_tag, qualified)) = reverse_relation(candidate.kind, basis)
+                else {
+                    continue;
                 };
                 let Some((input, known)) = self.probe_input(reader, &candidate.id, known_paths)?
                 else {
