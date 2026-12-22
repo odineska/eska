@@ -147,9 +147,10 @@ impl ProjectSession {
             Err(error) => return Err(EditError::Io(error).into()),
         };
         let named_only = object.kind == MetadataKind::InformationRegister;
-        let defined_profile =
-            (named_only || include_defined_types) && self.supports_defined_type(owner, &input);
-        let mut writable = (!named_only || defined_profile)
+        let defined_profile = (named_only || include_defined_types)
+            .then(|| self.defined_type_profile(owner, &input))
+            .flatten();
+        let mut writable = (!named_only || defined_profile.is_some())
             && lease_available
             && self.can_edit(owner, &location.path)?
             && !std::fs::metadata(self.project().source().join(&location.path))
@@ -161,14 +162,17 @@ impl ProjectSession {
         } else {
             self.creation_references()
         };
-        if writable && include_defined_types && defined_profile {
+        if writable
+            && include_defined_types
+            && let Some(profile) = defined_profile
+        {
             let mut targets = DefinedReferenceTargets::default();
             references.extend(
                 self.objects
                     .values()
                     .filter(|object| object.kind == MetadataKind::DefinedType)
                     .filter_map(|object| {
-                        self.defined_choice(&object.id, named_only, &mut targets)
+                        self.defined_choice(&object.id, profile, &mut targets)
                             .map(|item| item.reference)
                     }),
             );
@@ -261,9 +265,9 @@ impl ProjectSession {
         ) && let [CreateType::Reference { object }] =
             prepared.request.types.as_slice()
             && object.as_str().starts_with("defined-type:")
-            && current.supports_defined_type(&prepared.request.owner, &input)
+            && let Some(profile) = current.defined_type_profile(&prepared.request.owner, &input)
         {
-            current.defined_choice(object, resource, &mut DefinedReferenceTargets::default())
+            current.defined_choice(object, profile, &mut DefinedReferenceTargets::default())
         } else {
             None
         };
