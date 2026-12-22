@@ -282,8 +282,16 @@ impl ProjectSession {
         }
         current.validate_creation_choices(prepared, &schema)?;
         let context = current.editing_document(&prepared.request.owner, &location, &input)?;
-        let (object_id, edit) =
-            metadata_create::plan(&input, context.parent, prepared, &schema.references)?;
+        let own_configuration =
+            current.project().configuration().project_type() == ProjectType::Configuration;
+        let (object_id, edit) = metadata_create::plan(
+            &input,
+            context.parent,
+            prepared,
+            &schema.references,
+            own_configuration,
+            definition.is_some(),
+        )?;
         let mut prepared = prepared.clone();
         prepared.defined_type_snapshot = definition.as_ref().map(|choice| choice.snapshot.clone());
         prepared.defined_type_target_snapshot = definition

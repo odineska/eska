@@ -5,7 +5,9 @@ mod render;
 use roxmltree::{Document, Node};
 use std::collections::BTreeSet;
 
-use super::{CreationError, CreationKind, CreationReference, PreparedCreate, schema::MD};
+use super::{
+    CreateType, CreationError, CreationKind, CreationReference, PreparedCreate, schema::MD,
+};
 use crate::project::{
     metadata_edit::{
         EditError, EditPlan, Replacement, escape_xml, snapshot, types::indentation,
@@ -16,12 +18,45 @@ use crate::project::{
     metadata_rename::{same_name, validate_name, validate_standard_child_name},
 };
 
+/// Only profiles verified by native Designer XML 2.20 round-trips are included.
+fn native_fill_check_types(types: &[CreateType], verified_named_type: bool) -> bool {
+    let is_reference = |value: &CreateType, prefix| matches!(value, CreateType::Reference { object } if object.as_str().starts_with(prefix));
+    let catalog = |value: &CreateType| is_reference(value, "catalog:");
+    let document = |value: &CreateType| is_reference(value, "document:");
+    let enumeration = |value: &CreateType| is_reference(value, "enum:");
+    let text = |value: &CreateType| matches!(value, CreateType::String { fixed: false, .. });
+    match types {
+        [value @ CreateType::Reference { .. }] => {
+            catalog(value)
+                || document(value)
+                || enumeration(value)
+                || (verified_named_type && is_reference(value, "defined-type:"))
+        }
+        [
+            CreateType::String { .. }
+            | CreateType::Number { .. }
+            | CreateType::Date { .. }
+            | CreateType::Boolean {},
+        ] => true,
+        [left, right] => {
+            let supported_pair = |left, right| {
+                (catalog(left) && (document(right) || text(right)))
+                    || (enumeration(left) && (catalog(right) || text(right)))
+            };
+            supported_pair(left, right) || supported_pair(right, left)
+        }
+        _ => false,
+    }
+}
+
 /// Descriptor ancestry is supplied by the checked source resolver, never inferred from filesystem paths.
 pub fn plan(
     input: &str,
     descriptor_parent: Option<ObjectId>,
     prepared: &PreparedCreate,
     references: &[CreationReference],
+    own_configuration: bool,
+    verified_named_type: bool,
 ) -> Result<(ObjectId, EditPlan), CreationError> {
     let request = &prepared.request;
     if snapshot(input) != request.snapshot {
@@ -59,6 +94,20 @@ pub fn plan(
         .children()
         .find(|child| child.has_tag_name((MD, "ChildObjects")));
     let layout = render::Layout::for_owner(input, child.unwrap_or(node));
+    // Native Designer XML 2.20 exports these attributes with DontCheck.
+    // Keep the new field immediately editable without rewriting existing declarations.
+    let fill_check_default = own_configuration
+        && (matches!(
+            owner.metadata.kind(),
+            MetadataKind::Catalog | MetadataKind::Document
+        ) || (owner.metadata.kind() == MetadataKind::TabularSection
+            && matches!(
+                tabular_owner_kind(node),
+                Some(MetadataKind::Catalog | MetadataKind::Document)
+            )))
+        && request.kind == CreationKind::Attribute
+        && document.root_element().attribute("version") == Some("2.20")
+        && native_fill_check_types(&request.types, verified_named_type);
     let fragment = render::declaration(
         node,
         child.unwrap_or(node),
@@ -66,6 +115,7 @@ pub fn plan(
         &type_keys,
         &layout,
         child.is_none(),
+        fill_check_default,
     )?;
     let insertion = insert(
         input,
@@ -89,6 +139,12 @@ pub fn plan(
     Ok((object_id, result))
 }
 
+fn tabular_owner_kind(node: Node<'_, '_>) -> Option<MetadataKind> {
+    node.parent_element()
+        .and_then(|parent| parent.parent_element())
+        .and_then(|parent| MetadataKind::from_xml_tag(parent.tag_name().name()).ok())
+}
+
 fn validate_owner(
     node: Node<'_, '_>,
     kind: MetadataKind,
@@ -98,10 +154,7 @@ fn validate_owner(
         return Err(CreationError::UnsupportedOwner(kind));
     }
     if kind == MetadataKind::TabularSection {
-        let parent = node
-            .parent_element()
-            .and_then(|node| node.parent_element())
-            .and_then(|node| MetadataKind::from_xml_tag(node.tag_name().name()).ok());
+        let parent = tabular_owner_kind(node);
         if !parent
             .is_some_and(|kind| super::kinds_for_owner(kind).contains(&CreationKind::TablePart))
         {

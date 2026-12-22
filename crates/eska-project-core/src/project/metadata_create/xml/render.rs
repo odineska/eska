@@ -173,6 +173,7 @@ pub(super) fn declaration(
     type_keys: &[PropertyKey],
     layout: &Layout<'_>,
     missing_group: bool,
+    fill_check_default: bool,
 ) -> Result<String, CreationError> {
     let names = Names::new(namespace_context, prepared);
     let mut xml = Xml {
@@ -203,6 +204,9 @@ pub(super) fn declaration(
     xml.scalar(&format!("{}Comment", names.md), &prepared.request.comment)?;
     if prepared.request.kind != CreationKind::TablePart {
         value_types(&mut xml, &names, prepared, type_keys)?;
+    }
+    if fill_check_default {
+        xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
     if prepared.request.kind == CreationKind::Resource {
         xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
