@@ -2,12 +2,10 @@
 
 mod render;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 use std::collections::BTreeSet;
 
-use super::{
-    CreateType, CreationError, CreationKind, CreationReference, PreparedCreate, schema::MD,
-};
+use super::{CreationError, CreationKind, CreationReference, PreparedCreate, schema::MD};
 use crate::project::{
     metadata_edit::{
         EditError, EditPlan, Replacement, escape_xml, snapshot, types::indentation,
@@ -15,39 +13,8 @@ use crate::project::{
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_parser::{self, PropertiesMode},
-    metadata_rename::{same_name, validate_name, validate_standard_child_name},
+    metadata_rename::{is_owner_field, same_name, validate_name, validate_standard_child_name},
 };
-
-/// Only profiles verified by native Designer XML 2.20 round-trips are included.
-fn native_fill_check_types(types: &[CreateType], verified_named_type: bool) -> bool {
-    let is_reference = |value: &CreateType, prefix| matches!(value, CreateType::Reference { object } if object.as_str().starts_with(prefix));
-    let catalog = |value: &CreateType| is_reference(value, "catalog:");
-    let document = |value: &CreateType| is_reference(value, "document:");
-    let enumeration = |value: &CreateType| is_reference(value, "enum:");
-    let text = |value: &CreateType| matches!(value, CreateType::String { fixed: false, .. });
-    match types {
-        [value @ CreateType::Reference { .. }] => {
-            catalog(value)
-                || document(value)
-                || enumeration(value)
-                || (verified_named_type && is_reference(value, "defined-type:"))
-        }
-        [
-            CreateType::String { .. }
-            | CreateType::Number { .. }
-            | CreateType::Date { .. }
-            | CreateType::Boolean {},
-        ] => true,
-        [left, right] => {
-            let supported_pair = |left, right| {
-                (catalog(left) && (document(right) || text(right)))
-                    || (enumeration(left) && (catalog(right) || text(right)))
-            };
-            supported_pair(left, right) || supported_pair(right, left)
-        }
-        _ => false,
-    }
-}
 
 /// Descriptor ancestry is supplied by the checked source resolver, never inferred from filesystem paths.
 pub fn plan(
@@ -56,7 +23,6 @@ pub fn plan(
     prepared: &PreparedCreate,
     references: &[CreationReference],
     own_configuration: bool,
-    verified_named_type: bool,
 ) -> Result<(ObjectId, EditPlan), CreationError> {
     let request = &prepared.request;
     if snapshot(input) != request.snapshot {
@@ -64,14 +30,19 @@ pub fn plan(
     }
     validate_name(&request.name).map_err(CreationError::Name)?;
     validate_text(prepared)?;
-    let parsed = metadata_parser::parse(input, descriptor_parent.clone(), PropertiesMode::Summary)
+    let document = metadata_parser::parse_xml(input, metadata_parser::MAX_DESCRIPTOR_NODES)
         .map_err(|_| EditError::InvalidXml)?;
+    let parsed = metadata_parser::parse_descriptor(
+        &document,
+        descriptor_parent.clone(),
+        PropertiesMode::Summary,
+    )
+    .map_err(|_| EditError::InvalidXml)?;
     let owner = parsed
         .objects
         .iter()
         .find(|object| object.metadata.id() == &request.owner)
         .ok_or(EditError::Conflict)?;
-    let document = Document::parse(input).map_err(|_| EditError::InvalidXml)?;
     let node = document
         .descendants()
         .find(|node| node.is_element() && node.range() == owner.range)
@@ -89,7 +60,7 @@ pub fn plan(
         &object_id,
     )?;
     prepared.identity.validate(request.kind, &document)?;
-    let type_keys = super::types::validate(request, references)?;
+    let types = super::types::validate(request, references)?;
     let child = node
         .children()
         .find(|child| child.has_tag_name((MD, "ChildObjects")));
@@ -107,12 +78,12 @@ pub fn plan(
             )))
         && request.kind == CreationKind::Attribute
         && document.root_element().attribute("version") == Some("2.20")
-        && native_fill_check_types(&request.types, verified_named_type);
+        && types.native_fill_check;
     let fragment = render::declaration(
         node,
         child.unwrap_or(node),
         prepared,
-        &type_keys,
+        &types.keys,
         &layout,
         child.is_none(),
         fill_check_default,
@@ -222,20 +193,22 @@ fn validate_name_context(
         .flat_map(|children| children.children())
         .filter(|child| {
             child.tag_name().namespace() == Some(MD)
-                && matches!(child.tag_name().name(), "Attribute" | "TabularSection")
+                && MetadataKind::from_xml_tag(child.tag_name().name()).is_ok_and(is_owner_field)
         })
-        .filter_map(|child| {
+        .map(|child| {
+            // Reserve names for inline fields and for declarations by reference.
             child
                 .children()
                 .find(|node| node.has_tag_name((MD, "Properties")))
+                .and_then(|properties| {
+                    properties
+                        .children()
+                        .find(|node| node.has_tag_name((MD, "Name")))
+                })
+                .unwrap_or(child)
         })
-        .filter_map(|properties| {
-            properties
-                .children()
-                .find(|node| node.has_tag_name((MD, "Name")))
-        })
-        .filter_map(|node| node.text())
-        .any(|other| same_name(other, name))
+        .filter_map(metadata_parser::simple_text)
+        .any(|other| same_name(other.trim(), name))
     {
         return Err(CreationError::Collision(id.clone()));
     }

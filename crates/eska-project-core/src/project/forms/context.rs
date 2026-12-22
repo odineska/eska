@@ -191,7 +191,7 @@ pub(super) fn load_with_snapshot(
             owner,
             overlays,
             &mut input_bytes,
-            sources.files.is_some(),
+            &sources,
         )?
         else {
             continue;
@@ -267,9 +267,15 @@ fn load_document(
     owner: &ObjectId,
     overlays: &[FormOverlay],
     input_bytes: &mut usize,
-    scm_identity: bool,
+    sources: &FormSources<'_>,
 ) -> Result<Option<(FormDocument, FormDependency)>, FormContextError> {
-    let path = if scm_identity {
+    let path = if sources.revision().is_some() {
+        // The selected layer was checked together with its exact payload path.
+        if input.project().source() != sources.selected.project().source()
+            && !super::scm_snapshot::declared_form(source, owner)?
+        {
+            return Ok(None);
+        }
         source
             .managed_form_payload(owner)
             .map_err(FormContextError::Source)?
@@ -279,7 +285,7 @@ fn load_document(
     let Some(path) = path else {
         return Ok(None);
     };
-    let id = if scm_identity {
+    let id = if sources.revision().is_some() {
         // Ignore the scratch path and XML filename, but keep layers distinct:
         // base and adopted extension nodes can have colliding Designer IDs.
         input.member().map_or_else(
@@ -417,8 +423,8 @@ pub(super) struct FormSources<'a> {
 }
 
 impl<'a> FormSources<'a> {
-    pub(super) const fn is_revision(&self) -> bool {
-        self.files.is_some()
+    pub(super) fn revision(&self) -> Option<&SnapshotFiles> {
+        self.files.as_deref()
     }
 
     pub(super) fn new(

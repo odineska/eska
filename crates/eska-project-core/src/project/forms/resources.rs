@@ -1,6 +1,8 @@
 //! Discover only metadata needed by static captions, appearance and bound field types.
 
 mod command_candidates;
+#[cfg(test)]
+mod tests;
 
 use std::{
     borrow::Cow,
@@ -19,7 +21,7 @@ use super::{
 use crate::{
     application::{ContextSnapshot, SourceRole},
     project::{
-        designer_source::{self, DesignerSource},
+        designer_source::{self, DesignerSource, SnapshotFiles},
         metadata_edit::snapshot,
         metadata_model::{MetadataKind, MetadataValue, ObjectId, PropertyKey},
         metadata_parser::{
@@ -61,7 +63,7 @@ pub(super) fn load(
 ) -> Result<LoadedResources, FormContextError> {
     let overlays = input.overlays;
     let previous = input.previous;
-    let owners = std::iter::successors(Some(owner.clone()), ObjectId::parent).collect::<Vec<_>>();
+    let parents = std::iter::successors(owner.parent(), ObjectId::parent).collect::<Vec<_>>();
     let mut loader = Loader {
         context,
         dependencies,
@@ -93,8 +95,18 @@ pub(super) fn load(
         // Roots stay local; their referenced styles/types must reach every applicable layer.
         loader.read(&mut reader, &root)?;
         if sources.composes(input) {
-            for owner in &owners {
+            // An undeclared SCM form must not contribute its leftover descriptor either.
+            // Its parent may still supply shared field metadata to the active form.
+            if sources.revision().is_none()
+                || loader.dependencies.iter().any(|dependency| {
+                    dependency.role == super::FormDependencyRole::Form
+                        && dependency.root == input.project().source()
+                })
+            {
                 loader.read(&mut reader, owner)?;
+            }
+            for parent in &parents {
+                loader.read(&mut reader, parent)?;
             }
         }
         readers.push(reader);
@@ -106,44 +118,25 @@ pub(super) fn load(
         .split_first()
         .ok_or(FormContextError::MissingForm)?;
     let form = compose(base, &extensions.iter().collect::<Vec<_>>());
-    let mut automatic_commands_omitted = false;
-    if super::commands::autofill(&form.root)
-        && let Some(owner_type) = super::root_commands::object_type(&form)
-    {
+    let commands = super::commands::autofill(&form.root)
+        .then(|| super::root_commands::object_type(&form))
+        .flatten();
+    if let Some(owner_type) = &commands {
         order.sort(&mut readers, loader.dependencies, |reader| {
             &reader.layer_source
         })?;
-        let basis = based_on::basis(&owner_type);
-        if sources.is_revision() && loader.exceeds_scm_command_budget(&readers, basis.as_deref()) {
-            automatic_commands_omitted = true;
+        if sources.revision().is_none() {
+            loader.discover_automatic_commands(&readers, &form, owner_type, previous)?;
+        }
+    }
+    loader.load_required(&mut readers, &order, &form, input.expanded_data)?;
+    // In a revision, finish every required dependency before spending the optional allowance.
+    let automatic_commands_omitted =
+        if let (Some(files), Some(owner_type)) = (sources.revision(), commands.as_ref()) {
+            loader.revision_commands(files, &mut readers, &order, &form, owner_type)?
         } else {
-            loader.discover_automatic_commands(&readers, &form, &owner_type, previous)?;
-        }
-    }
-    let mut cursor = 0;
-    loop {
-        while cursor < loader.pending.len() {
-            let id = loader.pending[cursor].clone();
-            cursor += 1;
-            for reader in &mut readers {
-                loader.read(reader, &id)?;
-            }
-        }
-        order.sort(&mut loader.output, loader.dependencies, |resource| {
-            &resource.source
-        })?;
-        for target in presentation::binding_resource_requests(&form, &loader.output) {
-            loader.request(target)?;
-        }
-        for target in
-            presentation::inspector_resource_requests(&form, &loader.output, input.expanded_data)
-        {
-            loader.request(target)?;
-        }
-        if cursor == loader.pending.len() {
-            break;
-        }
-    }
+            false
+        };
     Ok(LoadedResources {
         form,
         resources: loader.output,
@@ -217,6 +210,89 @@ impl Loader<'_> {
             .take(candidates_limit + 1)
             .count()
             > candidates_limit
+    }
+
+    fn read_pending(
+        &mut self,
+        readers: &mut [Reader<'_>],
+        mut cursor: usize,
+    ) -> Result<(), FormContextError> {
+        while cursor < self.pending.len() {
+            let id = self.pending[cursor].clone();
+            cursor += 1;
+            for reader in &mut *readers {
+                self.read(reader, &id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_required(
+        &mut self,
+        readers: &mut [Reader<'_>],
+        order: &LayerOrder<'_>,
+        form: &ComposedForm,
+        expanded_data: &[Vec<String>],
+    ) -> Result<(), FormContextError> {
+        let mut cursor = 0;
+        loop {
+            self.read_pending(readers, cursor)?;
+            order.sort(&mut self.output, self.dependencies, |resource| {
+                &resource.source
+            })?;
+            cursor = self.pending.len();
+            for target in presentation::binding_resource_requests(form, &self.output) {
+                self.request(target)?;
+            }
+            for target in
+                presentation::inspector_resource_requests(form, &self.output, expanded_data)
+            {
+                self.request(target)?;
+            }
+            if cursor == self.pending.len() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// This final pass appends resources only. Keep the whole required projection intact if
+    /// probing or loading any selected command (including its transitive resources) runs out.
+    fn revision_commands(
+        &mut self,
+        files: &SnapshotFiles,
+        readers: &mut [Reader<'_>],
+        order: &LayerOrder<'_>,
+        form: &ComposedForm,
+        owner_type: &PropertyKey,
+    ) -> Result<bool, FormContextError> {
+        let basis = based_on::basis(owner_type);
+        if self.exceeds_scm_command_budget(readers, basis.as_deref()) {
+            return Ok(true);
+        }
+        let resources = self.output.len();
+        let dependencies = self.dependencies.len();
+        let cursor = self.pending.len();
+        let result = files
+            .with_read_budget(MAX_SCM_AUTOMATIC_COMMAND_PROBES, || {
+                self.discover_automatic_commands(readers, form, owner_type, &[])?;
+                self.read_pending(readers, cursor)
+            })
+            .map_err(FormContextError::Source)?;
+        match result {
+            None
+            | Some(Err(FormContextError::TooManyResources | FormContextError::InputTooLarge)) => {
+                self.output.truncate(resources);
+                self.dependencies.truncate(dependencies);
+                Ok(true)
+            }
+            Some(result) => {
+                result?;
+                order.sort(&mut self.output, self.dependencies, |resource| {
+                    &resource.source
+                })?;
+                Ok(false)
+            }
+        }
     }
 
     fn discover_automatic_commands(

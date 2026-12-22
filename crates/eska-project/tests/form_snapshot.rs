@@ -229,23 +229,31 @@ fn repository_owned_borrowed_form_uses_each_sides_base_profile_and_extension_res
     assert!(workspace_snapshot(&files).is_none());
 }
 
+const ITEM_FORM: &str = "src/Catalogs/Demo/Forms/Item/Ext/Form.xml";
+
+fn descriptor(body: &str) -> Vec<u8> {
+    format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">{body}</MetaDataObject>"#).into_bytes()
+}
+
+fn catalog_form_fixture() -> SideFiles {
+    SideFiles::from([
+        ("eska.toml".into(), b"[project]\ntype='configuration'\n".to_vec()),
+        ("src/Catalogs/Demo.xml".into(), descriptor(r#"<Catalog uuid="demo"><Properties><Name>Demo</Name></Properties><ChildObjects><Form>Item</Form><Attribute uuid="attr"><Properties><Name>RawName</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Удобное имя</v8:content></v8:item></Synonym></Properties></Attribute></ChildObjects></Catalog>"#)),
+        ("src/Catalogs/Demo/Forms/Item.xml".into(), descriptor(r#"<Form uuid="item"><Properties><Name>Item</Name><FormType>Managed</FormType></Properties></Form>"#)),
+        (ITEM_FORM.into(), "<Form xmlns='http://v8.1c.ru/8.3/xcf/logform' xmlns:v8='http://v8.1c.ru/8.1/data/core' xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><AutoCommandBar name='Bar' id='-1'/><ChildItems><InputField name='RawName' id='2'><DataPath>Object.RawName</DataPath></InputField><Button name='Go' id='3'><CommandName>CommonCommand.Explicit</CommandName></Button></ChildItems><Attributes><Attribute name='Object' id='1'><Type><v8:Type>cfg:CatalogObject.Demo</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute></Attributes></Form>".as_bytes().to_vec()),
+    ])
+}
+
 #[test]
 fn large_repository_form_uses_exact_owner_and_explicit_commands_without_enumerating_toolbar_candidates()
  {
     use std::{fmt::Write as _, path::Path};
 
-    fn descriptor(inner: &str) -> Vec<u8> {
-        format!(r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.20">{inner}</MetaDataObject>"#).into_bytes()
-    }
-
-    let path = "src/Catalogs/Demo/Forms/Item/Ext/Form.xml";
-    let mut files = SideFiles::from([
-        ("eska.toml".into(), b"[project]\ntype='configuration'\n".to_vec()),
-        ("src/Catalogs/Demo.xml".into(), descriptor(r#"<Catalog uuid="demo"><Properties><Name>Demo</Name></Properties><ChildObjects><Form>Item</Form><Attribute uuid="attr"><Properties><Name>RawName</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Удобное имя</v8:content></v8:item></Synonym></Properties></Attribute></ChildObjects></Catalog>"#)),
-        ("src/Catalogs/Demo/Forms/Item.xml".into(), descriptor(r#"<Form uuid="item"><Properties><Name>Item</Name><FormType>Managed</FormType></Properties></Form>"#)),
-        ("src/CommonCommands/Explicit.xml".into(), descriptor(r#"<CommonCommand uuid="explicit"><Properties><Name>Explicit</Name><Group>FormCommandBarImportant</Group><CommandParameterType><v8:Type>cfg:CatalogRef.Demo</v8:Type></CommandParameterType></Properties></CommonCommand>"#)),
+    let path = ITEM_FORM;
+    let mut files = catalog_form_fixture();
+    files.extend([
+        (String::from("src/CommonCommands/Explicit.xml"), descriptor(r#"<CommonCommand uuid="explicit"><Properties><Name>Explicit</Name><Group>FormCommandBarImportant</Group><CommandParameterType><v8:Type>cfg:CatalogRef.Demo</v8:Type></CommandParameterType></Properties></CommonCommand>"#)),
         ("src/CommonCommands/Implicit0.xml".into(), descriptor(r#"<CommonCommand uuid="implicit"><Properties><Name>Implicit0</Name><Group>FormCommandBarImportant</Group><CommandParameterType><v8:Type>cfg:CatalogRef.Demo</v8:Type></CommandParameterType></Properties></CommonCommand>"#)),
-        (path.into(), "<Form xmlns='http://v8.1c.ru/8.3/xcf/logform' xmlns:v8='http://v8.1c.ru/8.1/data/core' xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><AutoCommandBar name='Bar' id='-1'/><ChildItems><InputField name='RawName' id='2'><DataPath>Object.RawName</DataPath></InputField><Button name='Go' id='3'><CommandName>CommonCommand.Explicit</CommandName></Button></ChildItems><Attributes><Attribute name='Object' id='1'><Type><v8:Type>cfg:CatalogObject.Demo</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute></Attributes></Form>".as_bytes().to_vec()),
     ]);
     for (count, omitted) in [(1, false), (1000, true)] {
         let mut declarations = String::new();
@@ -292,4 +300,255 @@ fn large_repository_form_uses_exact_owner_and_explicit_commands_without_enumerat
     let mut reads = Vec::new();
     assert!(contextual_snapshot(&files, path, &mut reads).is_none());
     assert!(!reads.iter().any(|name| name == path));
+}
+
+#[test]
+fn undeclared_extension_form_is_excluded_from_base_snapshot() {
+    let mut files = borrowed_fixture();
+    let path = "base/src/CommonForms/ProbeCompose/Ext/Form.xml";
+    let before = contextual_snapshot(&files, path, &mut Vec::new()).unwrap();
+    assert!(find(&before["model"]["root"], "PictureFromExtension").is_some());
+    let config = "first/src/Configuration.xml";
+    let original = String::from_utf8(files[config].clone()).unwrap();
+    let changed = original.replace("<CommonForm>ProbeCompose</CommonForm>", "");
+    assert_ne!(changed, original);
+    files.insert(config.into(), changed.into_bytes());
+    let mut reads = Vec::new();
+    let after = contextual_snapshot(&files, path, &mut reads).unwrap();
+    assert!(find(&after["model"]["root"], "PictureFromExtension").is_none());
+    assert!(
+        !reads
+            .iter()
+            .any(|name| name.starts_with("first/src/CommonForms/ProbeCompose"))
+    );
+    // Physical files cannot restore membership even when that layer is selected.
+    assert!(workspace_snapshot(&files).is_none());
+}
+
+#[test]
+fn ambiguous_common_form_declarations_in_any_scm_layer_reject_context() {
+    for layer in ["base", "first"] {
+        for selected in ["base", "first"] {
+            let mut files = borrowed_fixture();
+            let config = format!("{layer}/src/Configuration.xml");
+            let original = String::from_utf8(files[&config].clone()).unwrap();
+            let declaration = "<CommonForm>ProbeCompose</CommonForm>";
+            let changed = original.replace(declaration, &declaration.repeat(2));
+            assert_ne!(changed, original);
+            files.insert(config, changed.into_bytes());
+            let path = format!("{selected}/src/CommonForms/ProbeCompose/Ext/Form.xml");
+            assert!(
+                contextual_snapshot(&files, &path, &mut Vec::new()).is_none(),
+                "ambiguous {layer}, selected {selected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ambiguous_declarations_at_each_owner_level_reject_scm_context() {
+    let path = ITEM_FORM;
+    for (owners, forms, accepted) in [
+        ("<Catalog>Demo</Catalog>", "<Form>Item</Form>", true),
+        (
+            "<Catalog>Demo</Catalog><Catalog>Demo</Catalog>",
+            "<Form>Item</Form>",
+            false,
+        ),
+        (
+            "<Catalog>Demo</Catalog>",
+            "<Form>Item</Form><Form>Item</Form>",
+            false,
+        ),
+        // Diagnostics for another identity must not poison the exact requested chain.
+        (
+            "<Catalog>Demo</Catalog><Catalog>Other</Catalog><Catalog>Other</Catalog>",
+            "<Form>Item</Form><Form>Other</Form><Form>Other</Form>",
+            true,
+        ),
+        ("<Catalog>demo</Catalog>", "<Form>Item</Form>", false),
+        ("<Catalog>Demo</Catalog>", "<Form>item</Form>", false),
+    ] {
+        let files = SideFiles::from([
+            (
+                "eska.toml".into(),
+                b"[project]\ntype='configuration'\n".to_vec(),
+            ),
+            (
+                "src/Configuration.xml".into(),
+                descriptor(&format!(
+                    r#"<Configuration uuid="cfg"><Properties><Name>App</Name></Properties><ChildObjects>{owners}</ChildObjects></Configuration>"#
+                )),
+            ),
+            (
+                "src/Catalogs/Demo.xml".into(),
+                descriptor(&format!(
+                    r#"<Catalog uuid="demo"><Properties><Name>Demo</Name></Properties><ChildObjects>{forms}</ChildObjects></Catalog>"#
+                )),
+            ),
+            (
+                "src/Catalogs/Demo/Forms/Item.xml".into(),
+                descriptor(
+                    r#"<Form uuid="item"><Properties><Name>Item</Name><FormType>Managed</FormType></Properties></Form>"#,
+                ),
+            ),
+            (
+                path.into(),
+                b"<Form xmlns='http://v8.1c.ru/8.3/xcf/logform'><ChildItems/></Form>".to_vec(),
+            ),
+        ]);
+        let mut reads = Vec::new();
+        assert_eq!(
+            contextual_snapshot(&files, path, &mut reads).is_some(),
+            accepted,
+            "owners: {owners}, forms: {forms}"
+        );
+        if !accepted {
+            assert!(!reads.iter().any(|name| name == path));
+        }
+    }
+}
+
+fn command_budget_fixture(definitions: usize) -> SideFiles {
+    use std::fmt::Write as _;
+
+    let mut types = String::new();
+    for n in 0..definitions {
+        write!(
+            types,
+            "<v8:TypeSet>cfg:DefinedType.Parameter{n}</v8:TypeSet>"
+        )
+        .unwrap();
+    }
+    let mut files = catalog_form_fixture();
+    files.extend([
+        ("src/Configuration.xml".into(), descriptor(r#"<Configuration uuid="cfg"><Properties><Name>DemoApp</Name></Properties><ChildObjects><Catalog>Demo</Catalog><CommonCommand>Explicit</CommonCommand><CommonCommand>Implicit</CommonCommand><CommandGroup>Actions</CommandGroup></ChildObjects></Configuration>"#)),
+        (String::from("src/CommonCommands/Explicit.xml"), descriptor(r#"<CommonCommand uuid="explicit"><Properties><Name>Explicit</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Явная команда</v8:content></v8:item></Synonym><Group>FormCommandBarImportant</Group><CommandParameterType><v8:Type>cfg:CatalogRef.Demo</v8:Type></CommandParameterType></Properties></CommonCommand>"#)),
+        ("src/CommonCommands/Implicit.xml".into(), descriptor(&format!(r#"<CommonCommand uuid="implicit"><Properties><Name>Implicit</Name><Group>CommandGroup.Actions</Group><CommandParameterType>{types}</CommandParameterType></Properties></CommonCommand>"#))),
+        ("src/CommandGroups/Actions.xml".into(), descriptor(r#"<CommandGroup uuid="actions"><Properties><Name>Actions</Name><Category>FormCommandBar</Category></Properties></CommandGroup>"#)),
+    ]);
+    for n in 0..definitions {
+        files.insert(
+            format!("src/DefinedTypes/Parameter{n}.xml"),
+            descriptor(&format!(r#"<DefinedType uuid="type{n}"><Properties><Name>Parameter{n}</Name><Type><v8:Type>cfg:CatalogRef.Demo</v8:Type></Type></Properties></DefinedType>"#)),
+        );
+    }
+    files
+}
+
+#[test]
+fn scm_command_budget_counts_groups_and_type_sets_without_losing_explicit_context() {
+    use std::path::Path;
+
+    for (definitions, omitted) in [
+        (1, false),
+        (30, false),
+        (31, true),
+        (40, true),
+        (1024, true),
+    ] {
+        let mut reads = Vec::new();
+        let reply =
+            contextual_snapshot(&command_budget_fixture(definitions), ITEM_FORM, &mut reads)
+                .unwrap();
+        assert_eq!(reply["automaticCommandsOmitted"], omitted, "{definitions}");
+        assert_eq!(reply["limited"], omitted, "{definitions}");
+        assert_eq!(
+            reads
+                .iter()
+                .filter(|path| path.starts_with("src/DefinedTypes/"))
+                .count(),
+            definitions.min(30),
+            "{definitions}: {reads:?}"
+        );
+        assert!(reads.len() < 50, "{definitions}: {reads:?}");
+        assert!(
+            reads
+                .iter()
+                .any(|path| path == "src/CommonCommands/Explicit.xml")
+        );
+        assert!(
+            reads
+                .iter()
+                .any(|path| path == "src/CommandGroups/Actions.xml")
+        );
+        assert!(
+            reads.iter().all(|path| {
+                Path::new(path).file_name().unwrap() == "eska.toml"
+                    || Path::new(path).extension().is_some_and(|ext| ext == "xml")
+            }),
+            "SCM must only read source descriptors: {reads:?}"
+        );
+        assert_command_budget_context(&reply, omitted);
+    }
+}
+
+fn assert_command_budget_context(reply: &Value, omitted: bool) {
+    assert_eq!(reply["automaticCommandsOmitted"], omitted);
+    assert_eq!(reply["limited"], omitted);
+    let root = &reply["model"]["root"];
+    let field = find(root, "RawName").unwrap();
+    assert!(
+        field["presentation"].to_string().contains("Удобное имя"),
+        "{field}"
+    );
+    let button = find(root, "Go").unwrap();
+    assert!(
+        button["presentation"].to_string().contains("Явная команда"),
+        "{button}"
+    );
+    assert_eq!(
+        reply["model"]
+            .to_string()
+            .contains("common-command:Implicit"),
+        !omitted
+    );
+}
+
+#[test]
+fn scm_command_budget_covers_direct_matches_recursive_and_missing_type_sets() {
+    for definitions in [40, 1024] {
+        for mode in ["mixed", "recursive", "missing"] {
+            let mut files = command_budget_fixture(definitions);
+            if mode == "mixed" {
+                let path = "src/CommonCommands/Implicit.xml";
+                let xml = String::from_utf8(files[path].clone()).unwrap().replace(
+                    "<CommandParameterType>",
+                    "<CommandParameterType><v8:Type>cfg:CatalogRef.Demo</v8:Type>",
+                );
+                files.insert(path.into(), xml.into_bytes());
+            } else if mode == "recursive" {
+                files.insert("src/CommonCommands/Implicit.xml".into(), descriptor(
+                    r#"<CommonCommand uuid="implicit"><Properties><Name>Implicit</Name><Group>CommandGroup.Actions</Group><CommandParameterType><v8:TypeSet>cfg:DefinedType.Parameter0</v8:TypeSet></CommandParameterType></Properties></CommonCommand>"#
+                ));
+                for n in 0..definitions - 1 {
+                    let next = n + 1;
+                    files.insert(format!("src/DefinedTypes/Parameter{n}.xml"), descriptor(&format!(
+                        r#"<DefinedType uuid="type{n}"><Properties><Name>Parameter{n}</Name><Type><v8:TypeSet>cfg:DefinedType.Parameter{next}</v8:TypeSet></Type></Properties></DefinedType>"#
+                    )));
+                }
+            } else {
+                files.retain(|path, _| !path.starts_with("src/DefinedTypes/"));
+            }
+            let mut reads = Vec::new();
+            let reply = contextual_snapshot(&files, ITEM_FORM, &mut reads).unwrap();
+            assert_command_budget_context(&reply, true);
+            // A direct match promotes all type sets at once. The queue's own dependency
+            // limit rejects 1024 pending definitions before any of them reach the reader.
+            let expected = if mode == "mixed" && definitions == 1024 {
+                0
+            } else {
+                30
+            };
+            assert_eq!(
+                reads
+                    .iter()
+                    .filter(|path| path.starts_with("src/DefinedTypes/"))
+                    .count(),
+                expected,
+                "{definitions}/{mode}: {reads:?}"
+            );
+            assert!(reads.len() < 50, "{definitions}/{mode}: {reads:?}");
+        }
+    }
 }

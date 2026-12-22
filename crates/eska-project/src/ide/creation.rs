@@ -12,7 +12,7 @@ use eska_project_core::project::{
         CreateRequest, CreationCapabilities, CreationError, CreationKind, CreationPlan,
         CreationResult, CreationSchema, PreparedCreate,
     },
-    metadata_model::{MetadataKind, ObjectId, PropertyKey},
+    metadata_model::{MetadataKind, ObjectId},
     metadata_workspace::{ProjectSession, PropertyEditError},
 };
 use serde_json::{Value, json};
@@ -74,7 +74,7 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     );
     if let Some(types) = result["primitiveTypes"].as_array_mut() {
         for (choice, native) in types.iter_mut().zip(&value.primitive_types) {
-            choice["caption"] = type_caption(labels, &native.key);
+            choice["caption"] = labels.type_caption(&native.key);
         }
     }
     result
@@ -88,7 +88,7 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
     result["kindOptions"] = kind_options(labels, &value.kinds);
     if let Some(references) = result["references"].as_array_mut() {
         for (choice, native) in references.iter_mut().zip(&value.references) {
-            choice["caption"] = type_caption(labels, &native.key);
+            choice["caption"] = labels.type_caption(&native.key);
         }
     }
     result
@@ -149,19 +149,6 @@ fn kind_options(labels: &Labels, kinds: &[CreationKind]) -> Value {
 
 fn kind_caption(labels: &Labels, kind: MetadataKind) -> Value {
     labels.caption(&format!("platform-kind-{}", kind.as_str()))
-}
-
-fn type_caption(labels: &Labels, key: &PropertyKey) -> Value {
-    let caption = |locale: &eska_presentation::localization::Localizer| {
-        locale
-            .type_caption(key)
-            .or_else(|| super::property_presentation::qualified_type_caption(locale, key))
-            .unwrap_or_else(|| key.name.clone())
-    };
-    json!({
-        "ru-RU":caption(&labels.ru),
-        "en-US":caption(&labels.en),
-    })
 }
 
 fn enum_caption(labels: &Labels, domain: &str, token: &str) -> Value {

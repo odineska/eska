@@ -6,7 +6,7 @@ mod types;
 mod xml;
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use super::{
     metadata_edit::{EditError, EditPlan, Replacement},
@@ -135,6 +135,9 @@ pub struct PreparedCreate {
     pub defined_type_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_type_target_snapshot: Option<String>,
+    /// Direct reference descriptors keyed by their exact logical identities.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reference_snapshots: BTreeMap<ObjectId, String>,
 }
 
 /// Preview retains the exact bytes for presentation; publication always rebuilds it from typed input.
@@ -144,7 +147,7 @@ pub struct CreationPlan {
     pub object_id: ObjectId,
     pub path: PathBuf,
     pub(crate) edit: EditPlan,
-    pub(crate) defined_type_sources: Vec<(PathBuf, String)>,
+    pub(crate) reference_sources: Vec<(PathBuf, String)>,
 }
 
 impl CreationPlan {

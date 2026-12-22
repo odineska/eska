@@ -2,14 +2,15 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use super::ProjectSession;
+use super::{ProjectSession, reference_descriptor};
 use crate::project::{
     ProjectType,
     metadata_create::{CORE, CreationReference, MD, XS},
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
+    metadata_parser,
 };
 
 type TargetSnapshot = (PathBuf, String);
@@ -67,7 +68,7 @@ impl ProjectSession {
             _ => return None,
         };
         let tag = descriptor.kind.designer_tag();
-        let doc = Document::parse(input).ok()?;
+        let doc = metadata_parser::parse_xml(input, metadata_parser::MAX_DESCRIPTOR_NODES).ok()?;
         let root = doc.root_element();
         if !root.has_tag_name((MD, "MetaDataObject")) {
             return None;
@@ -103,13 +104,10 @@ impl ProjectSession {
         if object.kind != MetadataKind::DefinedType || object.parent.is_some() {
             return None;
         }
-        let location = self.source.object_descriptor(id).ok()??;
-        let input = self.source.read_xml(&location.path).ok()??;
-        let doc = Document::parse(&input).ok()?;
+        let (location, input) = metadata_parser::descriptor_source(&self.source, id).ok()?;
+        let doc = reference_descriptor(&input, &location.path, id).ok()?;
         let root = doc.root_element();
-        if !root.has_tag_name((MD, "MetaDataObject"))
-            || root.attribute("version") != Some(profile.xml_version())
-        {
+        if root.attribute("version") != Some(profile.xml_version()) {
             return None;
         }
         let description = type_description(root, &object.name)?;
@@ -162,13 +160,10 @@ impl ProjectSession {
         if target.kind != kind || target.parent.is_some() || target.name != name {
             return None;
         }
-        let location = self.source.object_descriptor(&id).ok()??;
-        let input = self.source.read_xml(&location.path).ok()??;
-        let doc = Document::parse(&input).ok()?;
+        let (location, input) = metadata_parser::descriptor_source(&self.source, &id).ok()?;
+        let doc = reference_descriptor(&input, &location.path, &id).ok()?;
         let root = doc.root_element();
-        if !root.has_tag_name((MD, "MetaDataObject"))
-            || root.attribute("version") != Some(profile.xml_version())
-        {
+        if root.attribute("version") != Some(profile.xml_version()) {
             return None;
         }
         let item = one(root, MD, kind.designer_tag())?;

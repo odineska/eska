@@ -5,7 +5,8 @@ use eska_project_core::project::{
     configurator::{ChildrenState, TreeLabel, TreeNode},
     designer_source::{SourceLocation, SourceRole},
     metadata_model::{
-        CollectionKind, MetadataKind, MetadataProperty, MetadataValue, NodeId, ValueIssue,
+        CollectionKind, MetadataKind, MetadataProperty, MetadataValue, NodeId, PropertyKey,
+        ValueIssue,
     },
     metadata_parser::{Diagnostic, LocatedProperty, ParseIssue},
     metadata_workspace::{
@@ -30,6 +31,23 @@ impl Labels {
     pub(super) fn caption(&self, key: &str) -> Value {
         json!({"ru-RU":self.ru.text(key),"en-US":self.en.text(key)})
     }
+
+    /// Editable choices always retain a readable fallback for each locale independently.
+    pub(super) fn type_caption(&self, key: &PropertyKey) -> Value {
+        let caption = |locale: &Localizer| {
+            localized_type_caption(locale, key).unwrap_or_else(|| key.name.clone())
+        };
+        json!({"ru-RU":caption(&self.ru),"en-US":caption(&self.en)})
+    }
+
+    /// Optional DTO annotations require a known caption in both locales.
+    fn known_type_caption(&self, key: &PropertyKey) -> Option<Value> {
+        translations(
+            localized_type_caption(&self.ru, key),
+            localized_type_caption(&self.en, key),
+        )
+    }
+
     pub(super) fn label(&self, value: &TreeLabel) -> Value {
         match value {
             TreeLabel::Name(text) => json!({"kind":"name","text":text}),
@@ -82,6 +100,13 @@ impl Labels {
         }
         result
     }
+}
+
+/// Platform vocabulary takes precedence over generated configuration type names.
+fn localized_type_caption(locale: &Localizer, key: &PropertyKey) -> Option<String> {
+    locale
+        .type_caption(key)
+        .or_else(|| super::property_presentation::qualified_type_caption(locale, key))
 }
 
 /// Node identities are discriminated by role, never by a localized label or source path.
@@ -161,7 +186,6 @@ pub(super) fn standard_attribute_property(
     label: &TreeLabel,
     value: &MetadataProperty,
 ) -> Value {
-    use eska_project_core::project::metadata_model::PropertyKey;
     let root = PropertyKey {
         namespace: Some("http://v8.1c.ru/8.3/MDClasses".into()),
         name: "StandardAttributes".into(),
@@ -187,8 +211,8 @@ pub(super) fn standard_attribute_property(
 fn field<'a>(
     labels: &Labels,
     owner: MetadataKind,
-    root: &eska_project_core::project::metadata_model::PropertyKey,
-    path: &mut Vec<&'a eska_project_core::project::metadata_model::PropertyKey>,
+    root: &PropertyKey,
+    path: &mut Vec<&'a PropertyKey>,
     value: &'a MetadataProperty,
 ) -> Value {
     let mut content = match &value.value {
@@ -233,14 +257,7 @@ fn field<'a>(
             }),
         ),
         MetadataValue::QualifiedText { key, .. } => {
-            let builtin = translations(
-                labels.ru.type_caption(key).or_else(|| {
-                    super::property_presentation::qualified_type_caption(&labels.ru, key)
-                }),
-                labels.en.type_caption(key).or_else(|| {
-                    super::property_presentation::qualified_type_caption(&labels.en, key)
-                }),
-            );
+            let builtin = labels.known_type_caption(key);
             // User-defined XDTO names are meaningful; their arbitrary XML prefixes are not labels.
             builtin.or_else(|| {
                 matches!(
@@ -274,12 +291,7 @@ fn field<'a>(
     result
 }
 
-fn qualifier(
-    labels: &Labels,
-    field: &MetadataProperty,
-    key: &eska_project_core::project::metadata_model::PropertyKey,
-    text: &str,
-) -> Value {
+fn qualifier(labels: &Labels, field: &MetadataProperty, key: &PropertyKey, text: &str) -> Value {
     let mut qualifier = json!({"key":key,"value":text});
     if key.namespace.is_none() && matches!(key.name.as_str(), "name" | "width")
         || key.namespace.as_deref() == Some("http://www.w3.org/2001/XMLSchema-instance")
@@ -390,4 +402,122 @@ pub fn picture(preview: &eska_project_core::project::designer_source::PicturePre
         PicturePreview::Failed(PictureError::Unavailable) => "unavailable",
     };
     json!({"status":status})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ide::{creation, editing};
+    use eska_project_core::project::{
+        metadata_create::{self, CreationReference, CreationSchema},
+        metadata_model::ObjectId,
+        metadata_workspace::PropertyTypeChoice,
+    };
+
+    fn qualified_property(name: &str, key: &PropertyKey) -> MetadataProperty {
+        MetadataProperty {
+            key: PropertyKey {
+                namespace: Some("http://v8.1c.ru/8.3/MDClasses".into()),
+                name: name.into(),
+            },
+            qualifiers: Vec::new(),
+            value: MetadataValue::QualifiedText {
+                text: format!("prefix:{}", key.name),
+                key: key.clone(),
+            },
+        }
+    }
+
+    #[test]
+    fn primitive_type_captions_match_without_changing_keys() {
+        let labels = Labels::new().unwrap();
+        let capabilities = metadata_create::capabilities();
+        let wire = creation::capabilities(&labels, &capabilities);
+        for (choice, native) in wire["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&capabilities.primitive_types)
+        {
+            let editing = editing::type_choice(
+                &labels,
+                &PropertyTypeChoice {
+                    key: native.key.clone(),
+                    object: None,
+                },
+            );
+            let property = property_record(
+                &labels,
+                MetadataKind::Document,
+                &qualified_property("Type", &native.key),
+            );
+            assert_eq!(choice["key"], json!(native.key));
+            assert_eq!(editing["key"], choice["key"]);
+            assert_eq!(editing["caption"], choice["caption"]);
+            assert_eq!(property["value"]["caption"], choice["caption"]);
+        }
+    }
+
+    #[test]
+    fn generated_type_captions_keep_keys_and_unknown_dto_fallbacks() {
+        let labels = Labels::new().unwrap();
+        let capabilities = metadata_create::capabilities();
+        let owner: ObjectId = serde_json::from_value(json!("document:Заявка")).unwrap();
+        for (namespace, name, known) in [
+            (
+                "http://v8.1c.ru/8.1/data/enterprise/current-config",
+                "DocumentRef.Заявка",
+                true,
+            ),
+            (
+                "http://v8.1c.ru/8.1/data/enterprise/current-config",
+                "UnknownType.Заявка",
+                false,
+            ),
+            ("urn:user-defined", "DocumentRef.Заявка", false),
+        ] {
+            let key = PropertyKey {
+                namespace: Some(namespace.into()),
+                name: name.into(),
+            };
+            let schema = CreationSchema {
+                owner: owner.clone(),
+                snapshot: "snapshot".into(),
+                writable: true,
+                capabilities: capabilities.clone(),
+                kinds: Vec::new(),
+                references: vec![CreationReference {
+                    object: owner.clone(),
+                    kind: MetadataKind::Document,
+                    name: "Заявка".into(),
+                    key: key.clone(),
+                }],
+                languages: Vec::new(),
+            };
+            let creation = creation::schema(&labels, &schema);
+            let editing = editing::type_choice(
+                &labels,
+                &PropertyTypeChoice {
+                    key: key.clone(),
+                    object: None,
+                },
+            );
+            let caption = &creation["references"][0]["caption"];
+            assert_eq!(creation["references"][0]["key"], json!(key));
+            assert_eq!(editing["key"], json!(key));
+            assert_eq!(&editing["caption"], caption);
+            for field in ["Type", "XDTOValueType", "XDTOReturningValueType"] {
+                let property = qualified_property(field, &key);
+                let wire = property_record(&labels, MetadataKind::Document, &property);
+                assert_eq!(wire["key"], json!(property.key));
+                assert_eq!(wire["value"]["text"], format!("prefix:{name}"));
+                if known || field != "Type" {
+                    assert_eq!(&wire["value"]["caption"], caption);
+                } else {
+                    assert!(wire["value"].get("caption").is_none());
+                    assert_eq!(caption, &json!({"ru-RU":name,"en-US":name}));
+                }
+            }
+        }
+    }
 }

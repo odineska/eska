@@ -8,7 +8,7 @@ use super::{
     presentation::{literal, metadata_property},
     resources::{configuration_objects, has_readable_reference},
 };
-use crate::project::metadata_model::{MetadataKind, ObjectId, PropertyKey};
+use crate::project::metadata_model::{MetadataKind, PropertyKey};
 
 pub(super) const fn supports_creation(kind: MetadataKind) -> bool {
     matches!(
@@ -38,11 +38,16 @@ pub(super) fn commands(
     let Some(basis) = basis(owner_type) else {
         return Vec::new();
     };
-    let mut seen = HashSet::<&ObjectId>::new();
+    let mut loaded = resources
+        .iter()
+        .flat_map(|resource| &resource.descriptor.objects)
+        .filter(|object| supports_creation(object.metadata.kind()))
+        .map(|object| object.metadata.id())
+        .collect::<HashSet<_>>();
     resources
         .iter()
         .flat_map(|resource| configuration_objects(&resource.descriptor))
-        .filter(|reference| supports_creation(reference.kind) && seen.insert(&reference.id))
+        .filter(|reference| loaded.remove(&reference.id))
         .filter_map(|reference| {
             let (resource, object) = effective_metadata(&reference.id, resources)?;
             let property = metadata_property(object, "BasedOn", resources)?;

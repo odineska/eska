@@ -25,6 +25,13 @@ struct Reads {
     fetch: Read,
     files: HashSet<PathBuf>,
     bytes: usize,
+    budget: ReadBudget,
+}
+
+enum ReadBudget {
+    Required,
+    Optional(usize),
+    Exhausted,
 }
 
 impl std::fmt::Debug for SnapshotFiles {
@@ -50,12 +57,36 @@ impl SnapshotFiles {
                 fetch: Box::new(fetch),
                 files: HashSet::new(),
                 bytes: 0,
+                budget: ReadBudget::Required,
             }),
         })
     }
 
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Limit additional fetches across every layer of a single synchronous resolution.
+    /// Return no result on exhaustion, even if a nested optional lookup handled the error.
+    pub(crate) fn with_read_budget<T>(
+        &self,
+        limit: usize,
+        resolve: impl FnOnce() -> T,
+    ) -> Result<Option<T>, SourceError> {
+        let lock = || {
+            self.reads.lock().map_err(|_| SourceError::Io {
+                path: PathBuf::new(),
+                source: io::Error::other("snapshot reader"),
+            })
+        };
+        {
+            let mut reads = lock()?;
+            let remaining = MAX_FILES.saturating_sub(reads.files.len());
+            reads.budget = ReadBudget::Optional(limit.min(remaining));
+        }
+        let result = resolve();
+        let budget = std::mem::replace(&mut lock()?.budget, ReadBudget::Required);
+        Ok((!matches!(budget, ReadBudget::Exhausted)).then_some(result))
     }
 
     pub(crate) fn hydrate(&self, target: &Path) -> Result<(), SourceError> {
@@ -84,6 +115,14 @@ impl SnapshotFiles {
             .map_err(|_| failure(io::Error::other("snapshot reader")))?;
         if reads.files.contains(relative) {
             return Ok(());
+        }
+        match &mut reads.budget {
+            ReadBudget::Required => {}
+            ReadBudget::Optional(0) | ReadBudget::Exhausted => {
+                reads.budget = ReadBudget::Exhausted;
+                return Err(failure(io::Error::other("optional snapshot input count")));
+            }
+            ReadBudget::Optional(remaining) => *remaining -= 1,
         }
         if reads.files.len() >= MAX_FILES {
             return Err(failure(io::Error::other("snapshot input count")));
@@ -141,6 +180,37 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn optional_fetch_limit_counts_new_paths_even_when_absent() {
+        let called = Arc::new(AtomicUsize::new(0));
+        let observed = called.clone();
+        let files = SnapshotFiles::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        })
+        .unwrap();
+        let read = |path: &str| files.hydrate(&files.root().join(path));
+        read("required.xml").unwrap();
+        let within = files
+            .with_read_budget(1, || {
+                read("required.xml").unwrap();
+                read("first.xml").unwrap();
+                read("first.xml").unwrap();
+            })
+            .unwrap();
+        assert_eq!(within, Some(()));
+        let exceeded = files
+            .with_read_budget(1, || {
+                read("second.xml").unwrap();
+                assert!(read("third.xml").is_err());
+            })
+            .unwrap();
+        assert_eq!(exceeded, None);
+        assert_eq!(called.load(Ordering::SeqCst), 3);
+        read("third.xml").unwrap();
+        assert_eq!(called.load(Ordering::SeqCst), 4);
+    }
 
     #[test]
     fn only_reads_regular_relative_paths_and_retains_absences() {

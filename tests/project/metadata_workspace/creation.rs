@@ -298,6 +298,85 @@ fn reference_targets_and_root_declarations_are_reread_before_publication() {
 }
 
 #[test]
+fn direct_reference_publication_holds_the_target_lease_and_binds_exact_source_bytes() {
+    use crate::backend::project::source_lock::SourceLease;
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = object(MetadataKind::Document, "Продажа", None);
+    let target = object(MetadataKind::Catalog, "Контрагенты", None);
+    let mut input = request(project, &owner, "Покупатель");
+    input.types = vec![CreateType::Reference {
+        object: target.clone(),
+    }];
+    let plan = project.preview_create(&input).unwrap();
+    let path = source.join("Catalogs/Контрагенты.xml");
+    let xml = fs::read_to_string(&path).unwrap();
+    assert_eq!(plan.prepared.reference_snapshots[&target], snapshot(&xml));
+    let before = bytes(&source);
+    let lease = SourceLease::acquire(&directory.0, std::slice::from_ref(&path)).unwrap();
+    assert!(matches!(
+        project.apply_create(&plan.prepared),
+        Err(CreationError::Edit(EditError::Busy))
+    ));
+    assert_eq!(bytes(&source), before);
+    drop(lease);
+    fs::write(&path, format!("{xml}<!-- updated -->")).unwrap();
+    assert!(matches!(
+        project.preview_prepared_create(&plan.prepared),
+        Err(CreationError::Edit(EditError::Conflict))
+    ));
+    fs::write(&path, xml).unwrap();
+    project.apply_create(&plan.prepared).unwrap();
+    assert_eq!(
+        fs::read_to_string(source.join(&plan.path)).unwrap(),
+        plan.output()
+    );
+}
+
+#[test]
+fn unverified_combinations_do_not_receive_native_fill_checking() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = object(MetadataKind::Document, "Продажа", None);
+    let mut input = request(project, &owner, "Вариант");
+    let document = CreateType::Reference { object: owner };
+    let catalog = CreateType::Reference {
+        object: object(MetadataKind::Catalog, "Контрагенты", None),
+    };
+    let enumeration = CreateType::Reference {
+        object: object(MetadataKind::Enum, "Состояния", None),
+    };
+    let fixed = CreateType::String {
+        length: 12,
+        fixed: true,
+    };
+    for types in [
+        vec![document.clone(), enumeration.clone()],
+        vec![document.clone(), input.types[0].clone()],
+        vec![catalog.clone(), fixed.clone()],
+        vec![enumeration.clone(), fixed],
+        vec![catalog.clone(), CreateType::Boolean {}],
+        vec![document, catalog, enumeration],
+    ] {
+        input.types = types;
+        for _ in 0..2 {
+            let plan = project.preview_create(&input).unwrap();
+            assert!(
+                !plan.output().contains("<FillChecking>"),
+                "{:?}",
+                input.types
+            );
+            input.types.reverse();
+        }
+    }
+}
+
+#[test]
 fn structural_creation_invalidates_previous_scalar_history_without_deleting_new_metadata() {
     let directory = TestDir::new();
     fixture(&directory.0, "configuration");
