@@ -139,7 +139,11 @@ fn add(
                 .as_deref()
                 .ok_or_else(|| arguments::required(&["owner"]))?,
         )?;
-        let schema = project.creation_schema(&owner).map_err(shared::failure)?;
+        // The type was supplied explicitly. Enumerating every definition here
+        // is redundant; preview checks the selected definition and its targets.
+        let schema = project
+            .creation_request_schema(&owner)
+            .map_err(shared::failure)?;
         arguments::request(args, &schema)?
     };
     let plan = project.preview_create(&request).map_err(shared::failure)?;

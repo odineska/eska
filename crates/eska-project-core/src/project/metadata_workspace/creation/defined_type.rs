@@ -18,6 +18,9 @@ use crate::project::{
 
 type TargetSnapshot = (PathBuf, String);
 const MAX_NAMED_REFERENCE_MEMBERS: usize = 64;
+// BuhMFO contains real 330-member catalog and 132-member mixed definitions.
+// Only the independently verified pure Catalog/Document family may exceed 64.
+const MAX_LARGE_REFERENCE_MEMBERS: usize = 512;
 const DISCOVERY_MAX_WORKERS: usize = 8;
 const DISCOVERY_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -142,14 +145,20 @@ impl ProjectSession {
         profile: DefinedTypeProfile,
     ) -> Option<DefinedChoice> {
         let spec = self.defined_spec(id, profile)?;
-        let mut resolved = BTreeMap::new();
-        for (kind, name) in spec.members {
-            let target = self.reference_target(kind, &name, profile)?;
-            let id = ObjectId::from_parts(None, kind.as_str(), &name);
-            if resolved.insert(id, target).is_some() {
-                return None;
-            }
+        let resolved = self.resolve_reference_targets(&spec.members, profile, |target, profile| {
+            target
+                .valid(profile)
+                .then(|| (target.path.clone(), snapshot(&target.input)))
+        });
+        if resolved.len() != spec.members.len() {
+            return None;
         }
+        let resolved = resolved
+            .into_iter()
+            .map(|((kind, name), target)| {
+                (ObjectId::from_parts(None, kind.as_str(), &name), target)
+            })
+            .collect();
         Some(DefinedChoice {
             reference: spec.reference,
             path: spec.path,
@@ -169,7 +178,23 @@ impl ProjectSession {
             .filter_map(|object| self.defined_spec(&object.id, profile))
             .collect();
         let members: BTreeSet<_> = specs.iter().flat_map(|spec| spec.members.iter()).collect();
-        let mut valid = BTreeSet::new();
+        let valid = self.resolve_reference_targets(members, profile, TargetInput::checked);
+        specs
+            .into_iter()
+            .filter(|spec| spec.members.iter().all(|member| valid.contains_key(member)))
+            .map(|spec| spec.reference)
+            .collect()
+    }
+
+    /// Both discovery and the actual plan validate the same target bytes in
+    /// bounded independent batches. Only a plan retains content snapshots.
+    fn resolve_reference_targets<'a, T: Send>(
+        &self,
+        members: impl IntoIterator<Item = &'a ReferenceMember>,
+        profile: DefinedTypeProfile,
+        verify: impl Fn(&TargetInput, DefinedTypeProfile) -> Option<T> + Sync,
+    ) -> BTreeMap<ReferenceMember, T> {
+        let mut valid = BTreeMap::new();
         let max_workers = std::thread::available_parallelism()
             .map_or(1, |count| count.get().min(DISCOVERY_MAX_WORKERS));
         let mut batch = Vec::new();
@@ -182,24 +207,20 @@ impl ProjectSession {
                 && (batch.len() == max_workers
                     || bytes + target.input.len() > DISCOVERY_BATCH_BYTES)
             {
-                valid.extend(validate_batch(std::mem::take(&mut batch), profile));
+                valid.extend(validate_batch(std::mem::take(&mut batch), profile, &verify));
                 bytes = 0;
             }
             if target.input.len() >= DISCOVERY_BATCH_BYTES {
-                if target.valid(profile) {
-                    valid.insert(target.member);
+                if let Some(value) = verify(&target, profile) {
+                    valid.insert(target.member, value);
                 }
             } else {
                 bytes += target.input.len();
                 batch.push(target);
             }
         }
-        valid.extend(validate_batch(batch, profile));
-        specs
-            .into_iter()
-            .filter(|spec| spec.members.iter().all(|member| valid.contains(member)))
-            .map(|spec| spec.reference)
-            .collect()
+        valid.extend(validate_batch(batch, profile, &verify));
+        valid
     }
 
     fn defined_spec(&self, id: &ObjectId, profile: DefinedTypeProfile) -> Option<DefinedSpec> {
@@ -242,18 +263,6 @@ impl ProjectSession {
         })
     }
 
-    fn reference_target(
-        &self,
-        kind: MetadataKind,
-        name: &str,
-        profile: DefinedTypeProfile,
-    ) -> Option<TargetSnapshot> {
-        let target = self.read_reference_target(kind, name)?;
-        target
-            .valid(profile)
-            .then(|| (target.path, snapshot(&target.input)))
-    }
-
     fn read_reference_target(&self, kind: MetadataKind, name: &str) -> Option<TargetInput> {
         let id = ObjectId::from_parts(None, kind.as_str(), name);
         let target = self.objects.get(&id)?;
@@ -291,14 +300,17 @@ impl TargetInput {
     }
 }
 
-fn validate_batch(batch: Vec<TargetInput>, profile: DefinedTypeProfile) -> Vec<ReferenceMember> {
+fn validate_batch<T: Send>(
+    batch: Vec<TargetInput>,
+    profile: DefinedTypeProfile,
+    verify: &(impl Fn(&TargetInput, DefinedTypeProfile) -> Option<T> + Sync),
+) -> Vec<(ReferenceMember, T)> {
     // A single very large descriptor is always validated alone; small batches
     // avoid launching workers for tiny projects or tiny XML payloads.
     if batch.len() < 2 || batch.iter().map(|target| target.input.len()).sum::<usize>() < 32 * 1024 {
         return batch
             .into_iter()
-            .filter(|target| target.valid(profile))
-            .map(|target| target.member)
+            .filter_map(|target| verify(&target, profile).map(|value| (target.member, value)))
             .collect();
     }
     std::thread::scope(|scope| {
@@ -308,11 +320,14 @@ fn validate_batch(batch: Vec<TargetInput>, profile: DefinedTypeProfile) -> Vec<R
         let mut valid = Vec::new();
         for target in &batch {
             match std::thread::Builder::new().spawn_scoped(scope, move || {
-                target.valid(profile).then(|| target.member.clone())
+                verify(target, profile).map(|value| (target.member.clone(), value))
             }) {
                 Ok(worker) => workers.push(worker),
-                Err(_) if target.valid(profile) => valid.push(target.member.clone()),
-                Err(_) => {}
+                Err(_) => {
+                    if let Some(value) = verify(target, profile) {
+                        valid.push((target.member.clone(), value));
+                    }
+                }
             }
         }
         valid.extend(
@@ -335,9 +350,9 @@ fn reference_members<'a>(
     let count = description
         .children()
         .filter(Node::is_element)
-        .take(MAX_NAMED_REFERENCE_MEMBERS + 2)
+        .take(MAX_LARGE_REFERENCE_MEMBERS + 2)
         .count();
-    if !(1..=MAX_NAMED_REFERENCE_MEMBERS + 1).contains(&count)
+    if !(1..=MAX_LARGE_REFERENCE_MEMBERS + 1).contains(&count)
         || !plain_children(description, count)
     {
         return None;
@@ -361,7 +376,12 @@ fn reference_members<'a>(
     }
     let kind = members.first()?.0;
     let type_count = members.len() + usize::from(has_string);
-    if type_count > MAX_NAMED_REFERENCE_MEMBERS
+    if type_count > MAX_LARGE_REFERENCE_MEMBERS
+        || (type_count > MAX_NAMED_REFERENCE_MEMBERS
+            && (has_string
+                || members.iter().any(|(kind, _)| {
+                    !matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
+                })))
         || (type_count > 1 && profile != DefinedTypeProfile::Attribute220)
     {
         return None;
@@ -550,12 +570,15 @@ mod tests {
                 input,
             }
         };
-        let batch = vec![
-            make("First", "2.20", false),
-            make("Old", "2.22", false),
-            make("Borrowed", "2.20", true),
-            make("Last", "2.20", false),
-        ];
+        let make_batch = || {
+            vec![
+                make("First", "2.20", false),
+                make("Old", "2.22", false),
+                make("Borrowed", "2.20", true),
+                make("Last", "2.20", false),
+            ]
+        };
+        let batch = make_batch();
         let expected: Vec<_> = batch
             .iter()
             .filter(|target| target.valid(DefinedTypeProfile::Attribute220))
@@ -563,10 +586,38 @@ mod tests {
             .collect();
         assert_eq!(expected.len(), 2);
         assert_eq!(
-            validate_batch(batch, DefinedTypeProfile::Attribute220)
-                .into_iter()
-                .collect::<BTreeSet<_>>(),
+            validate_batch(
+                batch,
+                DefinedTypeProfile::Attribute220,
+                &TargetInput::checked
+            )
+            .into_iter()
+            .map(|(member, ())| member)
+            .collect::<BTreeSet<_>>(),
             expected.into_iter().collect::<BTreeSet<_>>()
         );
+        let batch = make_batch();
+        let expected: BTreeMap<_, _> = batch
+            .iter()
+            .filter(|target| target.valid(DefinedTypeProfile::Attribute220))
+            .map(|target| {
+                (
+                    target.member.clone(),
+                    (target.path.clone(), snapshot(&target.input)),
+                )
+            })
+            .collect();
+        let actual: BTreeMap<_, _> = validate_batch(
+            batch,
+            DefinedTypeProfile::Attribute220,
+            &|target, profile| {
+                target
+                    .valid(profile)
+                    .then(|| (target.path.clone(), snapshot(&target.input)))
+            },
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(actual, expected);
     }
 }

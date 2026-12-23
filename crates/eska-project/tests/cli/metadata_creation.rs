@@ -924,16 +924,13 @@ fn composite_named_references_remain_closed_for_registers_other_families_and_xml
     assert!(!offers_named_type(&root, "catalog:Goods", id));
 }
 
-#[test]
-fn named_composite_limit_validates_and_leases_last_member_without_rewriting_definition() {
+fn declare_large_reference_members(root: &TestDir) -> Vec<(String, String, std::path::PathBuf)> {
     use std::fmt::Write as _;
-    let root = fixture();
     let source = root.0.join("src");
-    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
     let config = source.join("Configuration.xml");
     let mut declarations = String::new();
     let mut members = Vec::new();
-    for i in 0..64 {
+    for i in 0..512 {
         let (tag, folder, family, kind) = if i % 2 == 0 {
             ("Catalog", "Catalogs", "CatalogRef", "catalog")
         } else {
@@ -942,7 +939,14 @@ fn named_composite_limit_validates_and_leases_last_member_without_rewriting_defi
         let name = format!("Member{i:02}");
         write!(declarations, "<{tag}>{name}</{tag}>").unwrap();
         let file = source.join(format!("{folder}/{name}.xml"));
-        fs::write(&file, descriptor(tag, &name, i + 10, "", "")).unwrap();
+        fs::write(
+            &file,
+            descriptor(tag, &name, 1, "", "").replace(
+                "11111111-1111-4111-8111-000000000001",
+                &format!("11111111-1111-4111-8111-{:012}", i + 1000),
+            ),
+        )
+        .unwrap();
         members.push((format!("{family}.{name}"), format!("{kind}:{name}"), file));
     }
     let decl = fs::read_to_string(&config).unwrap();
@@ -954,6 +958,15 @@ fn named_composite_limit_validates_and_leases_last_member_without_rewriting_defi
         ),
     )
     .unwrap();
+    members
+}
+
+#[test]
+fn named_composite_limit_validates_and_leases_last_member_without_rewriting_definition() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let members = declare_large_reference_members(&root);
     let owner = "document:Sale";
     let id = "defined-type:SharedReference";
     let type_members: Vec<_> = members.iter().map(|(name, _, _)| name.as_str()).collect();
@@ -962,8 +975,17 @@ fn named_composite_limit_validates_and_leases_last_member_without_rewriting_defi
         append_named_reference_members(&single, &type_members),
     )
     .unwrap();
-    assert!(!offers_named_type(&root, owner, id)); // 65 distinct members
-    let named = append_named_reference_members(&single, &type_members[..63]);
+    assert!(!offers_named_type(&root, owner, id)); // 513 distinct members
+    declare_enum(&root);
+    let mut other_members = type_members[..63].to_vec();
+    other_members.push("EnumRef.Status");
+    fs::write(
+        &definition,
+        append_named_reference_members(&single, &other_members),
+    )
+    .unwrap();
+    assert!(!offers_named_type(&root, owner, id));
+    let named = append_named_reference_members(&single, &type_members[..511]);
     fs::write(&definition, &named).unwrap();
     assert!(offers_named_type(&root, owner, id));
     let args = [
@@ -986,11 +1008,11 @@ fn named_composite_limit_validates_and_leases_last_member_without_rewriting_defi
     let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
         .as_object()
         .unwrap();
-    assert_eq!(snapshots.len(), 64);
-    for (_, id, _) in &members[..63] {
+    assert_eq!(snapshots.len(), 512);
+    for (_, id, _) in &members[..511] {
         assert!(snapshots[id].is_string());
     }
-    let (_, last_id, last) = &members[62];
+    let (_, last_id, last) = &members[510];
     let original = fs::read_to_string(last).unwrap();
     fs::write(
         last,

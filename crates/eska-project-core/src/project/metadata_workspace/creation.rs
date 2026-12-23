@@ -27,6 +27,20 @@ impl ProjectSession {
             .creation_schema_current(owner, true)
     }
 
+    /// Obtain defaults and the owner snapshot for an explicitly typed request.
+    /// Unlike the interactive schema, this does not enumerate named types:
+    /// preview validates the requested reference and every target descriptor.
+    ///
+    /// # Errors
+    /// Rejects unavailable owners, unsupported project contexts and invalid source descriptors.
+    pub fn creation_request_schema(
+        &mut self,
+        owner: &ObjectId,
+    ) -> Result<CreationSchema, CreationError> {
+        self.creation_current()?
+            .creation_schema_current(owner, false)
+    }
+
     /// Allocate native identities and compute a complete source plan from semantic input.
     ///
     /// # Errors
