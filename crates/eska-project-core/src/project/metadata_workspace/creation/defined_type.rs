@@ -125,13 +125,7 @@ impl ProjectSession {
             {
                 Some(DefinedTypeProfile::Attribute220)
             }
-            ("2.22", MetadataKind::Catalog, None)
-                if one(item, MD, "Properties")
-                    .is_some_and(|properties| !has_borrowed_identity(properties)) =>
-            {
-                Some(DefinedTypeProfile::AttributeCatalogReference222)
-            }
-            ("2.22", MetadataKind::Document, column)
+            ("2.22", MetadataKind::Catalog | MetadataKind::Document, column)
                 if one(item, MD, "Properties")
                     .is_some_and(|properties| !has_borrowed_identity(properties))
                     && column.is_none_or(|name| declared_tabular_section(item, name)) =>

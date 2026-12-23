@@ -1536,7 +1536,7 @@ fn xml_222_document_attribute_accepts_only_a_same_version_named_catalog_referenc
 }
 
 #[test]
-fn xml_222_document_column_keeps_the_named_catalog_reference_and_existing_fields() {
+fn xml_222_document_and_catalog_columns_keep_the_named_catalog_reference_and_existing_fields() {
     let root = fixture();
     let source = root.0.join("src");
     let config = source.join("Configuration.xml");
@@ -1560,27 +1560,26 @@ fn xml_222_document_column_keeps_the_named_catalog_reference_and_existing_fields
             None,
             true,
         );
+        json_output(
+            &root,
+            "en",
+            &[
+                "add",
+                "attribute",
+                "--owner",
+                &format!("{owner}/tabular-section:Items"),
+                "--name",
+                "Description",
+                "--type",
+                "string",
+                "--no-input",
+                "--format",
+                "json",
+            ],
+            None,
+            true,
+        );
     }
-    let owner = "document:Sale/tabular-section:Items";
-    json_output(
-        &root,
-        "en",
-        &[
-            "add",
-            "attribute",
-            "--owner",
-            owner,
-            "--name",
-            "Description",
-            "--type",
-            "string",
-            "--no-input",
-            "--format",
-            "json",
-        ],
-        None,
-        true,
-    );
     fs::write(
         &config,
         fs::read_to_string(&config).unwrap().replace(
@@ -1603,40 +1602,40 @@ fn xml_222_document_column_keeps_the_named_catalog_reference_and_existing_fields
         .replace("2.20", "2.22");
     fs::write(&definition, &named).unwrap();
     let id = "defined-type:SharedCatalog";
-    assert!(offers_named_type(&root, owner, id));
-    assert!(!offers_named_type(
-        &root,
-        "catalog:Goods/tabular-section:Items",
-        id
-    ));
-    let original = fs::read_to_string(&document).unwrap();
-    let dry_run = [
-        "add",
-        "attribute",
-        "--owner",
-        owner,
-        "--name",
-        "Buyer",
-        "--type",
-        "reference",
-        "--reference",
-        id,
-        "--dry-run",
-        "--no-input",
-        "--format",
-        "json",
-    ];
-    let fresh = json_output(&root, "en", &dry_run, None, true);
-    assert_eq!(fs::read_to_string(&document).unwrap(), original);
-    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
-    json_output(&root, "en", &apply, Some(&fresh), true);
-    let after = fs::read_to_string(&document).unwrap();
-    let (original_head, _) = original.split_once("<TabularSection").unwrap();
-    let (new_head, column_contents) = after.split_once("<TabularSection").unwrap();
-    assert_eq!(original_head, new_head);
-    assert!(column_contents.contains("<Name>Description</Name>"));
-    assert!(column_contents.contains("cfg:DefinedType.SharedCatalog"));
-    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+    for (owner, target) in [
+        ("document:Sale/tabular-section:Items", &document),
+        ("catalog:Goods/tabular-section:Items", &catalog),
+    ] {
+        assert!(offers_named_type(&root, owner, id));
+        let original = fs::read_to_string(target).unwrap();
+        let dry_run = [
+            "add",
+            "attribute",
+            "--owner",
+            owner,
+            "--name",
+            "Buyer",
+            "--type",
+            "reference",
+            "--reference",
+            id,
+            "--dry-run",
+            "--no-input",
+            "--format",
+            "json",
+        ];
+        let fresh = json_output(&root, "en", &dry_run, None, true);
+        assert_eq!(fs::read_to_string(target).unwrap(), original);
+        let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+        json_output(&root, "en", &apply, Some(&fresh), true);
+        let after = fs::read_to_string(target).unwrap();
+        let (original_head, _) = original.split_once("<TabularSection").unwrap();
+        let (new_head, column_contents) = after.split_once("<TabularSection").unwrap();
+        assert_eq!(original_head, new_head);
+        assert!(column_contents.contains("<Name>Description</Name>"));
+        assert!(column_contents.contains("cfg:DefinedType.SharedCatalog"));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+    }
 }
 
 #[test]
