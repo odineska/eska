@@ -4194,3 +4194,65 @@ fn named_dimension_document_and_mixed_reference_types_are_available() {
         fs::write(&reg, &original).unwrap();
     }
 }
+
+#[test]
+fn dimension_primitive_definitions_preserve_native_key_qualifiers() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let reg = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&reg).unwrap();
+    let make_string = |length, allowed| {
+        single.replace("<v8:Type>own:CatalogRef.Goods</v8:Type>", &format!("<v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>{allowed}</v8:AllowedLength></v8:StringQualifiers>"))
+    };
+    let make_number = |digits, fraction, sign| {
+        single.replace("<Type xmlns:own='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>own:CatalogRef.Goods</v8:Type></Type>", &named_decimal_xml(sign,digits,fraction))
+    };
+    for invalid in [
+        make_string(0, "Variable"),
+        make_string(201, "Variable"),
+        make_string(10, "Fixed"),
+        make_number(10, 1, "Nonnegative"),
+        make_number(19, 0, "Any"),
+        make_number(18, 0, "Nonnegative"),
+    ] {
+        assert_ne!(invalid, single);
+        fs::write(&definition, &invalid).unwrap();
+        assert_eq!(
+            json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true)["result"]["writable"],
+            false
+        );
+        json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    }
+    for named in [
+        make_string(1, "Variable"),
+        make_string(10, "Variable"),
+        make_string(36, "Variable"),
+        make_string(200, "Variable"),
+        make_number(10, 0, "Nonnegative"),
+        make_number(19, 0, "Nonnegative"),
+    ] {
+        assert_ne!(named, single);
+        fs::write(&definition, &named).unwrap();
+        assert_eq!(
+            json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true)["result"]["writable"],
+            true
+        );
+        let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+        let prepared = &plan["result"]["prepared"];
+        assert!(prepared["definedTypeSnapshot"].is_string());
+        assert!(prepared.get("definedTypeTargetSnapshot").is_none());
+        assert!(prepared.get("referenceSnapshots").is_none());
+        let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+        fs::write(&definition, format!("{named}<!-- external update -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+        fs::write(&definition, &named).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&reg).unwrap();
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(!after.contains("StringQualifiers") && !after.contains("NumberQualifiers"));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+        fs::write(&reg, &original).unwrap();
+    }
+}

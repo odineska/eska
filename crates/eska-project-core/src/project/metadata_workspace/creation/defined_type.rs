@@ -277,15 +277,7 @@ impl ProjectSession {
             return None;
         }
         let description = type_description(root, &object.name)?;
-        let members = if !matches!(
-            profile,
-            DefinedTypeProfile::AttributeCatalogReference222
-                | DefinedTypeProfile::RegisterDimension220
-        ) && (variable_string(description)
-            .is_some_and(|length| profile != DefinedTypeProfile::RegisterResource220 || length > 0)
-            || bounded_decimal(description).is_some()
-            || (profile == DefinedTypeProfile::Attribute220 && primitive_composite(description)))
-        {
+        let members = if primitive_for_profile(description, profile) {
             Vec::new()
         } else {
             reference_members(description, profile)
@@ -720,6 +712,37 @@ fn has_exact_xs_members(description: Node<'_, '_>, expected: &[&str]) -> bool {
             .count()
             == 1
     })
+}
+
+fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile) -> bool {
+    match profile {
+        DefinedTypeProfile::AttributeCatalogReference222 => false,
+        DefinedTypeProfile::RegisterDimension220 => {
+            variable_string(description).is_some_and(|length| (1..=200).contains(&length))
+                || native_dimension_decimal(description)
+        }
+        DefinedTypeProfile::Attribute220 | DefinedTypeProfile::RegisterResource220 => {
+            variable_string(description).is_some_and(|length| {
+                profile != DefinedTypeProfile::RegisterResource220 || length > 0
+            }) || bounded_decimal(description).is_some()
+                || (profile == DefinedTypeProfile::Attribute220 && primitive_composite(description))
+        }
+    }
+}
+
+// Length/precision of key fields have separate native constraints from resources.
+fn native_dimension_decimal(description: Node<'_, '_>) -> bool {
+    let Some(member) = one(description, CORE, "Type") else {
+        return false;
+    };
+    let Some(qualifiers) = one(description, CORE, "NumberQualifiers") else {
+        return false;
+    };
+    plain_children(description, 2)
+        && is_xs_member(member, "decimal")
+        && ["10", "19"]
+            .iter()
+            .any(|digits| decimal_qualifiers(qualifiers, digits, "0", &["Nonnegative"]))
 }
 
 fn variable_string(description: Node<'_, '_>) -> Option<u32> {
