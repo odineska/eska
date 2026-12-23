@@ -510,16 +510,19 @@ fn dimension_string_reference_members<'a>(
 fn resource_reference_members<'a>(
     description: Node<'a, '_>,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
+    const MAX_WORKFLOW_RESOURCE_LINKS: usize = 366;
     let count = description
         .children()
         .filter(Node::is_element)
-        .take(37)
+        .take(MAX_WORKFLOW_RESOURCE_LINKS + 1)
         .count();
-    if !plain_children(description, count) {
+    if !(1..=MAX_WORKFLOW_RESOURCE_LINKS).contains(&count) || !plain_children(description, count) {
         return None;
     }
-    if count == 36 {
-        return mixed_primitive_reference_members(description);
+    if count == 36
+        && let Some(members) = mixed_primitive_reference_members(description)
+    {
+        return Some(members);
     }
     if count == 9
         && has_exact_xs_members(description, &["boolean", "decimal", "dateTime", "string"])
@@ -568,18 +571,30 @@ fn resource_reference_members<'a>(
                 == 1)
             .then_some(members);
     }
-    if !(1..=16).contains(&count) {
-        return None;
-    }
     let members: Vec<_> = description
         .children()
         .filter(Node::is_element)
         .map(reference_identity)
         .collect::<Option<_>>()?;
     let distinct: BTreeSet<_> = members.iter().copied().collect();
-    let valid = members
-        .iter()
-        .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document))
+    let workflow = count > 1
+        && members
+            .iter()
+            .any(|(kind, _)| matches!(kind, MetadataKind::Task | MetadataKind::BusinessProcess))
+        && members.iter().all(|(kind, _)| {
+            matches!(
+                kind,
+                MetadataKind::Catalog
+                    | MetadataKind::Document
+                    | MetadataKind::Task
+                    | MetadataKind::BusinessProcess
+            )
+        });
+    let valid = workflow
+        || (count <= 16
+            && members
+                .iter()
+                .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document)))
         || (count <= 14 && members.iter().all(|(kind, _)| *kind == MetadataKind::Enum))
         || (count == 1 && members[0].0 == MetadataKind::ExchangePlan);
     (valid && distinct.len() == count).then_some(members)
@@ -604,9 +619,15 @@ fn register_attribute_reference_members<'a>(
         .map(reference_identity)
         .collect::<Option<_>>()?;
     let distinct: BTreeSet<_> = members.iter().copied().collect();
-    let valid = members
-        .iter()
-        .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document))
+    let family_count = |family| members.iter().filter(|(kind, _)| *kind == family).count();
+    let catalog_document_enum = count == 16
+        && family_count(MetadataKind::Catalog) == 7
+        && family_count(MetadataKind::Document) == 8
+        && family_count(MetadataKind::Enum) == 1;
+    let valid = catalog_document_enum
+        || members
+            .iter()
+            .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document))
         || (count == 1 && members[0].0 == MetadataKind::ExchangePlan);
     (valid && distinct.len() == count).then_some(members)
 }

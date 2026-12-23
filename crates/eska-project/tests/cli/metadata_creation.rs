@@ -4755,3 +4755,91 @@ fn register_attribute_requires_named_profile_and_keeps_legacy_resource_schema() 
     assert!(after.find("<Name>Buyer</Name>").unwrap() < after.find(dimension).unwrap());
     assert_eq!(fs::read_to_string(definition).unwrap(), named);
 }
+
+#[test]
+fn indexed_resource_workflow_and_attribute_enum_profiles_respect_boundaries() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_enum(&root);
+    declare_same_name_workflow(&source);
+    fs::write(
+        source.join("Tasks/Shared.xml"),
+        descriptor("Task", "Shared", 7, "", ""),
+    )
+    .unwrap();
+    fs::write(
+        source.join("BusinessProcesses/Shared.xml"),
+        descriptor(
+            "BusinessProcess",
+            "Shared",
+            8,
+            "<Task>Task.Shared</Task>",
+            "",
+        ),
+    )
+    .unwrap();
+    let reg = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&reg).unwrap();
+    let refs = declare_reference_members(&root, 366);
+    let mut resource_args = NAMED_DIMENSION_ARGS.to_vec();
+    resource_args[1] = "resource";
+    let mut attribute_args = NAMED_DIMENSION_ARGS.to_vec();
+    attribute_args[1] = "attribute";
+    let mut workflow: Vec<_> = refs
+        .iter()
+        .take(363)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    workflow.extend(["TaskRef.Shared", "BusinessProcessRef.Shared"]);
+    let named = append_named_reference_members(&single, &workflow);
+    for invalid in [
+        append_named_reference_members(&named, &[refs[363].0.as_str()]),
+        named.replace("TaskRef.Shared", "EnumRef.Status"),
+    ] {
+        fs::write(&definition, invalid).unwrap();
+        json_output(&root, "en", &resource_args, None, false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    }
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", &resource_args, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 366);
+    assert!(snapshots["task:Shared"].is_string());
+    json_output(&root, "en", &attribute_args, None, false);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    json_output(&root, "en", &apply, Some(&plan), true);
+    fs::write(&reg, &original).unwrap();
+    let mut mixed: Vec<_> = refs
+        .iter()
+        .filter(|(name, _, _)| name.starts_with("CatalogRef."))
+        .take(6)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    mixed.extend(
+        refs.iter()
+            .filter(|(name, _, _)| name.starts_with("DocumentRef."))
+            .take(8)
+            .map(|(name, _, _)| name.as_str()),
+    );
+    mixed.push("EnumRef.Status");
+    let named = append_named_reference_members(&single, &mixed);
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", &attribute_args, None, true);
+    assert_eq!(
+        plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        16
+    );
+    json_output(&root, "en", &resource_args, None, false);
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(reg)
+            .unwrap()
+            .contains("cfg:DefinedType.SharedReference")
+    );
+}
