@@ -3990,6 +3990,7 @@ fn named_dimension_discovery_and_exact_apply_are_opt_in() {
 fn named_dimension_refuses_unproved_profiles_and_stale_targets() {
     let root = fixture();
     let (definition, named) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_enum(&root);
     let path = declare_codes_register(&root, "");
     let before = fs::read_to_string(&path).unwrap();
     for invalid in [
@@ -4004,7 +4005,7 @@ fn named_dimension_refuses_unproved_profiles_and_stale_targets() {
     fs::write(&path, &before).unwrap();
     fs::write(
         &definition,
-        named.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+        named.replace("CatalogRef.Goods", "EnumRef.Status"),
     )
     .unwrap();
     let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
@@ -4032,6 +4033,7 @@ fn named_dimension_two_catalogs_preserve_complete_reference_snapshots() {
     let root = fixture();
     let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
     declare_composite_members(&root, "Catalog", "Catalogs", "Goods");
+    declare_enum(&root);
     let path = declare_codes_register(&root, "");
     let reg = fs::read_to_string(&path).unwrap();
     let before = reg.replace(
@@ -4041,8 +4043,8 @@ fn named_dimension_two_catalogs_preserve_complete_reference_snapshots() {
     fs::write(&path, &before).unwrap();
     for members in [
         vec!["CatalogRef.Goods"],
-        vec!["CatalogRef.Second", "CatalogRef.Third"],
-        vec!["DocumentRef.Sale"],
+        vec!["EnumRef.Status"],
+        vec!["CatalogRef.Second", "CatalogRef.Second"],
         vec!["CatalogRef.Missing"],
     ] {
         fs::write(
@@ -4094,4 +4096,101 @@ fn named_dimension_two_catalogs_preserve_complete_reference_snapshots() {
     assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
     assert_eq!(fs::read_to_string(definition).unwrap(), named);
     assert_eq!(fs::read_to_string(target).unwrap(), original_target);
+}
+
+#[test]
+fn named_dimension_pure_reference_boundary_preserves_all_member_snapshots() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let members = declare_large_reference_members(&root);
+    let path = declare_codes_register(&root, "");
+    let before = fs::read_to_string(&path).unwrap();
+    let type_members: Vec<_> = members.iter().map(|(name, _, _)| name.as_str()).collect();
+    fs::write(
+        &definition,
+        append_named_reference_members(&single, &type_members),
+    )
+    .unwrap();
+    assert_eq!(
+        json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true)["result"]["writable"],
+        false
+    );
+    json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let named = append_named_reference_members(&single, &type_members[..511]);
+    fs::write(&definition, &named).unwrap();
+    let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+    assert_eq!(schema["result"]["writable"], true);
+    assert!(!offers_named_type(
+        &root,
+        "information-register:Codes",
+        "defined-type:SharedReference"
+    ));
+    let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 512);
+    for (_, id, _) in &members[..511] {
+        assert!(snapshots[id].is_string());
+    }
+    let (_, last_id, last) = &members[510];
+    let old = fs::read_to_string(last).unwrap();
+    fs::write(last, format!("{old}<!-- external update -->")).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(last, &old).unwrap();
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"]
+        .as_object_mut()
+        .unwrap()
+        .remove(last_id);
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+    );
+    assert_eq!(fs::read_to_string(definition).unwrap(), named);
+}
+
+#[test]
+fn named_dimension_document_and_mixed_reference_types_are_available() {
+    let root = fixture();
+    let (definition, catalog) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let reg = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&reg).unwrap();
+    let document = catalog.replace("CatalogRef.Goods", "DocumentRef.Sale");
+    let mixed = append_named_reference_members(&catalog, &["DocumentRef.Sale"]);
+    for (named, count) in [(document, 1), (mixed, 2)] {
+        fs::write(&definition, &named).unwrap();
+        assert_eq!(
+            json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true)["result"]["writable"],
+            true
+        );
+        let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+        let prepared = &plan["result"]["prepared"];
+        if count == 1 {
+            assert!(prepared["definedTypeTargetSnapshot"].is_string());
+        } else {
+            assert_eq!(prepared["referenceSnapshots"].as_object().unwrap().len(), 2);
+            assert!(prepared["referenceSnapshots"]["document:Sale"].is_string());
+        }
+        json_output(
+            &root,
+            "en",
+            &["add", "--plan", "-", "--no-input", "--format", "json"],
+            Some(&plan),
+            true,
+        );
+        assert!(
+            fs::read_to_string(&reg)
+                .unwrap()
+                .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+        );
+        fs::write(&reg, &original).unwrap();
+    }
 }

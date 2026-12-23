@@ -456,17 +456,19 @@ fn reference_members<'a>(
     if workflow_refs && (profile != DefinedTypeProfile::Attribute220 || !pure_large_family) {
         return None;
     }
-    // Register keys have their own native acceptance boundary. Two different
-    // catalogs with the same UUID were verified as distinct full keys.
-    let dimension_pair = profile == DefinedTypeProfile::RegisterDimension220
-        && type_count == 2
+    // Native register key storage was independently verified through 512 catalog
+    // and document references, including equal UUIDs with different types.
+    let dimension_links = profile == DefinedTypeProfile::RegisterDimension220
         && !has_string
         && members
             .iter()
-            .all(|(kind, _)| *kind == MetadataKind::Catalog);
+            .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document));
+    if profile == DefinedTypeProfile::RegisterDimension220 && !dimension_links {
+        return None;
+    }
     if type_count > MAX_LARGE_REFERENCE_MEMBERS
         || (type_count > MAX_NAMED_REFERENCE_MEMBERS && !pure_large_family)
-        || (type_count > 1 && profile != DefinedTypeProfile::Attribute220 && !dimension_pair)
+        || (type_count > 1 && profile != DefinedTypeProfile::Attribute220 && !dimension_links)
     {
         return None;
     }
@@ -486,10 +488,8 @@ fn reference_members<'a>(
         }
     }
     // Resources and XML 2.22 require separate proof.
-    if (matches!(
-        profile,
-        DefinedTypeProfile::AttributeCatalogReference222 | DefinedTypeProfile::RegisterDimension220
-    ) && kind != MetadataKind::Catalog)
+    if (profile == DefinedTypeProfile::AttributeCatalogReference222
+        && kind != MetadataKind::Catalog)
         || (matches!(
             kind,
             MetadataKind::Enum | MetadataKind::ChartOfCharacteristicTypes
