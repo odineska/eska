@@ -135,7 +135,7 @@ pub struct PreparedCreate {
     pub defined_type_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_type_target_snapshot: Option<String>,
-    /// Direct reference descriptors keyed by their exact logical identities.
+    /// Direct references and members of composite named types, keyed by exact logical identities.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reference_snapshots: BTreeMap<ObjectId, String>,
 }

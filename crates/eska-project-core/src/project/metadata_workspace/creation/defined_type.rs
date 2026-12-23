@@ -1,4 +1,4 @@
-//! Named-type creation for supported own attribute profiles backed by one verified member.
+//! Named-type creation for supported own attribute profiles backed by verified type members.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -24,7 +24,30 @@ pub(super) struct DefinedChoice {
     pub reference: CreationReference,
     pub path: PathBuf,
     pub snapshot: String,
-    pub target: Option<TargetSnapshot>,
+    pub targets: BTreeMap<ObjectId, TargetSnapshot>,
+}
+
+impl DefinedChoice {
+    // Keep legacy one-member previews compatible; compound types explicitly retain
+    // every reviewed logical identity without adding another plan field.
+    pub(super) fn single_target_snapshot(&self) -> Option<String> {
+        if self.targets.len() == 1 {
+            self.targets.values().next().map(|(_, hash)| hash.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn composite_target_snapshots(&self) -> BTreeMap<ObjectId, String> {
+        if self.targets.len() > 1 {
+            self.targets
+                .iter()
+                .map(|(id, (_, hash))| (id.clone(), hash.clone()))
+                .collect()
+        } else {
+            BTreeMap::new()
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,7 +102,9 @@ impl ProjectSession {
                 Some(DefinedTypeProfile::RegisterResource220)
             }
             ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
-                if column.is_none_or(|name| declared_tabular_section(item, name)) =>
+                if one(item, MD, "Properties")
+                    .is_some_and(|properties| !has_borrowed_identity(properties))
+                    && column.is_none_or(|name| declared_tabular_section(item, name)) =>
             {
                 Some(DefinedTypeProfile::Attribute220)
             }
@@ -117,31 +142,26 @@ impl ProjectSession {
             return None;
         }
         let description = type_description(root, &object.name)?;
-        let target = if profile != DefinedTypeProfile::AttributeCatalogReference222
+        let mut resolved = BTreeMap::new();
+        if !(profile != DefinedTypeProfile::AttributeCatalogReference222
             && (variable_string(description).is_some_and(|length| {
                 profile != DefinedTypeProfile::RegisterResource220 || length > 0
-            }) || bounded_decimal(description).is_some())
+            }) || bounded_decimal(description).is_some()))
         {
-            None
-        } else {
-            let (kind, name) = reference_identity(description)?;
-            // XML 2.20 ordinary attributes have a native roundtrip for EnumRef.
-            // Resources and XML 2.22 need their own independent proof.
-            if (profile == DefinedTypeProfile::AttributeCatalogReference222
-                && kind != MetadataKind::Catalog)
-                || (kind == MetadataKind::Enum && profile != DefinedTypeProfile::Attribute220)
-            {
-                return None;
-            }
-            Some(
-                targets
+            let members = reference_members(description, profile)?;
+            for (kind, name) in members {
+                let target = targets
                     .0
                     .entry((kind, name.to_owned()))
                     .or_insert_with(|| self.reference_target(kind, name, profile))
                     .as_ref()?
-                    .clone(),
-            )
-        };
+                    .clone();
+                let id = ObjectId::from_parts(None, kind.as_str(), name);
+                if resolved.insert(id, target).is_some() {
+                    return None;
+                }
+            }
+        }
         Some(DefinedChoice {
             reference: CreationReference {
                 object: id.clone(),
@@ -154,7 +174,7 @@ impl ProjectSession {
             },
             path: location.path,
             snapshot: snapshot(&input),
-            target,
+            targets: resolved,
         })
     }
 
@@ -184,11 +204,45 @@ impl ProjectSession {
     }
 }
 
-fn reference_identity<'a>(description: Node<'a, '_>) -> Option<(MetadataKind, &'a str)> {
-    if !plain_children(description, 1) {
+// A named composite preserves its TypeSet, but every member still needs a
+// complete descriptor snapshot. Limit discovery to proven small, same-family sets.
+fn reference_members<'a>(
+    description: Node<'a, '_>,
+    profile: DefinedTypeProfile,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let count = description.children().filter(Node::is_element).count();
+    if !plain_children(description, count) || !(1..=3).contains(&count) {
         return None;
     }
-    let member = one(description, CORE, "Type")?;
+    if count > 1 && profile != DefinedTypeProfile::Attribute220 {
+        return None;
+    }
+    let members: Vec<_> = description
+        .children()
+        .filter(Node::is_element)
+        .map(reference_identity)
+        .collect::<Option<_>>()?;
+    let kind = members.first()?.0;
+    if count > 1
+        && (!matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
+            || members.iter().any(|(member_kind, _)| *member_kind != kind))
+    {
+        return None;
+    }
+    // Resources and XML 2.22 require separate proof.
+    if (profile == DefinedTypeProfile::AttributeCatalogReference222
+        && kind != MetadataKind::Catalog)
+        || (kind == MetadataKind::Enum && profile != DefinedTypeProfile::Attribute220)
+    {
+        return None;
+    }
+    Some(members)
+}
+
+fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str)> {
+    if !member.has_tag_name((CORE, "Type")) {
+        return None;
+    }
     let (prefix, local) = scalar(member)?.split_once(':')?;
     if member.lookup_namespace_uri(Some(prefix)) != Some(CFG) {
         return None;

@@ -2,7 +2,7 @@
 
 mod defined_type;
 use defined_type::DefinedReferenceTargets;
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -297,8 +297,10 @@ impl ProjectSession {
             defined_type_snapshot: definition.as_ref().map(|choice| choice.snapshot.clone()),
             defined_type_target_snapshot: definition
                 .as_ref()
-                .and_then(|choice| choice.target.as_ref().map(|(_, hash)| hash.clone())),
-            reference_snapshots: BTreeMap::new(),
+                .and_then(defined_type::DefinedChoice::single_target_snapshot),
+            reference_snapshots: definition
+                .as_ref()
+                .map_or_default(defined_type::DefinedChoice::composite_target_snapshots),
         };
         let (object_id, edit) = metadata_create::plan(
             &input,
@@ -311,7 +313,7 @@ impl ProjectSession {
         let mut reference_sources = Vec::new();
         if let Some(choice) = definition {
             reference_sources.push((choice.path, choice.snapshot));
-            reference_sources.extend(choice.target);
+            reference_sources.extend(choice.targets.into_values());
         } else {
             // Only the distinct, declared choices accepted by the type validator reach disk.
             for value in &request.types {

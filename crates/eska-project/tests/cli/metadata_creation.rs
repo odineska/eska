@@ -746,6 +746,177 @@ fn assert_named_reference_guard(
     assert_eq!(fs::read_to_string(&definition).unwrap(), named);
 }
 
+fn declare_composite_members(root: &TestDir, tag: &str, folder: &str, primary: &str) {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let decl = fs::read_to_string(&config).unwrap();
+    let marker = format!("<{tag}>{primary}</{tag}>");
+    fs::write(
+        &config,
+        decl.replace(
+            &marker,
+            &format!("{marker}<{tag}>Second</{tag}><{tag}>Third</{tag}>"),
+        ),
+    )
+    .unwrap();
+    for (name, id) in [("Second", 7), ("Third", 8)] {
+        fs::write(
+            source.join(format!("{folder}/{name}.xml")),
+            descriptor(tag, name, id, "", ""),
+        )
+        .unwrap();
+    }
+}
+
+fn append_named_reference_members(single: &str, members: &[&str]) -> String {
+    use std::fmt::Write as _;
+    let mut extra = String::new();
+    for member in members {
+        write!(extra, "<v8:Type>own:{member}</v8:Type>").unwrap();
+    }
+    single.replace("</Type>", &format!("{extra}</Type>"))
+}
+
+#[test]
+fn composite_named_references_snapshot_every_member_and_reject_unverified_shapes() {
+    for (tag, family, folder, primary, kind) in [
+        ("Catalog", "CatalogRef", "Catalogs", "Goods", "catalog"),
+        ("Document", "DocumentRef", "Documents", "Sale", "document"),
+    ] {
+        let root = fixture();
+        let source = root.0.join("src");
+        let (definition, single) =
+            declare_shared_reference_type(&root, &format!("{family}.{primary}"));
+        declare_composite_members(&root, tag, folder, primary);
+        let second = source.join(format!("{folder}/Second.xml"));
+        let third = source.join(format!("{folder}/Third.xml"));
+        let second_xml = fs::read_to_string(&second).unwrap();
+        let third_xml = fs::read_to_string(&third).unwrap();
+        let make = |members: &[&str]| append_named_reference_members(&single, members);
+        let owner = format!("{kind}:{primary}");
+        let owner_path = source.join(format!("{folder}/{primary}.xml"));
+        let original_owner = fs::read_to_string(&owner_path).unwrap();
+        let id = "defined-type:SharedReference";
+        let args = [
+            "add",
+            "attribute",
+            "--owner",
+            &owner,
+            "--name",
+            "Related",
+            "--type",
+            "reference",
+            "--reference",
+            id,
+            "--dry-run",
+            "--no-input",
+            "--format",
+            "json",
+        ];
+        let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+        let second_member = format!("{family}.Second");
+        let third_member = format!("{family}.Third");
+        let primary_member = format!("{family}.{primary}");
+        for malformed in [
+            make(&[&primary_member]),
+            make(&["EnumRef.Status"]),
+            make(&[&second_member, &third_member, &primary_member]),
+            make(&[&format!("{family}.Missing")]),
+            single.replace("</Type>", "<v8:Type>xs:string</v8:Type></Type>"),
+        ] {
+            fs::write(&definition, malformed).unwrap();
+            assert!(!offers_named_type(&root, &owner, id));
+            json_output(&root, "en", &args, None, false);
+        }
+        for members in [
+            vec![second_member.as_str()],
+            vec![second_member.as_str(), third_member.as_str()],
+        ] {
+            let named = make(&members);
+            fs::write(&definition, &named).unwrap();
+            assert!(offers_named_type(&root, &owner, id));
+            let plan = json_output(&root, "en", &args, None, true);
+            let prepared = &plan["result"]["prepared"];
+            assert!(prepared.get("definedTypeTargetSnapshot").is_none());
+            let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
+            assert_eq!(snapshots.len(), members.len() + 1);
+            assert_eq!(snapshots[&owner], prepared["request"]["snapshot"]);
+            assert!(snapshots[&format!("{kind}:Second")].is_string());
+            let mut stripped = plan.clone();
+            stripped["result"]["prepared"]["referenceSnapshots"]
+                .as_object_mut()
+                .unwrap()
+                .remove(&format!("{kind}:Second"));
+            json_output(&root, "en", &apply, Some(&stripped), false);
+            let external =
+                second_xml.replace("</Properties>", "<Comment>external</Comment></Properties>");
+            fs::write(&second, &external).unwrap();
+            let stale = json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(stale["error"]["kind"], "property_conflict");
+            assert_eq!(fs::read_to_string(&owner_path).unwrap(), original_owner);
+            assert_eq!(fs::read_to_string(&second).unwrap(), external);
+            fs::write(&second, &second_xml).unwrap();
+            fs::write(&second, second_xml.replace("2.20", "2.22")).unwrap();
+            assert!(!offers_named_type(&root, &owner, id));
+            fs::write(&second, &second_xml).unwrap();
+            fs::write(
+                &second,
+                second_xml.replace(
+                    "</Properties>",
+                    "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+                ),
+            )
+            .unwrap();
+            assert!(!offers_named_type(&root, &owner, id));
+            fs::write(&second, &second_xml).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            let updated = fs::read_to_string(&owner_path).unwrap();
+            assert!(updated.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+            assert!(updated.contains("<FillChecking>DontCheck</FillChecking>"));
+            assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+            assert_eq!(fs::read_to_string(&second).unwrap(), second_xml);
+            assert_eq!(fs::read_to_string(&third).unwrap(), third_xml);
+            fs::write(&owner_path, &original_owner).unwrap();
+        }
+    }
+}
+
+#[test]
+fn composite_named_references_remain_closed_for_registers_mixed_families_and_xml_222() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_composite_members(&root, "Catalog", "Catalogs", "Goods");
+    declare_codes_register(&root, "");
+    let id = "defined-type:SharedReference";
+    fs::write(
+        &definition,
+        append_named_reference_members(&single, &["DocumentRef.Sale"]),
+    )
+    .unwrap();
+    assert!(!offers_named_type(&root, "document:Sale", id));
+    let named = append_named_reference_members(&single, &["CatalogRef.Second"]);
+    fs::write(&definition, &named).unwrap();
+    assert!(offers_named_type(&root, "document:Sale", id));
+    assert!(!offers_named_type(&root, "information-register:Codes", id));
+    for name in [
+        "Configuration.xml",
+        "Documents/Sale.xml",
+        "Catalogs/Goods.xml",
+        "Catalogs/Second.xml",
+        "DefinedTypes/SharedReference.xml",
+    ] {
+        let path = source.join(name);
+        fs::write(
+            &path,
+            fs::read_to_string(&path).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    assert!(!offers_named_type(&root, "document:Sale", id));
+    assert!(!offers_named_type(&root, "catalog:Goods", id));
+}
+
 #[test]
 fn named_enum_reference_is_snapshotted_and_limited_to_proven_attributes() {
     let root = fixture();
