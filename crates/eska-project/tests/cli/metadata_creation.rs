@@ -1517,6 +1517,125 @@ fn named_task_and_business_process_refs_use_full_identity() {
     assert_eq!(fs::read_to_string(&definition).unwrap(), valid);
 }
 
+fn declare_exchange_account_types(root: &TestDir) -> Vec<String> {
+    use std::fmt::Write as _;
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    fs::create_dir(source.join("ChartsOfAccounts")).unwrap();
+    fs::write(
+        source.join("ChartsOfAccounts/Accounts.xml"),
+        descriptor("ChartOfAccounts", "Accounts", 81, "", ""),
+    )
+    .unwrap();
+    fs::create_dir(source.join("ExchangePlans")).unwrap();
+    let mut declarations = String::from("<ChartOfAccounts>Accounts</ChartOfAccounts>");
+    let mut members = Vec::new();
+    for i in 0..10 {
+        let name = format!("Exchange{i}");
+        write!(declarations, "<ExchangePlan>{name}</ExchangePlan>").unwrap();
+        fs::write(
+            source.join(format!("ExchangePlans/{name}.xml")),
+            descriptor("ExchangePlan", &name, 82 + i, "", ""),
+        )
+        .unwrap();
+        members.push(format!("ExchangePlanRef.{name}"));
+    }
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("</ChildObjects>", &format!("{declarations}</ChildObjects>")),
+    )
+    .unwrap();
+    members
+}
+
+#[test]
+fn named_special_reference_profiles_preserve_safe_shape_and_snapshots() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let members = declare_large_reference_members(&root);
+    let cats: Vec<_> = members
+        .iter()
+        .filter(|(name, _, _)| name.starts_with("CatalogRef."))
+        .take(4)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    let exchange = declare_exchange_account_types(&root);
+    let exchange_extra: Vec<_> = exchange.iter().map(String::as_str).collect();
+    let exchange_only = append_named_reference_members(
+        &single.replace("<v8:Type>own:CatalogRef.Goods</v8:Type>", ""),
+        &exchange_extra,
+    );
+    let boolean = append_named_reference_members(&single, &cats)
+        .replace("</Type>", "<v8:Type>xs:boolean</v8:Type></Type>");
+    let account = append_named_reference_members(&single, &["ChartOfAccountsRef.Accounts"]);
+    let owner = "document:Sale";
+    let id = "defined-type:SharedReference";
+    let path = source.join("Documents/Sale.xml");
+    let original = fs::read(&path).unwrap();
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "Special",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for rejected in [
+        boolean.replace("xs:boolean", "xs:decimal"),
+        boolean.replace(cats[0], cats[1]),
+        account.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+        append_named_reference_members(&account, &["CatalogRef.Goods"]),
+        append_named_reference_members(&exchange_only, &["CatalogRef.Goods"]),
+        exchange_only.replace(&exchange[9], &exchange[8]),
+    ] {
+        fs::write(&definition, rejected).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    for (named, count, target) in [
+        (boolean, 5, "catalog:Goods"),
+        (account, 2, "chart-of-accounts:Accounts"),
+        (exchange_only, 10, "exchange-plan:Exchange9"),
+    ] {
+        fs::write(&definition, &named).unwrap();
+        assert!(offers_named_type(&root, owner, id));
+        let plan = json_output(&root, "en", &args, None, true);
+        let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap();
+        assert_eq!(snapshots.len(), count);
+        assert!(snapshots[target].is_string());
+        let mut stripped = plan.clone();
+        stripped["result"]["prepared"]["referenceSnapshots"]
+            .as_object_mut()
+            .unwrap()
+            .remove(target);
+        json_output(&root, "en", &apply, Some(&stripped), false);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+        );
+        assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+        fs::write(&path, &original).unwrap();
+    }
+}
+
 #[test]
 fn named_characteristic_reference_is_not_the_characteristic_value_domain() {
     let root = fixture();

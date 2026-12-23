@@ -248,7 +248,10 @@ impl ProjectSession {
             reference_members(description, profile)
                 .or_else(|| {
                     (profile == DefinedTypeProfile::Attribute220)
-                        .then(|| mixed_primitive_reference_members(description))
+                        .then(|| {
+                            mixed_primitive_reference_members(description)
+                                .or_else(|| small_special_reference_members(description))
+                        })
                         .flatten()
                 })?
                 .into_iter()
@@ -380,8 +383,11 @@ fn reference_members<'a>(
             has_string = true;
         } else {
             let member = reference_identity(node)?;
-            // Accounts are native-proven only in the mixed primitive profile.
-            if member.0 == MetadataKind::ChartOfAccounts {
+            // These families have narrower independently verified profiles.
+            if matches!(
+                member.0,
+                MetadataKind::ChartOfAccounts | MetadataKind::ExchangePlan
+            ) {
                 return None;
             }
             members.push(member);
@@ -503,6 +509,50 @@ fn mixed_primitive_reference_members<'a>(
     valid.then_some(members)
 }
 
+// Other observed exact profiles: five catalogs plus Boolean, ten
+// exchange plans, or one catalog plus one chart of accounts.
+fn small_special_reference_members<'a>(
+    description: Node<'a, '_>,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let count = description
+        .children()
+        .filter(Node::is_element)
+        .take(11)
+        .count();
+    if !matches!(count, 2 | 6 | 10) || !plain_children(description, count) {
+        return None;
+    }
+    let mut members = Vec::new();
+    let mut distinct = BTreeSet::new();
+    let mut has_boolean = false;
+    for node in description.children().filter(Node::is_element) {
+        if is_xs_member(node, "boolean") {
+            if has_boolean {
+                return None;
+            }
+            has_boolean = true;
+            continue;
+        }
+        let member = reference_identity(node)?;
+        if !distinct.insert(member) {
+            return None;
+        }
+        members.push(member);
+    }
+    let kind_count = |kind| members.iter().filter(|(k, _)| *k == kind).count();
+    let valid = match count {
+        2 => {
+            !has_boolean
+                && kind_count(MetadataKind::Catalog) == 1
+                && kind_count(MetadataKind::ChartOfAccounts) == 1
+        }
+        6 => has_boolean && kind_count(MetadataKind::Catalog) == 5,
+        10 => !has_boolean && kind_count(MetadataKind::ExchangePlan) == 10,
+        _ => false,
+    };
+    valid.then_some(members)
+}
+
 fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str)> {
     if !member.has_tag_name((CORE, "Type")) {
         return None;
@@ -517,6 +567,7 @@ fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str
         "DocumentRef" => MetadataKind::Document,
         "EnumRef" => MetadataKind::Enum,
         "ChartOfAccountsRef" => MetadataKind::ChartOfAccounts,
+        "ExchangePlanRef" => MetadataKind::ExchangePlan,
         "TaskRef" => MetadataKind::Task,
         "BusinessProcessRef" => MetadataKind::BusinessProcess,
         // Characteristic.<name> is the plan's value domain, not a reference
