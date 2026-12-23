@@ -18,8 +18,9 @@ use crate::project::{
 
 type TargetSnapshot = (PathBuf, String);
 const MAX_NAMED_REFERENCE_MEMBERS: usize = 64;
-// BuhMFO contains real 330-member catalog and 132-member mixed definitions.
-// Only the independently verified pure Catalog/Document family may exceed 64.
+// BuhMFO contains 330-member catalog and 366-member workflow-link definitions.
+// Only the independently verified pure Catalog/Document/Task/BusinessProcess
+// family may exceed 64.
 const MAX_LARGE_REFERENCE_MEMBERS: usize = 512;
 const DISCOVERY_MAX_WORKERS: usize = 8;
 const DISCOVERY_BATCH_BYTES: usize = 1024 * 1024;
@@ -393,27 +394,21 @@ fn reference_members<'a>(
         .any(|(kind, _)| matches!(kind, MetadataKind::Task | MetadataKind::BusinessProcess));
     // Workflow objects are reference identities only, not route points or
     // value domains. Keep the native-proven pure-link family separate.
-    if workflow_refs
-        && (profile != DefinedTypeProfile::Attribute220
-            || has_string
-            || members.iter().any(|(kind, _)| {
-                !matches!(
-                    kind,
-                    MetadataKind::Catalog
-                        | MetadataKind::Document
-                        | MetadataKind::Task
-                        | MetadataKind::BusinessProcess
-                )
-            }))
-    {
+    let pure_large_family = !has_string
+        && members.iter().all(|(kind, _)| {
+            matches!(
+                kind,
+                MetadataKind::Catalog
+                    | MetadataKind::Document
+                    | MetadataKind::Task
+                    | MetadataKind::BusinessProcess
+            )
+        });
+    if workflow_refs && (profile != DefinedTypeProfile::Attribute220 || !pure_large_family) {
         return None;
     }
     if type_count > MAX_LARGE_REFERENCE_MEMBERS
-        || (type_count > MAX_NAMED_REFERENCE_MEMBERS
-            && (has_string
-                || members.iter().any(|(kind, _)| {
-                    !matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
-                })))
+        || (type_count > MAX_NAMED_REFERENCE_MEMBERS && !pure_large_family)
         || (type_count > 1 && profile != DefinedTypeProfile::Attribute220)
     {
         return None;
