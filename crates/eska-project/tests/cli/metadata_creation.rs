@@ -1016,6 +1016,86 @@ fn a_catalog_can_use_a_named_reference_to_itself_without_duplicate_leases() {
 }
 
 #[test]
+fn xml_222_catalog_can_use_a_named_reference_to_itself_without_duplicate_leases() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let decl = fs::read_to_string(&config).unwrap().replace(
+        "<Catalog>Goods</Catalog>",
+        "<DefinedType>SharedCatalog</DefinedType><Catalog>Goods</Catalog>",
+    );
+    fs::write(config, decl.replace("2.20", "2.22")).unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    let definition = source.join("DefinedTypes/SharedCatalog.xml");
+    let named = descriptor(
+        "DefinedType",
+        "SharedCatalog",
+        6,
+        "<Type xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config'><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type>",
+        "",
+    );
+    let named = named.replace("2.20", "2.22");
+    fs::write(&definition, &named).unwrap();
+    let target = source.join("Catalogs/Goods.xml");
+    let before = fs::read_to_string(&target).unwrap().replace("2.20", "2.22");
+    fs::write(&target, &before).unwrap();
+    assert!(offers_named_type(
+        &root,
+        "catalog:Goods",
+        "defined-type:SharedCatalog"
+    ));
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        "catalog:Goods",
+        "--name",
+        "Related",
+        "--type",
+        "reference",
+        "--reference",
+        "defined-type:SharedCatalog",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let plan = json_output(&root, "en", &args, None, true);
+    assert_eq!(fs::read_to_string(&target).unwrap(), before);
+    assert_eq!(
+        plan["result"]["prepared"]["definedTypeTargetSnapshot"],
+        plan["result"]["prepared"]["request"]["snapshot"]
+    );
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let external_edit = before.replace("</Properties>", "<Comment>external</Comment></Properties>");
+    assert_ne!(external_edit, before);
+    fs::write(&target, &external_edit).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&target).unwrap(), external_edit);
+
+    fs::write(&definition, named.replace("2.22", "2.20")).unwrap();
+    assert!(!offers_named_type(
+        &root,
+        "catalog:Goods",
+        "defined-type:SharedCatalog"
+    ));
+    json_output(&root, "en", &args, None, false);
+    assert_eq!(fs::read_to_string(&target).unwrap(), external_edit);
+
+    fs::write(&definition, &named).unwrap();
+    let fresh = json_output(&root, "en", &args, None, true);
+    json_output(&root, "en", &apply, Some(&fresh), true);
+    let after = fs::read_to_string(&target).unwrap();
+    assert_eq!(
+        after
+            .matches("<v8:TypeSet>cfg:DefinedType.SharedCatalog</v8:TypeSet>")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
 fn xml_222_document_attribute_accepts_only_a_same_version_named_catalog_reference() {
     let root = fixture();
     let source = root.0.join("src");
@@ -1076,7 +1156,7 @@ fn xml_222_document_attribute_accepts_only_a_same_version_named_catalog_referenc
     assert!(!offers_named_type(&root, owner, id));
     fs::write(&definition, &named).unwrap();
     assert!(offers_named_type(&root, owner, id));
-    assert!(!offers_named_type(&root, "catalog:Goods", id));
+    assert!(offers_named_type(&root, "catalog:Goods", id));
     let original = fs::read_to_string(&document).unwrap();
     let target = fs::read_to_string(&catalog).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];

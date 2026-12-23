@@ -31,14 +31,14 @@ pub(super) struct DefinedChoice {
 pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
-    DocumentCatalogReference222,
+    AttributeCatalogReference222,
 }
 
 impl DefinedTypeProfile {
     const fn xml_version(self) -> &'static str {
         match self {
             Self::Attribute220 | Self::RegisterResource220 => "2.20",
-            Self::DocumentCatalogReference222 => "2.22",
+            Self::AttributeCatalogReference222 => "2.22",
         }
     }
 }
@@ -83,12 +83,18 @@ impl ProjectSession {
             {
                 Some(DefinedTypeProfile::Attribute220)
             }
+            ("2.22", MetadataKind::Catalog, None)
+                if one(item, MD, "Properties")
+                    .is_some_and(|properties| !has_borrowed_identity(properties)) =>
+            {
+                Some(DefinedTypeProfile::AttributeCatalogReference222)
+            }
             ("2.22", MetadataKind::Document, column)
                 if one(item, MD, "Properties")
                     .is_some_and(|properties| !has_borrowed_identity(properties))
                     && column.is_none_or(|name| declared_tabular_section(item, name)) =>
             {
-                Some(DefinedTypeProfile::DocumentCatalogReference222)
+                Some(DefinedTypeProfile::AttributeCatalogReference222)
             }
             _ => None,
         }
@@ -111,7 +117,7 @@ impl ProjectSession {
             return None;
         }
         let description = type_description(root, &object.name)?;
-        let target = if profile != DefinedTypeProfile::DocumentCatalogReference222
+        let target = if profile != DefinedTypeProfile::AttributeCatalogReference222
             && (variable_string(description).is_some_and(|length| {
                 profile != DefinedTypeProfile::RegisterResource220 || length > 0
             }) || bounded_decimal(description).is_some())
@@ -121,7 +127,7 @@ impl ProjectSession {
             let (kind, name) = reference_identity(description)?;
             // XML 2.20 ordinary attributes have a native roundtrip for EnumRef.
             // Resources and XML 2.22 need their own independent proof.
-            if (profile == DefinedTypeProfile::DocumentCatalogReference222
+            if (profile == DefinedTypeProfile::AttributeCatalogReference222
                 && kind != MetadataKind::Catalog)
                 || (kind == MetadataKind::Enum && profile != DefinedTypeProfile::Attribute220)
             {
