@@ -208,7 +208,17 @@ pub(super) fn declaration(
     if fill_check_default {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
-    if prepared.request.kind == CreationKind::Resource {
+    if prepared.request.kind == CreationKind::Dimension {
+        for (name, value) in [
+            ("Master", "false"),
+            ("MainFilter", "true"),
+            ("DenyIncompleteValues", "false"),
+            ("Indexing", "DontIndex"),
+            ("TypeReductionMode", "TransformValues"),
+        ] {
+            xml.scalar(&format!("{}{name}", names.md), value)?;
+        }
+    } else if prepared.request.kind == CreationKind::Resource {
         xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
     }
     xml.close(&properties);

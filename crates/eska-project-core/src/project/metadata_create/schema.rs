@@ -33,7 +33,7 @@ pub const fn kinds_for_owner(kind: MetadataKind) -> &'static [CreationKind] {
         | MetadataKind::DataProcessor
         | MetadataKind::Report => &[CreationKind::Attribute, CreationKind::TablePart],
         MetadataKind::TabularSection => &[CreationKind::Attribute],
-        MetadataKind::InformationRegister => &[CreationKind::Resource],
+        MetadataKind::InformationRegister => &[CreationKind::Resource, CreationKind::Dimension],
         _ => &[],
     }
 }

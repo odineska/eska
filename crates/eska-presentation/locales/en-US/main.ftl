@@ -1065,7 +1065,7 @@ metadata-rename-recovery-about = Inspect or recover an interrupted rename
 
 metadata-create-about = Add an attribute or tabular section using the shared metadata model
 metadata-create-schema-about = Read supported creation operations, owners, types and constraints
-metadata-create-kind-help = Element to create; an attribute or tabular section
+metadata-create-kind-help = Element to create: attribute, resource, dimension, or tabular section
 metadata-create-owner-help = Existing owner ID; a catalog, document or supported tabular section
 metadata-create-name-help = New element name in the configuration
 metadata-create-type-help = Attribute type: string, number, boolean, date or reference; use --input for a composite type

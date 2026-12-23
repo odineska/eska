@@ -486,6 +486,14 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
     if minor < 54 && is_standard_node(&args["node"]) {
         return Err(error(-32602));
     }
+    if minor < 131
+        && ((method == "metadata/creationSchema" && args.get("kind").is_some())
+            || (matches!(method, "metadata/previewCreate" | "metadata/create")
+                && (args["request"]["kind"] == "dimension"
+                    || args["prepared"]["request"]["kind"] == "dimension")))
+    {
+        return Err(error(-32602));
+    }
     let required = required_minor(method, args);
     if minor < 50
         && (args["request"]["operation"] == "create-module"

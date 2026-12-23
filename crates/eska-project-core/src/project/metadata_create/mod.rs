@@ -26,6 +26,7 @@ pub(crate) use xml::plan;
 pub enum CreationKind {
     Attribute,
     Resource,
+    Dimension,
     TablePart,
 }
 
@@ -36,6 +37,7 @@ impl CreationKind {
         match self {
             Self::Attribute => MetadataKind::Attribute,
             Self::Resource => MetadataKind::Resource,
+            Self::Dimension => MetadataKind::Dimension,
             Self::TablePart => MetadataKind::TabularSection,
         }
     }

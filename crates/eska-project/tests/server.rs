@@ -45,6 +45,8 @@ mod choice_link_rows;
 mod external_key;
 #[path = "server/form_choice_link_source.rs"]
 mod form_choice_link_source;
+#[path = "server/named_dimension.rs"]
+mod named_dimension;
 #[path = "server/picture_import.rs"]
 mod picture_import;
 #[path = "server/spreadsheet_template_import.rs"]

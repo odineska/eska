@@ -168,10 +168,12 @@ pub(super) fn query(
     match method {
         "metadata/creationSchema" => {
             let owner: ObjectId = params::decode(&args["owner"])?;
-            project
-                .creation_schema(&owner)
-                .map(|value| schema(labels, &value))
-                .map_err(failure)
+            let result = if let Some(kind) = args.get("kind") {
+                project.creation_schema_for_kind(&owner, params::decode(kind)?)
+            } else {
+                project.creation_schema(&owner)
+            };
+            result.map(|value| schema(labels, &value)).map_err(failure)
         }
         "metadata/previewCreate" => {
             let request: CreateRequest = params::decode(&args["request"])?;

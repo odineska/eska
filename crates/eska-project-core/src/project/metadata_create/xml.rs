@@ -240,7 +240,7 @@ fn insert(
     let anchor = last.or_else(|| {
         let kind_position = match kind {
             CreationKind::Attribute => 0,
-            CreationKind::TablePart | CreationKind::Resource => 1,
+            CreationKind::TablePart | CreationKind::Resource | CreationKind::Dimension => 1,
         };
         (!missing_group)
             .then(|| {

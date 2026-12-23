@@ -10,7 +10,9 @@ use roxmltree::Node;
 use super::{ProjectSession, reference_descriptor};
 use crate::project::{
     ProjectType,
-    metadata_create::{CORE, CreationReference, MD, XS},
+    metadata_create::{
+        CORE, CreateRequest, CreateType, CreationError, CreationKind, CreationReference, MD, XS,
+    },
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
     metadata_parser,
@@ -75,13 +77,14 @@ impl DefinedChoice {
 pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
+    RegisterDimension220,
     AttributeCatalogReference222,
 }
 
 impl DefinedTypeProfile {
     const fn xml_version(self) -> &'static str {
         match self {
-            Self::Attribute220 | Self::RegisterResource220 => "2.20",
+            Self::Attribute220 | Self::RegisterResource220 | Self::RegisterDimension220 => "2.20",
             Self::AttributeCatalogReference222 => "2.22",
         }
     }
@@ -92,6 +95,7 @@ impl ProjectSession {
         &self,
         owner: &ObjectId,
         input: &str,
+        dimension: bool,
     ) -> Option<DefinedTypeProfile> {
         if self.project().configuration().project_type() != ProjectType::Configuration {
             return None;
@@ -120,7 +124,11 @@ impl ProjectSession {
         let item = one(root, MD, tag)?;
         match (root.attribute("version")?, descriptor.kind, column_owner) {
             ("2.20", MetadataKind::InformationRegister, None) if independent_register(item) => {
-                Some(DefinedTypeProfile::RegisterResource220)
+                Some(if dimension {
+                    DefinedTypeProfile::RegisterDimension220
+                } else {
+                    DefinedTypeProfile::RegisterResource220
+                })
             }
             ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
                 if one(item, MD, "Properties")
@@ -138,6 +146,39 @@ impl ProjectSession {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn selected_definition(
+        &self,
+        request: &CreateRequest,
+        input: &str,
+    ) -> Result<Option<DefinedChoice>, CreationError> {
+        let named_required = matches!(
+            request.kind,
+            CreationKind::Resource | CreationKind::Dimension
+        );
+        let choice = if (request.kind == CreationKind::Attribute || named_required)
+            && let [CreateType::Reference { object }] = request.types.as_slice()
+            && self
+                .objects
+                .get(object)
+                .is_some_and(|item| item.kind == MetadataKind::DefinedType)
+            && let Some(profile) = self.defined_type_profile(
+                &request.owner,
+                input,
+                request.kind == CreationKind::Dimension,
+            ) {
+            self.defined_choice(object, profile)
+        } else {
+            None
+        };
+        if named_required && choice.is_none() {
+            return Err(CreationError::Invalid {
+                field: "types",
+                reason: "unknown_reference",
+            });
+        }
+        Ok(choice)
     }
 
     pub(super) fn defined_choice(
@@ -236,12 +277,14 @@ impl ProjectSession {
             return None;
         }
         let description = type_description(root, &object.name)?;
-        let members = if profile != DefinedTypeProfile::AttributeCatalogReference222
-            && (variable_string(description).is_some_and(|length| {
-                profile != DefinedTypeProfile::RegisterResource220 || length > 0
-            }) || bounded_decimal(description).is_some()
-                || (profile == DefinedTypeProfile::Attribute220
-                    && primitive_composite(description)))
+        let members = if !matches!(
+            profile,
+            DefinedTypeProfile::AttributeCatalogReference222
+                | DefinedTypeProfile::RegisterDimension220
+        ) && (variable_string(description)
+            .is_some_and(|length| profile != DefinedTypeProfile::RegisterResource220 || length > 0)
+            || bounded_decimal(description).is_some()
+            || (profile == DefinedTypeProfile::Attribute220 && primitive_composite(description)))
         {
             Vec::new()
         } else {
@@ -435,8 +478,10 @@ fn reference_members<'a>(
         }
     }
     // Resources and XML 2.22 require separate proof.
-    if (profile == DefinedTypeProfile::AttributeCatalogReference222
-        && kind != MetadataKind::Catalog)
+    if (matches!(
+        profile,
+        DefinedTypeProfile::AttributeCatalogReference222 | DefinedTypeProfile::RegisterDimension220
+    ) && kind != MetadataKind::Catalog)
         || (matches!(
             kind,
             MetadataKind::Enum | MetadataKind::ChartOfCharacteristicTypes

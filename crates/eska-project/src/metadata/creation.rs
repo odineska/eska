@@ -59,8 +59,12 @@ pub(super) fn run(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> 
 fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<Value, Value> {
     let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
     if matches!(&args.command, MetadataCommand::CreateSchema(args) if args.owner.is_none()) {
+        let mut available = capabilities();
+        available
+            .kinds
+            .push(eska_project_core::project::metadata_create::CreationKind::Dimension);
         return Ok(
-            json!({"schemaVersion":1,"capabilities":shared::capabilities(&labels, &capabilities())}),
+            json!({"schemaVersion":1,"capabilities":shared::capabilities(&labels, &available)}),
         );
     }
     let selected: Vec<_> = args.project.iter().cloned().collect();
@@ -80,8 +84,12 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
                     .as_deref()
                     .ok_or_else(|| arguments::required(&["owner"]))?,
             )?;
-            project
-                .creation_schema(&id)
+            let result = if let Some(kind) = args.kind {
+                project.creation_schema_for_kind(&id, arguments::kind(kind))
+            } else {
+                project.creation_schema(&id)
+            };
+            result
                 .map(|schema| shared::schema(&labels, &schema))
                 .map_err(shared::failure)
         }

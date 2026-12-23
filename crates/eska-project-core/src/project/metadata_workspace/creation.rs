@@ -7,8 +7,9 @@ use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     ProjectType,
     metadata_create::{
-        self, CreateRequest, CreateType, CreationError, CreationIdentity, CreationLanguage,
-        CreationPlan, CreationReference, CreationResult, CreationSchema, PreparedCreate,
+        self, CreateRequest, CreateType, CreationError, CreationIdentity, CreationKind,
+        CreationLanguage, CreationPlan, CreationReference, CreationResult, CreationSchema,
+        PreparedCreate,
     },
     metadata_edit::{EditError, snapshot, types},
     metadata_model::{MetadataKind, MetadataValue, ObjectId, PropertyKey},
@@ -24,7 +25,20 @@ impl ProjectSession {
     /// Rejects unavailable owners, unsupported project contexts and invalid source descriptors.
     pub fn creation_schema(&mut self, owner: &ObjectId) -> Result<CreationSchema, CreationError> {
         self.creation_current()?
-            .creation_schema_current(owner, true)
+            .creation_schema_current(owner, true, None)
+    }
+
+    /// Discover only the requested creation kind, including opt-in dimension support.
+    ///
+    /// # Errors
+    /// Rejects unavailable or unsupported owners and invalid descriptors.
+    pub fn creation_schema_for_kind(
+        &mut self,
+        owner: &ObjectId,
+        kind: CreationKind,
+    ) -> Result<CreationSchema, CreationError> {
+        self.creation_current()?
+            .creation_schema_current(owner, true, Some(kind))
     }
 
     /// Obtain defaults and the owner snapshot for an explicitly typed request.
@@ -38,7 +52,7 @@ impl ProjectSession {
         owner: &ObjectId,
     ) -> Result<CreationSchema, CreationError> {
         self.creation_current()?
-            .creation_schema_current(owner, false)
+            .creation_schema_current(owner, false, None)
     }
 
     /// Allocate native identities and compute a complete source plan from semantic input.
@@ -123,9 +137,18 @@ impl ProjectSession {
         &mut self,
         owner: &ObjectId,
         include_defined_types: bool,
+        requested_kind: Option<CreationKind>,
     ) -> Result<CreationSchema, CreationError> {
         let object = self.reveal_declared_object(owner)?;
-        let kinds = metadata_create::kinds_for_owner(object.kind);
+        let kinds: Vec<_> = metadata_create::kinds_for_owner(object.kind)
+            .iter()
+            .copied()
+            .filter(|kind| {
+                requested_kind.map_or(*kind != CreationKind::Dimension, |requested| {
+                    *kind == requested
+                })
+            })
+            .collect();
         if kinds.is_empty()
             || self.project().configuration().project_type() == ProjectType::Extension
         {
@@ -149,7 +172,13 @@ impl ProjectSession {
         };
         let named_only = object.kind == MetadataKind::InformationRegister;
         let defined_profile = (named_only || include_defined_types)
-            .then(|| self.defined_type_profile(owner, &input))
+            .then(|| {
+                self.defined_type_profile(
+                    owner,
+                    &input,
+                    requested_kind == Some(CreationKind::Dimension),
+                )
+            })
             .flatten();
         let mut writable = (!named_only || defined_profile.is_some())
             && lease_available
@@ -170,6 +199,9 @@ impl ProjectSession {
             references.extend(self.defined_choices(profile));
         }
         let mut capabilities = metadata_create::capabilities();
+        if requested_kind == Some(CreationKind::Dimension) {
+            capabilities.kinds = vec![CreationKind::Dimension];
+        }
         if named_only {
             capabilities.primitive_types.clear();
             writable &= !include_defined_types || !references.is_empty();
@@ -180,7 +212,7 @@ impl ProjectSession {
             snapshot: snapshot(&input),
             writable,
             capabilities,
-            kinds: kinds.to_vec(),
+            kinds,
             references,
             languages,
         })
@@ -246,7 +278,8 @@ impl ProjectSession {
         identity: CreationIdentity,
     ) -> Result<CreationPlan, CreationError> {
         let mut current = self.creation_current()?;
-        let mut schema = current.creation_schema_current(&request.owner, false)?;
+        let mut schema =
+            current.creation_schema_current(&request.owner, false, Some(request.kind))?;
         if !schema.writable {
             return Err(EditError::ReadOnly.into());
         }
@@ -254,27 +287,7 @@ impl ProjectSession {
             return Err(EditError::Conflict.into());
         }
         let (location, input) = current.editing_source(&request.owner)?;
-        let resource = request.kind == metadata_create::CreationKind::Resource;
-        let definition = if matches!(
-            request.kind,
-            metadata_create::CreationKind::Attribute | metadata_create::CreationKind::Resource
-        ) && let [CreateType::Reference { object }] = request.types.as_slice()
-            && current
-                .objects
-                .get(object)
-                .is_some_and(|item| item.kind == MetadataKind::DefinedType)
-            && let Some(profile) = current.defined_type_profile(&request.owner, &input)
-        {
-            current.defined_choice(object, profile)
-        } else {
-            None
-        };
-        if resource && definition.is_none() {
-            return Err(CreationError::Invalid {
-                field: "types",
-                reason: "unknown_reference",
-            });
-        }
+        let definition = current.selected_definition(request, &input)?;
         if let Some(choice) = &definition {
             schema.references.push(choice.reference.clone());
         }
