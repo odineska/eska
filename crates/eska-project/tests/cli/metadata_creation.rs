@@ -1128,6 +1128,89 @@ fn named_string_reference_composites_keep_exact_qualifiers_and_target_snapshots(
 }
 
 #[test]
+fn named_primitive_composite_requires_exact_native_qualifiers() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let named = single.replace(
+        "<v8:Type>own:CatalogRef.Goods</v8:Type>",
+        "<v8:Type>xs:boolean</v8:Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>11</v8:Digits><v8:FractionDigits>4</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>255</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>",
+    );
+    assert_ne!(named, single);
+    let id = "defined-type:SharedReference";
+    let owner = "document:Sale";
+    let owner_path = source.join("Documents/Sale.xml");
+    let original = fs::read(&owner_path).unwrap();
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "CompositeValue",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for malformed in [
+        named.replace("xs:boolean", "xs:dateTime"),
+        named.replace("xs:boolean", "xs:string"),
+        named.replace("<v8:Digits>11", "<v8:Digits>12"),
+        named.replace("<v8:FractionDigits>4", "<v8:FractionDigits>3"),
+        named.replace("<v8:AllowedSign>Any", "<v8:AllowedSign>Nonnegative"),
+        named.replace("<v8:Length>255", "<v8:Length>256"),
+        named.replace("<v8:AllowedLength>Variable", "<v8:AllowedLength>Fixed"),
+        named.replace(
+            "</v8:NumberQualifiers>",
+            "<v8:Digits>11</v8:Digits></v8:NumberQualifiers>",
+        ),
+    ] {
+        fs::write(&definition, malformed).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read(&owner_path).unwrap(), original);
+    }
+    fs::write(&definition, &named).unwrap();
+    assert!(offers_named_type(&root, owner, id));
+    assert!(offers_named_type(&root, "catalog:Goods", id));
+    let plan = json_output(&root, "en", &args, None, true);
+    let prepared = &plan["result"]["prepared"];
+    assert!(prepared["definedTypeSnapshot"].is_string());
+    assert!(prepared.get("definedTypeTargetSnapshot").is_none());
+    assert!(prepared.get("referenceSnapshots").is_none());
+    fs::write(&definition, named.replace("<v8:Digits>11", "<v8:Digits>12")).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read(&owner_path).unwrap(), original);
+    // A semantically equivalent definition still invalidates the reviewed bytes.
+    let reordered = named
+        .replace("<v8:Type>xs:boolean</v8:Type>", "")
+        .replace("</Type>", "<v8:Type>xs:boolean</v8:Type></Type>");
+    fs::write(&definition, reordered).unwrap();
+    assert!(offers_named_type(&root, owner, id));
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read(&owner_path).unwrap(), original);
+    fs::write(&definition, &named).unwrap();
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]
+        .as_object_mut()
+        .unwrap()
+        .remove("definedTypeSnapshot");
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    assert_eq!(fs::read(&owner_path).unwrap(), original);
+    json_output(&root, "en", &apply, Some(&plan), true);
+    let after = fs::read_to_string(&owner_path).unwrap();
+    assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+    assert!(after.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
 fn named_characteristic_reference_is_not_the_characteristic_value_domain() {
     let root = fixture();
     let source = root.0.join("src");

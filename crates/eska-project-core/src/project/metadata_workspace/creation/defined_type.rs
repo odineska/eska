@@ -238,7 +238,9 @@ impl ProjectSession {
         let members = if profile != DefinedTypeProfile::AttributeCatalogReference222
             && (variable_string(description).is_some_and(|length| {
                 profile != DefinedTypeProfile::RegisterResource220 || length > 0
-            }) || bounded_decimal(description).is_some())
+            }) || bounded_decimal(description).is_some()
+                || (profile == DefinedTypeProfile::Attribute220
+                    && primitive_composite(description)))
         {
             Vec::new()
         } else {
@@ -491,13 +493,38 @@ fn has_borrowed_identity(properties: Node<'_, '_>) -> bool {
     })
 }
 
-fn is_string_member(member: Node<'_, '_>) -> bool {
+fn is_xs_member(member: Node<'_, '_>, expected: &str) -> bool {
     member.has_tag_name((CORE, "Type"))
         && scalar(member)
             .and_then(|value| value.split_once(':'))
             .is_some_and(|(prefix, local)| {
-                local == "string" && member.lookup_namespace_uri(Some(prefix)) == Some(XS)
+                local == expected && member.lookup_namespace_uri(Some(prefix)) == Some(XS)
             })
+}
+
+fn is_string_member(member: Node<'_, '_>) -> bool {
+    is_xs_member(member, "string")
+}
+
+// Actual XML 2.20 attribute profile: Boolean, signed 11.4 decimal and
+// variable string of length 255. Preserve the named definition verbatim.
+fn primitive_composite(description: Node<'_, '_>) -> bool {
+    if !plain_children(description, 5) {
+        return false;
+    }
+    let has_exact_member = |name| {
+        description
+            .children()
+            .filter(|node| is_xs_member(*node, name))
+            .count()
+            == 1
+    };
+    ["boolean", "decimal", "string"]
+        .into_iter()
+        .all(has_exact_member)
+        && one(description, CORE, "StringQualifiers").and_then(variable_string_length) == Some(255)
+        && one(description, CORE, "NumberQualifiers")
+            .is_some_and(|q| decimal_qualifiers(q, "11", "4", &["Any"]))
 }
 
 fn variable_string(description: Node<'_, '_>) -> Option<u32> {
@@ -521,20 +548,25 @@ fn variable_string_length(qualifiers: Node<'_, '_>) -> Option<u32> {
 // Both signs are native-tested with the installed 15.2 profile; do not infer other formats.
 fn bounded_decimal(description: Node<'_, '_>) -> Option<()> {
     let member = one(description, CORE, "Type")?;
-    let (prefix, local) = scalar(member)?.split_once(':')?;
-    if local != "decimal" || member.lookup_namespace_uri(Some(prefix)) != Some(XS) {
-        return None;
-    }
     let qualifiers = one(description, CORE, "NumberQualifiers")?;
     (plain_children(description, 2)
-        && plain_children(qualifiers, 3)
-        && scalar(one(qualifiers, CORE, "Digits")?)? == "15"
-        && scalar(one(qualifiers, CORE, "FractionDigits")?)? == "2"
-        && matches!(
-            scalar(one(qualifiers, CORE, "AllowedSign")?)?,
-            "Any" | "Nonnegative"
-        ))
+        && is_xs_member(member, "decimal")
+        && decimal_qualifiers(qualifiers, "15", "2", &["Any", "Nonnegative"]))
     .then_some(())
+}
+
+fn decimal_qualifiers(
+    qualifiers: Node<'_, '_>,
+    digits: &str,
+    fraction: &str,
+    signs: &[&str],
+) -> bool {
+    plain_children(qualifiers, 3)
+        && one(qualifiers, CORE, "Digits").and_then(scalar) == Some(digits)
+        && one(qualifiers, CORE, "FractionDigits").and_then(scalar) == Some(fraction)
+        && one(qualifiers, CORE, "AllowedSign")
+            .and_then(scalar)
+            .is_some_and(|sign| signs.contains(&sign))
 }
 
 fn plain_children(node: Node<'_, '_>, count: usize) -> bool {
