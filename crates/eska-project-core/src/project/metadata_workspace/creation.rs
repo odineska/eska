@@ -1,7 +1,6 @@
 //! Child creation resolves fresh declarations, permissions and references through the shared session.
 
 mod defined_type;
-use defined_type::DefinedReferenceTargets;
 use std::path::Path;
 
 use super::{ProjectSession, WorkspaceError};
@@ -154,16 +153,7 @@ impl ProjectSession {
             && include_defined_types
             && let Some(profile) = defined_profile
         {
-            let mut targets = DefinedReferenceTargets::default();
-            references.extend(
-                self.objects
-                    .values()
-                    .filter(|object| object.kind == MetadataKind::DefinedType)
-                    .filter_map(|object| {
-                        self.defined_choice(&object.id, profile, &mut targets)
-                            .map(|item| item.reference)
-                    }),
-            );
+            references.extend(self.defined_choices(profile));
         }
         let mut capabilities = metadata_create::capabilities();
         if named_only {
@@ -261,7 +251,7 @@ impl ProjectSession {
                 .is_some_and(|item| item.kind == MetadataKind::DefinedType)
             && let Some(profile) = current.defined_type_profile(&request.owner, &input)
         {
-            current.defined_choice(object, profile, &mut DefinedReferenceTargets::default())
+            current.defined_choice(object, profile)
         } else {
             None
         };
@@ -373,13 +363,8 @@ fn reference_descriptor<'a>(
     };
     let document = metadata_parser::parse_xml(input, metadata_parser::MAX_DESCRIPTOR_NODES)
         .map_err(invalid)?;
-    let parsed = metadata_parser::parse_descriptor(&document, None, PropertiesMode::Summary)
-        .map_err(invalid)?;
-    if parsed
-        .objects
-        .first()
-        .is_none_or(|object| object.metadata.id() != expected)
-    {
+    let identity = metadata_parser::descriptor_identity(&document).map_err(invalid)?;
+    if &identity != expected {
         return Err(WorkspaceError::Load(LoadError::ObjectNotFound(
             expected.clone(),
         )));

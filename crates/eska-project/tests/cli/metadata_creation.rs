@@ -882,7 +882,7 @@ fn composite_named_references_snapshot_every_member_and_reject_unverified_shapes
 }
 
 #[test]
-fn composite_named_references_remain_closed_for_registers_mixed_families_and_xml_222() {
+fn composite_named_references_remain_closed_for_registers_other_families_and_xml_222() {
     let root = fixture();
     let source = root.0.join("src");
     let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
@@ -892,6 +892,13 @@ fn composite_named_references_remain_closed_for_registers_mixed_families_and_xml
     fs::write(
         &definition,
         append_named_reference_members(&single, &["DocumentRef.Sale"]),
+    )
+    .unwrap();
+    assert!(offers_named_type(&root, "document:Sale", id));
+    declare_enum(&root);
+    fs::write(
+        &definition,
+        append_named_reference_members(&single, &["EnumRef.Status"]),
     )
     .unwrap();
     assert!(!offers_named_type(&root, "document:Sale", id));
@@ -915,6 +922,100 @@ fn composite_named_references_remain_closed_for_registers_mixed_families_and_xml
     }
     assert!(!offers_named_type(&root, "document:Sale", id));
     assert!(!offers_named_type(&root, "catalog:Goods", id));
+}
+
+#[test]
+fn named_composite_limit_validates_and_leases_last_member_without_rewriting_definition() {
+    use std::fmt::Write as _;
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let config = source.join("Configuration.xml");
+    let mut declarations = String::new();
+    let mut members = Vec::new();
+    for i in 0..64 {
+        let (tag, folder, family, kind) = if i % 2 == 0 {
+            ("Catalog", "Catalogs", "CatalogRef", "catalog")
+        } else {
+            ("Document", "Documents", "DocumentRef", "document")
+        };
+        let name = format!("Member{i:02}");
+        write!(declarations, "<{tag}>{name}</{tag}>").unwrap();
+        let file = source.join(format!("{folder}/{name}.xml"));
+        fs::write(&file, descriptor(tag, &name, i + 10, "", "")).unwrap();
+        members.push((format!("{family}.{name}"), format!("{kind}:{name}"), file));
+    }
+    let decl = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        decl.replace(
+            "<Catalog>Goods</Catalog>",
+            &format!("<Catalog>Goods</Catalog>{declarations}"),
+        ),
+    )
+    .unwrap();
+    let owner = "document:Sale";
+    let id = "defined-type:SharedReference";
+    let type_members: Vec<_> = members.iter().map(|(name, _, _)| name.as_str()).collect();
+    fs::write(
+        &definition,
+        append_named_reference_members(&single, &type_members),
+    )
+    .unwrap();
+    assert!(!offers_named_type(&root, owner, id)); // 65 distinct members
+    let named = append_named_reference_members(&single, &type_members[..63]);
+    fs::write(&definition, &named).unwrap();
+    assert!(offers_named_type(&root, owner, id));
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "Related",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let plan = json_output(&root, "en", &args, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 64);
+    for (_, id, _) in &members[..63] {
+        assert!(snapshots[id].is_string());
+    }
+    let (_, last_id, last) = &members[62];
+    let original = fs::read_to_string(last).unwrap();
+    fs::write(
+        last,
+        original.replace("</Properties>", "<Comment>external</Comment></Properties>"),
+    )
+    .unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let owner_file = source.join("Documents/Sale.xml");
+    let before = fs::read_to_string(&owner_file).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner_file).unwrap(), before);
+    fs::write(last, &original).unwrap();
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"]
+        .as_object_mut()
+        .unwrap()
+        .remove(last_id);
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(&owner_file)
+            .unwrap()
+            .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+    );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
 }
 
 #[test]

@@ -67,6 +67,38 @@ fn summary_keeps_inline_objects_and_unopened_references() {
     assert_eq!(root.references[0].owner.as_str(), "configuration:Проект");
 }
 
+#[test]
+fn reference_identity_uses_the_same_root_validation_as_full_summary() {
+    let valid = object("Catalog", "Клиенты", &object("Attribute", "Телефон", ""));
+    let cases = [
+        valid.clone(),
+        valid.replace(
+            "<m:Name>Клиенты</m:Name>",
+            "<m:Name>Клиенты</m:Name><m:Name>Other</m:Name>",
+        ),
+        valid.replace("uuid=\"shared\"", "uuid=\"\""),
+        valid.replace("<m:Properties>", "<m:Properties/><m:Properties>"),
+        format!("{valid}{valid}"),
+        object("Catalog", "Клиенты", "<m:Unknown>Child</m:Unknown>"),
+        object("Unknown", "Unknown", ""),
+        object("Document", "  Заявка  ", ""),
+    ];
+    for body in cases {
+        let xml = descriptor(&body);
+        let doc = parse_xml(&xml, MAX_DESCRIPTOR_NODES).unwrap();
+        let expected = parse_descriptor(&doc, None, PropertiesMode::Summary)
+            .map(|parsed| parsed.objects[0].metadata.id().clone());
+        let actual = descriptor_identity(&doc);
+        match (expected, actual) {
+            (Ok(expected), Ok(actual)) => assert_eq!(actual, expected),
+            (Err(ParseError::Invalid(expected)), Err(ParseError::Invalid(actual))) => {
+                assert_eq!(actual, expected);
+            }
+            (expected, actual) => panic!("validation differs: {expected:?} vs {actual:?}"),
+        }
+    }
+}
+
 /// Unknown qualified fields, repeated record values and decoded text are preserved.
 #[test]
 fn properties_keep_values_and_explicitly_mark_unsupported_shapes() {
