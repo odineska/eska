@@ -901,7 +901,7 @@ fn composite_named_references_remain_closed_for_registers_other_families_and_xml
         append_named_reference_members(&single, &["EnumRef.Status"]),
     )
     .unwrap();
-    assert!(!offers_named_type(&root, "document:Sale", id));
+    assert!(offers_named_type(&root, "document:Sale", id));
     let named = append_named_reference_members(&single, &["CatalogRef.Second"]);
     fs::write(&definition, &named).unwrap();
     assert!(offers_named_type(&root, "document:Sale", id));
@@ -1024,6 +1024,7 @@ fn named_string_reference_composites_keep_exact_qualifiers_and_target_snapshots(
     let source = root.0.join("src");
     let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
     declare_composite_members(&root, "Catalog", "Catalogs", "Goods");
+    declare_enum(&root);
     let id = "defined-type:SharedReference";
     let owner = "document:Sale";
     let combine = |length, mode, extra| {
@@ -1101,6 +1102,101 @@ fn named_string_reference_composites_keep_exact_qualifiers_and_target_snapshots(
         assert!(!after.contains("StringQualifiers"));
         assert_eq!(fs::read_to_string(&definition).unwrap(), named);
         fs::write(source.join("Documents/Sale.xml"), &original).unwrap();
+    }
+}
+
+#[test]
+fn named_characteristic_reference_is_not_the_characteristic_value_domain() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) =
+        declare_shared_reference_type(&root, "ChartOfCharacteristicTypesRef.MaterialProperties");
+    declare_enum(&root);
+    let config = source.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<Catalog>Goods</Catalog>",
+            "<Catalog>Goods</Catalog><ChartOfCharacteristicTypes>MaterialProperties</ChartOfCharacteristicTypes>",
+        ),
+    )
+    .unwrap();
+    fs::create_dir(source.join("ChartsOfCharacteristicTypes")).unwrap();
+    let chart = source.join("ChartsOfCharacteristicTypes/MaterialProperties.xml");
+    let chart_xml = descriptor(
+        "ChartOfCharacteristicTypes",
+        "MaterialProperties",
+        9,
+        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>30</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>",
+        "",
+    );
+    fs::write(&chart, &chart_xml).unwrap();
+    let id = "defined-type:SharedReference";
+    let owner = "document:Sale";
+    let before = fs::read_to_string(source.join("Documents/Sale.xml")).unwrap();
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "NamedProperty",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for named in [
+        single.clone(),
+        append_named_reference_members(&single, &["CatalogRef.Goods", "EnumRef.Status"]),
+    ] {
+        fs::write(&definition, &named).unwrap();
+        assert!(offers_named_type(&root, owner, id));
+        let plan = json_output(&root, "en", &args, None, true);
+        let prepared = &plan["result"]["prepared"];
+        if named == single {
+            assert!(prepared["definedTypeTargetSnapshot"].is_string());
+        } else {
+            assert!(
+                prepared["referenceSnapshots"]["chart-of-characteristic-types:MaterialProperties"]
+                    .is_string()
+            );
+            assert!(prepared["referenceSnapshots"]["enum:Status"].is_string());
+            assert_eq!(prepared["referenceSnapshots"].as_object().unwrap().len(), 3);
+        }
+        fs::write(
+            &chart,
+            chart_xml.replace("</Properties>", "<Comment>external</Comment></Properties>"),
+        )
+        .unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(
+            fs::read_to_string(source.join("Documents/Sale.xml")).unwrap(),
+            before
+        );
+        fs::write(&chart, &chart_xml).unwrap();
+        let different_family = named.replace(
+            "ChartOfCharacteristicTypesRef.MaterialProperties",
+            "Characteristic.MaterialProperties",
+        );
+        fs::write(&definition, different_family).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+        fs::write(&definition, &named).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(
+            fs::read_to_string(source.join("Documents/Sale.xml"))
+                .unwrap()
+                .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+        );
+        assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+        assert_eq!(fs::read_to_string(&chart).unwrap(), chart_xml);
+        fs::write(source.join("Documents/Sale.xml"), &before).unwrap();
     }
 }
 

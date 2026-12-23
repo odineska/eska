@@ -375,7 +375,7 @@ fn reference_members<'a>(
     if type_count > 1 {
         let mut distinct = BTreeSet::new();
         if members.iter().any(|&(kind, name)| {
-            !matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
+            (has_string && !matches!(kind, MetadataKind::Catalog | MetadataKind::Document))
                 || !distinct.insert((kind, name))
         }) {
             return None;
@@ -384,7 +384,10 @@ fn reference_members<'a>(
     // Resources and XML 2.22 require separate proof.
     if (profile == DefinedTypeProfile::AttributeCatalogReference222
         && kind != MetadataKind::Catalog)
-        || (kind == MetadataKind::Enum && profile != DefinedTypeProfile::Attribute220)
+        || (matches!(
+            kind,
+            MetadataKind::Enum | MetadataKind::ChartOfCharacteristicTypes
+        ) && profile != DefinedTypeProfile::Attribute220)
     {
         return None;
     }
@@ -404,6 +407,9 @@ fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str
         "CatalogRef" => MetadataKind::Catalog,
         "DocumentRef" => MetadataKind::Document,
         "EnumRef" => MetadataKind::Enum,
+        // Characteristic.<name> is the plan's value domain, not a reference
+        // to a characteristic definition. Deliberately do not alias it.
+        "ChartOfCharacteristicTypesRef" => MetadataKind::ChartOfCharacteristicTypes,
         _ => return None,
     };
     Some((kind, name))
