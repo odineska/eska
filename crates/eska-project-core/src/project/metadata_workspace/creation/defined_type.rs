@@ -392,10 +392,13 @@ fn validate_batch<T: Send>(
 // Native independent-register key profiles: pure catalog/document links up
 // to 512, and pure links including enumeration, characteristic-definition
 // and exchange-node references up to 164; task/business process links up to
-// 366 separately. No primitive or value-domain alias.
+// 366 separately. String/reference keys have their own bounded profile. No value-domain alias.
 fn dimension_reference_members<'a>(
     description: Node<'a, '_>,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
+    if description.children().any(is_string_member) {
+        return dimension_string_reference_members(description);
+    }
     let count = description
         .children()
         .filter(Node::is_element)
@@ -441,6 +444,48 @@ fn dimension_reference_members<'a>(
         (false, false) => MAX_LARGE_REFERENCE_MEMBERS,
     };
     (count <= limit).then_some(members)
+}
+
+// 1C's mixed key stores a type discriminator, string and reference
+// fields. Unlike a new pure string dimension, its old rows use Undefined.
+fn dimension_string_reference_members<'a>(
+    description: Node<'a, '_>,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    const MAX_STRING_LINKS: usize = 18;
+    const MAX_STRING_LENGTH: u32 = 100;
+    let count = description
+        .children()
+        .filter(Node::is_element)
+        .take(MAX_STRING_LINKS + 3)
+        .count();
+    if !(3..=MAX_STRING_LINKS + 2).contains(&count)
+        || !plain_children(description, count)
+        || !has_exact_xs_members(description, &["string"])
+        || !(1..=MAX_STRING_LENGTH).contains(&variable_string_length(one(
+            description,
+            CORE,
+            "StringQualifiers",
+        )?)?)
+    {
+        return None;
+    }
+    let mut members = Vec::with_capacity(count - 2);
+    let mut distinct = BTreeSet::new();
+    for node in description.children().filter(Node::is_element) {
+        if is_string_member(node) || node.has_tag_name((CORE, "StringQualifiers")) {
+            continue;
+        }
+        let member = reference_identity(node)?;
+        if !matches!(
+            member.0,
+            MetadataKind::Catalog | MetadataKind::Document | MetadataKind::BusinessProcess
+        ) || !distinct.insert(member)
+        {
+            return None;
+        }
+        members.push(member);
+    }
+    (members.len() == count - 2).then_some(members)
 }
 
 fn reference_members<'a>(

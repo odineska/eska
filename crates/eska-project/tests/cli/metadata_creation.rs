@@ -4391,3 +4391,89 @@ fn named_dimension_workflow_reference_bounds_and_identity() {
             .contains("cfg:DefinedType.SharedReference")
     );
 }
+
+#[test]
+fn named_dimension_string_reference_qualifiers_and_staleness() {
+    use std::fmt::Write as _;
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_same_name_workflow(&source);
+    declare_enum(&root);
+    let process = source.join("BusinessProcesses/Shared.xml");
+    fs::write(
+        &process,
+        descriptor(
+            "BusinessProcess",
+            "Shared",
+            8,
+            "<Task>Task.Shared</Task>",
+            "",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        source.join("Tasks/Shared.xml"),
+        descriptor("Task", "Shared", 7, "", ""),
+    )
+    .unwrap();
+    let register = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&register).unwrap();
+    let mixed = |length, mode, extra: &str| {
+        single.replace("</Type>", &format!("{extra}<v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>{mode}</v8:AllowedLength></v8:StringQualifiers></Type>"))
+    };
+    for invalid in [
+        mixed(0, "Variable", ""),
+        mixed(101, "Variable", ""),
+        mixed(10, "Fixed", ""),
+        mixed(10, "Variable", "<v8:Type>xs:string</v8:Type>"),
+        mixed(10, "Variable", "<v8:Type>own:TaskRef.Shared</v8:Type>"),
+        mixed(10, "Variable", "<v8:Type>own:EnumRef.Status</v8:Type>"),
+        mixed(10, "Variable", "<v8:Type>own:CatalogRef.Goods</v8:Type>"),
+    ] {
+        fs::write(&definition, invalid).unwrap();
+        json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+        assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    }
+    let large = declare_large_reference_members(&root);
+    let mut extra = String::new();
+    for (member, _, _) in large.iter().take(18) {
+        write!(extra, "<v8:Type>own:{member}</v8:Type>").unwrap();
+    }
+    fs::write(&definition, mixed(100, "Variable", &extra)).unwrap();
+    json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+    assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    let named = mixed(
+        100,
+        "Variable",
+        "<v8:Type>own:BusinessProcessRef.Shared</v8:Type>",
+    );
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 2);
+    assert!(snapshots["business-process:Shared"].is_string());
+    assert!(!offers_named_type(
+        &root,
+        "information-register:Codes",
+        "defined-type:SharedReference"
+    ));
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    fs::write(
+        &definition,
+        named.replace("<v8:Length>100</v8:Length>", "<v8:Length>50</v8:Length>"),
+    )
+    .unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    fs::write(&definition, &named).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(register)
+            .unwrap()
+            .contains("cfg:DefinedType.SharedReference")
+    );
+    assert_eq!(fs::read_to_string(definition).unwrap(), named);
+}
