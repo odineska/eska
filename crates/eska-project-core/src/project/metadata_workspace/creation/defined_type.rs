@@ -456,9 +456,17 @@ fn reference_members<'a>(
     if workflow_refs && (profile != DefinedTypeProfile::Attribute220 || !pure_large_family) {
         return None;
     }
+    // Register keys have their own native acceptance boundary. Two different
+    // catalogs with the same UUID were verified as distinct full keys.
+    let dimension_pair = profile == DefinedTypeProfile::RegisterDimension220
+        && type_count == 2
+        && !has_string
+        && members
+            .iter()
+            .all(|(kind, _)| *kind == MetadataKind::Catalog);
     if type_count > MAX_LARGE_REFERENCE_MEMBERS
         || (type_count > MAX_NAMED_REFERENCE_MEMBERS && !pure_large_family)
-        || (type_count > 1 && profile != DefinedTypeProfile::Attribute220)
+        || (type_count > 1 && profile != DefinedTypeProfile::Attribute220 && !dimension_pair)
     {
         return None;
     }

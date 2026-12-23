@@ -4026,3 +4026,72 @@ fn named_dimension_refuses_unproved_profiles_and_stale_targets() {
         fs::write(changed, original).unwrap();
     }
 }
+
+#[test]
+fn named_dimension_two_catalogs_preserve_complete_reference_snapshots() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_composite_members(&root, "Catalog", "Catalogs", "Goods");
+    let path = declare_codes_register(&root, "");
+    let reg = fs::read_to_string(&path).unwrap();
+    let before = reg.replace(
+        "00000000-0000-4000-8000-000000000007",
+        "00000000-0000-4000-8000-000000000009",
+    );
+    fs::write(&path, &before).unwrap();
+    for members in [
+        vec!["CatalogRef.Goods"],
+        vec!["CatalogRef.Second", "CatalogRef.Third"],
+        vec!["DocumentRef.Sale"],
+        vec!["CatalogRef.Missing"],
+    ] {
+        fs::write(
+            &definition,
+            append_named_reference_members(&single, &members),
+        )
+        .unwrap();
+        let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        assert_eq!(schema["result"]["writable"], false);
+        json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    let named = append_named_reference_members(&single, &["CatalogRef.Second"]);
+    fs::write(&definition, &named).unwrap();
+    let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+    assert_eq!(schema["result"]["writable"], true);
+    assert!(!offers_named_type(
+        &root,
+        "information-register:Codes",
+        "defined-type:SharedReference"
+    ));
+    let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+    let prepared = &plan["result"]["prepared"];
+    assert!(prepared.get("definedTypeTargetSnapshot").is_none());
+    let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
+    assert_eq!(snapshots.len(), 2);
+    for id in ["catalog:Goods", "catalog:Second"] {
+        assert!(snapshots[id].is_string());
+    }
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"]
+        .as_object_mut()
+        .unwrap()
+        .remove("catalog:Second");
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    let target = root.0.join("src/Catalogs/Second.xml");
+    let original_target = fs::read_to_string(&target).unwrap();
+    fs::write(
+        &target,
+        format!("{original_target}<!-- external update -->"),
+    )
+    .unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(&target, &original_target).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), true);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+    assert_eq!(fs::read_to_string(definition).unwrap(), named);
+    assert_eq!(fs::read_to_string(target).unwrap(), original_target);
+}
