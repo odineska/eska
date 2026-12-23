@@ -1400,6 +1400,117 @@ fn named_mixed_primitive_reference_profiles_lease_every_reference() {
     }
 }
 
+fn declare_same_name_workflow(source: &std::path::Path) {
+    let config = source.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            "<Task>Shared</Task><BusinessProcess>Shared</BusinessProcess></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    fs::create_dir(source.join("Tasks")).unwrap();
+    fs::create_dir(source.join("BusinessProcesses")).unwrap();
+}
+
+#[test]
+fn named_task_and_business_process_refs_use_full_identity() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, task_only) = declare_shared_reference_type(&root, "TaskRef.Shared");
+    declare_same_name_workflow(&source);
+    let task = source.join("Tasks/Shared.xml");
+    let process = source.join("BusinessProcesses/Shared.xml");
+    let task_xml = descriptor("Task", "Shared", 7, "", "");
+    let process_xml = descriptor(
+        "BusinessProcess",
+        "Shared",
+        8,
+        "<Task>Task.Shared</Task>",
+        "",
+    );
+    fs::write(&task, &task_xml).unwrap();
+    fs::write(&process, &process_xml).unwrap();
+    let members = declare_large_reference_members(&root);
+    let mut extra: Vec<_> = members
+        .iter()
+        .take(62)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    extra.push("BusinessProcessRef.Shared");
+    let valid = append_named_reference_members(&task_only, &extra);
+    let id = "defined-type:SharedReference";
+    let owner = "document:Sale";
+    let path = source.join("Documents/Sale.xml");
+    let original = fs::read(&path).unwrap();
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "Workflow",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for rejected in [
+        append_named_reference_members(&valid, &[&members[62].0]),
+        append_named_reference_members(&task_only, &["TaskRef.Shared"]),
+        append_named_reference_members(&task_only, &["BusinessProcessRoutePointRef.Shared"]),
+        append_named_reference_members(&task_only, &["BusinessProcessRef.Missing"]),
+    ] {
+        fs::write(&definition, rejected).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    fs::write(&definition, &valid).unwrap();
+    assert!(offers_named_type(&root, owner, id));
+    let plan = json_output(&root, "en", &args, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 64);
+    assert!(snapshots["task:Shared"].is_string());
+    assert!(snapshots["business-process:Shared"].is_string());
+    for (file, xml) in [(&task, &task_xml), (&process, &process_xml)] {
+        fs::write(
+            file,
+            xml.replace(
+                "</Properties>",
+                "<Comment>External change</Comment></Properties>",
+            ),
+        )
+        .unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::write(file, xml).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&process).unwrap(), process_xml);
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"]
+        .as_object_mut()
+        .unwrap()
+        .remove("task:Shared");
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+    );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), valid);
+}
+
 #[test]
 fn named_characteristic_reference_is_not_the_characteristic_value_domain() {
     let root = fixture();

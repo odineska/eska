@@ -388,6 +388,26 @@ fn reference_members<'a>(
     }
     let kind = members.first()?.0;
     let type_count = members.len() + usize::from(has_string);
+    let workflow_refs = members
+        .iter()
+        .any(|(kind, _)| matches!(kind, MetadataKind::Task | MetadataKind::BusinessProcess));
+    // Workflow objects are reference identities only, not route points or
+    // value domains. Keep the native-proven pure-link family separate.
+    if workflow_refs
+        && (profile != DefinedTypeProfile::Attribute220
+            || has_string
+            || members.iter().any(|(kind, _)| {
+                !matches!(
+                    kind,
+                    MetadataKind::Catalog
+                        | MetadataKind::Document
+                        | MetadataKind::Task
+                        | MetadataKind::BusinessProcess
+                )
+            }))
+    {
+        return None;
+    }
     if type_count > MAX_LARGE_REFERENCE_MEMBERS
         || (type_count > MAX_NAMED_REFERENCE_MEMBERS
             && (has_string
@@ -502,6 +522,8 @@ fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str
         "DocumentRef" => MetadataKind::Document,
         "EnumRef" => MetadataKind::Enum,
         "ChartOfAccountsRef" => MetadataKind::ChartOfAccounts,
+        "TaskRef" => MetadataKind::Task,
+        "BusinessProcessRef" => MetadataKind::BusinessProcess,
         // Characteristic.<name> is the plan's value domain, not a reference
         // to a characteristic definition. Deliberately do not alias it.
         "ChartOfCharacteristicTypesRef" => MetadataKind::ChartOfCharacteristicTypes,
