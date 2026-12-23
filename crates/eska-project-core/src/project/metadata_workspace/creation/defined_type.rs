@@ -336,24 +336,49 @@ fn reference_members<'a>(
     description: Node<'a, '_>,
     profile: DefinedTypeProfile,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
+    // One optional StringQualifiers node is not a type member. Reject surplus
+    // nodes before reading any target descriptor.
     let count = description
         .children()
         .filter(Node::is_element)
-        .take(MAX_NAMED_REFERENCE_MEMBERS + 1)
+        .take(MAX_NAMED_REFERENCE_MEMBERS + 2)
         .count();
-    if !(1..=MAX_NAMED_REFERENCE_MEMBERS).contains(&count) || !plain_children(description, count) {
+    if !(1..=MAX_NAMED_REFERENCE_MEMBERS + 1).contains(&count)
+        || !plain_children(description, count)
+    {
         return None;
     }
-    if count > 1 && profile != DefinedTypeProfile::Attribute220 {
-        return None;
+    let mut members = Vec::new();
+    let mut has_string = false;
+    let mut qualifiers = None;
+    for node in description.children().filter(Node::is_element) {
+        if node.has_tag_name((CORE, "StringQualifiers")) {
+            if qualifiers.replace(node).is_some() {
+                return None;
+            }
+        } else if is_string_member(node) {
+            if has_string {
+                return None;
+            }
+            has_string = true;
+        } else {
+            members.push(reference_identity(node)?);
+        }
     }
-    let members: Vec<_> = description
-        .children()
-        .filter(Node::is_element)
-        .map(reference_identity)
-        .collect::<Option<_>>()?;
     let kind = members.first()?.0;
-    if count > 1 {
+    let type_count = members.len() + usize::from(has_string);
+    if type_count > MAX_NAMED_REFERENCE_MEMBERS
+        || (type_count > 1 && profile != DefinedTypeProfile::Attribute220)
+    {
+        return None;
+    }
+    match (has_string, qualifiers) {
+        (false, None) => {}
+        (true, Some(qualifiers))
+            if variable_string_length(qualifiers).is_some_and(|length| length > 0) => {}
+        _ => return None,
+    }
+    if type_count > 1 {
         let mut distinct = BTreeSet::new();
         if members.iter().any(|&(kind, name)| {
             !matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
@@ -446,18 +471,28 @@ fn has_borrowed_identity(properties: Node<'_, '_>) -> bool {
     })
 }
 
+fn is_string_member(member: Node<'_, '_>) -> bool {
+    member.has_tag_name((CORE, "Type"))
+        && scalar(member)
+            .and_then(|value| value.split_once(':'))
+            .is_some_and(|(prefix, local)| {
+                local == "string" && member.lookup_namespace_uri(Some(prefix)) == Some(XS)
+            })
+}
+
 fn variable_string(description: Node<'_, '_>) -> Option<u32> {
     let member = one(description, CORE, "Type")?;
-    let (prefix, local) = scalar(member)?.split_once(':')?;
-    if local != "string" || member.lookup_namespace_uri(Some(prefix)) != Some(XS) {
+    if !plain_children(description, 2) || !is_string_member(member) {
         return None;
     }
-    let qualifiers = one(description, CORE, "StringQualifiers")?;
+    variable_string_length(one(description, CORE, "StringQualifiers")?)
+}
+
+fn variable_string_length(qualifiers: Node<'_, '_>) -> Option<u32> {
     let length = scalar(one(qualifiers, CORE, "Length")?)?
         .parse::<u32>()
         .ok()?;
-    (plain_children(description, 2)
-        && plain_children(qualifiers, 2)
+    (plain_children(qualifiers, 2)
         && length <= 1024
         && scalar(one(qualifiers, CORE, "AllowedLength")?)? == "Variable")
         .then_some(length)

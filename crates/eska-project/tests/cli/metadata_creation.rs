@@ -1019,6 +1019,92 @@ fn named_composite_limit_validates_and_leases_last_member_without_rewriting_defi
 }
 
 #[test]
+fn named_string_reference_composites_keep_exact_qualifiers_and_target_snapshots() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_composite_members(&root, "Catalog", "Catalogs", "Goods");
+    let id = "defined-type:SharedReference";
+    let owner = "document:Sale";
+    let combine = |length, mode, extra| {
+        single.replace(
+            "</Type>",
+            &format!("{extra}<v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>{mode}</v8:AllowedLength></v8:StringQualifiers></Type>"),
+        )
+    };
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "MixedValue",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for malformed in [
+        combine(0, "Variable", ""),
+        combine(1025, "Variable", ""),
+        combine(1000, "Fixed", ""),
+        combine(255, "Variable", "<v8:Type>xs:string</v8:Type>"),
+        combine(255, "Variable", "<v8:Type>own:CatalogRef.Goods</v8:Type>"),
+        combine(255, "Variable", "<v8:Type>own:EnumRef.Status</v8:Type>"),
+        combine(255, "Variable", "").replace(
+            "<v8:Length>255</v8:Length>",
+            "<v8:Length>255</v8:Length><v8:Length>50</v8:Length>",
+        ),
+    ] {
+        fs::write(&definition, malformed).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+    }
+    let original = fs::read_to_string(source.join("Documents/Sale.xml")).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (length, extra) in [
+        (1, ""),
+        (50, "<v8:Type>own:DocumentRef.Sale</v8:Type>"),
+        (255, "<v8:Type>own:CatalogRef.Second</v8:Type>"),
+        (1000, ""),
+        (1024, ""),
+    ] {
+        let named = combine(length, "Variable", extra);
+        fs::write(&definition, &named).unwrap();
+        assert!(offers_named_type(&root, owner, id));
+        let plan = json_output(&root, "en", &args, None, true);
+        let prepared = &plan["result"]["prepared"];
+        if extra.is_empty() {
+            assert!(prepared["definedTypeTargetSnapshot"].is_string());
+        } else {
+            assert_eq!(prepared["referenceSnapshots"].as_object().unwrap().len(), 2);
+        }
+        fs::write(
+            &definition,
+            named.replace("<v8:AllowedLength>Variable", "<v8:AllowedLength>Fixed"),
+        )
+        .unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(
+            fs::read_to_string(source.join("Documents/Sale.xml")).unwrap(),
+            original
+        );
+        fs::write(&definition, &named).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(source.join("Documents/Sale.xml")).unwrap();
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(after.contains("<FillChecking>DontCheck</FillChecking>"));
+        assert!(!after.contains("StringQualifiers"));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+        fs::write(source.join("Documents/Sale.xml"), &original).unwrap();
+    }
+}
+
+#[test]
 fn named_enum_reference_is_snapshotted_and_limited_to_proven_attributes() {
     let root = fixture();
     declare_enum(&root);
