@@ -4328,3 +4328,66 @@ fn named_dimension_special_links_are_scoped_and_stale_members_rejected() {
     );
     assert_eq!(fs::read_to_string(&definition).unwrap(), named);
 }
+
+#[test]
+fn named_dimension_workflow_reference_bounds_and_identity() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_enum(&root);
+    declare_same_name_workflow(&source);
+    fs::write(
+        source.join("Tasks/Shared.xml"),
+        descriptor("Task", "Shared", 7, "", ""),
+    )
+    .unwrap();
+    let process = source.join("BusinessProcesses/Shared.xml");
+    let process_xml = descriptor(
+        "BusinessProcess",
+        "Shared",
+        8,
+        "<Task>Task.Shared</Task>",
+        "",
+    );
+    fs::write(&process, &process_xml).unwrap();
+    let registry = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&registry).unwrap();
+    let available = declare_large_reference_members(&root);
+    let mut members: Vec<_> = available
+        .iter()
+        .take(363)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    members.extend(["TaskRef.Shared", "BusinessProcessRef.Shared"]);
+    let named = append_named_reference_members(&single, &members);
+    for forbidden in ["EnumRef.Status", available[363].0.as_str()] {
+        let mut invalid = members.clone();
+        invalid.push(forbidden);
+        fs::write(
+            &definition,
+            append_named_reference_members(&single, &invalid),
+        )
+        .unwrap();
+        json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+        assert_eq!(fs::read_to_string(&registry).unwrap(), original);
+    }
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 366);
+    assert!(snapshots["task:Shared"].is_string());
+    assert!(snapshots["business-process:Shared"].is_string());
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    fs::write(&process, format!("{process_xml}<!-- external -->")).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&registry).unwrap(), original);
+    fs::write(&process, &process_xml).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(registry)
+            .unwrap()
+            .contains("cfg:DefinedType.SharedReference")
+    );
+}

@@ -25,6 +25,7 @@ const MAX_NAMED_REFERENCE_MEMBERS: usize = 64;
 // family may exceed 64.
 const MAX_LARGE_REFERENCE_MEMBERS: usize = 512;
 const MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS: usize = 164;
+const MAX_WORKFLOW_DIMENSION_REFERENCE_MEMBERS: usize = 366;
 const DISCOVERY_MAX_WORKERS: usize = 8;
 const DISCOVERY_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -390,7 +391,8 @@ fn validate_batch<T: Send>(
 // complete descriptor snapshot. Keep work bounded before resolving descriptors.
 // Native independent-register key profiles: pure catalog/document links up
 // to 512, and pure links including enumeration, characteristic-definition
-// and exchange-node references up to 164. No primitive or value-domain alias.
+// and exchange-node references up to 164; task/business process links up to
+// 366 separately. No primitive or value-domain alias.
 fn dimension_reference_members<'a>(
     description: Node<'a, '_>,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
@@ -413,16 +415,32 @@ fn dimension_reference_members<'a>(
                 | MetadataKind::Enum
                 | MetadataKind::ChartOfCharacteristicTypes
                 | MetadataKind::ExchangePlan
+                | MetadataKind::Task
+                | MetadataKind::BusinessProcess
         ) || !distinct.insert(member)
         {
             return None;
         }
         members.push(member);
     }
-    let special = members
+    let special = members.iter().any(|(kind, _)| {
+        matches!(
+            kind,
+            MetadataKind::Enum
+                | MetadataKind::ChartOfCharacteristicTypes
+                | MetadataKind::ExchangePlan
+        )
+    });
+    let workflow = members
         .iter()
-        .any(|(kind, _)| !matches!(kind, MetadataKind::Catalog | MetadataKind::Document));
-    (!special || count <= MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS).then_some(members)
+        .any(|(kind, _)| matches!(kind, MetadataKind::Task | MetadataKind::BusinessProcess));
+    let limit = match (special, workflow) {
+        (true, true) => return None,
+        (true, false) => MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS,
+        (false, true) => MAX_WORKFLOW_DIMENSION_REFERENCE_MEMBERS,
+        (false, false) => MAX_LARGE_REFERENCE_MEMBERS,
+    };
+    (count <= limit).then_some(members)
 }
 
 fn reference_members<'a>(
