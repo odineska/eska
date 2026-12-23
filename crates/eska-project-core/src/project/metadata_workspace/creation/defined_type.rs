@@ -244,7 +244,12 @@ impl ProjectSession {
         {
             Vec::new()
         } else {
-            reference_members(description, profile)?
+            reference_members(description, profile)
+                .or_else(|| {
+                    (profile == DefinedTypeProfile::Attribute220)
+                        .then(|| mixed_primitive_reference_members(description))
+                        .flatten()
+                })?
                 .into_iter()
                 .map(|(kind, name)| (kind, name.to_owned()))
                 .collect()
@@ -373,7 +378,12 @@ fn reference_members<'a>(
             }
             has_string = true;
         } else {
-            members.push(reference_identity(node)?);
+            let member = reference_identity(node)?;
+            // Accounts are native-proven only in the mixed primitive profile.
+            if member.0 == MetadataKind::ChartOfAccounts {
+                return None;
+            }
+            members.push(member);
         }
     }
     let kind = members.first()?.0;
@@ -416,6 +426,68 @@ fn reference_members<'a>(
     Some(members)
 }
 
+// The two observed mixed primitive profiles have exact bounded qualifier
+// shapes and reference families. Resolve every reference under the same
+// snapshot/lease mechanism as the pure reference composites.
+fn mixed_primitive_reference_members<'a>(
+    description: Node<'a, '_>,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let wide = if plain_children(description, 15) {
+        false
+    } else if plain_children(description, 36) {
+        true
+    } else {
+        return None;
+    };
+    let primitives: &[&str] = if wide {
+        &["boolean", "decimal", "dateTime", "string"]
+    } else {
+        &["boolean", "decimal", "dateTime"]
+    };
+    if !has_exact_xs_members(description, primitives)
+        || !one(description, CORE, "NumberQualifiers").is_some_and(|q| {
+            let (digits, fraction) = if wide { ("17", "5") } else { ("15", "3") };
+            decimal_qualifiers(q, digits, fraction, &["Any"])
+        })
+        || !one(description, CORE, "DateQualifiers").is_some_and(|q| {
+            plain_children(q, 1)
+                && one(q, CORE, "DateFractions").and_then(scalar) == Some("DateTime")
+        })
+        || (wide
+            && one(description, CORE, "StringQualifiers").and_then(variable_string_length)
+                != Some(1024))
+    {
+        return None;
+    }
+    let mut members = Vec::new();
+    let mut distinct = BTreeSet::new();
+    for node in description.children().filter(Node::is_element) {
+        if node.has_tag_name((CORE, "NumberQualifiers"))
+            || node.has_tag_name((CORE, "DateQualifiers"))
+            || (wide && node.has_tag_name((CORE, "StringQualifiers")))
+            || primitives.iter().any(|name| is_xs_member(node, name))
+        {
+            continue;
+        }
+        let member = reference_identity(node)?;
+        if !distinct.insert(member) {
+            return None;
+        }
+        members.push(member);
+    }
+    let count = |kind| members.iter().filter(|(k, _)| *k == kind).count();
+    let valid = if wide {
+        members.len() == 29
+            && count(MetadataKind::Catalog) == 23
+            && count(MetadataKind::Document) == 2
+            && count(MetadataKind::Enum) == 3
+            && count(MetadataKind::ChartOfAccounts) == 1
+    } else {
+        members.len() == 10 && count(MetadataKind::Catalog) == 9 && count(MetadataKind::Enum) == 1
+    };
+    valid.then_some(members)
+}
+
 fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str)> {
     if !member.has_tag_name((CORE, "Type")) {
         return None;
@@ -429,6 +501,7 @@ fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str
         "CatalogRef" => MetadataKind::Catalog,
         "DocumentRef" => MetadataKind::Document,
         "EnumRef" => MetadataKind::Enum,
+        "ChartOfAccountsRef" => MetadataKind::ChartOfAccounts,
         // Characteristic.<name> is the plan's value domain, not a reference
         // to a characteristic definition. Deliberately do not alias it.
         "ChartOfCharacteristicTypesRef" => MetadataKind::ChartOfCharacteristicTypes,
@@ -512,19 +585,20 @@ fn primitive_composite(description: Node<'_, '_>) -> bool {
     if !plain_children(description, 5) {
         return false;
     }
-    let has_exact_member = |name| {
+    has_exact_xs_members(description, &["boolean", "decimal", "string"])
+        && one(description, CORE, "StringQualifiers").and_then(variable_string_length) == Some(255)
+        && one(description, CORE, "NumberQualifiers")
+            .is_some_and(|q| decimal_qualifiers(q, "11", "4", &["Any"]))
+}
+
+fn has_exact_xs_members(description: Node<'_, '_>, expected: &[&str]) -> bool {
+    expected.iter().all(|name| {
         description
             .children()
             .filter(|node| is_xs_member(*node, name))
             .count()
             == 1
-    };
-    ["boolean", "decimal", "string"]
-        .into_iter()
-        .all(has_exact_member)
-        && one(description, CORE, "StringQualifiers").and_then(variable_string_length) == Some(255)
-        && one(description, CORE, "NumberQualifiers")
-            .is_some_and(|q| decimal_qualifiers(q, "11", "4", &["Any"]))
+    })
 }
 
 fn variable_string(description: Node<'_, '_>) -> Option<u32> {

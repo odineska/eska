@@ -1210,6 +1210,196 @@ fn named_primitive_composite_requires_exact_native_qualifiers() {
     assert_eq!(fs::read_to_string(&definition).unwrap(), named);
 }
 
+struct MixedPrimitiveFixture {
+    definition: std::path::PathBuf,
+    narrow: String,
+    wide: String,
+    rejected: Vec<String>,
+}
+
+fn declare_mixed_primitive_profiles(root: &TestDir) -> MixedPrimitiveFixture {
+    use std::fmt::Write as _;
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(root, "CatalogRef.Goods");
+    let mut declarations = String::new();
+    let mut cats = vec!["<v8:Type>own:CatalogRef.Goods</v8:Type>".to_owned()];
+    let mut docs = vec!["<v8:Type>own:DocumentRef.Sale</v8:Type>".to_owned()];
+    let mut enums = Vec::new();
+    for (tag, folder, family, count, list) in [
+        ("Catalog", "Catalogs", "CatalogRef", 22, &mut cats),
+        ("Document", "Documents", "DocumentRef", 1, &mut docs),
+        ("Enum", "Enums", "EnumRef", 3, &mut enums),
+    ] {
+        fs::create_dir_all(source.join(folder)).unwrap();
+        for i in 0..count {
+            let name = format!("Member{tag}{i}");
+            write!(declarations, "<{tag}>{name}</{tag}>").unwrap();
+            fs::write(
+                source.join(format!("{folder}/{name}.xml")),
+                descriptor(
+                    tag,
+                    &name,
+                    30 + i
+                        + match tag {
+                            "Document" => 30,
+                            "Enum" => 40,
+                            _ => 0,
+                        },
+                    "",
+                    "",
+                ),
+            )
+            .unwrap();
+            list.push(format!("<v8:Type>own:{family}.{name}</v8:Type>"));
+        }
+    }
+    declarations.push_str("<ChartOfAccounts>Accounts</ChartOfAccounts>");
+    fs::create_dir(source.join("ChartsOfAccounts")).unwrap();
+    let chart = source.join("ChartsOfAccounts/Accounts.xml");
+    fs::write(
+        &chart,
+        descriptor("ChartOfAccounts", "Accounts", 100, "", ""),
+    )
+    .unwrap();
+    let config = source.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("</ChildObjects>", &format!("{declarations}</ChildObjects>")),
+    )
+    .unwrap();
+    let primitive = |digits, fraction| {
+        format!(
+            "<v8:Type>xs:boolean</v8:Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>{digits}</v8:Digits><v8:FractionDigits>{fraction}</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers><v8:Type>xs:dateTime</v8:Type><v8:DateQualifiers><v8:DateFractions>DateTime</v8:DateFractions></v8:DateQualifiers>"
+        )
+    };
+    let string = "<v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>1024</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>";
+    let account = "<v8:Type>own:ChartOfAccountsRef.Accounts</v8:Type>";
+    let narrow = single.replace(
+        &cats[0],
+        &format!("{}{}{}", cats[..9].concat(), enums[0], primitive(15, 3)),
+    );
+    let wide = single.replace(
+        &cats[0],
+        &format!(
+            "{}{}{}{}{}{}",
+            cats.concat(),
+            docs.concat(),
+            enums.concat(),
+            account,
+            primitive(17, 5),
+            string
+        ),
+    );
+    let rejected = vec![
+        narrow.replace(&cats[8], &cats[7]),
+        narrow.replace(&cats[8], account),
+        narrow.replace("<v8:DateFractions>DateTime", "<v8:DateFractions>Date"),
+        narrow.replace("<v8:FractionDigits>3", "<v8:FractionDigits>2"),
+        wide.replace(account, &cats[0]),
+        wide.replace(account, &enums[0]),
+        wide.replace("<v8:Length>1024", "<v8:Length>1023"),
+        wide.replace("<v8:AllowedSign>Any", "<v8:AllowedSign>Nonnegative"),
+        single.replace(&cats[0], account),
+    ];
+    MixedPrimitiveFixture {
+        definition,
+        narrow,
+        wide,
+        rejected,
+    }
+}
+
+#[test]
+fn named_mixed_primitive_reference_profiles_lease_every_reference() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let MixedPrimitiveFixture {
+        definition,
+        narrow,
+        wide,
+        rejected,
+    } = declare_mixed_primitive_profiles(&root);
+    let id = "defined-type:SharedReference";
+    let owner = "document:Sale";
+    let owner_path = source.join("Documents/Sale.xml");
+    let original = fs::read(&owner_path).unwrap();
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        owner,
+        "--name",
+        "MixedValue",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for malformed in rejected {
+        fs::write(&definition, malformed).unwrap();
+        assert!(!offers_named_type(&root, owner, id));
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read(&owner_path).unwrap(), original);
+    }
+    for (named, count, member_id, member_file) in [
+        (
+            narrow,
+            10,
+            "enum:MemberEnum0",
+            source.join("Enums/MemberEnum0.xml"),
+        ),
+        (
+            wide,
+            29,
+            "chart-of-accounts:Accounts",
+            source.join("ChartsOfAccounts/Accounts.xml"),
+        ),
+    ] {
+        fs::write(&definition, &named).unwrap();
+        assert!(offers_named_type(&root, owner, id));
+        let plan = json_output(&root, "en", &args, None, true);
+        let prepared = &plan["result"]["prepared"];
+        assert!(prepared["definedTypeSnapshot"].is_string());
+        assert_eq!(
+            prepared["referenceSnapshots"].as_object().unwrap().len(),
+            count
+        );
+        assert!(prepared["referenceSnapshots"][member_id].is_string());
+        let member = fs::read_to_string(&member_file).unwrap();
+        fs::write(
+            &member_file,
+            member.replace(
+                "</Properties>",
+                "<Comment>External change</Comment></Properties>",
+            ),
+        )
+        .unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read(&owner_path).unwrap(), original);
+        fs::write(&member_file, &member).unwrap();
+        let mut stripped = plan.clone();
+        stripped["result"]["prepared"]["referenceSnapshots"]
+            .as_object_mut()
+            .unwrap()
+            .remove(member_id);
+        json_output(&root, "en", &apply, Some(&stripped), false);
+        assert_eq!(fs::read(&owner_path).unwrap(), original);
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner_path).unwrap();
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(after.contains("<FillChecking>DontCheck</FillChecking>"));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+        fs::write(&owner_path, &original).unwrap();
+    }
+}
+
 #[test]
 fn named_characteristic_reference_is_not_the_characteristic_value_domain() {
     let root = fixture();
