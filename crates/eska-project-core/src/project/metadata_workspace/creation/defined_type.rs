@@ -24,6 +24,7 @@ const MAX_NAMED_REFERENCE_MEMBERS: usize = 64;
 // Only the independently verified pure Catalog/Document/Task/BusinessProcess
 // family may exceed 64.
 const MAX_LARGE_REFERENCE_MEMBERS: usize = 512;
+const MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS: usize = 164;
 const DISCOVERY_MAX_WORKERS: usize = 8;
 const DISCOVERY_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -387,10 +388,50 @@ fn validate_batch<T: Send>(
 
 // A named composite preserves its TypeSet, but every member still needs a
 // complete descriptor snapshot. Keep work bounded before resolving descriptors.
+// Native independent-register key profiles: pure catalog/document links up
+// to 512, and pure links including enumeration, characteristic-definition
+// and exchange-node references up to 164. No primitive or value-domain alias.
+fn dimension_reference_members<'a>(
+    description: Node<'a, '_>,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let count = description
+        .children()
+        .filter(Node::is_element)
+        .take(MAX_LARGE_REFERENCE_MEMBERS + 1)
+        .count();
+    if !(1..=MAX_LARGE_REFERENCE_MEMBERS).contains(&count) || !plain_children(description, count) {
+        return None;
+    }
+    let mut members = Vec::with_capacity(count);
+    let mut distinct = BTreeSet::new();
+    for node in description.children().filter(Node::is_element) {
+        let member = reference_identity(node)?;
+        if !matches!(
+            member.0,
+            MetadataKind::Catalog
+                | MetadataKind::Document
+                | MetadataKind::Enum
+                | MetadataKind::ChartOfCharacteristicTypes
+                | MetadataKind::ExchangePlan
+        ) || !distinct.insert(member)
+        {
+            return None;
+        }
+        members.push(member);
+    }
+    let special = members
+        .iter()
+        .any(|(kind, _)| !matches!(kind, MetadataKind::Catalog | MetadataKind::Document));
+    (!special || count <= MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS).then_some(members)
+}
+
 fn reference_members<'a>(
     description: Node<'a, '_>,
     profile: DefinedTypeProfile,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
+    if profile == DefinedTypeProfile::RegisterDimension220 {
+        return dimension_reference_members(description);
+    }
     // One optional StringQualifiers node is not a type member. Reject surplus
     // nodes before reading any target descriptor.
     let count = description
@@ -448,19 +489,9 @@ fn reference_members<'a>(
     if workflow_refs && (profile != DefinedTypeProfile::Attribute220 || !pure_large_family) {
         return None;
     }
-    // Native register key storage was independently verified through 512 catalog
-    // and document references, including equal UUIDs with different types.
-    let dimension_links = profile == DefinedTypeProfile::RegisterDimension220
-        && !has_string
-        && members
-            .iter()
-            .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document));
-    if profile == DefinedTypeProfile::RegisterDimension220 && !dimension_links {
-        return None;
-    }
     if type_count > MAX_LARGE_REFERENCE_MEMBERS
         || (type_count > MAX_NAMED_REFERENCE_MEMBERS && !pure_large_family)
-        || (type_count > 1 && profile != DefinedTypeProfile::Attribute220 && !dimension_links)
+        || (type_count > 1 && profile != DefinedTypeProfile::Attribute220)
     {
         return None;
     }

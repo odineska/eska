@@ -4005,7 +4005,7 @@ fn named_dimension_refuses_unproved_profiles_and_stale_targets() {
     fs::write(&path, &before).unwrap();
     fs::write(
         &definition,
-        named.replace("CatalogRef.Goods", "EnumRef.Status"),
+        named.replace("CatalogRef.Goods", "Characteristic.Status"),
     )
     .unwrap();
     let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
@@ -4043,7 +4043,7 @@ fn named_dimension_two_catalogs_preserve_complete_reference_snapshots() {
     fs::write(&path, &before).unwrap();
     for members in [
         vec!["CatalogRef.Goods"],
-        vec!["EnumRef.Status"],
+        vec!["Characteristic.Status"],
         vec!["CatalogRef.Second", "CatalogRef.Second"],
         vec!["CatalogRef.Missing"],
     ] {
@@ -4255,4 +4255,76 @@ fn dimension_primitive_definitions_preserve_native_key_qualifiers() {
         assert_eq!(fs::read_to_string(&definition).unwrap(), named);
         fs::write(&reg, &original).unwrap();
     }
+}
+
+#[test]
+fn named_dimension_special_links_are_scoped_and_stale_members_rejected() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_enum(&root);
+    declare_exchange_account_types(&root);
+    let register = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&register).unwrap();
+    let large = declare_large_reference_members(&root);
+    let mut bounded: Vec<_> = large
+        .iter()
+        .take(162)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    bounded.push("EnumRef.Status");
+    fs::write(
+        &definition,
+        append_named_reference_members(&single, &bounded),
+    )
+    .unwrap();
+    assert_eq!(
+        json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true)["result"]["writable"],
+        true
+    );
+    bounded.push("ExchangePlanRef.Exchange0");
+    fs::write(
+        &definition,
+        append_named_reference_members(&single, &bounded),
+    )
+    .unwrap();
+    json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+    assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    for invalid in [
+        append_named_reference_members(&single, &["ChartOfAccountsRef.Accounts"]),
+        append_named_reference_members(&single, &["ExchangePlanRef.Missing"]),
+        append_named_reference_members(&single, &["EnumRef.Status", "EnumRef.Status"]),
+    ] {
+        fs::write(&definition, invalid).unwrap();
+        json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+        assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    }
+    let named =
+        append_named_reference_members(&single, &["EnumRef.Status", "ExchangePlanRef.Exchange0"]);
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 3);
+    assert!(snapshots["enum:Status"].is_string());
+    assert!(snapshots["exchange-plan:Exchange0"].is_string());
+    assert!(!offers_named_type(
+        &root,
+        "information-register:Codes",
+        "defined-type:SharedReference"
+    ));
+    let target = root.0.join("src/ExchangePlans/Exchange0.xml");
+    let old = fs::read_to_string(&target).unwrap();
+    fs::write(&target, format!("{old}<!-- changed -->")).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    fs::write(&target, old).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(&register)
+            .unwrap()
+            .contains("cfg:DefinedType.SharedReference")
+    );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
 }
