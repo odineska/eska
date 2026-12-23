@@ -925,12 +925,19 @@ fn composite_named_references_remain_closed_for_registers_other_families_and_xml
 }
 
 fn declare_large_reference_members(root: &TestDir) -> Vec<(String, String, std::path::PathBuf)> {
+    declare_reference_members(root, 512)
+}
+
+fn declare_reference_members(
+    root: &TestDir,
+    count: usize,
+) -> Vec<(String, String, std::path::PathBuf)> {
     use std::fmt::Write as _;
     let source = root.0.join("src");
     let config = source.join("Configuration.xml");
     let mut declarations = String::new();
     let mut members = Vec::new();
-    for i in 0..512 {
+    for i in 0..count {
         let (tag, folder, family, kind) = if i % 2 == 0 {
             ("Catalog", "Catalogs", "CatalogRef", "catalog")
         } else {
@@ -4469,6 +4476,101 @@ fn named_dimension_string_reference_qualifiers_and_staleness() {
     json_output(&root, "en", &apply, Some(&plan), false);
     assert_eq!(fs::read_to_string(&register).unwrap(), original);
     fs::write(&definition, &named).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(register)
+            .unwrap()
+            .contains("cfg:DefinedType.SharedReference")
+    );
+    assert_eq!(fs::read_to_string(definition).unwrap(), named);
+}
+
+#[test]
+fn named_dimension_chart_workflow_803_member_plan_is_bounded() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_enum(&root);
+    declare_same_name_workflow(&source);
+    fs::write(
+        source.join("Tasks/Shared.xml"),
+        descriptor("Task", "Shared", 7, "", ""),
+    )
+    .unwrap();
+    fs::write(
+        source.join("BusinessProcesses/Shared.xml"),
+        descriptor(
+            "BusinessProcess",
+            "Shared",
+            8,
+            "<Task>Task.Shared</Task>",
+            "",
+        ),
+    )
+    .unwrap();
+    let config = source.join("Configuration.xml");
+    fs::write(&config, fs::read_to_string(&config).unwrap().replace("</ChildObjects>", "<ChartOfCharacteristicTypes>MaterialProperties</ChartOfCharacteristicTypes></ChildObjects>")).unwrap();
+    fs::create_dir(source.join("ChartsOfCharacteristicTypes")).unwrap();
+    fs::write(
+        source.join("ChartsOfCharacteristicTypes/MaterialProperties.xml"),
+        descriptor(
+            "ChartOfCharacteristicTypes",
+            "MaterialProperties",
+            9,
+            "",
+            "",
+        ),
+    )
+    .unwrap();
+    let register = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&register).unwrap();
+    let large = declare_reference_members(&root, 800);
+    let mut members: Vec<_> = large
+        .iter()
+        .take(799)
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    members.extend([
+        "TaskRef.Shared",
+        "BusinessProcessRef.Shared",
+        "ChartOfCharacteristicTypesRef.MaterialProperties",
+    ]);
+    let named = append_named_reference_members(&single, &members);
+    for invalid in [
+        append_named_reference_members(&named, &[large[799].0.as_str()]),
+        named.replace(
+            "ChartOfCharacteristicTypesRef.MaterialProperties",
+            "EnumRef.Status",
+        ),
+        named.replace(
+            "ChartOfCharacteristicTypesRef.MaterialProperties",
+            "Characteristic.MaterialProperties",
+        ),
+    ] {
+        fs::write(&definition, invalid).unwrap();
+        json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+        assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    }
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 803);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let (_, last_id, last) = &large[798];
+    let old = fs::read_to_string(last).unwrap();
+    fs::write(last, format!("{old}<!-- external update -->")).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&register).unwrap(), original);
+    fs::write(last, old).unwrap();
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"]
+        .as_object_mut()
+        .unwrap()
+        .remove(last_id);
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    assert_eq!(fs::read_to_string(&register).unwrap(), original);
     json_output(&root, "en", &apply, Some(&plan), true);
     assert!(
         fs::read_to_string(register)

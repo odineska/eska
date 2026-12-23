@@ -26,6 +26,7 @@ const MAX_NAMED_REFERENCE_MEMBERS: usize = 64;
 const MAX_LARGE_REFERENCE_MEMBERS: usize = 512;
 const MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS: usize = 164;
 const MAX_WORKFLOW_DIMENSION_REFERENCE_MEMBERS: usize = 366;
+const MAX_CHART_WORKFLOW_DIMENSION_REFERENCE_MEMBERS: usize = 803;
 const DISCOVERY_MAX_WORKERS: usize = 8;
 const DISCOVERY_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -392,7 +393,8 @@ fn validate_batch<T: Send>(
 // Native independent-register key profiles: pure catalog/document links up
 // to 512, and pure links including enumeration, characteristic-definition
 // and exchange-node references up to 164; task/business process links up to
-// 366 separately. String/reference keys have their own bounded profile. No value-domain alias.
+// 366 separately. The mixed chart/workflow family has its own 803-member
+// bound, without enum/exchange. String/reference keys have their own profile.
 fn dimension_reference_members<'a>(
     description: Node<'a, '_>,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
@@ -402,9 +404,11 @@ fn dimension_reference_members<'a>(
     let count = description
         .children()
         .filter(Node::is_element)
-        .take(MAX_LARGE_REFERENCE_MEMBERS + 1)
+        .take(MAX_CHART_WORKFLOW_DIMENSION_REFERENCE_MEMBERS + 1)
         .count();
-    if !(1..=MAX_LARGE_REFERENCE_MEMBERS).contains(&count) || !plain_children(description, count) {
+    if !(1..=MAX_CHART_WORKFLOW_DIMENSION_REFERENCE_MEMBERS).contains(&count)
+        || !plain_children(description, count)
+    {
         return None;
     }
     let mut members = Vec::with_capacity(count);
@@ -438,6 +442,13 @@ fn dimension_reference_members<'a>(
         .iter()
         .any(|(kind, _)| matches!(kind, MetadataKind::Task | MetadataKind::BusinessProcess));
     let limit = match (special, workflow) {
+        (true, true)
+            if members.iter().all(|(kind, _)| {
+                !matches!(kind, MetadataKind::Enum | MetadataKind::ExchangePlan)
+            }) =>
+        {
+            MAX_CHART_WORKFLOW_DIMENSION_REFERENCE_MEMBERS
+        }
         (true, true) => return None,
         (true, false) => MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS,
         (false, true) => MAX_WORKFLOW_DIMENSION_REFERENCE_MEMBERS,
