@@ -482,10 +482,7 @@ fn check_form_control_versions(minor: u32, method: &str, args: &Value) -> Result
     Ok(())
 }
 
-fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
-    if minor < 54 && is_standard_node(&args["node"]) {
-        return Err(error(-32602));
-    }
+fn check_named_creation_versions(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
     if minor < 131
         && ((method == "metadata/creationSchema" && args.get("kind").is_some())
             || (matches!(method, "metadata/previewCreate" | "metadata/create")
@@ -494,6 +491,29 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
     {
         return Err(error(-32602));
     }
+    if minor < 132 {
+        let register_attribute = |request: &Value| {
+            request["kind"] == "attribute"
+                && request["owner"]
+                    .as_str()
+                    .is_some_and(|owner| owner.starts_with("information-register:"))
+        };
+        if (method == "metadata/creationSchema" && register_attribute(args))
+            || (matches!(method, "metadata/previewCreate" | "metadata/create")
+                && (register_attribute(&args["request"])
+                    || register_attribute(&args["prepared"]["request"])))
+        {
+            return Err(error(-32602));
+        }
+    }
+    Ok(())
+}
+
+fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
+    if minor < 54 && is_standard_node(&args["node"]) {
+        return Err(error(-32602));
+    }
+    check_named_creation_versions(minor, method, args)?;
     let required = required_minor(method, args);
     if minor < 50
         && (args["request"]["operation"] == "create-module"

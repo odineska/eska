@@ -80,6 +80,7 @@ impl DefinedChoice {
 pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
+    RegisterAttribute220,
     RegisterDimension220,
     AttributeCatalogReference222,
 }
@@ -87,7 +88,10 @@ pub(super) enum DefinedTypeProfile {
 impl DefinedTypeProfile {
     const fn xml_version(self) -> &'static str {
         match self {
-            Self::Attribute220 | Self::RegisterResource220 | Self::RegisterDimension220 => "2.20",
+            Self::Attribute220
+            | Self::RegisterResource220
+            | Self::RegisterDimension220
+            | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222 => "2.22",
         }
     }
@@ -98,7 +102,7 @@ impl ProjectSession {
         &self,
         owner: &ObjectId,
         input: &str,
-        dimension: bool,
+        kind: CreationKind,
     ) -> Option<DefinedTypeProfile> {
         if self.project().configuration().project_type() != ProjectType::Configuration {
             return None;
@@ -127,11 +131,12 @@ impl ProjectSession {
         let item = one(root, MD, tag)?;
         match (root.attribute("version")?, descriptor.kind, column_owner) {
             ("2.20", MetadataKind::InformationRegister, None) if independent_register(item) => {
-                Some(if dimension {
-                    DefinedTypeProfile::RegisterDimension220
-                } else {
-                    DefinedTypeProfile::RegisterResource220
-                })
+                match kind {
+                    CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
+                    CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
+                    CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
+                    CreationKind::TablePart => None,
+                }
             }
             ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
                 if one(item, MD, "Properties")
@@ -159,18 +164,19 @@ impl ProjectSession {
         let named_required = matches!(
             request.kind,
             CreationKind::Resource | CreationKind::Dimension
-        );
+        ) || (request.kind == CreationKind::Attribute
+            && self
+                .objects
+                .get(&request.owner)
+                .is_some_and(|owner| owner.kind == MetadataKind::InformationRegister));
         let choice = if (request.kind == CreationKind::Attribute || named_required)
             && let [CreateType::Reference { object }] = request.types.as_slice()
             && self
                 .objects
                 .get(object)
                 .is_some_and(|item| item.kind == MetadataKind::DefinedType)
-            && let Some(profile) = self.defined_type_profile(
-                &request.owner,
-                input,
-                request.kind == CreationKind::Dimension,
-            ) {
+            && let Some(profile) = self.defined_type_profile(&request.owner, input, request.kind)
+        {
             self.defined_choice(object, profile)
         } else {
             None
@@ -579,6 +585,32 @@ fn resource_reference_members<'a>(
     (valid && distinct.len() == count).then_some(members)
 }
 
+// Own independent non-periodic register attributes have a separately
+// verified reference bound and a smaller set of families than resources.
+fn register_attribute_reference_members<'a>(
+    description: Node<'a, '_>,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let count = description
+        .children()
+        .filter(Node::is_element)
+        .take(52)
+        .count();
+    if !(1..=51).contains(&count) || !plain_children(description, count) {
+        return None;
+    }
+    let members: Vec<_> = description
+        .children()
+        .filter(Node::is_element)
+        .map(reference_identity)
+        .collect::<Option<_>>()?;
+    let distinct: BTreeSet<_> = members.iter().copied().collect();
+    let valid = members
+        .iter()
+        .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document))
+        || (count == 1 && members[0].0 == MetadataKind::ExchangePlan);
+    (valid && distinct.len() == count).then_some(members)
+}
+
 fn reference_members<'a>(
     description: Node<'a, '_>,
     profile: DefinedTypeProfile,
@@ -588,6 +620,9 @@ fn reference_members<'a>(
     }
     if profile == DefinedTypeProfile::RegisterResource220 {
         return resource_reference_members(description);
+    }
+    if profile == DefinedTypeProfile::RegisterAttribute220 {
+        return register_attribute_reference_members(description);
     }
     // One optional StringQualifiers node is not a type member. Reject surplus
     // nodes before reading any target descriptor.
@@ -908,6 +943,15 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::RegisterDimension220 => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
+        }
+        DefinedTypeProfile::RegisterAttribute220 => {
+            variable_string(description).is_some_and(|length| length > 0)
+                || bounded_decimal(description).is_some()
+                || (plain_children(description, 2)
+                    && one(description, CORE, "Type")
+                        .is_some_and(|member| is_xs_member(member, "decimal"))
+                    && one(description, CORE, "NumberQualifiers")
+                        .is_some_and(|q| decimal_qualifiers(q, "10", "0", &["Nonnegative"])))
         }
         DefinedTypeProfile::RegisterResource220 => {
             variable_string(description).is_some_and(|length| length > 0)

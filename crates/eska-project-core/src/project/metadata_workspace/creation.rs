@@ -144,9 +144,12 @@ impl ProjectSession {
             .iter()
             .copied()
             .filter(|kind| {
-                requested_kind.map_or(*kind != CreationKind::Dimension, |requested| {
-                    *kind == requested
-                })
+                requested_kind.map_or(
+                    *kind != CreationKind::Dimension
+                        && !(object.kind == MetadataKind::InformationRegister
+                            && *kind == CreationKind::Attribute),
+                    |requested| *kind == requested,
+                )
             })
             .collect();
         if kinds.is_empty()
@@ -176,7 +179,11 @@ impl ProjectSession {
                 self.defined_type_profile(
                     owner,
                     &input,
-                    requested_kind == Some(CreationKind::Dimension),
+                    requested_kind.unwrap_or(if named_only {
+                        CreationKind::Resource
+                    } else {
+                        CreationKind::Attribute
+                    }),
                 )
             })
             .flatten();
@@ -199,8 +206,10 @@ impl ProjectSession {
             references.extend(self.defined_choices(profile));
         }
         let mut capabilities = metadata_create::capabilities();
-        if requested_kind == Some(CreationKind::Dimension) {
-            capabilities.kinds = vec![CreationKind::Dimension];
+        if requested_kind == Some(CreationKind::Dimension)
+            || (named_only && requested_kind == Some(CreationKind::Attribute))
+        {
+            capabilities.kinds.clone_from(&kinds);
         }
         if named_only {
             capabilities.primitive_types.clear();

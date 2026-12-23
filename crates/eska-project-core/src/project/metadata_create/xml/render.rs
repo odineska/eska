@@ -218,7 +218,10 @@ pub(super) fn declaration(
         ] {
             xml.scalar(&format!("{}{name}", names.md), value)?;
         }
-    } else if prepared.request.kind == CreationKind::Resource {
+    } else if prepared.request.kind == CreationKind::Resource
+        || (prepared.request.kind == CreationKind::Attribute
+            && owner.has_tag_name((MD, "InformationRegister")))
+    {
         xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
     }
     xml.close(&properties);

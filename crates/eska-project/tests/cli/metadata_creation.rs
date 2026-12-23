@@ -4672,3 +4672,86 @@ fn resource_exact_primitive_and_reference_composites_are_scoped() {
     assert!(!after.contains("NumberQualifiers"));
     assert_eq!(fs::read_to_string(definition).unwrap(), wide);
 }
+
+#[test]
+fn register_attribute_requires_named_profile_and_keeps_legacy_resource_schema() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let members = declare_reference_members(&root, 51);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let resource = "<Resource uuid='00000000-0000-4000-8000-000000000008'><Properties><Name>Value</Name></Properties></Resource>";
+    let reg = declare_codes_register(&root, &format!("{resource}{dimension}"));
+    let original = fs::read_to_string(&reg).unwrap();
+    let legacy = json_output(
+        &root,
+        "en",
+        &["create-schema", "--owner", "information-register:Codes"],
+        None,
+        true,
+    );
+    assert_eq!(legacy["result"]["kinds"], json!(["resource"]));
+    let schema = json_output(
+        &root,
+        "en",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            "attribute",
+        ],
+        None,
+        true,
+    );
+    assert_eq!(schema["result"]["kinds"], json!(["attribute"]));
+    assert_eq!(
+        schema["result"]["capabilities"]["primitiveTypes"],
+        json!([])
+    );
+    let mut args = NAMED_DIMENSION_ARGS.to_vec();
+    args[1] = "attribute";
+    let mut direct = args.clone();
+    direct[9] = "catalog:Goods";
+    json_output(&root, "en", &direct, None, false);
+    for invalid in [
+        original.replace("Nonperiodical", "Day"),
+        original.replace("Independent", "RecorderSubordinate"),
+        original.replace("2.20", "2.22"),
+    ] {
+        fs::write(&reg, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), invalid);
+    }
+    fs::write(&reg, &original).unwrap();
+    let extra: Vec<_> = members.iter().map(|(name, _, _)| name.as_str()).collect();
+    fs::write(&definition, append_named_reference_members(&single, &extra)).unwrap();
+    json_output(&root, "en", &args, None, false);
+    let named = append_named_reference_members(&single, &extra[..50]);
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", &args, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 51);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let (_, last_id, last) = &members[49];
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"]
+        .as_object_mut()
+        .unwrap()
+        .remove(last_id);
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    let old = fs::read_to_string(last).unwrap();
+    fs::write(last, format!("{old}<!-- external -->")).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    fs::write(last, old).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), true);
+    let after = fs::read_to_string(reg).unwrap();
+    assert!(after.contains("cfg:DefinedType.SharedReference"));
+    assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+    assert!(after.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(after.find(resource).unwrap() < after.find("<Name>Buyer</Name>").unwrap());
+    assert!(after.find("<Name>Buyer</Name>").unwrap() < after.find(dimension).unwrap());
+    assert_eq!(fs::read_to_string(definition).unwrap(), named);
+}

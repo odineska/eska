@@ -110,3 +110,51 @@ fn defined_dimension_requires_negotiation_and_replays_the_reviewed_plan() {
         client.finish();
     }
 }
+
+#[test]
+fn defined_register_attribute_negotiates_minor_and_preserves_old_resource_discovery() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    for minor in [131, 132] {
+        let mut client = Client::new(&stand.0, "ru");
+        let init = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"named-register-attribute","version":"1"},"allowPropertyEdits":true}));
+        assert_eq!(
+            init["capabilities"]["definedRegisterAttributeCreation"].as_bool(),
+            (minor == 132).then_some(true)
+        );
+        let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER});
+        let legacy = client.request("metadata/creationSchema", &args);
+        assert_eq!(legacy["kinds"], json!(["resource"]));
+        args["kind"] = json!("attribute");
+        args["request"] = json!({"owner":OWNER,"snapshot":legacy["snapshot"],"kind":"attribute","name":"Buyer","types":[{"kind":"reference","object":"defined-type:SharedReference"}]});
+        if minor == 131 {
+            args["prepared"] = json!({"request":args["request"].clone()});
+            for method in [
+                "metadata/creationSchema",
+                "metadata/previewCreate",
+                "metadata/create",
+            ] {
+                assert_eq!(client.response(method, &args)["error"]["code"], -32602);
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        } else {
+            let schema = client.request("metadata/creationSchema", &args);
+            assert_eq!(schema["kinds"], json!(["attribute"]));
+            let plan = client.request("metadata/previewCreate", &args);
+            assert!(plan["prepared"]["definedTypeTargetSnapshot"].is_string());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            args["prepared"] = plan["prepared"].clone();
+            let result = client.request("metadata/create", &args);
+            assert_eq!(result["objectId"], format!("{OWNER}/attribute:Buyer"));
+            assert!(
+                fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("<Indexing>DontIndex</Indexing>")
+            );
+        }
+        client.finish();
+    }
+}

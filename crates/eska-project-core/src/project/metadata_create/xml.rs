@@ -70,7 +70,7 @@ pub fn plan(
     let fill_check_default = own_configuration
         && (matches!(
             owner.metadata.kind(),
-            MetadataKind::Catalog | MetadataKind::Document
+            MetadataKind::Catalog | MetadataKind::Document | MetadataKind::InformationRegister
         ) || (owner.metadata.kind() == MetadataKind::TabularSection
             && matches!(
                 tabular_owner_kind(node),
@@ -248,7 +248,10 @@ fn insert(
                     child.tag_name().namespace() == Some(MD)
                         && match child.tag_name().name() {
                             "TabularSection" => kind_position < 1,
-                            "Dimension" => kind == CreationKind::Resource,
+                            "Attribute" => kind == CreationKind::Resource,
+                            "Dimension" => {
+                                matches!(kind, CreationKind::Resource | CreationKind::Attribute)
+                            }
                             "Form" | "Template" | "Command" => true,
                             _ => false,
                         }

@@ -245,6 +245,9 @@ impl Server {
         if self.client_minor >= 131 {
             capabilities["definedDimensionCreation"] = json!(self.property_editing);
         }
+        if self.client_minor >= 132 {
+            capabilities["definedRegisterAttributeCreation"] = json!(self.property_editing);
+        }
         if self.client_minor >= 48 {
             capabilities["definedStringCreation"] = json!(self.property_editing);
             capabilities["definedResourceCreation"] = json!(self.property_editing);
