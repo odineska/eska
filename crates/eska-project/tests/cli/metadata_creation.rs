@@ -254,7 +254,7 @@ fn new_own_named_primitive_fields_have_native_fill_check_without_platform_export
 
 #[test]
 fn new_own_named_reference_fields_have_native_fill_check_without_platform_export() {
-    for reference in ["CatalogRef.Goods", "DocumentRef.Sale"] {
+    for reference in ["CatalogRef.Goods", "DocumentRef.Sale", "EnumRef.Status"] {
         check_fill_for_new_field_with_setup(
             &[
                 "--type",
@@ -263,6 +263,9 @@ fn new_own_named_reference_fields_have_native_fill_check_without_platform_export
                 "defined-type:SharedReference",
             ],
             |root| {
+                if reference == "EnumRef.Status" {
+                    declare_enum(root);
+                }
                 declare_shared_reference_type(root, reference);
             },
         );
@@ -327,7 +330,7 @@ fn declare_enum(root: &TestDir) {
     fs::create_dir_all(source.join("Enums")).unwrap();
     fs::write(
         source.join("Enums/Status.xml"),
-        descriptor("Enum", "Status", 6, "", ""),
+        descriptor("Enum", "Status", 7, "", ""),
     )
     .unwrap();
 }
@@ -740,6 +743,97 @@ fn assert_named_reference_guard(
             .unwrap()
             .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
     );
+    assert_eq!(fs::read_to_string(&definition).unwrap(), named);
+}
+
+#[test]
+fn named_enum_reference_is_snapshotted_and_limited_to_proven_attributes() {
+    let root = fixture();
+    declare_enum(&root);
+    let (definition, named) = declare_shared_reference_type(&root, "EnumRef.Status");
+    let source = root.0.join("src");
+    let target = source.join("Enums/Status.xml");
+    let original_target = fs::read_to_string(&target).unwrap();
+    let owner = source.join("Documents/Sale.xml");
+    let original_owner = fs::read_to_string(&owner).unwrap();
+    let id = "defined-type:SharedReference";
+    assert!(offers_named_type(&root, "document:Sale", id));
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    declare_codes_register(&root, dimension);
+    assert!(!offers_named_type(&root, "information-register:Codes", id));
+
+    let args = [
+        "add",
+        "attribute",
+        "--owner",
+        "document:Sale",
+        "--name",
+        "NamedStatus",
+        "--type",
+        "reference",
+        "--reference",
+        id,
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let plan = json_output(&root, "en", &args, None, true);
+    assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
+    assert!(
+        plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap()
+            .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+    );
+    assert_eq!(fs::read_to_string(&owner).unwrap(), original_owner);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    fs::write(
+        &target,
+        original_target.replace("</Properties>", "<Comment>changed</Comment></Properties>"),
+    )
+    .unwrap();
+    let stale = json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(stale["error"]["kind"], "property_conflict");
+    fs::write(
+        &target,
+        original_target.replace("<Name>Status</Name>", "<Name>Other</Name>"),
+    )
+    .unwrap();
+    assert!(!offers_named_type(&root, "document:Sale", id));
+    fs::write(
+        &target,
+        original_target.replace(
+            "</Properties>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+        ),
+    )
+    .unwrap();
+    assert!(!offers_named_type(&root, "document:Sale", id));
+    fs::write(&target, &original_target).unwrap();
+
+    // A uniformly upgraded XML version still does not advertise this unproven profile.
+    for path in [&target, &definition, &owner] {
+        let content = fs::read_to_string(path).unwrap();
+        fs::write(
+            path,
+            content.replace("version=\"2.20\"", "version=\"2.22\""),
+        )
+        .unwrap();
+    }
+    assert!(!offers_named_type(&root, "document:Sale", id));
+    fs::write(&owner, &original_owner).unwrap();
+    fs::write(&target, &original_target).unwrap();
+    fs::write(&definition, &named).unwrap();
+    assert_eq!(fs::read_to_string(&owner).unwrap(), original_owner);
+    let fresh = json_output(&root, "en", &args, None, true);
+    json_output(&root, "en", &apply, Some(&fresh), true);
+    assert!(
+        fs::read_to_string(&owner)
+            .unwrap()
+            .contains("cfg:DefinedType.SharedReference")
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), original_target);
     assert_eq!(fs::read_to_string(&definition).unwrap(), named);
 }
 

@@ -119,8 +119,11 @@ impl ProjectSession {
             None
         } else {
             let (kind, name) = reference_identity(description)?;
-            if profile == DefinedTypeProfile::DocumentCatalogReference222
-                && kind != MetadataKind::Catalog
+            // XML 2.20 ordinary attributes have a native roundtrip for EnumRef.
+            // Resources and XML 2.22 need their own independent proof.
+            if (profile == DefinedTypeProfile::DocumentCatalogReference222
+                && kind != MetadataKind::Catalog)
+                || (kind == MetadataKind::Enum && profile != DefinedTypeProfile::Attribute220)
             {
                 return None;
             }
@@ -188,6 +191,7 @@ fn reference_identity<'a>(description: Node<'a, '_>) -> Option<(MetadataKind, &'
     let kind = match family {
         "CatalogRef" => MetadataKind::Catalog,
         "DocumentRef" => MetadataKind::Document,
+        "EnumRef" => MetadataKind::Enum,
         _ => return None,
     };
     Some((kind, name))
