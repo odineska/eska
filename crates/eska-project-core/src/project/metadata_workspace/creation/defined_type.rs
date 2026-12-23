@@ -499,12 +499,95 @@ fn dimension_string_reference_members<'a>(
     (members.len() == count - 2).then_some(members)
 }
 
+// Resources are not part of a register's key. Keep the native-tested
+// resource profiles independent from dimensions and ordinary attributes.
+fn resource_reference_members<'a>(
+    description: Node<'a, '_>,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let count = description
+        .children()
+        .filter(Node::is_element)
+        .take(37)
+        .count();
+    if !plain_children(description, count) {
+        return None;
+    }
+    if count == 36 {
+        return mixed_primitive_reference_members(description);
+    }
+    if count == 9
+        && has_exact_xs_members(description, &["boolean", "decimal", "dateTime", "string"])
+        && one(description, CORE, "NumberQualifiers")
+            .is_some_and(|q| decimal_qualifiers(q, "9", "3", &["Nonnegative"]))
+        && one(description, CORE, "DateQualifiers").is_some_and(|q| {
+            plain_children(q, 1)
+                && one(q, CORE, "DateFractions").and_then(scalar) == Some("DateTime")
+        })
+        && one(description, CORE, "StringQualifiers").and_then(variable_string_length) == Some(200)
+    {
+        let members: Vec<_> = description
+            .children()
+            .filter(Node::is_element)
+            .filter_map(reference_identity)
+            .collect();
+        return (members.len() == 2
+            && members[0] != members[1]
+            && members
+                .iter()
+                .all(|(kind, _)| *kind == MetadataKind::Catalog))
+        .then_some(members);
+    }
+    if count == 8
+        && has_exact_xs_members(description, &["string"])
+        && one(description, CORE, "StringQualifiers").and_then(variable_string_length) == Some(50)
+    {
+        // Exactly five catalogs, one document, and the verified string.
+        let members: Vec<_> = description
+            .children()
+            .filter(Node::is_element)
+            .filter_map(reference_identity)
+            .collect();
+        let distinct: BTreeSet<_> = members.iter().copied().collect();
+        return (members.len() == 6
+            && distinct.len() == 6
+            && members
+                .iter()
+                .filter(|(kind, _)| *kind == MetadataKind::Catalog)
+                .count()
+                == 5
+            && members
+                .iter()
+                .filter(|(kind, _)| *kind == MetadataKind::Document)
+                .count()
+                == 1)
+            .then_some(members);
+    }
+    if !(1..=16).contains(&count) {
+        return None;
+    }
+    let members: Vec<_> = description
+        .children()
+        .filter(Node::is_element)
+        .map(reference_identity)
+        .collect::<Option<_>>()?;
+    let distinct: BTreeSet<_> = members.iter().copied().collect();
+    let valid = members
+        .iter()
+        .all(|(kind, _)| matches!(kind, MetadataKind::Catalog | MetadataKind::Document))
+        || (count <= 14 && members.iter().all(|(kind, _)| *kind == MetadataKind::Enum))
+        || (count == 1 && members[0].0 == MetadataKind::ExchangePlan);
+    (valid && distinct.len() == count).then_some(members)
+}
+
 fn reference_members<'a>(
     description: Node<'a, '_>,
     profile: DefinedTypeProfile,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
     if profile == DefinedTypeProfile::RegisterDimension220 {
         return dimension_reference_members(description);
+    }
+    if profile == DefinedTypeProfile::RegisterResource220 {
+        return resource_reference_members(description);
     }
     // One optional StringQualifiers node is not a type member. Reject surplus
     // nodes before reading any target descriptor.
@@ -826,13 +909,31 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
         }
-        DefinedTypeProfile::Attribute220 | DefinedTypeProfile::RegisterResource220 => {
-            variable_string(description).is_some_and(|length| {
-                profile != DefinedTypeProfile::RegisterResource220 || length > 0
-            }) || bounded_decimal(description).is_some()
-                || (profile == DefinedTypeProfile::Attribute220 && primitive_composite(description))
+        DefinedTypeProfile::RegisterResource220 => {
+            variable_string(description).is_some_and(|length| length > 0)
+                || bounded_decimal(description).is_some()
+                || resource_primitive_composite(description)
+        }
+        DefinedTypeProfile::Attribute220 => {
+            variable_string(description).is_some()
+                || bounded_decimal(description).is_some()
+                || primitive_composite(description)
         }
     }
+}
+
+fn resource_primitive_composite(description: Node<'_, '_>) -> bool {
+    if plain_children(description, 3) {
+        return has_exact_xs_members(description, &["boolean", "string"])
+            && one(description, CORE, "StringQualifiers").and_then(variable_string_length)
+                == Some(120);
+    }
+    plain_children(description, 2)
+        && one(description, CORE, "Type").is_some_and(|member| is_xs_member(member, "decimal"))
+        && one(description, CORE, "NumberQualifiers").is_some_and(|q| {
+            decimal_qualifiers(q, "5", "0", &["Nonnegative"])
+                || decimal_qualifiers(q, "18", "6", &["Any"])
+        })
 }
 
 // Length/precision of key fields have separate native constraints from resources.

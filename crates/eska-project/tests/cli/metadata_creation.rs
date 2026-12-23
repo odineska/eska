@@ -882,7 +882,7 @@ fn composite_named_references_snapshot_every_member_and_reject_unverified_shapes
 }
 
 #[test]
-fn composite_named_references_remain_closed_for_registers_other_families_and_xml_222() {
+fn composite_named_references_are_scoped_to_proven_families_and_xml_versions() {
     let root = fixture();
     let source = root.0.join("src");
     let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
@@ -905,7 +905,7 @@ fn composite_named_references_remain_closed_for_registers_other_families_and_xml
     let named = append_named_reference_members(&single, &["CatalogRef.Second"]);
     fs::write(&definition, &named).unwrap();
     assert!(offers_named_type(&root, "document:Sale", id));
-    assert!(!offers_named_type(&root, "information-register:Codes", id));
+    assert!(offers_named_type(&root, "information-register:Codes", id));
     for name in [
         "Configuration.xml",
         "Documents/Sale.xml",
@@ -1739,7 +1739,7 @@ fn named_characteristic_reference_is_not_the_characteristic_value_domain() {
 }
 
 #[test]
-fn named_enum_reference_is_snapshotted_and_limited_to_proven_attributes() {
+fn named_enum_reference_is_snapshotted_and_limited_to_proven_profiles() {
     let root = fixture();
     declare_enum(&root);
     let (definition, named) = declare_shared_reference_type(&root, "EnumRef.Status");
@@ -1752,7 +1752,7 @@ fn named_enum_reference_is_snapshotted_and_limited_to_proven_attributes() {
     assert!(offers_named_type(&root, "document:Sale", id));
     let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
     declare_codes_register(&root, dimension);
-    assert!(!offers_named_type(&root, "information-register:Codes", id));
+    assert!(offers_named_type(&root, "information-register:Codes", id));
 
     let args = [
         "add",
@@ -2528,7 +2528,7 @@ fn numeric_definitions_preserve_scale_and_require_the_reviewed_definition() {
         "--format",
         "json",
     ];
-    for unsupported in [xml("Any", 18, 6), xml("Any", 15, 0), xml("Mixed", 15, 2)] {
+    for unsupported in [xml("Any", 18, 5), xml("Any", 15, 0), xml("Mixed", 15, 2)] {
         fs::write(&definition, unsupported).unwrap();
         assert!(!offers_named_type(&root, owner, id));
         json_output(&root, "en", &args, None, false);
@@ -4068,7 +4068,7 @@ fn named_dimension_two_catalogs_preserve_complete_reference_snapshots() {
     fs::write(&definition, &named).unwrap();
     let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
     assert_eq!(schema["result"]["writable"], true);
-    assert!(!offers_named_type(
+    assert!(offers_named_type(
         &root,
         "information-register:Codes",
         "defined-type:SharedReference"
@@ -4578,4 +4578,97 @@ fn named_dimension_chart_workflow_803_member_plan_is_bounded() {
             .contains("cfg:DefinedType.SharedReference")
     );
     assert_eq!(fs::read_to_string(definition).unwrap(), named);
+}
+
+#[test]
+fn resource_reference_families_and_limits_preserve_snapshots() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_enum(&root);
+    declare_exchange_account_types(&root);
+    let refs = declare_reference_members(&root, 16);
+    let reg = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&reg).unwrap();
+    let mut args = NAMED_DIMENSION_ARGS.to_vec();
+    args[1] = "resource";
+    let extra: Vec<_> = refs.iter().map(|(name, _, _)| name.as_str()).collect();
+    for invalid in [
+        append_named_reference_members(&single, &extra),
+        append_named_reference_members(&single, &["CatalogRef.Goods"]),
+        append_named_reference_members(&single, &["EnumRef.Status"]),
+        append_named_reference_members(&single, &["ExchangePlanRef.Exchange0"]),
+        single.replace("CatalogRef.Goods", "ChartOfAccountsRef.Accounts"),
+    ] {
+        fs::write(&definition, invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    }
+    let named = append_named_reference_members(&single, &extra[..15]);
+    fs::write(&definition, &named).unwrap();
+    let plan = json_output(&root, "en", &args, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 16);
+    let (_, last_id, target) = &refs[14];
+    let old = fs::read_to_string(target).unwrap();
+    fs::write(target, format!("{old}<!-- changed -->")).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    fs::write(target, old).unwrap();
+    assert!(snapshots[last_id].is_string());
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(
+        fs::read_to_string(&reg)
+            .unwrap()
+            .contains("cfg:DefinedType.SharedReference")
+    );
+    for member in ["EnumRef.Status", "ExchangePlanRef.Exchange0"] {
+        fs::write(&reg, &original).unwrap();
+        fs::write(&definition, single.replace("CatalogRef.Goods", member)).unwrap();
+        let plan = json_output(&root, "en", &args, None, true);
+        assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
+        json_output(&root, "en", &apply, Some(&plan), true);
+    }
+}
+
+#[test]
+fn resource_exact_primitive_and_reference_composites_are_scoped() {
+    let root = fixture();
+    let MixedPrimitiveFixture {
+        definition,
+        narrow,
+        wide,
+        rejected,
+    } = declare_mixed_primitive_profiles(&root);
+    let reg = declare_codes_register(&root, "");
+    let original = fs::read_to_string(&reg).unwrap();
+    let mut args = NAMED_DIMENSION_ARGS.to_vec();
+    args[1] = "resource";
+    for malformed in rejected.into_iter().chain([narrow]) {
+        fs::write(&definition, malformed).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    }
+    fs::write(&definition, &wide).unwrap();
+    let plan = json_output(&root, "en", &args, None, true);
+    let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+        .as_object()
+        .unwrap();
+    assert_eq!(snapshots.len(), 29);
+    assert!(snapshots["chart-of-accounts:Accounts"].is_string());
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"]
+        .as_object_mut()
+        .unwrap()
+        .remove("chart-of-accounts:Accounts");
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    assert_eq!(fs::read_to_string(&reg).unwrap(), original);
+    json_output(&root, "en", &apply, Some(&plan), true);
+    let after = fs::read_to_string(&reg).unwrap();
+    assert!(after.contains("cfg:DefinedType.SharedReference"));
+    assert!(!after.contains("NumberQualifiers"));
+    assert_eq!(fs::read_to_string(definition).unwrap(), wide);
 }
