@@ -84,6 +84,7 @@ pub(super) enum DefinedTypeProfile {
     RecorderDimension220(RecorderPeriod),
     RegisterAttribute220,
     RegisterDimension220,
+    DirectRegisterDimension220,
     DayIndependentDimension220,
     MonthIndependentDimension220,
     MonthIndependentResource220,
@@ -115,21 +116,24 @@ impl DefinedTypeProfile {
         )
     }
 
-    pub(super) const fn supports_direct_resource_reference(self, kind: MetadataKind) -> bool {
+    pub(super) const fn direct_reference_kinds(self) -> &'static [MetadataKind] {
         match self {
-            Self::RegisterResource220 => matches!(
-                kind,
-                MetadataKind::Catalog
-                    | MetadataKind::Document
-                    | MetadataKind::Enum
-                    | MetadataKind::ChartOfAccounts
-                    | MetadataKind::ExchangePlan
-            ),
+            Self::RegisterResource220 | Self::DirectRegisterDimension220 => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+                MetadataKind::ExchangePlan,
+            ],
             Self::IndependentRegisterResource222 => {
-                matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
+                &[MetadataKind::Catalog, MetadataKind::Document]
             }
-            _ => false,
+            _ => &[],
         }
+    }
+
+    pub(super) fn supports_direct_field_reference(self, kind: MetadataKind) -> bool {
+        self.direct_reference_kinds().contains(&kind)
     }
 
     const fn xml_version(self) -> &'static str {
@@ -139,6 +143,7 @@ impl DefinedTypeProfile {
             | Self::RecorderResource220(_)
             | Self::RecorderDimension220(_)
             | Self::RegisterDimension220
+            | Self::DirectRegisterDimension220
             | Self::DayIndependentDimension220
             | Self::MonthIndependentDimension220
             | Self::MonthIndependentResource220
@@ -157,7 +162,7 @@ impl DefinedTypeProfile {
 }
 
 impl ProjectSession {
-    fn root_version_is_222(&self) -> bool {
+    fn root_version_is(&self, version: &str) -> bool {
         self.source
             .read_xml(self.source.descriptor())
             .ok()
@@ -167,7 +172,7 @@ impl ProjectSession {
                     |doc| {
                         let root = doc.root_element();
                         root.has_tag_name((MD, "MetaDataObject"))
-                            && root.attribute("version") == Some("2.22")
+                            && root.attribute("version") == Some(version)
                     },
                 )
             })
@@ -207,6 +212,9 @@ impl ProjectSession {
         match (root.attribute("version")?, descriptor.kind, column_owner) {
             ("2.20", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
+                    CreationKind::Dimension if self.root_version_is("2.20") => {
+                        Some(DefinedTypeProfile::DirectRegisterDimension220)
+                    }
                     CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
                     CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
                     CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
@@ -233,7 +241,7 @@ impl ProjectSession {
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
-                    CreationKind::Resource if self.root_version_is_222() => {
+                    CreationKind::Resource if self.root_version_is("2.22") => {
                         Some(DefinedTypeProfile::IndependentRegisterResource222)
                     }
                     CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
@@ -305,7 +313,7 @@ impl ProjectSession {
                     self.objects.get(object).is_some_and(|item| {
                         item.parent.is_none()
                             && profile.is_some_and(|profile| {
-                                profile.supports_direct_resource_reference(item.kind)
+                                profile.supports_direct_field_reference(item.kind)
                             })
                     })
                 } else {
@@ -489,14 +497,14 @@ impl TargetInput {
     }
 }
 
-/// Direct resource targets obey the same identity/version/ownership checks as named members.
-pub(super) fn direct_resource_target_valid(
+/// Direct register field targets obey the same identity/version/ownership checks as named members.
+pub(super) fn direct_field_target_valid(
     root: Node<'_, '_>,
     reference: &CreationReference,
     profile: Option<DefinedTypeProfile>,
 ) -> bool {
     profile.is_some_and(|profile| {
-        profile.supports_direct_resource_reference(reference.kind)
+        profile.supports_direct_field_reference(reference.kind)
             && checked_target(root, reference.kind, &reference.name, profile).is_some()
     })
 }
@@ -937,7 +945,10 @@ fn reference_members<'a>(
     profile: DefinedTypeProfile,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
     match profile {
-        DefinedTypeProfile::RegisterDimension220 => dimension_reference_members(description),
+        DefinedTypeProfile::RegisterDimension220
+        | DefinedTypeProfile::DirectRegisterDimension220 => {
+            dimension_reference_members(description)
+        }
         DefinedTypeProfile::RegisterResource220 => resource_reference_members(description),
         DefinedTypeProfile::RecorderResource220(period) => {
             recorder_resource_reference_members(description, period)
@@ -1413,7 +1424,8 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::RecorderDimension220(
             RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
         ) => false,
-        DefinedTypeProfile::RegisterDimension220 => {
+        DefinedTypeProfile::RegisterDimension220
+        | DefinedTypeProfile::DirectRegisterDimension220 => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
         }

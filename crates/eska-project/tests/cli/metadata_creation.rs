@@ -4158,6 +4158,99 @@ const DIMENSION_SCHEMA_ARGS: &[&str] = &[
 ];
 
 #[test]
+fn independent_dimensions_offer_direct_reference_families_without_named_types() {
+    let root = fixture();
+    declare_enum(&root);
+    declare_exchange_account_types(&root);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(
+        schema["result"]["capabilities"]["primitiveTypes"],
+        json!([])
+    );
+    let refs = schema["result"]["references"].as_array().unwrap();
+    assert!(refs.iter().all(|item| matches!(
+        item["kind"].as_str(),
+        Some("Catalog" | "Document" | "Enum" | "ExchangePlan" | "ChartOfAccounts")
+    )));
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (id, marker, path) in [
+        ("catalog:Goods", "CatalogRef.Goods", "Catalogs/Goods.xml"),
+        ("document:Sale", "DocumentRef.Sale", "Documents/Sale.xml"),
+        ("enum:Status", "EnumRef.Status", "Enums/Status.xml"),
+        (
+            "chart-of-accounts:Accounts",
+            "ChartOfAccountsRef.Accounts",
+            "ChartsOfAccounts/Accounts.xml",
+        ),
+        (
+            "exchange-plan:Exchange0",
+            "ExchangePlanRef.Exchange0",
+            "ExchangePlans/Exchange0.xml",
+        ),
+    ] {
+        fs::write(&owner, &before).unwrap();
+        assert!(refs.iter().any(|item| item["object"] == id));
+        let mut args = direct_resource_args(&["--type", "reference", "--reference", id]);
+        args[1] = "dimension";
+        let plan = json_output(&root, "en", &args, None, true);
+        let target = root.0.join("src").join(path);
+        let original = fs::read_to_string(&target).unwrap();
+        for changed in [
+            original.replace("2.20", "2.22"),
+            original.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+        ] {
+            fs::write(&target, changed).unwrap();
+            json_output(&root, "en", &args, None, false);
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        fs::write(&target, original).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(
+            after.contains(dimension)
+                && after.contains(&format!("<v8:Type>cfg:{marker}</v8:Type>"))
+        );
+        assert!(!after.contains("TypeSet"));
+        assert!(after.contains("<MainFilter>true</MainFilter>"));
+    }
+}
+
+#[test]
+fn direct_dimension_rejects_other_profiles_and_unverified_types() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, "");
+    let before = fs::read_to_string(&owner).unwrap();
+    for values in [
+        vec!["--type", "boolean"],
+        vec!["--type", "reference", "--reference", "language:English"],
+    ] {
+        let mut args = direct_resource_args(&values);
+        args[1] = "dimension";
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    let mut args = direct_resource_args(&["--type", "reference", "--reference", "catalog:Goods"]);
+    args[1] = "dimension";
+    for other in [
+        before.replace("Nonperiodical", "Day"),
+        before.replace("Independent", "RecorderSubordinate"),
+        before.replace("2.20", "2.22"),
+    ] {
+        fs::write(&owner, &other).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), other);
+    }
+}
+
+#[test]
 fn named_dimension_discovery_and_exact_apply_are_opt_in() {
     let root = fixture();
     let (definition, named) = declare_shared_reference_type(&root, "CatalogRef.Goods");
@@ -4174,9 +4267,12 @@ fn named_dimension_discovery_and_exact_apply_are_opt_in() {
     assert_eq!(legacy["result"]["kinds"], json!(["resource"]));
     let schema = json_output(&root, "ru", DIMENSION_SCHEMA_ARGS, None, true);
     assert_eq!(schema["result"]["kinds"], json!(["dimension"]));
-    assert_eq!(
-        schema["result"]["references"][0]["object"],
-        "defined-type:SharedReference"
+    assert!(
+        schema["result"]["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["object"] == "defined-type:SharedReference")
     );
     assert_eq!(schema["result"]["writable"], true);
     let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
@@ -4232,7 +4328,14 @@ fn named_dimension_refuses_unproved_profiles_and_stale_targets() {
     )
     .unwrap();
     let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
-    assert_eq!(schema["result"]["writable"], false);
+    assert_eq!(schema["result"]["writable"], true);
+    assert!(
+        !schema["result"]["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["object"] == "defined-type:SharedReference")
+    );
     json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
     fs::write(&definition, &named).unwrap();
     let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
@@ -4276,7 +4379,14 @@ fn named_dimension_two_catalogs_preserve_complete_reference_snapshots() {
         )
         .unwrap();
         let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
-        assert_eq!(schema["result"]["writable"], false);
+        assert_eq!(schema["result"]["writable"], true);
+        assert!(
+            !schema["result"]["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["object"] == "defined-type:SharedReference")
+        );
         json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
@@ -4334,10 +4444,7 @@ fn named_dimension_pure_reference_boundary_preserves_all_member_snapshots() {
         append_named_reference_members(&single, &type_members),
     )
     .unwrap();
-    assert_eq!(
-        json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true)["result"]["writable"],
-        false
-    );
+    assert!(!register_offers_shared_type(&root, "dimension"));
     json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
     let named = append_named_reference_members(&single, &type_members[..511]);
@@ -4440,10 +4547,7 @@ fn dimension_primitive_definitions_preserve_native_key_qualifiers() {
     ] {
         assert_ne!(invalid, single);
         fs::write(&definition, &invalid).unwrap();
-        assert_eq!(
-            json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true)["result"]["writable"],
-            false
-        );
+        assert!(!register_offers_shared_type(&root, "dimension"));
         json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
         assert_eq!(fs::read_to_string(&reg).unwrap(), original);
     }

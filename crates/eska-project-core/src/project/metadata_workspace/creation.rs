@@ -1,7 +1,7 @@
 //! Child creation resolves fresh declarations, permissions and references through the shared session.
 
 mod defined_type;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -239,20 +239,17 @@ impl ProjectSession {
         if !register_field {
             return self.creation_references();
         }
-        if !writable
-            || !profile
-                .is_some_and(defined_type::DefinedTypeProfile::supports_direct_resource_primitives)
-        {
+        let kinds = profile.map_or(
+            &[][..],
+            defined_type::DefinedTypeProfile::direct_reference_kinds,
+        );
+        if !writable || kinds.is_empty() {
             return Vec::new();
         }
         // Use the root index; validate only the selected target on the exact plan bytes.
         self.creation_references()
             .into_iter()
-            .filter(|reference| {
-                profile.is_some_and(|profile| {
-                    profile.supports_direct_resource_reference(reference.kind)
-                })
-            })
+            .filter(|reference| kinds.contains(&reference.kind))
             .collect()
     }
 
@@ -326,10 +323,6 @@ impl ProjectSession {
         }
         let (location, input) = current.editing_source(&request.owner)?;
         let definition = current.selected_definition(request, &input)?;
-        let direct_resource_profile = (request.kind == CreationKind::Resource
-            && definition.is_none())
-        .then(|| current.defined_type_profile(&request.owner, &input, request.kind))
-        .flatten();
         if let Some(choice) = &definition {
             schema.references.push(choice.reference.clone());
         }
@@ -369,44 +362,13 @@ impl ProjectSession {
             own_configuration,
         )?;
         prepared.expected_output_snapshot = snapshot(edit.output());
-        let mut reference_sources = Vec::new();
-        if let Some(choice) = definition {
-            reference_sources.push((choice.path, choice.snapshot));
-            reference_sources.extend(choice.targets.into_values());
+        let reference_sources = if let Some(choice) = definition {
+            let mut sources = vec![(choice.path, choice.snapshot)];
+            sources.extend(choice.targets.into_values());
+            sources
         } else {
-            // Only the distinct, declared choices accepted by the type validator reach disk.
-            for value in &request.types {
-                if let CreateType::Reference { object } = value {
-                    let (location, input) =
-                        metadata_parser::descriptor_source(&current.source, object)
-                            .map_err(WorkspaceError::Load)?;
-                    let document = reference_descriptor(&input, &location.path, object)?;
-                    if request.kind == CreationKind::Resource
-                        && !schema
-                            .references
-                            .iter()
-                            .find(|reference| &reference.object == object)
-                            .is_some_and(|reference| {
-                                defined_type::direct_resource_target_valid(
-                                    document.root_element(),
-                                    reference,
-                                    direct_resource_profile,
-                                )
-                            })
-                    {
-                        return Err(CreationError::Invalid {
-                            field: "types",
-                            reason: "unknown_reference",
-                        });
-                    }
-                    let hash = snapshot(&input);
-                    prepared
-                        .reference_snapshots
-                        .insert(object.clone(), hash.clone());
-                    reference_sources.push((location.path, hash));
-                }
-            }
-        }
+            current.direct_creation_sources(&input, &schema.references, &mut prepared)?
+        };
         Ok(CreationPlan {
             prepared,
             object_id,
@@ -414,6 +376,54 @@ impl ProjectSession {
             edit,
             reference_sources,
         })
+    }
+
+    fn direct_creation_sources(
+        &self,
+        owner_input: &str,
+        references: &[CreationReference],
+        prepared: &mut PreparedCreate,
+    ) -> Result<Vec<(PathBuf, String)>, CreationError> {
+        let request = &prepared.request;
+        let register_field = matches!(
+            request.kind,
+            CreationKind::Resource | CreationKind::Dimension
+        );
+        let mut sources = Vec::new();
+        // Only references accepted by the typed plan builder may reach the write guard.
+        for value in &request.types {
+            let CreateType::Reference { object } = value else {
+                continue;
+            };
+            let (location, input) = metadata_parser::descriptor_source(&self.source, object)
+                .map_err(WorkspaceError::Load)?;
+            let document = reference_descriptor(&input, &location.path, object)?;
+            if register_field {
+                let profile = self.defined_type_profile(&request.owner, owner_input, request.kind);
+                if !references
+                    .iter()
+                    .find(|reference| &reference.object == object)
+                    .is_some_and(|reference| {
+                        defined_type::direct_field_target_valid(
+                            document.root_element(),
+                            reference,
+                            profile,
+                        )
+                    })
+                {
+                    return Err(CreationError::Invalid {
+                        field: "types",
+                        reason: "unknown_reference",
+                    });
+                }
+            }
+            let hash = snapshot(&input);
+            prepared
+                .reference_snapshots
+                .insert(object.clone(), hash.clone());
+            sources.push((location.path, hash));
+        }
+        Ok(sources)
     }
 
     fn forget_descriptor_history(&mut self, path: &std::path::Path) {

@@ -91,9 +91,19 @@ fn defined_dimension_requires_negotiation_and_replays_the_reviewed_plan() {
         } else {
             let schema = client.request("metadata/creationSchema", &args);
             assert_eq!(schema["kinds"], json!(["dimension"]));
-            assert_eq!(
-                schema["references"][0]["object"],
-                "defined-type:SharedReference"
+            assert!(
+                schema["references"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["object"] == "defined-type:SharedReference")
+            );
+            assert!(
+                schema["references"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["object"] == "catalog:Goods")
             );
             let plan = client.request("metadata/previewCreate", &args);
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
