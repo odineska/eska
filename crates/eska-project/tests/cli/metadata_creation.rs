@@ -4764,6 +4764,160 @@ fn recorder_resources_require_exact_native_period_and_named_type_profiles() {
 }
 
 #[test]
+fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
+    let root = fixture();
+    let source = root.0.join("src");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 2);
+    let dim = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dim);
+    let doc = source.join("Documents/Sale.xml");
+    set_register_fixture_version_222(&source, &owner, &definition);
+    let independent = fs::read_to_string(&owner).unwrap();
+    let day = independent
+        .replace("Nonperiodical", "Day")
+        .replace("Independent", "RecorderSubordinate");
+    let doc_before = fs::read_to_string(&doc).unwrap();
+    let single = single.replace("2.20", "2.22");
+    let mixed = append_named_reference_members(&single, &["DocumentRef.Sale"]);
+    let reversed = append_named_reference_members(
+        &single.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+        &["CatalogRef.Goods"],
+    );
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (base, kind, value) in [
+        (&independent, "dimension", &single),
+        (&independent, "resource", &single),
+        (&independent, "attribute", &single),
+        (&independent, "dimension", &mixed),
+        (&independent, "resource", &mixed),
+        (&independent, "attribute", &mixed),
+        (&day, "resource", &reversed),
+    ] {
+        fs::write(&owner, base).unwrap();
+        fs::write(&definition, value).unwrap();
+        let mut args = NAMED_DIMENSION_ARGS.to_vec();
+        args[1] = kind;
+        assert!(register_offers_shared_type(&root, kind));
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+        if value != &single {
+            assert_eq!(
+                plan["result"]["prepared"]["referenceSnapshots"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            fs::write(&doc, doc_before.replace("2.22", "2.20")).unwrap();
+            assert!(!register_offers_shared_type(&root, kind));
+            json_output(&root, "en", &args, None, false);
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+            fs::write(&doc, format!("{doc_before}<!-- changed -->")).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+            fs::write(&doc, &doc_before).unwrap();
+        }
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(after.contains("version='2.22'") || after.contains("version=\"2.22\""));
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(after.contains(dim));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), *value);
+    }
+    assert_rejected_register_profiles(
+        &root,
+        &owner,
+        &definition,
+        [
+            (
+                independent.clone(),
+                "dimension",
+                single.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+            ),
+            (
+                independent.clone(),
+                "resource",
+                append_named_reference_members(&single, &["CatalogRef.Member00"]),
+            ),
+            (
+                independent.clone(),
+                "attribute",
+                mixed.replace("2.22", "2.20"),
+            ),
+            (day.clone(), "resource", single.clone()),
+            (day.clone(), "dimension", mixed.clone()),
+            (day.clone(), "attribute", mixed.clone()),
+            (day.replace("Day", "Month"), "resource", mixed.clone()),
+            (
+                independent.replace("Nonperiodical", "Day"),
+                "resource",
+                mixed,
+            ),
+        ],
+    );
+}
+
+fn set_register_fixture_version_222(
+    source: &std::path::Path,
+    owner: &std::path::Path,
+    definition: &std::path::Path,
+) {
+    for path in [
+        &source.join("Configuration.xml"),
+        &source.join("Catalogs/Goods.xml"),
+        &source.join("Catalogs/Member00.xml"),
+        &source.join("Documents/Sale.xml"),
+        owner,
+        definition,
+    ] {
+        fs::write(
+            path,
+            fs::read_to_string(path).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+}
+
+fn assert_rejected_register_profiles(
+    root: &TestDir,
+    owner: &std::path::Path,
+    definition: &std::path::Path,
+    rejected: impl IntoIterator<Item = (String, &'static str, String)>,
+) {
+    for (base, kind, value) in rejected {
+        fs::write(owner, &base).unwrap();
+        fs::write(definition, value).unwrap();
+        let mut args = NAMED_DIMENSION_ARGS.to_vec();
+        args[1] = kind;
+        assert!(!register_offers_shared_type(root, kind));
+        json_output(root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), base);
+    }
+}
+
+fn register_offers_shared_type(root: &TestDir, kind: &str) -> bool {
+    json_output(
+        root,
+        "en",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            kind,
+        ],
+        None,
+        true,
+    )["result"]["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["object"] == "defined-type:SharedReference")
+}
+
+#[test]
 fn register_attribute_requires_named_profile_and_keeps_legacy_resource_schema() {
     let root = fixture();
     let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");

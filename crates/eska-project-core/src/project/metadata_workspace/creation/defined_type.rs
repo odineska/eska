@@ -84,6 +84,8 @@ pub(super) enum DefinedTypeProfile {
     RegisterAttribute220,
     RegisterDimension220,
     AttributeCatalogReference222,
+    IndependentRegisterReference222,
+    DayRecorderResource222,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,7 +104,9 @@ impl DefinedTypeProfile {
             | Self::RecorderResource220(_)
             | Self::RegisterDimension220
             | Self::RegisterAttribute220 => "2.20",
-            Self::AttributeCatalogReference222 => "2.22",
+            Self::AttributeCatalogReference222
+            | Self::IndependentRegisterReference222
+            | Self::DayRecorderResource222 => "2.22",
         }
     }
 }
@@ -150,6 +154,20 @@ impl ProjectSession {
             }
             ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
                 recorder_period(item).map(DefinedTypeProfile::RecorderResource220)
+            }
+            ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
+                match kind {
+                    CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
+                        Some(DefinedTypeProfile::IndependentRegisterReference222)
+                    }
+                    CreationKind::TablePart => None,
+                }
+            }
+            ("2.22", MetadataKind::InformationRegister, None)
+                if kind == CreationKind::Resource
+                    && recorder_period(item) == Some(RecorderPeriod::Day) =>
+            {
+                Some(DefinedTypeProfile::DayRecorderResource222)
             }
             ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
                 if one(item, MD, "Properties")
@@ -665,22 +683,64 @@ fn recorder_resource_reference_members<'a>(
     (members[0] != members[1] && members.iter().all(|(kind, _)| *kind == family)).then_some(members)
 }
 
+// Native 8.5.4 controls confirm only one catalog reference or a single
+// catalog/document pair in an independent register, and only the pair
+// for a resource in a Day recorder. Do not inherit XML 2.20 families.
+fn register_reference_members_222<'a>(
+    description: Node<'a, '_>,
+    allow_single: bool,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let count = description
+        .children()
+        .filter(Node::is_element)
+        .take(3)
+        .count();
+    if !(1..=2).contains(&count) || !plain_children(description, count) {
+        return None;
+    }
+    let members: Vec<_> = description
+        .children()
+        .filter(Node::is_element)
+        .map(reference_identity)
+        .collect::<Option<_>>()?;
+    let valid = match members.as_slice() {
+        [(MetadataKind::Catalog, _)] => allow_single,
+        [(MetadataKind::Catalog, _), (MetadataKind::Document, _)]
+        | [(MetadataKind::Document, _), (MetadataKind::Catalog, _)] => true,
+        _ => false,
+    };
+    valid.then_some(members)
+}
+
 fn reference_members<'a>(
     description: Node<'a, '_>,
     profile: DefinedTypeProfile,
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
-    if profile == DefinedTypeProfile::RegisterDimension220 {
-        return dimension_reference_members(description);
+    match profile {
+        DefinedTypeProfile::RegisterDimension220 => dimension_reference_members(description),
+        DefinedTypeProfile::RegisterResource220 => resource_reference_members(description),
+        DefinedTypeProfile::RecorderResource220(period) => {
+            recorder_resource_reference_members(description, period)
+        }
+        DefinedTypeProfile::RegisterAttribute220 => {
+            register_attribute_reference_members(description)
+        }
+        DefinedTypeProfile::IndependentRegisterReference222 => {
+            register_reference_members_222(description, true)
+        }
+        DefinedTypeProfile::DayRecorderResource222 => {
+            register_reference_members_222(description, false)
+        }
+        DefinedTypeProfile::Attribute220 | DefinedTypeProfile::AttributeCatalogReference222 => {
+            attribute_reference_members(description, profile)
+        }
     }
-    if profile == DefinedTypeProfile::RegisterResource220 {
-        return resource_reference_members(description);
-    }
-    if let DefinedTypeProfile::RecorderResource220(period) = profile {
-        return recorder_resource_reference_members(description, period);
-    }
-    if profile == DefinedTypeProfile::RegisterAttribute220 {
-        return register_attribute_reference_members(description);
-    }
+}
+
+fn attribute_reference_members<'a>(
+    description: Node<'a, '_>,
+    profile: DefinedTypeProfile,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
     // One optional StringQualifiers node is not a type member. Reject surplus
     // nodes before reading any target descriptor.
     let count = description
@@ -1012,7 +1072,9 @@ fn has_exact_xs_members(description: Node<'_, '_>, expected: &[&str]) -> bool {
 
 fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile) -> bool {
     match profile {
-        DefinedTypeProfile::AttributeCatalogReference222 => false,
+        DefinedTypeProfile::AttributeCatalogReference222
+        | DefinedTypeProfile::IndependentRegisterReference222
+        | DefinedTypeProfile::DayRecorderResource222 => false,
         DefinedTypeProfile::RegisterDimension220 => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
