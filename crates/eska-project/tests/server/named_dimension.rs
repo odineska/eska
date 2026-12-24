@@ -557,3 +557,36 @@ fn recorder_catalog_dimension_schema_preview_apply_and_other_families() {
     );
     client.finish();
 }
+
+#[test]
+fn independent_periodic_boolean_resources_keep_verified_named_choices() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-boolean-resource","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+    let schema = client.request("metadata/creationSchema", &args);
+    let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0]["default"]["kind"], "boolean");
+    let refs = schema["references"].as_array().unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0]["object"], "defined-type:SharedReference");
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Flag","types":[{"kind":"boolean"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] =
+        json!([{"kind":"number","digits":15,"fractionDigits":0,"nonNegative":false}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("<v8:Type>xs:boolean</v8:Type>") && !after.contains("TypeSet"));
+    client.finish();
+}

@@ -264,6 +264,13 @@ impl ProjectSession {
                 .primitive_types
                 .retain(|choice| matches!(choice.default, CreateType::Number { .. }));
             capabilities.limits.number_digits_min = 1;
+        } else if profile
+            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_periodic_boolean)
+            && self.root_version_is("2.20")
+        {
+            capabilities
+                .primitive_types
+                .retain(|choice| matches!(choice.default, CreateType::Boolean {}));
         } else {
             capabilities.primitive_types.clear();
             return false;

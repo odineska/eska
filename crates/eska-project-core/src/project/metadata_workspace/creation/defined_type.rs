@@ -95,6 +95,7 @@ pub(super) enum DefinedTypeProfile {
     DayIndependentDimension220,
     MonthIndependentDimension220,
     MonthIndependentResource220,
+    DirectIndependentPeriodicResource220,
     DayIndependentResource220(bool),
     SecondIndependentDimension220(bool),
     SecondIndependentResource220,
@@ -131,6 +132,23 @@ impl DefinedTypeProfile {
         matches!(
             self,
             Self::RecorderResource220(_, true) | Self::SecondRecorderResource220
+        )
+    }
+
+    pub(super) const fn supports_direct_periodic_boolean(self) -> bool {
+        matches!(
+            self,
+            Self::MonthIndependentResource220
+                | Self::DayIndependentResource220(false)
+                | Self::SecondIndependentResource220
+                | Self::DirectIndependentPeriodicResource220
+        )
+    }
+
+    const fn has_named_types(self) -> bool {
+        !matches!(
+            self,
+            Self::DirectRecorderDimension220 | Self::DirectIndependentPeriodicResource220
         )
     }
 
@@ -251,6 +269,7 @@ impl DefinedTypeProfile {
             | Self::DayIndependentDimension220
             | Self::MonthIndependentDimension220
             | Self::MonthIndependentResource220
+            | Self::DirectIndependentPeriodicResource220
             | Self::DayIndependentResource220(_)
             | Self::SecondIndependentDimension220(_)
             | Self::SecondIndependentResource220
@@ -343,7 +362,7 @@ impl ProjectSession {
                 })
             }
             ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
-                periodic_resource_profile(item)
+                periodic_resource_profile(item, self.root_version_is("2.20"))
             }
             ("2.20", MetadataKind::InformationRegister, None)
                 if kind == CreationKind::Dimension =>
@@ -471,8 +490,12 @@ impl ProjectSession {
         let direct_number = matches!(request.types.as_slice(), [CreateType::Number { .. }])
             && profile.is_some_and(DefinedTypeProfile::supports_direct_recorder_number)
             && self.root_version_is("2.20");
+        let direct_boolean = matches!(request.types.as_slice(), [CreateType::Boolean {}])
+            && profile.is_some_and(DefinedTypeProfile::supports_direct_periodic_boolean)
+            && self.root_version_is("2.20");
         if !(direct_reference
             || direct_number
+            || direct_boolean
             || direct_primitive
                 && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))
         {
@@ -534,7 +557,7 @@ impl ProjectSession {
     /// Source path resolution and reads stay on the session thread; the bounded
     /// batches of independent XML validations use no shared session or cache.
     pub(super) fn defined_choices(&self, profile: DefinedTypeProfile) -> Vec<CreationReference> {
-        if profile == DefinedTypeProfile::DirectRecorderDimension220 {
+        if !profile.has_named_types() {
             return Vec::new();
         }
         let specs: Vec<_> = self
@@ -590,7 +613,7 @@ impl ProjectSession {
     }
 
     fn defined_spec(&self, id: &ObjectId, profile: DefinedTypeProfile) -> Option<DefinedSpec> {
-        if profile == DefinedTypeProfile::DirectRecorderDimension220 {
+        if !profile.has_named_types() {
             return None;
         }
         let object = self.objects.get(id)?;
@@ -1132,6 +1155,7 @@ fn reference_members<'a>(
             exact_reference_family_members(description, MetadataKind::Catalog, &[5])
         }
         DefinedTypeProfile::DirectRecorderDimension220
+        | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DayIndependentResource220(_) => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter) => {
             second_dimension_members(description, main_filter)
@@ -1431,7 +1455,7 @@ fn register_period_filter(
     }
 }
 
-fn periodic_resource_profile(item: Node<'_, '_>) -> Option<DefinedTypeProfile> {
+fn periodic_resource_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
     if let Some(period) = recorder_period(item) {
         let direct_number = one(item, MD, "Properties").is_some_and(|properties| {
             [
@@ -1455,6 +1479,12 @@ fn periodic_resource_profile(item: Node<'_, '_>) -> Option<DefinedTypeProfile> {
         Some(DefinedTypeProfile::DayIndependentResource220(false))
     } else if independent_period_with_last_total(item, "Day", "true") == Some(true) {
         Some(DefinedTypeProfile::DayIndependentResource220(true))
+    } else if root_220
+        && ["Day", "Month", "Year", "Quarter", "Second"]
+            .iter()
+            .any(|period| independent_period_without_totals(item, period).is_some())
+    {
+        Some(DefinedTypeProfile::DirectIndependentPeriodicResource220)
     } else {
         None
     }
@@ -1620,6 +1650,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::SecondRecorderResource220
         | DefinedTypeProfile::SecondIndependentAttribute220
         | DefinedTypeProfile::DirectRecorderDimension220
+        | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::RecorderDimension220(
             RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
             _,
