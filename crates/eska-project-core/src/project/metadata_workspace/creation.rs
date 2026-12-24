@@ -196,11 +196,8 @@ impl ProjectSession {
                 .map_err(EditError::Io)?
                 .permissions()
                 .readonly();
-        let mut references = if register_field {
-            Vec::new()
-        } else {
-            self.creation_references()
-        };
+        let mut references =
+            self.creation_direct_references(register_field, writable, defined_profile);
         if writable
             && include_defined_types
             && let Some(profile) = defined_profile
@@ -231,6 +228,32 @@ impl ProjectSession {
             references,
             languages,
         })
+    }
+
+    fn creation_direct_references(
+        &self,
+        register_field: bool,
+        writable: bool,
+        profile: Option<defined_type::DefinedTypeProfile>,
+    ) -> Vec<CreationReference> {
+        if !register_field {
+            return self.creation_references();
+        }
+        if !writable
+            || !profile
+                .is_some_and(defined_type::DefinedTypeProfile::supports_direct_resource_primitives)
+        {
+            return Vec::new();
+        }
+        // Use the root index; validate only the selected target on the exact plan bytes.
+        self.creation_references()
+            .into_iter()
+            .filter(|reference| {
+                profile.is_some_and(|profile| {
+                    profile.supports_direct_resource_reference(reference.kind)
+                })
+            })
+            .collect()
     }
 
     fn creation_references(&self) -> Vec<CreationReference> {
@@ -353,7 +376,24 @@ impl ProjectSession {
                     let (location, input) =
                         metadata_parser::descriptor_source(&current.source, object)
                             .map_err(WorkspaceError::Load)?;
-                    reference_descriptor(&input, &location.path, object)?;
+                    let document = reference_descriptor(&input, &location.path, object)?;
+                    if request.kind == CreationKind::Resource
+                        && !schema
+                            .references
+                            .iter()
+                            .find(|reference| &reference.object == object)
+                            .is_some_and(|reference| {
+                                defined_type::direct_resource_target_valid(
+                                    document.root_element(),
+                                    reference,
+                                )
+                            })
+                    {
+                        return Err(CreationError::Invalid {
+                            field: "types",
+                            reason: "unknown_reference",
+                        });
+                    }
                     let hash = snapshot(&input);
                     prepared
                         .reference_snapshots

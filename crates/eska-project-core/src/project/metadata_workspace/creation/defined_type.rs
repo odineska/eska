@@ -111,6 +111,18 @@ impl DefinedTypeProfile {
         matches!(self, Self::RegisterResource220)
     }
 
+    pub(super) const fn supports_direct_resource_reference(self, kind: MetadataKind) -> bool {
+        matches!(self, Self::RegisterResource220)
+            && matches!(
+                kind,
+                MetadataKind::Catalog
+                    | MetadataKind::Document
+                    | MetadataKind::Enum
+                    | MetadataKind::ChartOfAccounts
+                    | MetadataKind::ExchangePlan
+            )
+    }
+
     const fn xml_version(self) -> &'static str {
         match self {
             Self::Attribute220
@@ -258,10 +270,21 @@ impl ProjectSession {
                     | CreateType::Date { .. }
                     | CreateType::Number { .. }]
             );
-            if !direct_primitive
-                || !self
-                    .defined_type_profile(&request.owner, input, request.kind)
-                    .is_some_and(DefinedTypeProfile::supports_direct_resource_primitives)
+            let profile = self.defined_type_profile(&request.owner, input, request.kind);
+            let direct_reference =
+                if let [CreateType::Reference { object }] = request.types.as_slice() {
+                    self.objects.get(object).is_some_and(|item| {
+                        item.parent.is_none()
+                            && profile.is_some_and(|profile| {
+                                profile.supports_direct_resource_reference(item.kind)
+                            })
+                    })
+                } else {
+                    false
+                };
+            if !(direct_reference
+                || direct_primitive
+                    && profile.is_some_and(DefinedTypeProfile::supports_direct_resource_primitives))
             {
                 return Err(CreationError::Invalid {
                     field: "types",
@@ -433,17 +456,35 @@ impl TargetInput {
     fn checked(&self, profile: DefinedTypeProfile) -> Option<()> {
         let (kind, name) = &self.member;
         let doc = reference_descriptor(&self.input, &self.path, &self.id).ok()?;
-        let root = doc.root_element();
-        if root.attribute("version") != Some(profile.xml_version()) {
-            return None;
-        }
-        let item = one(root, MD, kind.designer_tag())?;
-        let properties = one(item, MD, "Properties")?;
-        if scalar(one(properties, MD, "Name")?)? != name || has_borrowed_identity(properties) {
-            return None;
-        }
-        Some(())
+        checked_target(doc.root_element(), *kind, name, profile)
     }
+}
+
+/// Direct resource targets obey the same identity/version/ownership checks as named members.
+pub(super) fn direct_resource_target_valid(
+    root: Node<'_, '_>,
+    reference: &CreationReference,
+) -> bool {
+    let profile = DefinedTypeProfile::RegisterResource220;
+    profile.supports_direct_resource_reference(reference.kind)
+        && checked_target(root, reference.kind, &reference.name, profile).is_some()
+}
+
+fn checked_target(
+    root: Node<'_, '_>,
+    kind: MetadataKind,
+    name: &str,
+    profile: DefinedTypeProfile,
+) -> Option<()> {
+    if root.attribute("version") != Some(profile.xml_version()) {
+        return None;
+    }
+    let item = one(root, MD, kind.designer_tag())?;
+    let properties = one(item, MD, "Properties")?;
+    if scalar(one(properties, MD, "Name")?)? != name || has_borrowed_identity(properties) {
+        return None;
+    }
+    Some(())
 }
 
 fn validate_batch<T: Send>(

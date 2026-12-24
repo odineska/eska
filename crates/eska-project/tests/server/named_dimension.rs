@@ -181,7 +181,8 @@ fn direct_resource_discovery_and_preview_without_defined_types() {
     let schema = client.request("metadata/creationSchema", &args);
     assert_eq!(schema["kinds"], json!(["resource"]));
     assert_eq!(schema["writable"], true);
-    assert_eq!(schema["references"], json!([]));
+    assert_eq!(schema["references"].as_array().unwrap().len(), 1);
+    assert_eq!(schema["references"][0]["object"], "catalog:Goods");
     assert_eq!(
         schema["capabilities"]["primitiveTypes"]
             .as_array()

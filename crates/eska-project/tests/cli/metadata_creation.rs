@@ -2391,7 +2391,18 @@ fn own_nonperiodical_resources_offer_direct_scalar_types_without_named_definitio
     let before = fs::read_to_string(&owner).unwrap();
     let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
     assert_eq!(schema["result"]["writable"], true);
-    assert_eq!(schema["result"]["references"], json!([]));
+    let references = schema["result"]["references"].as_array().unwrap();
+    assert_eq!(references.len(), 2);
+    assert!(
+        references
+            .iter()
+            .any(|reference| reference["object"] == "catalog:Goods")
+    );
+    assert!(
+        references
+            .iter()
+            .any(|reference| reference["object"] == "document:Sale")
+    );
     assert_eq!(
         schema["result"]["capabilities"]["primitiveTypes"]
             .as_array()
@@ -2492,7 +2503,77 @@ fn direct_resource_rejects_unverified_qualifiers_and_owner_profiles() {
 }
 
 #[test]
-fn only_independent_nonperiodical_resources_accept_one_named_reference() {
+fn direct_resource_reference_snapshots_and_profile_requirements() {
+    let root = fixture();
+    declare_enum(&root);
+    declare_exchange_account_types(&root);
+    let source = root.0.join("src");
+    let owner = declare_codes_register(
+        &root,
+        "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>",
+    );
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+    let refs = schema["result"]["references"].as_array().unwrap();
+    let unsupported =
+        direct_resource_args(&["--type", "reference", "--reference", "language:English"]);
+    json_output(&root, "en", &unsupported, None, false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    for (id, marker, relative) in [
+        ("catalog:Goods", "CatalogRef.Goods", "Catalogs/Goods.xml"),
+        ("document:Sale", "DocumentRef.Sale", "Documents/Sale.xml"),
+        ("enum:Status", "EnumRef.Status", "Enums/Status.xml"),
+        (
+            "chart-of-accounts:Accounts",
+            "ChartOfAccountsRef.Accounts",
+            "ChartsOfAccounts/Accounts.xml",
+        ),
+        (
+            "exchange-plan:Exchange0",
+            "ExchangePlanRef.Exchange0",
+            "ExchangePlans/Exchange0.xml",
+        ),
+    ] {
+        assert!(refs.iter().any(|item| item["object"] == id));
+        fs::write(&owner, &before).unwrap();
+        let args = direct_resource_args(&["--type", "reference", "--reference", id]);
+        let plan = json_output(&root, "en", &args, None, true);
+        let target = source.join(relative);
+        let original = fs::read_to_string(&target).unwrap();
+        for changed in [
+            original.replace("2.20", "2.22"),
+            original.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+        ] {
+            fs::write(&target, changed).unwrap();
+            json_output(&root, "en", &args, None, false);
+            json_output(
+                &root,
+                "en",
+                &["add", "--plan", "-", "--no-input", "--format", "json"],
+                Some(&plan),
+                false,
+            );
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        fs::write(&target, original).unwrap();
+        json_output(
+            &root,
+            "en",
+            &["add", "--plan", "-", "--no-input", "--format", "json"],
+            Some(&plan),
+            true,
+        );
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(after.contains(&format!("<v8:Type>cfg:{marker}</v8:Type>")));
+        assert!(!after.contains("TypeSet"));
+    }
+}
+
+#[test]
+fn independent_nonperiodical_resources_distinguish_direct_and_named_references() {
     let root = fixture();
     let source = root.0.join("src");
     let config = source.join("Configuration.xml");
@@ -2538,12 +2619,14 @@ fn only_independent_nonperiodical_resources_accept_one_named_reference() {
             "json",
         ]
     };
-    json_output(&root, "en", &args("catalog:Goods"), None, false);
+    assert!(offers_named_type(&root, owner, "catalog:Goods"));
+    json_output(&root, "en", &args("catalog:Goods"), None, true);
     for value in [
         reg.replace("Nonperiodical", "Day"),
         reg.replace("Independent", "RecorderSubordinate"),
     ] {
         fs::write(&path, value).unwrap();
+        json_output(&root, "en", &args("catalog:Goods"), None, false);
         json_output(
             &root,
             "en",
