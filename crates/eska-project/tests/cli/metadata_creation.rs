@@ -5110,6 +5110,85 @@ fn second_independent_resources_and_attributes_do_not_inherit_dimension_rules() 
 }
 
 #[test]
+fn periodic_recorder_dimensions_require_proven_period_and_key_shapes() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 50);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let day=fs::read_to_string(&owner).unwrap().replace("Independent","RecorderSubordinate").replace("Nonperiodical","Day").replace(
+        "</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>",
+    );
+    let position = day.replace(">Day<", ">RecorderPosition<");
+    let docs = |count| {
+        let members: Vec<String> = (0..count - 1)
+            .map(|i| format!("DocumentRef.Member{:02}", 2 * i + 1))
+            .collect();
+        append_named_reference_members(
+            &single.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+            &members.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    let cats = append_named_reference_members(&single, &["CatalogRef.Member00"]);
+    let mixed = append_named_reference_members(&single, &["DocumentRef.Sale"]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (base, value) in [
+        (&position, single.clone()),
+        (&position, cats.clone()),
+        (&position, docs(25)),
+        (&position, mixed.clone()),
+        (&day, single.clone()),
+        (&day, docs(3)),
+    ] {
+        fs::write(&owner, base).unwrap();
+        fs::write(&definition, &value).unwrap();
+        assert!(register_offers_shared_type(&root, "dimension"));
+        let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+        fs::write(&definition, format!("{value}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+        fs::write(&definition, &value).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(after.contains(dimension));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), value);
+    }
+    assert_rejected_register_profiles(
+        &root,
+        &owner,
+        &definition,
+        [
+            (day.clone(), "dimension", cats),
+            (day.clone(), "dimension", docs(25)),
+            (position.clone(), "dimension", docs(3)),
+            (position.clone(), "dimension", docs(1)),
+            (
+                day.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
+                "dimension",
+                single.clone(),
+            ),
+            (
+                day.replace(
+                    "<EnableTotalsSliceLast>false",
+                    "<EnableTotalsSliceLast>true",
+                ),
+                "dimension",
+                single.clone(),
+            ),
+            (
+                position.replace(">RecorderPosition<", ">Month<"),
+                "dimension",
+                mixed,
+            ),
+            (day.clone(), "attribute", single.clone()),
+            (day, "resource", single),
+        ],
+    );
+}
+
+#[test]
 fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
     let root = fixture();
     let source = root.0.join("src");

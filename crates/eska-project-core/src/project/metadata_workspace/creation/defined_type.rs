@@ -81,7 +81,7 @@ pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
     RecorderResource220(RecorderPeriod),
-    RecorderNonperiodicalDimension220,
+    RecorderDimension220(RecorderPeriod),
     RegisterAttribute220,
     RegisterDimension220,
     DayIndependentDimension220,
@@ -107,7 +107,7 @@ impl DefinedTypeProfile {
             Self::Attribute220
             | Self::RegisterResource220
             | Self::RecorderResource220(_)
-            | Self::RecorderNonperiodicalDimension220
+            | Self::RecorderDimension220(_)
             | Self::RegisterDimension220
             | Self::DayIndependentDimension220
             | Self::SecondIndependentDimension220(_)
@@ -176,22 +176,18 @@ impl ProjectSession {
                 recorder_period(item).map(DefinedTypeProfile::RecorderResource220)
             }
             ("2.20", MetadataKind::InformationRegister, None)
-                if kind == CreationKind::Dimension
-                    && recorder_period(item) == Some(RecorderPeriod::Nonperiodical) =>
-            {
-                Some(DefinedTypeProfile::RecorderNonperiodicalDimension220)
-            }
-            ("2.20", MetadataKind::InformationRegister, None)
-                if kind == CreationKind::Dimension
-                    && independent_period_without_totals(item, "Day").is_some() =>
-            {
-                Some(DefinedTypeProfile::DayIndependentDimension220)
-            }
-            ("2.20", MetadataKind::InformationRegister, None)
                 if kind == CreationKind::Dimension =>
             {
-                independent_period_without_totals(item, "Second")
-                    .map(DefinedTypeProfile::SecondIndependentDimension220)
+                recorder_dimension_period(item)
+                    .map(DefinedTypeProfile::RecorderDimension220)
+                    .or_else(|| {
+                        independent_period_without_totals(item, "Day")
+                            .map(|_| DefinedTypeProfile::DayIndependentDimension220)
+                    })
+                    .or_else(|| {
+                        independent_period_without_totals(item, "Second")
+                            .map(DefinedTypeProfile::SecondIndependentDimension220)
+                    })
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
@@ -783,6 +779,32 @@ fn second_resource_members<'a>(description: Node<'a, '_>) -> Option<Vec<(Metadat
     matches!(catalog_document_shape(&members)?, (1, 0) | (7, 44)).then_some(members)
 }
 
+// Day and recorder-position keys differ in native 1C. The owner mode
+// was checked independently; only these observed compositions are proven.
+fn recorder_dimension_members<'a>(
+    description: Node<'a, '_>,
+    period: RecorderPeriod,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    match period {
+        RecorderPeriod::Nonperiodical => {
+            exact_reference_family_members(description, MetadataKind::Document, &[1, 2, 3, 13, 19])
+        }
+        RecorderPeriod::Day => {
+            let members = exact_reference_members(description, &[1, 3])?;
+            matches!(catalog_document_shape(&members)?, (1, 0) | (0, 3)).then_some(members)
+        }
+        RecorderPeriod::RecorderPosition => {
+            let members = exact_reference_members(description, &[1, 2, 25])?;
+            matches!(
+                catalog_document_shape(&members)?,
+                (1 | 2, 0) | (0, 25) | (1, 1)
+            )
+            .then_some(members)
+        }
+        RecorderPeriod::Month => None,
+    }
+}
+
 // Native 8.5.4 controls confirm only one catalog reference or a single
 // catalog/document pair in an independent register, and only the pair
 // for a resource in a Day recorder. Do not inherit XML 2.20 families.
@@ -822,10 +844,8 @@ fn reference_members<'a>(
         DefinedTypeProfile::RecorderResource220(period) => {
             recorder_resource_reference_members(description, period)
         }
-        DefinedTypeProfile::RecorderNonperiodicalDimension220 => {
-            // On a non-periodical recorder, equal dimensions still form
-            // a duplicate key even across different recorders.
-            exact_reference_family_members(description, MetadataKind::Document, &[1, 2, 3, 13, 19])
+        DefinedTypeProfile::RecorderDimension220(period) => {
+            recorder_dimension_members(description, period)
         }
         DefinedTypeProfile::DayIndependentDimension220 => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[1, 2])
@@ -1121,6 +1141,24 @@ fn recorder_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
     }
 }
 
+fn recorder_dimension_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
+    let period = recorder_period(item)?;
+    if period == RecorderPeriod::Nonperiodical {
+        return Some(period);
+    }
+    if !matches!(
+        period,
+        RecorderPeriod::Day | RecorderPeriod::RecorderPosition
+    ) {
+        return None;
+    }
+    let properties = one(item, MD, "Properties")?;
+    (one(properties, MD, "MainFilterOnPeriod").and_then(scalar) == Some("false")
+        && one(properties, MD, "EnableTotalsSliceFirst").and_then(scalar) == Some("false")
+        && one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) == Some("false"))
+    .then_some(period)
+}
+
 fn declared_tabular_section(document: Node<'_, '_>, name: &str) -> bool {
     one(document, MD, "ChildObjects").is_some_and(|children| {
         children
@@ -1210,7 +1248,10 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::DayRecorderResource222
         | DefinedTypeProfile::SecondIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentResource220
-        | DefinedTypeProfile::SecondIndependentAttribute220 => false,
+        | DefinedTypeProfile::SecondIndependentAttribute220
+        | DefinedTypeProfile::RecorderDimension220(
+            RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
+        ) => false,
         DefinedTypeProfile::RegisterDimension220 => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
@@ -1227,7 +1268,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                     && one(description, CORE, "NumberQualifiers")
                         .is_some_and(|q| decimal_qualifiers(q, "10", "0", &["Nonnegative"])))
         }
-        DefinedTypeProfile::RecorderNonperiodicalDimension220 => {
+        DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Nonperiodical) => {
             plain_children(description, 2)
                 && one(description, CORE, "Type")
                     .is_some_and(|member| is_xs_member(member, "decimal"))
