@@ -94,6 +94,7 @@ pub(super) enum DefinedTypeProfile {
     SecondIndependentAttribute220,
     AttributeCatalogReference222,
     IndependentRegisterReference222,
+    IndependentRegisterResource222,
     DayRecorderResource222,
 }
 
@@ -106,21 +107,29 @@ pub(super) enum RecorderPeriod {
 }
 
 impl DefinedTypeProfile {
-    // Native direct scalar resources are verified only for this own XML 2.20 profile.
+    // Native direct scalars are verified for these own nonperiodical resource profiles.
     pub(super) const fn supports_direct_resource_primitives(self) -> bool {
-        matches!(self, Self::RegisterResource220)
+        matches!(
+            self,
+            Self::RegisterResource220 | Self::IndependentRegisterResource222
+        )
     }
 
     pub(super) const fn supports_direct_resource_reference(self, kind: MetadataKind) -> bool {
-        matches!(self, Self::RegisterResource220)
-            && matches!(
+        match self {
+            Self::RegisterResource220 => matches!(
                 kind,
                 MetadataKind::Catalog
                     | MetadataKind::Document
                     | MetadataKind::Enum
                     | MetadataKind::ChartOfAccounts
                     | MetadataKind::ExchangePlan
-            )
+            ),
+            Self::IndependentRegisterResource222 => {
+                matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
+            }
+            _ => false,
+        }
     }
 
     const fn xml_version(self) -> &'static str {
@@ -141,12 +150,29 @@ impl DefinedTypeProfile {
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
+            | Self::IndependentRegisterResource222
             | Self::DayRecorderResource222 => "2.22",
         }
     }
 }
 
 impl ProjectSession {
+    fn root_version_is_222(&self) -> bool {
+        self.source
+            .read_xml(self.source.descriptor())
+            .ok()
+            .flatten()
+            .is_some_and(|input| {
+                metadata_parser::parse_xml(&input, metadata_parser::MAX_DESCRIPTOR_NODES).is_ok_and(
+                    |doc| {
+                        let root = doc.root_element();
+                        root.has_tag_name((MD, "MetaDataObject"))
+                            && root.attribute("version") == Some("2.22")
+                    },
+                )
+            })
+    }
+
     pub(super) fn defined_type_profile(
         &self,
         owner: &ObjectId,
@@ -207,6 +233,9 @@ impl ProjectSession {
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
+                    CreationKind::Resource if self.root_version_is_222() => {
+                        Some(DefinedTypeProfile::IndependentRegisterResource222)
+                    }
                     CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
                         Some(DefinedTypeProfile::IndependentRegisterReference222)
                     }
@@ -464,10 +493,12 @@ impl TargetInput {
 pub(super) fn direct_resource_target_valid(
     root: Node<'_, '_>,
     reference: &CreationReference,
+    profile: Option<DefinedTypeProfile>,
 ) -> bool {
-    let profile = DefinedTypeProfile::RegisterResource220;
-    profile.supports_direct_resource_reference(reference.kind)
-        && checked_target(root, reference.kind, &reference.name, profile).is_some()
+    profile.is_some_and(|profile| {
+        profile.supports_direct_resource_reference(reference.kind)
+            && checked_target(root, reference.kind, &reference.name, profile).is_some()
+    })
 }
 
 fn checked_target(
@@ -935,7 +966,8 @@ fn reference_members<'a>(
         DefinedTypeProfile::RegisterAttribute220 => {
             register_attribute_reference_members(description)
         }
-        DefinedTypeProfile::IndependentRegisterReference222 => {
+        DefinedTypeProfile::IndependentRegisterReference222
+        | DefinedTypeProfile::IndependentRegisterResource222 => {
             register_reference_members_222(description, true)
         }
         DefinedTypeProfile::DayRecorderResource222 => {
@@ -1371,6 +1403,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
     match profile {
         DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
+        | DefinedTypeProfile::IndependentRegisterResource222
         | DefinedTypeProfile::DayRecorderResource222
         | DefinedTypeProfile::MonthIndependentDimension220
         | DefinedTypeProfile::SecondIndependentDimension220(_)

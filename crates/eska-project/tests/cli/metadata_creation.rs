@@ -5618,6 +5618,159 @@ fn periodic_recorder_dimensions_require_proven_period_and_key_shapes() {
     );
 }
 
+const DIRECT_RESOURCE_DIMENSION: &str = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+
+fn direct_resource_fixture_222() -> (TestDir, std::path::PathBuf) {
+    let root = fixture();
+    declare_enum(&root);
+    declare_exchange_account_types(&root);
+    let source = root.0.join("src");
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    for path in [
+        &source.join("Configuration.xml"),
+        &source.join("Catalogs/Goods.xml"),
+        &source.join("Documents/Sale.xml"),
+        &owner,
+    ] {
+        fs::write(
+            path,
+            fs::read_to_string(path).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    (root, owner)
+}
+
+#[test]
+fn xml_222_direct_resources_only_offer_native_verified_types() {
+    let (root, owner) = direct_resource_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(
+        schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let references = schema["result"]["references"].as_array().unwrap();
+    assert_eq!(references.len(), 2);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (args, marker) in [
+        (vec!["--type", "boolean"], "<v8:Type>xs:boolean</v8:Type>"),
+        (
+            vec!["--type", "string", "--length", "0"],
+            "<v8:Length>0</v8:Length>",
+        ),
+        (
+            vec!["--type", "string", "--length", "1024"],
+            "<v8:Length>1024</v8:Length>",
+        ),
+        (
+            vec!["--type", "string", "--length", "100", "--fixed-length"],
+            "<v8:AllowedLength>Fixed</v8:AllowedLength>",
+        ),
+        (
+            vec![
+                "--type",
+                "number",
+                "--digits",
+                "38",
+                "--fraction-digits",
+                "38",
+                "--nonnegative",
+            ],
+            "<v8:FractionDigits>38</v8:FractionDigits>",
+        ),
+        (
+            vec!["--type", "date", "--date-fractions", "time"],
+            "<v8:DateFractions>Time</v8:DateFractions>",
+        ),
+        (
+            vec!["--type", "reference", "--reference", "catalog:Goods"],
+            "<v8:Type>cfg:CatalogRef.Goods</v8:Type>",
+        ),
+        (
+            vec!["--type", "reference", "--reference", "document:Sale"],
+            "<v8:Type>cfg:DocumentRef.Sale</v8:Type>",
+        ),
+    ] {
+        fs::write(&owner, &before).unwrap();
+        let args = direct_resource_args(&args);
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(after.contains(marker) && after.contains(DIRECT_RESOURCE_DIMENSION));
+        assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+        assert!(!after.contains("TypeSet"));
+    }
+}
+
+#[test]
+fn xml_222_direct_resources_reject_outside_profile_and_stale_sources() {
+    let (root, owner) = direct_resource_fixture_222();
+    let source = root.0.join("src");
+    let before = fs::read_to_string(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for args in [
+        vec!["--type", "reference", "--reference", "enum:Status"],
+        vec![
+            "--type",
+            "reference",
+            "--reference",
+            "chart-of-accounts:Accounts",
+        ],
+        vec![
+            "--type",
+            "reference",
+            "--reference",
+            "exchange-plan:Exchange0",
+        ],
+        vec!["--type", "number", "--digits", "0"],
+        vec!["--type", "string", "--length", "1025"],
+    ] {
+        json_output(&root, "en", &direct_resource_args(&args), None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    for kind in ["dimension", "attribute"] {
+        let mut args = direct_resource_args(&["--type", "boolean"]);
+        args[1] = kind;
+        json_output(&root, "en", &args, None, false);
+        let mut args =
+            direct_resource_args(&["--type", "reference", "--reference", "catalog:Goods"]);
+        args[1] = kind;
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    let target = source.join("Catalogs/Goods.xml");
+    let target_before = fs::read_to_string(&target).unwrap();
+    let args = direct_resource_args(&["--type", "reference", "--reference", "catalog:Goods"]);
+    let plan = json_output(&root, "en", &args, None, true);
+    for other in [
+        target_before.replace("2.22", "2.20"),
+        target_before.replace(
+            "</Properties>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+        ),
+    ] {
+        fs::write(&target, other).unwrap();
+        json_output(&root, "en", &args, None, false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    fs::write(&target, target_before).unwrap();
+    let args = direct_resource_args(&["--type", "boolean"]);
+    let plan = json_output(&root, "en", &args, None, true);
+    let config = source.join("Configuration.xml");
+    let config_before = fs::read_to_string(&config).unwrap();
+    fs::write(&config, config_before.replace("2.22", "2.20")).unwrap();
+    json_output(&root, "en", &args, None, false);
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+}
+
 #[test]
 fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
     let root = fixture();

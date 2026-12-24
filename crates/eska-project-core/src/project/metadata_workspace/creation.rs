@@ -326,6 +326,10 @@ impl ProjectSession {
         }
         let (location, input) = current.editing_source(&request.owner)?;
         let definition = current.selected_definition(request, &input)?;
+        let direct_resource_profile = (request.kind == CreationKind::Resource
+            && definition.is_none())
+        .then(|| current.defined_type_profile(&request.owner, &input, request.kind))
+        .flatten();
         if let Some(choice) = &definition {
             schema.references.push(choice.reference.clone());
         }
@@ -386,6 +390,7 @@ impl ProjectSession {
                                 defined_type::direct_resource_target_valid(
                                     document.root_element(),
                                     reference,
+                                    direct_resource_profile,
                                 )
                             })
                     {
