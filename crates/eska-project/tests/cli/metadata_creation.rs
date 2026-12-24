@@ -4674,6 +4674,96 @@ fn resource_exact_primitive_and_reference_composites_are_scoped() {
 }
 
 #[test]
+fn recorder_resources_require_exact_native_period_and_named_type_profiles() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 2);
+    let dim = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let reg = declare_codes_register(&root, dim);
+    let base = fs::read_to_string(&reg)
+        .unwrap()
+        .replace("Independent", "RecorderSubordinate");
+    let named = |ty: &str| descriptor("DefinedType", "SharedReference", 6, ty, "");
+    let cat = append_named_reference_members(&single, &["CatalogRef.Member00"]);
+    let docs = append_named_reference_members(
+        &single.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+        &["DocumentRef.Member01"],
+    );
+    let string = named(
+        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>150</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>",
+    );
+    let mut args = NAMED_DIMENSION_ARGS.to_vec();
+    args[1] = "resource";
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let number = |sign, digits, scale| named(&named_decimal_xml(sign, digits, scale));
+    for (period, value) in [
+        ("RecorderPosition", number("Any", 15, 2)),
+        ("RecorderPosition", number("Nonnegative", 15, 2)),
+        ("Month", number("Any", 15, 2)),
+        ("Nonperiodical", number("Any", 15, 2)),
+        ("Nonperiodical", number("Nonnegative", 15, 2)),
+        ("Nonperiodical", number("Nonnegative", 16, 3)),
+        ("Nonperiodical", number("Any", 16, 5)),
+        ("Nonperiodical", number("Any", 18, 6)),
+        ("Nonperiodical", string.clone()),
+        ("Nonperiodical", cat.clone()),
+        ("Day", docs.clone()),
+    ] {
+        let before = base.replace("Nonperiodical", period);
+        fs::write(&reg, &before).unwrap();
+        fs::write(&definition, &value).unwrap();
+        assert!(offers_named_type(
+            &root,
+            "information-register:Codes",
+            "defined-type:SharedReference"
+        ));
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), before);
+        assert!(plan["result"]["prepared"]["definedTypeSnapshot"].is_string());
+        if value == cat || value == docs {
+            assert_eq!(
+                plan["result"]["prepared"]["referenceSnapshots"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                2
+            );
+        }
+        fs::write(&definition, format!("{value}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), before);
+        fs::write(&definition, &value).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&reg).unwrap();
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+        assert!(after.contains(dim));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), value);
+    }
+    for (period, value) in [
+        ("Day", cat),
+        ("Nonperiodical", docs),
+        ("Day", number("Any", 15, 2)),
+        ("Month", number("Nonnegative", 15, 2)),
+        ("RecorderPosition", number("Any", 16, 5)),
+        ("Second", number("Any", 15, 2)),
+        ("Month", string),
+        ("Nonperiodical", single),
+    ] {
+        let before = base.replace("Nonperiodical", period);
+        fs::write(&reg, &before).unwrap();
+        fs::write(&definition, value).unwrap();
+        assert!(!offers_named_type(
+            &root,
+            "information-register:Codes",
+            "defined-type:SharedReference"
+        ));
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&reg).unwrap(), before);
+    }
+}
+
+#[test]
 fn register_attribute_requires_named_profile_and_keeps_legacy_resource_schema() {
     let root = fixture();
     let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");

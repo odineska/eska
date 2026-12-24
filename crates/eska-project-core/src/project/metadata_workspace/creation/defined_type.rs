@@ -80,9 +80,18 @@ impl DefinedChoice {
 pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
+    RecorderResource220(RecorderPeriod),
     RegisterAttribute220,
     RegisterDimension220,
     AttributeCatalogReference222,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecorderPeriod {
+    Nonperiodical,
+    Day,
+    Month,
+    RecorderPosition,
 }
 
 impl DefinedTypeProfile {
@@ -90,6 +99,7 @@ impl DefinedTypeProfile {
         match self {
             Self::Attribute220
             | Self::RegisterResource220
+            | Self::RecorderResource220(_)
             | Self::RegisterDimension220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222 => "2.22",
@@ -137,6 +147,9 @@ impl ProjectSession {
                     CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
                     CreationKind::TablePart => None,
                 }
+            }
+            ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
+                recorder_period(item).map(DefinedTypeProfile::RecorderResource220)
             }
             ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
                 if one(item, MD, "Properties")
@@ -632,6 +645,26 @@ fn register_attribute_reference_members<'a>(
     (valid && distinct.len() == count).then_some(members)
 }
 
+fn recorder_resource_reference_members<'a>(
+    description: Node<'a, '_>,
+    period: RecorderPeriod,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let family = match period {
+        RecorderPeriod::Nonperiodical => MetadataKind::Catalog,
+        RecorderPeriod::Day => MetadataKind::Document,
+        _ => return None,
+    };
+    if !plain_children(description, 2) {
+        return None;
+    }
+    let members: Vec<_> = description
+        .children()
+        .filter(Node::is_element)
+        .map(reference_identity)
+        .collect::<Option<_>>()?;
+    (members[0] != members[1] && members.iter().all(|(kind, _)| *kind == family)).then_some(members)
+}
+
 fn reference_members<'a>(
     description: Node<'a, '_>,
     profile: DefinedTypeProfile,
@@ -641,6 +674,9 @@ fn reference_members<'a>(
     }
     if profile == DefinedTypeProfile::RegisterResource220 {
         return resource_reference_members(description);
+    }
+    if let DefinedTypeProfile::RecorderResource220(period) = profile {
+        return recorder_resource_reference_members(description, period);
     }
     if profile == DefinedTypeProfile::RegisterAttribute220 {
         return register_attribute_reference_members(description);
@@ -876,6 +912,22 @@ fn independent_register(item: Node<'_, '_>) -> bool {
     })
 }
 
+fn recorder_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
+    let properties = one(item, MD, "Properties")?;
+    if has_borrowed_identity(properties)
+        || one(properties, MD, "WriteMode").and_then(scalar) != Some("RecorderSubordinate")
+    {
+        return None;
+    }
+    match one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar)? {
+        "Nonperiodical" => Some(RecorderPeriod::Nonperiodical),
+        "Day" => Some(RecorderPeriod::Day),
+        "Month" => Some(RecorderPeriod::Month),
+        "RecorderPosition" => Some(RecorderPeriod::RecorderPosition),
+        _ => None,
+    }
+}
+
 fn declared_tabular_section(document: Node<'_, '_>, name: &str) -> bool {
     one(document, MD, "ChildObjects").is_some_and(|children| {
         children
@@ -974,6 +1026,9 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                     && one(description, CORE, "NumberQualifiers")
                         .is_some_and(|q| decimal_qualifiers(q, "10", "0", &["Nonnegative"])))
         }
+        DefinedTypeProfile::RecorderResource220(period) => {
+            recorder_resource_primitive(description, period)
+        }
         DefinedTypeProfile::RegisterResource220 => {
             variable_string(description).is_some_and(|length| length > 0)
                 || bounded_decimal(description).is_some()
@@ -984,6 +1039,35 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                 || bounded_decimal(description).is_some()
                 || primitive_composite(description)
         }
+    }
+}
+
+// Recorder/periodic resource profiles are proven separately from the
+// independent register: do not inherit its broader reference or type rules.
+fn recorder_resource_primitive(description: Node<'_, '_>, period: RecorderPeriod) -> bool {
+    if period == RecorderPeriod::Nonperiodical && variable_string(description) == Some(150) {
+        return true;
+    }
+    if !plain_children(description, 2)
+        || !one(description, CORE, "Type").is_some_and(|member| is_xs_member(member, "decimal"))
+    {
+        return false;
+    }
+    let Some(q) = one(description, CORE, "NumberQualifiers") else {
+        return false;
+    };
+    match period {
+        RecorderPeriod::RecorderPosition => {
+            decimal_qualifiers(q, "15", "2", &["Any", "Nonnegative"])
+        }
+        RecorderPeriod::Month => decimal_qualifiers(q, "15", "2", &["Any"]),
+        RecorderPeriod::Nonperiodical => {
+            decimal_qualifiers(q, "15", "2", &["Any", "Nonnegative"])
+                || decimal_qualifiers(q, "16", "3", &["Nonnegative"])
+                || decimal_qualifiers(q, "16", "5", &["Any"])
+                || decimal_qualifiers(q, "18", "6", &["Any"])
+        }
+        RecorderPeriod::Day => false,
     }
 }
 
