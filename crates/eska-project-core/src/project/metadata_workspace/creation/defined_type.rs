@@ -86,6 +86,8 @@ pub(super) enum DefinedTypeProfile {
     RegisterDimension220,
     DayIndependentDimension220,
     SecondIndependentDimension220(bool),
+    SecondIndependentResource220,
+    SecondIndependentAttribute220,
     AttributeCatalogReference222,
     IndependentRegisterReference222,
     DayRecorderResource222,
@@ -109,6 +111,8 @@ impl DefinedTypeProfile {
             | Self::RegisterDimension220
             | Self::DayIndependentDimension220
             | Self::SecondIndependentDimension220(_)
+            | Self::SecondIndependentResource220
+            | Self::SecondIndependentAttribute220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
@@ -157,6 +161,16 @@ impl ProjectSession {
                     CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
                     CreationKind::TablePart => None,
                 }
+            }
+            ("2.20", MetadataKind::InformationRegister, None)
+                if matches!(kind, CreationKind::Resource | CreationKind::Attribute)
+                    && independent_period_without_totals(item, "Second") == Some(false) =>
+            {
+                Some(if kind == CreationKind::Resource {
+                    DefinedTypeProfile::SecondIndependentResource220
+                } else {
+                    DefinedTypeProfile::SecondIndependentAttribute220
+                })
             }
             ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
                 recorder_period(item).map(DefinedTypeProfile::RecorderResource220)
@@ -744,17 +758,29 @@ fn second_dimension_members<'a>(
         return exact_reference_family_members(description, MetadataKind::Catalog, &[5]);
     }
     let members = exact_reference_members(description, &[1, 2, 4, 47, 330])?;
-    let catalogs = members
-        .iter()
-        .filter(|(kind, _)| *kind == MetadataKind::Catalog)
-        .count();
-    let documents = members
-        .iter()
-        .filter(|(kind, _)| *kind == MetadataKind::Document)
-        .count();
-    let valid = catalogs + documents == members.len()
-        && matches!((catalogs, documents), (0, 1 | 4) | (2 | 330, 0) | (4, 43));
-    valid.then_some(members)
+    matches!(
+        catalog_document_shape(&members)?,
+        (0, 1 | 4) | (2 | 330, 0) | (4, 43)
+    )
+    .then_some(members)
+}
+
+fn catalog_document_shape(members: &[(MetadataKind, &str)]) -> Option<(usize, usize)> {
+    let mut catalogs = 0;
+    let mut documents = 0;
+    for (kind, _) in members {
+        match kind {
+            MetadataKind::Catalog => catalogs += 1,
+            MetadataKind::Document => documents += 1,
+            _ => return None,
+        }
+    }
+    Some((catalogs, documents))
+}
+
+fn second_resource_members<'a>(description: Node<'a, '_>) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let members = exact_reference_members(description, &[1, 51])?;
+    matches!(catalog_document_shape(&members)?, (1, 0) | (7, 44)).then_some(members)
 }
 
 // Native 8.5.4 controls confirm only one catalog reference or a single
@@ -806,6 +832,10 @@ fn reference_members<'a>(
         }
         DefinedTypeProfile::SecondIndependentDimension220(main_filter) => {
             second_dimension_members(description, main_filter)
+        }
+        DefinedTypeProfile::SecondIndependentResource220 => second_resource_members(description),
+        DefinedTypeProfile::SecondIndependentAttribute220 => {
+            exact_reference_family_members(description, MetadataKind::Catalog, &[2])
         }
         DefinedTypeProfile::RegisterAttribute220 => {
             register_attribute_reference_members(description)
@@ -1178,7 +1208,9 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::DayRecorderResource222
-        | DefinedTypeProfile::SecondIndependentDimension220(_) => false,
+        | DefinedTypeProfile::SecondIndependentDimension220(_)
+        | DefinedTypeProfile::SecondIndependentResource220
+        | DefinedTypeProfile::SecondIndependentAttribute220 => false,
         DefinedTypeProfile::RegisterDimension220 => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)

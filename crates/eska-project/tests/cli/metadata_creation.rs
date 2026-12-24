@@ -5022,6 +5022,94 @@ fn second_independent_dimensions_validate_real_compositions_and_filter_mode() {
 }
 
 #[test]
+fn second_independent_resources_and_attributes_do_not_inherit_dimension_rules() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 90);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let second=fs::read_to_string(&owner).unwrap().replace("Nonperiodical","Second").replace(
+        "</WriteMode>",
+        "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>",
+    );
+    let composite = |catalogs, documents| {
+        let mut members: Vec<String> = (0..catalogs - 1)
+            .map(|i| format!("CatalogRef.Member{:02}", 2 * i))
+            .collect();
+        members.extend((0..documents).map(|i| format!("DocumentRef.Member{:02}", 2 * i + 1)));
+        append_named_reference_members(
+            &single,
+            &members.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    let mixed = composite(7, 44);
+    let cat2 = composite(2, 0);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (kind, value) in [
+        ("resource", &single),
+        ("resource", &mixed),
+        ("attribute", &cat2),
+    ] {
+        fs::write(&owner, &second).unwrap();
+        fs::write(&definition, value).unwrap();
+        assert!(register_offers_shared_type(&root, kind));
+        let mut args = NAMED_DIMENSION_ARGS.to_vec();
+        args[1] = kind;
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), second);
+        if value == &mixed {
+            assert_eq!(
+                plan["result"]["prepared"]["referenceSnapshots"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                51
+            );
+        }
+        fs::write(&definition, format!("{value}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), second);
+        fs::write(&definition, value).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(after.contains(dimension));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), *value);
+    }
+    assert_rejected_register_profiles(
+        &root,
+        &owner,
+        &definition,
+        [
+            (second.clone(), "resource", cat2.clone()),
+            (second.clone(), "resource", composite(6, 45)),
+            (second.clone(), "attribute", single.clone()),
+            (second.clone(), "attribute", mixed.clone()),
+            (second.clone(), "dimension", mixed),
+            (
+                second.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
+                "resource",
+                single.clone(),
+            ),
+            (
+                second.replace(
+                    "<EnableTotalsSliceFirst>false",
+                    "<EnableTotalsSliceFirst>true",
+                ),
+                "resource",
+                single.clone(),
+            ),
+            (
+                second.replace("Independent", "RecorderSubordinate"),
+                "attribute",
+                cat2,
+            ),
+            (second.replace(">Second<", ">Day<"), "resource", single),
+        ],
+    );
+}
+
+#[test]
 fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
     let root = fixture();
     let source = root.0.join("src");
