@@ -6101,7 +6101,100 @@ fn register_offers_shared_type(root: &TestDir, kind: &str) -> bool {
 }
 
 #[test]
-fn register_attribute_requires_named_profile_and_keeps_legacy_resource_schema() {
+fn direct_register_attribute_scalars_preserve_other_fields_and_reject_unproved_profiles() {
+    let root = fixture();
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let resource = "<Resource uuid='00000000-0000-4000-8000-000000000008'><Properties><Name>Value</Name></Properties></Resource>";
+    let owner = declare_codes_register(&root, &format!("{resource}{dimension}"));
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    let schema = json_output(&root, "en", &schema_args, None, true);
+    let capabilities = &schema["result"]["capabilities"];
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(schema["result"]["references"], json!([]));
+    assert_eq!(capabilities["primitiveTypes"].as_array().unwrap().len(), 4);
+    assert_eq!(capabilities["limits"]["stringLengthMin"], 0);
+    assert_eq!(capabilities["limits"]["numberDigitsMin"], 1);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (values, marker) in [
+        (vec!["--type", "boolean"], "<v8:Type>xs:boolean</v8:Type>"),
+        (
+            vec!["--type", "string", "--length", "0"],
+            "<v8:Length>0</v8:Length>",
+        ),
+        (
+            vec![
+                "--type",
+                "number",
+                "--digits",
+                "38",
+                "--fraction-digits",
+                "38",
+            ],
+            "<v8:FractionDigits>38</v8:FractionDigits>",
+        ),
+        (
+            vec!["--type", "date", "--date-fractions", "time"],
+            "<v8:DateFractions>Time</v8:DateFractions>",
+        ),
+    ] {
+        fs::write(&owner, &before).unwrap();
+        let mut args = direct_resource_args(&values);
+        args[1] = "attribute";
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        let stale = before.replace("Nonperiodical", "Day");
+        fs::write(&owner, &stale).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), stale);
+        fs::write(&owner, &before).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let result = fs::read_to_string(&owner).unwrap();
+        assert!(result.contains(dimension) && result.contains(resource) && result.contains(marker));
+        assert!(result.contains("<Indexing>DontIndex</Indexing>") && !result.contains("TypeSet"));
+    }
+    fs::write(&owner, &before).unwrap();
+    for values in [
+        vec!["--type", "number", "--digits", "0"],
+        vec!["--type", "reference", "--reference", "catalog:Goods"],
+    ] {
+        let mut args = direct_resource_args(&values);
+        args[1] = "attribute";
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    let mut args = direct_resource_args(&["--type", "boolean"]);
+    args[1] = "attribute";
+    for other in [
+        before.replace("Nonperiodical", "Day"),
+        before.replace("Independent", "RecorderSubordinate"),
+        before.replace("2.20", "2.22"),
+    ] {
+        fs::write(&owner, &other).unwrap();
+        let schema = json_output(&root, "en", &schema_args, None, true);
+        assert_eq!(
+            schema["result"]["capabilities"]["primitiveTypes"],
+            json!([])
+        );
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), other);
+    }
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let xml = fs::read_to_string(&config).unwrap();
+    fs::write(config, xml.replace("2.20", "2.22")).unwrap();
+    json_output(&root, "en", &args, None, false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+}
+
+#[test]
+fn register_attribute_keeps_named_profile_and_legacy_resource_schema() {
     let root = fixture();
     let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
     let members = declare_reference_members(&root, 51);
@@ -6132,8 +6225,11 @@ fn register_attribute_requires_named_profile_and_keeps_legacy_resource_schema() 
     );
     assert_eq!(schema["result"]["kinds"], json!(["attribute"]));
     assert_eq!(
-        schema["result"]["capabilities"]["primitiveTypes"],
-        json!([])
+        schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
     let mut args = NAMED_DIMENSION_ARGS.to_vec();
     args[1] = "attribute";

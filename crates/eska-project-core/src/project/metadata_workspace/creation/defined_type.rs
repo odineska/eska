@@ -87,6 +87,7 @@ pub(super) enum DefinedTypeProfile {
     RecorderResource220(RecorderPeriod),
     RecorderDimension220(RecorderPeriod),
     RegisterAttribute220,
+    DirectRegisterAttribute220,
     RegisterDimension220,
     DirectRegisterDimension220,
     DayIndependentDimension220,
@@ -119,6 +120,7 @@ impl DefinedTypeProfile {
             Self::RegisterResource220
                 | Self::IndependentRegisterResource222
                 | Self::DirectRegisterDimension220
+                | Self::DirectRegisterAttribute220
         )
     }
 
@@ -171,6 +173,7 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentResource220
             | Self::SecondRecorderResource220
             | Self::SecondIndependentAttribute220
+            | Self::DirectRegisterAttribute220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
@@ -236,6 +239,9 @@ impl ProjectSession {
                     }
                     CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
                     CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
+                    CreationKind::Attribute if self.root_version_is("2.20") => {
+                        Some(DefinedTypeProfile::DirectRegisterAttribute220)
+                    }
                     CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
                     CreationKind::TablePart => None,
                 }
@@ -1002,7 +1008,8 @@ fn reference_members<'a>(
         | DefinedTypeProfile::SecondIndependentAttribute220 => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[2])
         }
-        DefinedTypeProfile::RegisterAttribute220 => {
+        DefinedTypeProfile::RegisterAttribute220
+        | DefinedTypeProfile::DirectRegisterAttribute220 => {
             register_attribute_reference_members(description)
         }
         DefinedTypeProfile::IndependentRegisterReference222
@@ -1469,7 +1476,8 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::DayIndependentResource220(true) => {
             exact_nonnegative_decimal(description, "10", "4")
         }
-        DefinedTypeProfile::RegisterAttribute220 => {
+        DefinedTypeProfile::RegisterAttribute220
+        | DefinedTypeProfile::DirectRegisterAttribute220 => {
             variable_string(description).is_some_and(|length| length > 0)
                 || bounded_decimal(description).is_some()
                 || (plain_children(description, 2)

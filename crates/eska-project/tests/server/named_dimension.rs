@@ -254,3 +254,46 @@ fn direct_dimension_primitive_schema_rejects_unbounded_and_composite_keys() {
     );
     client.finish();
 }
+
+#[test]
+fn direct_register_attribute_accepts_one_scalar_and_keeps_named_types() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"direct-attribute","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"attribute"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(schema["capabilities"]["limits"]["stringLengthMin"], 0);
+    assert_eq!(
+        schema["references"][0]["object"],
+        "defined-type:SharedReference"
+    );
+    assert_eq!(
+        schema["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Enabled","types":[{"kind":"boolean"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] =
+        json!([{"kind":"boolean"},{"kind":"string","length":0,"fixed":false}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/attribute:Enabled"));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:Type>xs:boolean</v8:Type>")
+    );
+    client.finish();
+}
