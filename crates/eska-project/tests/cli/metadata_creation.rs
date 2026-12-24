@@ -6587,3 +6587,102 @@ fn special_register_types_are_exact_single_native_core_values() {
     json_output(&root, "en", &args, None, false);
     assert_eq!(fs::read_to_string(&owner).unwrap(), before);
 }
+
+#[test]
+fn special_object_attributes_and_columns_have_native_optional_fill_check() {
+    for (wire, cli) in [("uuid", "uuid"), ("valueStorage", "value-storage")] {
+        check_fill_for_new_field_created(
+            |_| {},
+            |root, owner| {
+                let schema =
+                    json_output(root, "en", &["create-schema", "--owner", owner], None, true);
+                assert!(
+                    schema["result"]["capabilities"]["primitiveTypes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|choice| choice["default"]["kind"] == wire
+                            && choice["singleOnly"] == true)
+                );
+                let input = json!({"schemaVersion":1,"request":{"owner":owner,"snapshot":schema["result"]["snapshot"],"kind":"attribute","name":"NewField","types":[{"kind":wire},{"kind":"boolean"}]}});
+                json_output(
+                    root,
+                    "en",
+                    &[
+                        "add",
+                        "--input",
+                        "-",
+                        "--dry-run",
+                        "--no-input",
+                        "--format",
+                        "json",
+                    ],
+                    Some(&input),
+                    false,
+                );
+                json_output(
+                    root,
+                    "en",
+                    &[
+                        "add",
+                        "attribute",
+                        "--owner",
+                        owner,
+                        "--name",
+                        "NewField",
+                        "--type",
+                        cli,
+                        "--no-input",
+                        "--format",
+                        "json",
+                    ],
+                    None,
+                    true,
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn special_object_attributes_require_exact_configuration_version() {
+    let root = fixture();
+    let path = root.0.join("src/Documents/Sale.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let content = fs::read_to_string(&config).unwrap();
+    fs::write(&config, content.replace("2.20", "2.22")).unwrap();
+    for wire in ["uuid", "valueStorage"] {
+        let schema = json_output(
+            &root,
+            "en",
+            &["create-schema", "--owner", "document:Sale"],
+            None,
+            true,
+        );
+        assert!(
+            !schema["result"]["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|choice| choice["default"]["kind"] == wire)
+        );
+        let input = json!({"schemaVersion":1,"request":{"owner":"document:Sale","snapshot":schema["result"]["snapshot"],"kind":"attribute","name":"NewField","types":[{"kind":wire}]}});
+        json_output(
+            &root,
+            "en",
+            &[
+                "add",
+                "--input",
+                "-",
+                "--dry-run",
+                "--no-input",
+                "--format",
+                "json",
+            ],
+            Some(&input),
+            false,
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+}

@@ -450,6 +450,26 @@ fn special_register_types_are_negotiated_and_previewed_without_write() {
             }
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
         }
+        let catalog = stand.0.join("src/Catalogs/Goods.xml");
+        let unchanged = fs::read_to_string(&catalog).unwrap();
+        args["owner"] = json!("catalog:Goods");
+        args["kind"] = json!("attribute");
+        let schema = client.request("metadata/creationSchema", &args);
+        for kind in ["uuid", "valueStorage"] {
+            let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+            assert_eq!(choices.iter().any(|choice| choice["default"]["kind"] == kind && choice["singleOnly"] == true), minor == 133);
+            args["request"] = json!({"owner":"catalog:Goods","snapshot":schema["snapshot"],"kind":"attribute","name":"Special","types":[{"kind":kind}]});
+            if minor == 132 {
+                assert_eq!(
+                    client.response("metadata/previewCreate", &args)["error"]["code"],
+                    -32602
+                );
+            } else {
+                let plan = client.request("metadata/previewCreate", &args);
+                assert_eq!(plan["prepared"]["request"]["types"], json!([{"kind":kind}]));
+            }
+            assert_eq!(fs::read_to_string(&catalog).unwrap(), unchanged);
+        }
         client.finish();
     }
 }

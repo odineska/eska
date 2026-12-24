@@ -86,6 +86,9 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     if let Some(types) = result["primitiveTypes"].as_array_mut() {
         for (choice, native) in types.iter_mut().zip(&value.primitive_types) {
             choice["caption"] = labels.type_caption(&native.key);
+            if native.default.special_core_name().is_some() {
+                choice["singleOnly"] = json!(true);
+            }
         }
     }
     result

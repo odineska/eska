@@ -149,9 +149,19 @@ fn add(
         )?;
         // The type was supplied explicitly. Enumerating every definition here
         // is redundant; preview checks the selected definition and its targets.
-        let schema = project
-            .creation_request_schema(&owner)
-            .map_err(shared::failure)?;
+        let schema = if matches!(
+            args.type_args.value_type.as_deref(),
+            Some("uuid" | "value-storage")
+        ) {
+            let kind = args
+                .kind
+                .map(arguments::kind)
+                .ok_or_else(|| arguments::required(&["kind"]))?;
+            project.creation_request_schema_for_kind(&owner, kind)
+        } else {
+            project.creation_request_schema(&owner)
+        }
+        .map_err(shared::failure)?;
         arguments::request(args, &schema)?
     };
     let plan = project.preview_create(&request).map_err(shared::failure)?;

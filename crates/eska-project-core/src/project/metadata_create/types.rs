@@ -17,12 +17,6 @@ pub(super) struct ValidatedTypes {
 /// A named type enters the reference choices only after its profile and target are checked.
 fn native_fill_check_types(types: &[CreateType], references: &[MetadataKind]) -> bool {
     use MetadataKind::{Catalog, DefinedType, Document, Enum};
-    if types
-        .iter()
-        .any(|value| value.special_core_name().is_some())
-    {
-        return false;
-    }
     match (types, references) {
         ([_], [] | [Catalog | Document | Enum | DefinedType])
         | ([_, _], [Catalog, Document | Enum] | [Document | Enum, Catalog]) => true,

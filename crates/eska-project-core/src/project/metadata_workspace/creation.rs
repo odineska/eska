@@ -55,6 +55,19 @@ impl ProjectSession {
             .creation_schema_current(owner, false, None)
     }
 
+    /// Discover explicit kind defaults without enumerating named types.
+    ///
+    /// # Errors
+    /// Rejects unavailable or unsupported owners and invalid descriptors.
+    pub fn creation_request_schema_for_kind(
+        &mut self,
+        owner: &ObjectId,
+        kind: CreationKind,
+    ) -> Result<CreationSchema, CreationError> {
+        self.creation_current()?
+            .creation_schema_current(owner, false, Some(kind))
+    }
+
     /// Allocate native identities and compute a complete source plan from semantic input.
     ///
     /// # Errors
@@ -174,19 +187,21 @@ impl ProjectSession {
             Err(error) => return Err(EditError::Io(error).into()),
         };
         let register_field = object.kind == MetadataKind::InformationRegister;
-        let defined_profile = (register_field || include_defined_types)
-            .then(|| {
-                self.defined_type_profile(
-                    owner,
-                    &input,
-                    requested_kind.unwrap_or(if register_field {
-                        CreationKind::Resource
-                    } else {
-                        CreationKind::Attribute
-                    }),
-                )
-            })
-            .flatten();
+        let defined_profile = (register_field
+            || include_defined_types
+            || requested_kind == Some(CreationKind::Attribute))
+        .then(|| {
+            self.defined_type_profile(
+                owner,
+                &input,
+                requested_kind.unwrap_or(if register_field {
+                    CreationKind::Resource
+                } else {
+                    CreationKind::Attribute
+                }),
+            )
+        })
+        .flatten();
         let mut writable = (!register_field || defined_profile.is_some())
             && lease_available
             && self.can_edit(owner, &location.path)?
@@ -217,6 +232,14 @@ impl ProjectSession {
                 capabilities.primitive_types.clear();
                 writable &= !include_defined_types || !references.is_empty();
             }
+        }
+        if !register_field
+            && kinds.contains(&CreationKind::Attribute)
+            && defined_profile == Some(defined_type::DefinedTypeProfile::Attribute220)
+            && self.root_version_is("2.20")
+        {
+            defined_type::DefinedTypeProfile::Attribute220
+                .configure_special_primitives(&mut capabilities);
         }
         let languages = self.creation_languages()?;
         Ok(CreationSchema {

@@ -146,19 +146,22 @@ impl DefinedTypeProfile {
         match value {
             CreateType::Uuid {} => matches!(
                 self,
-                Self::DirectRegisterDimension220
+                Self::Attribute220
+                    | Self::DirectRegisterDimension220
                     | Self::DirectRegisterResource220
                     | Self::DirectRegisterAttribute220
             ),
             CreateType::ValueStorage {} => matches!(
                 self,
-                Self::DirectRegisterResource220 | Self::DirectRegisterAttribute220
+                Self::Attribute220
+                    | Self::DirectRegisterResource220
+                    | Self::DirectRegisterAttribute220
             ),
             _ => false,
         }
     }
 
-    pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
+    pub(super) fn configure_special_primitives(self, capabilities: &mut CreationCapabilities) {
         for default in [CreateType::Uuid {}, CreateType::ValueStorage {}] {
             if self.supports_special_primitive(&default)
                 && let Some(name) = default.special_core_name()
@@ -172,6 +175,10 @@ impl DefinedTypeProfile {
                 });
             }
         }
+    }
+
+    pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
+        self.configure_special_primitives(capabilities);
         capabilities.limits.number_digits_min = 1;
         capabilities.same_family_reference_combinations = self
             .direct_reference_kinds()
@@ -248,7 +255,7 @@ impl DefinedTypeProfile {
 }
 
 impl ProjectSession {
-    fn root_version_is(&self, version: &str) -> bool {
+    pub(super) fn root_version_is(&self, version: &str) -> bool {
         self.source
             .read_xml(self.source.descriptor())
             .ok()
@@ -377,11 +384,15 @@ impl ProjectSession {
             .iter()
             .any(|value| value.special_core_name().is_some())
         {
-            return if register_field
+            return if (register_field || request.kind == CreationKind::Attribute)
                 && let [value] = request.types.as_slice()
                 && self
                     .defined_type_profile(&request.owner, input, request.kind)
-                    .is_some_and(|profile| profile.supports_special_primitive(value))
+                    .is_some_and(|profile| {
+                        profile.supports_special_primitive(value)
+                            && (profile != DefinedTypeProfile::Attribute220
+                                || self.root_version_is("2.20"))
+                    })
             {
                 Ok(None)
             } else {
