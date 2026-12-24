@@ -267,9 +267,19 @@ fn direct_register_attribute_accepts_one_scalar_and_keeps_named_types() {
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"attribute"});
     let schema = client.request("metadata/creationSchema", &args);
     assert_eq!(schema["capabilities"]["limits"]["stringLengthMin"], 0);
-    assert_eq!(
-        schema["references"][0]["object"],
-        "defined-type:SharedReference"
+    assert!(
+        schema["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["object"] == "defined-type:SharedReference")
+    );
+    assert!(
+        schema["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["object"] == "catalog:Goods")
     );
     assert_eq!(
         schema["capabilities"]["primitiveTypes"]
@@ -294,6 +304,37 @@ fn direct_register_attribute_accepts_one_scalar_and_keeps_named_types() {
         fs::read_to_string(&path)
             .unwrap()
             .contains("<v8:Type>xs:boolean</v8:Type>")
+    );
+    client.finish();
+}
+
+#[test]
+fn direct_register_attribute_snapshots_reference_target() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let target = stand.0.join("src/Catalogs/Goods.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let original = fs::read_to_string(&target).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"direct-attribute-reference","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"attribute"});
+    let schema = client.request("metadata/creationSchema", &args);
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    assert!(plan["prepared"]["referenceSnapshots"]["catalog:Goods"].is_string());
+    args["prepared"] = plan["prepared"].clone();
+    fs::write(&target, original.replace("2.20", "2.22")).unwrap();
+    assert!(client.response("metadata/create", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(&target, original).unwrap();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/attribute:Buyer"));
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>") && !after.contains("TypeSet")
     );
     client.finish();
 }

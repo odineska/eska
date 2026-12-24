@@ -4159,13 +4159,34 @@ const DIMENSION_SCHEMA_ARGS: &[&str] = &[
 
 #[test]
 fn independent_dimensions_offer_direct_reference_families_without_named_types() {
+    independent_fields_offer_direct_reference_families("dimension");
+}
+
+#[test]
+fn independent_attributes_offer_direct_reference_families_without_named_types() {
+    independent_fields_offer_direct_reference_families("attribute");
+}
+
+fn independent_fields_offer_direct_reference_families(kind: &str) {
     let root = fixture();
     declare_enum(&root);
     declare_exchange_account_types(&root);
     let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
     let owner = declare_codes_register(&root, dimension);
     let before = fs::read_to_string(&owner).unwrap();
-    let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+    let schema = json_output(
+        &root,
+        "en",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            kind,
+        ],
+        None,
+        true,
+    );
     assert_eq!(schema["result"]["writable"], true);
     assert_eq!(
         schema["result"]["capabilities"]["primitiveTypes"]
@@ -4198,8 +4219,9 @@ fn independent_dimensions_offer_direct_reference_families_without_named_types() 
         fs::write(&owner, &before).unwrap();
         assert!(refs.iter().any(|item| item["object"] == id));
         let mut args = direct_resource_args(&["--type", "reference", "--reference", id]);
-        args[1] = "dimension";
+        args[1] = kind;
         let plan = json_output(&root, "en", &args, None, true);
+        assert!(plan["result"]["prepared"]["referenceSnapshots"][id].is_string());
         let target = root.0.join("src").join(path);
         let original = fs::read_to_string(&target).unwrap();
         for changed in [
@@ -4222,7 +4244,10 @@ fn independent_dimensions_offer_direct_reference_families_without_named_types() 
                 && after.contains(&format!("<v8:Type>cfg:{marker}</v8:Type>"))
         );
         assert!(!after.contains("TypeSet"));
-        assert!(after.contains("<MainFilter>true</MainFilter>"));
+        assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+        if kind == "dimension" {
+            assert!(after.contains("<MainFilter>true</MainFilter>"));
+        }
     }
 }
 
@@ -6117,7 +6142,13 @@ fn direct_register_attribute_scalars_preserve_other_fields_and_reject_unproved_p
     let schema = json_output(&root, "en", &schema_args, None, true);
     let capabilities = &schema["result"]["capabilities"];
     assert_eq!(schema["result"]["writable"], true);
-    assert_eq!(schema["result"]["references"], json!([]));
+    assert!(
+        schema["result"]["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["object"] == "catalog:Goods")
+    );
     assert_eq!(capabilities["primitiveTypes"].as_array().unwrap().len(), 4);
     assert_eq!(capabilities["limits"]["stringLengthMin"], 0);
     assert_eq!(capabilities["limits"]["numberDigitsMin"], 1);
@@ -6162,7 +6193,7 @@ fn direct_register_attribute_scalars_preserve_other_fields_and_reject_unproved_p
     fs::write(&owner, &before).unwrap();
     for values in [
         vec!["--type", "number", "--digits", "0"],
-        vec!["--type", "reference", "--reference", "catalog:Goods"],
+        vec!["--type", "reference", "--reference", "language:English"],
     ] {
         let mut args = direct_resource_args(&values);
         args[1] = "attribute";
@@ -6235,7 +6266,9 @@ fn register_attribute_keeps_named_profile_and_legacy_resource_schema() {
     args[1] = "attribute";
     let mut direct = args.clone();
     direct[9] = "catalog:Goods";
-    json_output(&root, "en", &direct, None, false);
+    let direct_plan = json_output(&root, "en", &direct, None, true);
+    assert!(direct_plan["result"]["prepared"]["referenceSnapshots"]["catalog:Goods"].is_string());
+    assert_eq!(fs::read_to_string(&reg).unwrap(), original);
     for invalid in [
         original.replace("Nonperiodical", "Day"),
         original.replace("Independent", "RecorderSubordinate"),

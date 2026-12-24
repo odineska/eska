@@ -378,6 +378,17 @@ impl ProjectSession {
         })
     }
 
+    fn is_register_field_creation(&self, request: &CreateRequest) -> bool {
+        matches!(
+            request.kind,
+            CreationKind::Resource | CreationKind::Dimension
+        ) || (request.kind == CreationKind::Attribute
+            && self
+                .objects
+                .get(&request.owner)
+                .is_some_and(|owner| owner.kind == MetadataKind::InformationRegister))
+    }
+
     fn direct_creation_sources(
         &self,
         owner_input: &str,
@@ -385,10 +396,7 @@ impl ProjectSession {
         prepared: &mut PreparedCreate,
     ) -> Result<Vec<(PathBuf, String)>, CreationError> {
         let request = &prepared.request;
-        let register_field = matches!(
-            request.kind,
-            CreationKind::Resource | CreationKind::Dimension
-        );
+        let register_field = self.is_register_field_creation(request);
         let mut sources = Vec::new();
         // Only references accepted by the typed plan builder may reach the write guard.
         for value in &request.types {

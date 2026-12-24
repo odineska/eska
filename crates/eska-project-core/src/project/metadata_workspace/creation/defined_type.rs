@@ -139,7 +139,9 @@ impl DefinedTypeProfile {
 
     pub(super) const fn direct_reference_kinds(self) -> &'static [MetadataKind] {
         match self {
-            Self::RegisterResource220 | Self::DirectRegisterDimension220 => &[
+            Self::RegisterResource220
+            | Self::DirectRegisterDimension220
+            | Self::DirectRegisterAttribute220 => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
@@ -304,14 +306,7 @@ impl ProjectSession {
         request: &CreateRequest,
         input: &str,
     ) -> Result<Option<DefinedChoice>, CreationError> {
-        let register_field = matches!(
-            request.kind,
-            CreationKind::Resource | CreationKind::Dimension
-        ) || (request.kind == CreationKind::Attribute
-            && self
-                .objects
-                .get(&request.owner)
-                .is_some_and(|owner| owner.kind == MetadataKind::InformationRegister));
+        let register_field = self.is_register_field_creation(request);
         let choice = if (request.kind == CreationKind::Attribute || register_field)
             && let [CreateType::Reference { object }] = request.types.as_slice()
             && self
