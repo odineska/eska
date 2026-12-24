@@ -86,7 +86,8 @@ pub(super) enum DefinedTypeProfile {
     RegisterResource220,
     DirectRegisterResource220,
     RecorderResource220(RecorderPeriod, bool),
-    RecorderDimension220(RecorderPeriod),
+    RecorderDimension220(RecorderPeriod, bool),
+    DirectRecorderDimension220,
     RegisterAttribute220,
     DirectRegisterAttribute220,
     RegisterDimension220,
@@ -223,6 +224,9 @@ impl DefinedTypeProfile {
                 MetadataKind::ChartOfAccounts,
                 MetadataKind::ExchangePlan,
             ],
+            Self::RecorderDimension220(_, true) | Self::DirectRecorderDimension220 => {
+                &[MetadataKind::Catalog]
+            }
             Self::IndependentRegisterResource222 => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
@@ -240,7 +244,8 @@ impl DefinedTypeProfile {
             | Self::RegisterResource220
             | Self::DirectRegisterResource220
             | Self::RecorderResource220(..)
-            | Self::RecorderDimension220(_)
+            | Self::RecorderDimension220(..)
+            | Self::DirectRecorderDimension220
             | Self::RegisterDimension220
             | Self::DirectRegisterDimension220
             | Self::DayIndependentDimension220
@@ -343,7 +348,7 @@ impl ProjectSession {
             ("2.20", MetadataKind::InformationRegister, None)
                 if kind == CreationKind::Dimension =>
             {
-                periodic_dimension_profile(item)
+                periodic_dimension_profile(item, self.root_version_is("2.20"))
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
@@ -529,6 +534,9 @@ impl ProjectSession {
     /// Source path resolution and reads stay on the session thread; the bounded
     /// batches of independent XML validations use no shared session or cache.
     pub(super) fn defined_choices(&self, profile: DefinedTypeProfile) -> Vec<CreationReference> {
+        if profile == DefinedTypeProfile::DirectRecorderDimension220 {
+            return Vec::new();
+        }
         let specs: Vec<_> = self
             .objects
             .values()
@@ -582,6 +590,9 @@ impl ProjectSession {
     }
 
     fn defined_spec(&self, id: &ObjectId, profile: DefinedTypeProfile) -> Option<DefinedSpec> {
+        if profile == DefinedTypeProfile::DirectRecorderDimension220 {
+            return None;
+        }
         let object = self.objects.get(id)?;
         if object.kind != MetadataKind::DefinedType || object.parent.is_some() {
             return None;
@@ -1111,7 +1122,7 @@ fn reference_members<'a>(
         DefinedTypeProfile::RecorderResource220(period, _) => {
             recorder_resource_reference_members(description, period)
         }
-        DefinedTypeProfile::RecorderDimension220(period) => {
+        DefinedTypeProfile::RecorderDimension220(period, _) => {
             recorder_dimension_members(description, period)
         }
         DefinedTypeProfile::DayIndependentDimension220 => {
@@ -1120,7 +1131,8 @@ fn reference_members<'a>(
         DefinedTypeProfile::MonthIndependentResource220 => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[5])
         }
-        DefinedTypeProfile::DayIndependentResource220(_) => None,
+        DefinedTypeProfile::DirectRecorderDimension220
+        | DefinedTypeProfile::DayIndependentResource220(_) => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter) => {
             second_dimension_members(description, main_filter)
         }
@@ -1448,9 +1460,24 @@ fn periodic_resource_profile(item: Node<'_, '_>) -> Option<DefinedTypeProfile> {
     }
 }
 
-fn periodic_dimension_profile(item: Node<'_, '_>) -> Option<DefinedTypeProfile> {
+fn periodic_dimension_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
+    // Native key checks confirm a single CatalogRef in all five recorder periods
+    // only with the standard disabled period filter and totals.
+    let direct_catalog = root_220
+        && [
+            "Nonperiodical",
+            "Day",
+            "Month",
+            "RecorderPosition",
+            "Second",
+        ]
+        .iter()
+        .any(|period| {
+            register_period_filter(item, period, "RecorderSubordinate", "false") == Some(false)
+        });
     recorder_dimension_period(item)
-        .map(DefinedTypeProfile::RecorderDimension220)
+        .map(|period| DefinedTypeProfile::RecorderDimension220(period, direct_catalog))
+        .or_else(|| direct_catalog.then_some(DefinedTypeProfile::DirectRecorderDimension220))
         .or_else(|| {
             independent_period_without_totals(item, "Day")
                 .map(|_| DefinedTypeProfile::DayIndependentDimension220)
@@ -1592,8 +1619,10 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::SecondIndependentResource220
         | DefinedTypeProfile::SecondRecorderResource220
         | DefinedTypeProfile::SecondIndependentAttribute220
+        | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::RecorderDimension220(
             RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
+            _,
         ) => false,
         DefinedTypeProfile::RegisterDimension220
         | DefinedTypeProfile::DirectRegisterDimension220 => {
@@ -1622,7 +1651,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                     && one(description, CORE, "NumberQualifiers")
                         .is_some_and(|q| decimal_qualifiers(q, "10", "0", &["Nonnegative"])))
         }
-        DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Nonperiodical) => {
+        DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Nonperiodical, _) => {
             plain_children(description, 2)
                 && one(description, CORE, "Type")
                     .is_some_and(|member| is_xs_member(member, "decimal"))
