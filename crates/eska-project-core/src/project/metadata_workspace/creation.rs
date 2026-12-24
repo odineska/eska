@@ -187,8 +187,6 @@ impl ProjectSession {
                 )
             })
             .flatten();
-        let direct_resource_primitives = defined_profile
-            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_resource_primitives);
         let mut writable = (!register_field || defined_profile.is_some())
             && lease_available
             && self.can_edit(owner, &location.path)?
@@ -211,8 +209,10 @@ impl ProjectSession {
             capabilities.kinds.clone_from(&kinds);
         }
         if register_field {
-            if direct_resource_primitives {
-                capabilities.limits.number_digits_min = 1;
+            if let Some(profile) =
+                defined_profile.filter(|profile| profile.supports_direct_primitives())
+            {
+                profile.configure_direct_primitives(&mut capabilities);
             } else {
                 capabilities.primitive_types.clear();
                 writable &= !include_defined_types || !references.is_empty();

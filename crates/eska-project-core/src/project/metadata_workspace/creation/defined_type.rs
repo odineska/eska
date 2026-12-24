@@ -11,7 +11,8 @@ use super::{ProjectSession, reference_descriptor};
 use crate::project::{
     ProjectType,
     metadata_create::{
-        CORE, CreateRequest, CreateType, CreationError, CreationKind, CreationReference, MD, XS,
+        CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
+        CreationReference, MD, XS,
     },
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -27,6 +28,9 @@ const MAX_LARGE_REFERENCE_MEMBERS: usize = 512;
 const MAX_SPECIAL_DIMENSION_REFERENCE_MEMBERS: usize = 164;
 const MAX_WORKFLOW_DIMENSION_REFERENCE_MEMBERS: usize = 366;
 const MAX_CHART_WORKFLOW_DIMENSION_REFERENCE_MEMBERS: usize = 803;
+// Bounded string keys only: the native dimension matrix covers lengths 1..=255.
+const DIRECT_DIMENSION_STRING_MIN: u32 = 1;
+const DIRECT_DIMENSION_STRING_MAX: u32 = 255;
 const DISCOVERY_MAX_WORKERS: usize = 8;
 const DISCOVERY_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -108,12 +112,27 @@ pub(super) enum RecorderPeriod {
 }
 
 impl DefinedTypeProfile {
-    // Native direct scalars are verified for these own nonperiodical resource profiles.
-    pub(super) const fn supports_direct_resource_primitives(self) -> bool {
+    // Native direct scalars are verified for these own nonperiodical field profiles.
+    pub(super) const fn supports_direct_primitives(self) -> bool {
         matches!(
             self,
-            Self::RegisterResource220 | Self::IndependentRegisterResource222
+            Self::RegisterResource220
+                | Self::IndependentRegisterResource222
+                | Self::DirectRegisterDimension220
         )
+    }
+
+    pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
+        capabilities.limits.number_digits_min = 1;
+        if self == Self::DirectRegisterDimension220 {
+            capabilities.limits.string_length_min = DIRECT_DIMENSION_STRING_MIN;
+            capabilities.limits.string_length_max = DIRECT_DIMENSION_STRING_MAX;
+            for choice in &mut capabilities.primitive_types {
+                if let CreateType::String { length, .. } = &mut choice.default {
+                    *length = 50;
+                }
+            }
+        }
     }
 
     pub(super) const fn direct_reference_kinds(self) -> &'static [MetadataKind] {
@@ -321,11 +340,20 @@ impl ProjectSession {
                 };
             if !(direct_reference
                 || direct_primitive
-                    && profile.is_some_and(DefinedTypeProfile::supports_direct_resource_primitives))
+                    && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))
             {
                 return Err(CreationError::Invalid {
                     field: "types",
                     reason: "unknown_reference",
+                });
+            }
+            if profile == Some(DefinedTypeProfile::DirectRegisterDimension220)
+                && let [CreateType::String { length, .. }] = request.types.as_slice()
+                && !(DIRECT_DIMENSION_STRING_MIN..=DIRECT_DIMENSION_STRING_MAX).contains(length)
+            {
+                return Err(CreationError::Invalid {
+                    field: "types",
+                    reason: "string_length",
                 });
             }
             if matches!(

@@ -4168,8 +4168,11 @@ fn independent_dimensions_offer_direct_reference_families_without_named_types() 
     let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
     assert_eq!(schema["result"]["writable"], true);
     assert_eq!(
-        schema["result"]["capabilities"]["primitiveTypes"],
-        json!([])
+        schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
     let refs = schema["result"]["references"].as_array().unwrap();
     assert!(refs.iter().all(|item| matches!(
@@ -4224,12 +4227,80 @@ fn independent_dimensions_offer_direct_reference_families_without_named_types() 
 }
 
 #[test]
+fn direct_dimension_primitive_limits_and_preview_are_owner_specific() {
+    let root = fixture();
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+    let capabilities = &schema["result"]["capabilities"];
+    assert_eq!(capabilities["limits"]["stringLengthMin"], 1);
+    assert_eq!(capabilities["limits"]["stringLengthMax"], 255);
+    assert_eq!(capabilities["limits"]["numberDigitsMin"], 1);
+    let string = capabilities["primitiveTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["default"]["kind"] == "string")
+        .unwrap();
+    assert_eq!(string["default"]["length"], 50);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (values, marker) in [
+        (vec!["--type", "boolean"], "<v8:Type>xs:boolean</v8:Type>"),
+        (
+            vec!["--type", "string", "--length", "255"],
+            "<v8:Length>255</v8:Length>",
+        ),
+        (
+            vec!["--type", "string", "--length", "100", "--fixed-length"],
+            "<v8:AllowedLength>Fixed</v8:AllowedLength>",
+        ),
+        (
+            vec![
+                "--type",
+                "number",
+                "--digits",
+                "38",
+                "--fraction-digits",
+                "38",
+            ],
+            "<v8:FractionDigits>38</v8:FractionDigits>",
+        ),
+        (
+            vec!["--type", "date", "--date-fractions", "time"],
+            "<v8:DateFractions>Time</v8:DateFractions>",
+        ),
+    ] {
+        fs::write(&owner, &before).unwrap();
+        let mut args = direct_resource_args(&values);
+        args[1] = "dimension";
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        let stale = before.replace("Nonperiodical", "Day");
+        fs::write(&owner, &stale).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), stale);
+        fs::write(&owner, &before).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let result = fs::read_to_string(&owner).unwrap();
+        assert!(
+            result.contains(dimension)
+                && result.contains(marker)
+                && result.contains("<MainFilter>true</MainFilter>")
+        );
+        assert!(result.contains("<Indexing>DontIndex</Indexing>") && !result.contains("TypeSet"));
+    }
+}
+
+#[test]
 fn direct_dimension_rejects_other_profiles_and_unverified_types() {
     let root = fixture();
     let owner = declare_codes_register(&root, "");
     let before = fs::read_to_string(&owner).unwrap();
     for values in [
-        vec!["--type", "boolean"],
+        vec!["--type", "string", "--length", "0"],
+        vec!["--type", "string", "--length", "256"],
+        vec!["--type", "number", "--digits", "0"],
         vec!["--type", "reference", "--reference", "language:English"],
     ] {
         let mut args = direct_resource_args(&values);
