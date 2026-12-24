@@ -341,6 +341,20 @@ fn direct_register_attribute_snapshots_reference_target() {
 
 #[test]
 fn direct_dimension_composite_discovery_and_exact_preview() {
+    direct_field_composite_discovery_and_exact_preview("dimension");
+}
+
+#[test]
+fn direct_resource_composite_discovery_and_exact_preview() {
+    direct_field_composite_discovery_and_exact_preview("resource");
+}
+
+#[test]
+fn direct_attribute_composite_discovery_and_exact_preview() {
+    direct_field_composite_discovery_and_exact_preview("attribute");
+}
+
+fn direct_field_composite_discovery_and_exact_preview(kind: &str) {
     let stand = named_dimension_fixture();
     let path = stand.0.join("src/InformationRegisters/Codes.xml");
     let before = fs::read_to_string(&path).unwrap();
@@ -366,7 +380,7 @@ fn direct_dimension_composite_discovery_and_exact_preview() {
     client.request("initialize",&json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"composite-dimension","version":"1"},"allowPropertyEdits":true}));
     let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
     let project = &session["projects"][0];
-    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"dimension"});
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
     let schema = client.request("metadata/creationSchema", &args);
     assert!(
         schema["capabilities"]["sameFamilyReferenceCombinations"]
@@ -377,7 +391,7 @@ fn direct_dimension_composite_discovery_and_exact_preview() {
                 && group["maxMembers"] == 4
                 && group["caption"]["ru-RU"].is_string())
     );
-    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"Composite","types":[{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"catalog:Other"}]});
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Composite","types":[{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"catalog:Other"}]});
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
     assert_eq!(
@@ -394,7 +408,7 @@ fn direct_dimension_composite_discovery_and_exact_preview() {
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
     fs::write(&target, original).unwrap();
     let result = client.request("metadata/create", &args);
-    assert_eq!(result["objectId"], format!("{OWNER}/dimension:Composite"));
+    assert_eq!(result["objectId"], format!("{OWNER}/{kind}:Composite"));
     let after = fs::read_to_string(&path).unwrap();
     assert!(
         after.contains("cfg:CatalogRef.Goods")

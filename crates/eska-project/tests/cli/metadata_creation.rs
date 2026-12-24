@@ -4253,11 +4253,32 @@ fn independent_fields_offer_direct_reference_families(kind: &str) {
 
 #[test]
 fn direct_dimension_composites_are_homogeneous_bounded_and_snapshot_each_target() {
+    direct_field_composites("dimension");
+}
+
+#[test]
+fn direct_resource_composites_are_homogeneous_bounded_and_snapshot_each_target() {
+    direct_field_composites("resource");
+}
+
+#[test]
+fn direct_attribute_composites_are_homogeneous_bounded_and_snapshot_each_target() {
+    direct_field_composites("attribute");
+}
+
+fn direct_field_composites(kind: &str) {
     let root = fixture();
     let members = declare_reference_members(&root, 8);
     let owner = declare_codes_register(&root, "");
     let before = fs::read_to_string(&owner).unwrap();
-    let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        kind,
+    ];
+    let schema = json_output(&root, "en", &schema_args, None, true);
     let combinations = &schema["result"]["capabilities"]["sameFamilyReferenceCombinations"];
     assert_eq!(combinations.as_array().unwrap().len(), 3);
     assert!(
@@ -4268,7 +4289,7 @@ fn direct_dimension_composites_are_homogeneous_bounded_and_snapshot_each_target(
             .all(|group| group["minMembers"] == 2 && group["maxMembers"] == 4)
     );
     let ref_type = |id: &str| json!({"kind":"reference","object":id});
-    let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"Composite","types":[ref_type("catalog:Goods"),ref_type("catalog:Member00")]}});
+    let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"Composite","types":[ref_type("catalog:Goods"),ref_type("catalog:Member00")]}});
     let preview = [
         "add",
         "--input",
@@ -4319,12 +4340,21 @@ fn direct_dimension_composites_are_homogeneous_bounded_and_snapshot_each_target(
     );
     assert!(!after.contains("TypeSet"));
     fs::write(&owner, &before).unwrap();
-    for kind in ["attribute", "resource"] {
-        let mut invalid = request.clone();
-        invalid["request"]["kind"] = json!(kind);
-        json_output(&root, "en", &preview, Some(&invalid), false);
-        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
-    }
+    // A descriptor with XML 2.20 in another configuration profile must not
+    // advertise or accept these native-proven composite choices.
+    let config = root.0.join("src/Configuration.xml");
+    let source = fs::read_to_string(&config).unwrap();
+    fs::write(&config, source.replace("2.20", "2.22")).unwrap();
+    let schema = json_output(&root, "en", &schema_args, None, true);
+    assert!(
+        schema["result"]["capabilities"]
+            .get("sameFamilyReferenceCombinations")
+            .is_none()
+    );
+    let mut invalid = request;
+    invalid["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+    json_output(&root, "en", &preview, Some(&invalid), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
 }
 
 #[test]

@@ -84,6 +84,7 @@ impl DefinedChoice {
 pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
+    DirectRegisterResource220,
     RecorderResource220(RecorderPeriod),
     RecorderDimension220(RecorderPeriod),
     RegisterAttribute220,
@@ -118,6 +119,7 @@ impl DefinedTypeProfile {
         matches!(
             self,
             Self::RegisterResource220
+                | Self::DirectRegisterResource220
                 | Self::IndependentRegisterResource222
                 | Self::DirectRegisterDimension220
                 | Self::DirectRegisterAttribute220
@@ -125,12 +127,15 @@ impl DefinedTypeProfile {
     }
 
     const fn same_family_reference_limit(self, kind: MetadataKind) -> Option<usize> {
-        if matches!(self, Self::DirectRegisterDimension220)
-            && matches!(
-                kind,
-                MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
-            )
-        {
+        if matches!(
+            self,
+            Self::DirectRegisterDimension220
+                | Self::DirectRegisterResource220
+                | Self::DirectRegisterAttribute220
+        ) && matches!(
+            kind,
+            MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
+        ) {
             Some(4)
         } else {
             None
@@ -166,6 +171,7 @@ impl DefinedTypeProfile {
     pub(super) const fn direct_reference_kinds(self) -> &'static [MetadataKind] {
         match self {
             Self::RegisterResource220
+            | Self::DirectRegisterResource220
             | Self::DirectRegisterDimension220
             | Self::DirectRegisterAttribute220 => &[
                 MetadataKind::Catalog,
@@ -189,6 +195,7 @@ impl DefinedTypeProfile {
         match self {
             Self::Attribute220
             | Self::RegisterResource220
+            | Self::DirectRegisterResource220
             | Self::RecorderResource220(_)
             | Self::RecorderDimension220(_)
             | Self::RegisterDimension220
@@ -266,6 +273,9 @@ impl ProjectSession {
                         Some(DefinedTypeProfile::DirectRegisterDimension220)
                     }
                     CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
+                    CreationKind::Resource if self.root_version_is("2.20") => {
+                        Some(DefinedTypeProfile::DirectRegisterResource220)
+                    }
                     CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
                     CreationKind::Attribute if self.root_version_is("2.20") => {
                         Some(DefinedTypeProfile::DirectRegisterAttribute220)
@@ -1017,7 +1027,9 @@ fn reference_members<'a>(
         | DefinedTypeProfile::DirectRegisterDimension220 => {
             dimension_reference_members(description)
         }
-        DefinedTypeProfile::RegisterResource220 => resource_reference_members(description),
+        DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
+            resource_reference_members(description)
+        }
         DefinedTypeProfile::RecorderResource220(period) => {
             recorder_resource_reference_members(description, period)
         }
@@ -1530,7 +1542,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::RecorderResource220(period) => {
             recorder_resource_primitive(description, period)
         }
-        DefinedTypeProfile::RegisterResource220 => {
+        DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
             variable_string(description).is_some_and(|length| length > 0)
                 || bounded_decimal(description).is_some()
                 || resource_primitive_composite(description)
