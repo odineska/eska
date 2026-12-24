@@ -85,8 +85,12 @@ pub(super) enum DefinedTypeProfile {
     RegisterAttribute220,
     RegisterDimension220,
     DayIndependentDimension220,
+    MonthIndependentDimension220,
+    MonthIndependentResource220,
+    DayIndependentResource220(bool),
     SecondIndependentDimension220(bool),
     SecondIndependentResource220,
+    SecondRecorderResource220,
     SecondIndependentAttribute220,
     AttributeCatalogReference222,
     IndependentRegisterReference222,
@@ -110,8 +114,12 @@ impl DefinedTypeProfile {
             | Self::RecorderDimension220(_)
             | Self::RegisterDimension220
             | Self::DayIndependentDimension220
+            | Self::MonthIndependentDimension220
+            | Self::MonthIndependentResource220
+            | Self::DayIndependentResource220(_)
             | Self::SecondIndependentDimension220(_)
             | Self::SecondIndependentResource220
+            | Self::SecondRecorderResource220
             | Self::SecondIndependentAttribute220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
@@ -173,21 +181,12 @@ impl ProjectSession {
                 })
             }
             ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
-                recorder_period(item).map(DefinedTypeProfile::RecorderResource220)
+                periodic_resource_profile(item)
             }
             ("2.20", MetadataKind::InformationRegister, None)
                 if kind == CreationKind::Dimension =>
             {
-                recorder_dimension_period(item)
-                    .map(DefinedTypeProfile::RecorderDimension220)
-                    .or_else(|| {
-                        independent_period_without_totals(item, "Day")
-                            .map(|_| DefinedTypeProfile::DayIndependentDimension220)
-                    })
-                    .or_else(|| {
-                        independent_period_without_totals(item, "Second")
-                            .map(DefinedTypeProfile::SecondIndependentDimension220)
-                    })
+                periodic_dimension_profile(item)
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
@@ -850,11 +849,19 @@ fn reference_members<'a>(
         DefinedTypeProfile::DayIndependentDimension220 => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[1, 2])
         }
+        DefinedTypeProfile::MonthIndependentResource220 => {
+            exact_reference_family_members(description, MetadataKind::Catalog, &[5])
+        }
+        DefinedTypeProfile::DayIndependentResource220(_) => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter) => {
             second_dimension_members(description, main_filter)
         }
         DefinedTypeProfile::SecondIndependentResource220 => second_resource_members(description),
-        DefinedTypeProfile::SecondIndependentAttribute220 => {
+        DefinedTypeProfile::SecondRecorderResource220 => {
+            exact_reference_family_members(description, MetadataKind::Catalog, &[1])
+        }
+        DefinedTypeProfile::MonthIndependentDimension220
+        | DefinedTypeProfile::SecondIndependentAttribute220 => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[2])
         }
         DefinedTypeProfile::RegisterAttribute220 => {
@@ -1109,12 +1116,29 @@ fn independent_register(item: Node<'_, '_>) -> bool {
 
 // Periodicity and totals are checked independently of the named type.
 fn independent_period_without_totals(item: Node<'_, '_>, period: &str) -> Option<bool> {
+    independent_period_with_last_total(item, period, "false")
+}
+
+fn independent_period_with_last_total(
+    item: Node<'_, '_>,
+    period: &str,
+    last_total: &str,
+) -> Option<bool> {
+    register_period_filter(item, period, "Independent", last_total)
+}
+
+fn register_period_filter(
+    item: Node<'_, '_>,
+    period: &str,
+    write_mode: &str,
+    last_total: &str,
+) -> Option<bool> {
     let properties = one(item, MD, "Properties")?;
     if has_borrowed_identity(properties)
         || one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar) != Some(period)
-        || one(properties, MD, "WriteMode").and_then(scalar) != Some("Independent")
+        || one(properties, MD, "WriteMode").and_then(scalar) != Some(write_mode)
         || one(properties, MD, "EnableTotalsSliceFirst").and_then(scalar) != Some("false")
-        || one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) != Some("false")
+        || one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) != Some(last_total)
     {
         return None;
     }
@@ -1123,6 +1147,40 @@ fn independent_period_without_totals(item: Node<'_, '_>, period: &str) -> Option
         "false" => Some(false),
         _ => None,
     }
+}
+
+fn periodic_resource_profile(item: Node<'_, '_>) -> Option<DefinedTypeProfile> {
+    if let Some(period) = recorder_period(item) {
+        return Some(DefinedTypeProfile::RecorderResource220(period));
+    }
+    if register_period_filter(item, "Second", "RecorderSubordinate", "false") == Some(false) {
+        Some(DefinedTypeProfile::SecondRecorderResource220)
+    } else if independent_period_without_totals(item, "Month") == Some(true) {
+        Some(DefinedTypeProfile::MonthIndependentResource220)
+    } else if independent_period_without_totals(item, "Day") == Some(true) {
+        Some(DefinedTypeProfile::DayIndependentResource220(false))
+    } else if independent_period_with_last_total(item, "Day", "true") == Some(true) {
+        Some(DefinedTypeProfile::DayIndependentResource220(true))
+    } else {
+        None
+    }
+}
+
+fn periodic_dimension_profile(item: Node<'_, '_>) -> Option<DefinedTypeProfile> {
+    recorder_dimension_period(item)
+        .map(DefinedTypeProfile::RecorderDimension220)
+        .or_else(|| {
+            independent_period_without_totals(item, "Day")
+                .map(|_| DefinedTypeProfile::DayIndependentDimension220)
+        })
+        .or_else(|| {
+            independent_period_without_totals(item, "Second")
+                .map(DefinedTypeProfile::SecondIndependentDimension220)
+        })
+        .or_else(|| {
+            (independent_period_without_totals(item, "Month") == Some(true))
+                .then_some(DefinedTypeProfile::MonthIndependentDimension220)
+        })
 }
 
 fn recorder_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
@@ -1246,8 +1304,10 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::DayRecorderResource222
+        | DefinedTypeProfile::MonthIndependentDimension220
         | DefinedTypeProfile::SecondIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentResource220
+        | DefinedTypeProfile::SecondRecorderResource220
         | DefinedTypeProfile::SecondIndependentAttribute220
         | DefinedTypeProfile::RecorderDimension220(
             RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
@@ -1258,6 +1318,15 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         }
         DefinedTypeProfile::DayIndependentDimension220 => {
             matches!(variable_string(description), Some(36 | 50 | 200))
+        }
+        DefinedTypeProfile::MonthIndependentResource220 => {
+            exact_nonnegative_decimal(description, "15", "2")
+        }
+        DefinedTypeProfile::DayIndependentResource220(false) => {
+            variable_string(description) == Some(150)
+        }
+        DefinedTypeProfile::DayIndependentResource220(true) => {
+            exact_nonnegative_decimal(description, "10", "4")
         }
         DefinedTypeProfile::RegisterAttribute220 => {
             variable_string(description).is_some_and(|length| length > 0)
@@ -1289,6 +1358,13 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                 || primitive_composite(description)
         }
     }
+}
+
+fn exact_nonnegative_decimal(description: Node<'_, '_>, digits: &str, fraction: &str) -> bool {
+    plain_children(description, 2)
+        && one(description, CORE, "Type").is_some_and(|member| is_xs_member(member, "decimal"))
+        && one(description, CORE, "NumberQualifiers")
+            .is_some_and(|q| decimal_qualifiers(q, digits, fraction, &["Nonnegative"]))
 }
 
 // Recorder/periodic resource profiles are proven separately from the

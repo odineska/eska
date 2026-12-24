@@ -5109,6 +5109,220 @@ fn second_independent_resources_and_attributes_do_not_inherit_dimension_rules() 
     );
 }
 
+fn period_named_decimal(digits: u32, fraction: u32, sign: &str) -> String {
+    descriptor(
+        "DefinedType",
+        "SharedReference",
+        6,
+        &format!(
+            "<Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>{digits}</v8:Digits><v8:FractionDigits>{fraction}</v8:FractionDigits><v8:AllowedSign>{sign}</v8:AllowedSign></v8:NumberQualifiers></Type>"
+        ),
+        "",
+    )
+}
+fn period_named_string(length: u32, allowed: &str) -> String {
+    descriptor(
+        "DefinedType",
+        "SharedReference",
+        6,
+        &format!(
+            "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>{allowed}</v8:AllowedLength></v8:StringQualifiers></Type>"
+        ),
+        "",
+    )
+}
+fn assert_named_period_creation(
+    root: &TestDir,
+    owner: &std::path::Path,
+    definition: &std::path::Path,
+    base: &str,
+    kind: &str,
+    value: &str,
+    dimension: &str,
+) {
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    fs::write(owner, base).unwrap();
+    fs::write(definition, value).unwrap();
+    assert!(register_offers_shared_type(root, kind));
+    let mut args = NAMED_DIMENSION_ARGS.to_vec();
+    args[1] = kind;
+    let plan = json_output(root, "en", &args, None, true);
+    assert_eq!(fs::read_to_string(owner).unwrap(), base);
+    fs::write(definition, format!("{value}<!-- stale -->")).unwrap();
+    json_output(root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(owner).unwrap(), base);
+    fs::write(definition, value).unwrap();
+    json_output(root, "en", &apply, Some(&plan), true);
+    let after = fs::read_to_string(owner).unwrap();
+    assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+    assert!(after.contains(dimension));
+    assert_eq!(fs::read_to_string(definition).unwrap(), value);
+}
+
+#[test]
+fn independent_month_and_day_fields_preserve_exact_period_and_totals_profiles() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 10);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let month = fs::read_to_string(&owner).unwrap().replace("Nonperiodical", "Month").replace(
+        "</WriteMode>",
+        "</WriteMode><MainFilterOnPeriod>true</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>",
+    );
+    let day = month.replace(">Month<", ">Day<");
+    let day_total = day.replace(
+        "<EnableTotalsSliceLast>false",
+        "<EnableTotalsSliceLast>true",
+    );
+    let cats = |count| {
+        let members: Vec<String> = (0..count - 1)
+            .map(|i| format!("CatalogRef.Member{:02}", 2 * i))
+            .collect();
+        append_named_reference_members(
+            &single,
+            &members.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    for (base, kind, value) in [
+        (&month, "dimension", cats(2)),
+        (&month, "resource", cats(5)),
+        (
+            &month,
+            "resource",
+            period_named_decimal(15, 2, "Nonnegative"),
+        ),
+        (&day, "resource", period_named_string(150, "Variable")),
+        (
+            &day_total,
+            "resource",
+            period_named_decimal(10, 4, "Nonnegative"),
+        ),
+    ] {
+        assert_named_period_creation(&root, &owner, &definition, base, kind, &value, dimension);
+    }
+    assert_rejected_register_profiles(
+        &root,
+        &owner,
+        &definition,
+        [
+            (month.clone(), "dimension", single.clone()),
+            (month.clone(), "dimension", cats(3)),
+            (month.clone(), "resource", cats(4)),
+            (
+                month.clone(),
+                "resource",
+                period_named_decimal(15, 2, "Any"),
+            ),
+            (
+                month.clone(),
+                "resource",
+                period_named_decimal(10, 4, "Nonnegative"),
+            ),
+            (
+                month.replace("<MainFilterOnPeriod>true", "<MainFilterOnPeriod>false"),
+                "resource",
+                cats(5),
+            ),
+            (
+                month.replace(
+                    "<EnableTotalsSliceLast>false",
+                    "<EnableTotalsSliceLast>true",
+                ),
+                "dimension",
+                cats(2),
+            ),
+            (
+                day.clone(),
+                "resource",
+                period_named_string(149, "Variable"),
+            ),
+            (day.clone(), "resource", period_named_string(150, "Fixed")),
+            (day, "resource", period_named_decimal(10, 4, "Nonnegative")),
+            (
+                day_total.clone(),
+                "resource",
+                period_named_string(150, "Variable"),
+            ),
+            (
+                day_total.clone(),
+                "resource",
+                period_named_decimal(10, 4, "Any"),
+            ),
+            (
+                day_total.replace(
+                    "<EnableTotalsSliceFirst>false",
+                    "<EnableTotalsSliceFirst>true",
+                ),
+                "resource",
+                period_named_decimal(10, 4, "Nonnegative"),
+            ),
+            (day_total, "dimension", cats(2)),
+        ],
+    );
+}
+
+#[test]
+fn second_recorder_resource_requires_single_catalog_and_exact_flags() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 2);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let second = fs::read_to_string(&owner).unwrap()
+        .replace("Nonperiodical", "Second").replace("Independent", "RecorderSubordinate")
+        .replace("</WriteMode>", "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    assert_named_period_creation(
+        &root,
+        &owner,
+        &definition,
+        &second,
+        "resource",
+        &single,
+        dimension,
+    );
+    assert_rejected_register_profiles(
+        &root,
+        &owner,
+        &definition,
+        [
+            (
+                second.clone(),
+                "resource",
+                append_named_reference_members(&single, &["CatalogRef.Member00"]),
+            ),
+            (
+                second.clone(),
+                "resource",
+                single.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+            ),
+            (second.clone(), "dimension", single.clone()),
+            (second.clone(), "attribute", single.clone()),
+            (
+                second.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
+                "resource",
+                single.clone(),
+            ),
+            (
+                second.replace(
+                    "<EnableTotalsSliceFirst>false",
+                    "<EnableTotalsSliceFirst>true",
+                ),
+                "resource",
+                single.clone(),
+            ),
+            (
+                second.replace(
+                    "<EnableTotalsSliceLast>false",
+                    "<EnableTotalsSliceLast>true",
+                ),
+                "resource",
+                single,
+            ),
+        ],
+    );
+}
+
 #[test]
 fn periodic_recorder_dimensions_require_proven_period_and_key_shapes() {
     let root = fixture();
