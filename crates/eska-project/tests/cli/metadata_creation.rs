@@ -4764,6 +4764,79 @@ fn recorder_resources_require_exact_native_period_and_named_type_profiles() {
 }
 
 #[test]
+fn recorder_nonperiodical_dimensions_use_only_verified_document_keys() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "DocumentRef.Sale");
+    declare_reference_members(&root, 38);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let base = fs::read_to_string(&owner)
+        .unwrap()
+        .replace("Independent", "RecorderSubordinate");
+    let composite = |count: usize| {
+        let members: Vec<_> = (0..count - 1)
+            .map(|i| format!("DocumentRef.Member{:02}", 2 * i + 1))
+            .collect();
+        append_named_reference_members(
+            &single,
+            &members.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    let number = |sign, digits| {
+        descriptor(
+            "DefinedType",
+            "SharedReference",
+            6,
+            &named_decimal_xml(sign, digits, 0),
+            "",
+        )
+    };
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for value in [
+        single.clone(),
+        composite(2),
+        composite(3),
+        composite(13),
+        composite(19),
+        number("Nonnegative", 1),
+    ] {
+        fs::write(&owner, &base).unwrap();
+        fs::write(&definition, &value).unwrap();
+        assert!(register_offers_shared_type(&root, "dimension"));
+        let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), base);
+        fs::write(&definition, format!("{value}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), base);
+        fs::write(&definition, &value).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+        assert!(after.contains("<DenyIncompleteValues>false</DenyIncompleteValues>"));
+        assert!(after.contains(dimension));
+        assert_eq!(fs::read_to_string(&definition).unwrap(), value);
+    }
+    for (before, value) in [
+        (base.clone(), composite(4)),
+        (base.clone(), composite(20)),
+        (
+            base.clone(),
+            single.replace("DocumentRef.Sale", "CatalogRef.Goods"),
+        ),
+        (base.clone(), number("Any", 1)),
+        (base.clone(), number("Nonnegative", 2)),
+        (base.replace("Nonperiodical", "Day"), single.clone()),
+        (base.replace("Nonperiodical", "RecorderPosition"), single),
+    ] {
+        fs::write(&owner, &before).unwrap();
+        fs::write(&definition, value).unwrap();
+        assert!(!register_offers_shared_type(&root, "dimension"));
+        json_output(&root, "en", NAMED_DIMENSION_ARGS, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+}
+
+#[test]
 fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
     let root = fixture();
     let source = root.0.join("src");

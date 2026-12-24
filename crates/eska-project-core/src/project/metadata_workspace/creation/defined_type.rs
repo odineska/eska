@@ -81,6 +81,7 @@ pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
     RecorderResource220(RecorderPeriod),
+    RecorderNonperiodicalDimension220,
     RegisterAttribute220,
     RegisterDimension220,
     AttributeCatalogReference222,
@@ -102,6 +103,7 @@ impl DefinedTypeProfile {
             Self::Attribute220
             | Self::RegisterResource220
             | Self::RecorderResource220(_)
+            | Self::RecorderNonperiodicalDimension220
             | Self::RegisterDimension220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
@@ -154,6 +156,12 @@ impl ProjectSession {
             }
             ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
                 recorder_period(item).map(DefinedTypeProfile::RecorderResource220)
+            }
+            ("2.20", MetadataKind::InformationRegister, None)
+                if kind == CreationKind::Dimension
+                    && recorder_period(item) == Some(RecorderPeriod::Nonperiodical) =>
+            {
+                Some(DefinedTypeProfile::RecorderNonperiodicalDimension220)
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
@@ -683,6 +691,32 @@ fn recorder_resource_reference_members<'a>(
     (members[0] != members[1] && members.iter().all(|(kind, _)| *kind == family)).then_some(members)
 }
 
+// For a non-periodical register subordinate to a recorder, the native
+// key includes the dimensions: the same key on a different recorder is
+// still a duplicate. Only the observed document-link shapes are proven.
+fn recorder_nonperiodical_dimension_members<'a>(
+    description: Node<'a, '_>,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let count = description
+        .children()
+        .filter(Node::is_element)
+        .take(20)
+        .count();
+    if !matches!(count, 1 | 2 | 3 | 13 | 19) || !plain_children(description, count) {
+        return None;
+    }
+    let members: Vec<_> = description
+        .children()
+        .filter(Node::is_element)
+        .map(reference_identity)
+        .collect::<Option<_>>()?;
+    (members
+        .iter()
+        .all(|(kind, _)| *kind == MetadataKind::Document)
+        && members.iter().copied().collect::<BTreeSet<_>>().len() == count)
+        .then_some(members)
+}
+
 // Native 8.5.4 controls confirm only one catalog reference or a single
 // catalog/document pair in an independent register, and only the pair
 // for a resource in a Day recorder. Do not inherit XML 2.20 families.
@@ -721,6 +755,9 @@ fn reference_members<'a>(
         DefinedTypeProfile::RegisterResource220 => resource_reference_members(description),
         DefinedTypeProfile::RecorderResource220(period) => {
             recorder_resource_reference_members(description, period)
+        }
+        DefinedTypeProfile::RecorderNonperiodicalDimension220 => {
+            recorder_nonperiodical_dimension_members(description)
         }
         DefinedTypeProfile::RegisterAttribute220 => {
             register_attribute_reference_members(description)
@@ -1087,6 +1124,13 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                         .is_some_and(|member| is_xs_member(member, "decimal"))
                     && one(description, CORE, "NumberQualifiers")
                         .is_some_and(|q| decimal_qualifiers(q, "10", "0", &["Nonnegative"])))
+        }
+        DefinedTypeProfile::RecorderNonperiodicalDimension220 => {
+            plain_children(description, 2)
+                && one(description, CORE, "Type")
+                    .is_some_and(|member| is_xs_member(member, "decimal"))
+                && one(description, CORE, "NumberQualifiers")
+                    .is_some_and(|q| decimal_qualifiers(q, "1", "0", &["Nonnegative"]))
         }
         DefinedTypeProfile::RecorderResource220(period) => {
             recorder_resource_primitive(description, period)
