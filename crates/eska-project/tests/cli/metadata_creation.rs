@@ -4837,6 +4837,101 @@ fn recorder_nonperiodical_dimensions_use_only_verified_document_keys() {
 }
 
 #[test]
+fn day_independent_dimensions_require_exact_period_and_no_slice_totals() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 4);
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let day = fs::read_to_string(&owner).unwrap().replace("Nonperiodical", "Day").replace(
+        "</WriteMode>",
+        "</WriteMode><MainFilterOnPeriod>true</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>",
+    );
+    let no_filter = day.replace("<MainFilterOnPeriod>true", "<MainFilterOnPeriod>false");
+    let compound = append_named_reference_members(&single, &["CatalogRef.Member00"]);
+    let string = |length, allowed| {
+        descriptor(
+            "DefinedType",
+            "SharedReference",
+            6,
+            &format!(
+                "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>{length}</v8:Length><v8:AllowedLength>{allowed}</v8:AllowedLength></v8:StringQualifiers></Type>"
+            ),
+            "",
+        )
+    };
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for base in [&day, &no_filter] {
+        for value in [
+            single.clone(),
+            compound.clone(),
+            string(36, "Variable"),
+            string(50, "Variable"),
+            string(200, "Variable"),
+        ] {
+            fs::write(&owner, base).unwrap();
+            fs::write(&definition, &value).unwrap();
+            assert!(register_offers_shared_type(&root, "dimension"));
+            let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+            fs::write(&definition, format!("{value}<!-- stale -->")).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+            fs::write(&definition, &value).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            let after = fs::read_to_string(&owner).unwrap();
+            assert!(after.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
+            assert!(after.contains(dimension));
+            assert_eq!(fs::read_to_string(&definition).unwrap(), value);
+        }
+    }
+    let rejected = [
+        (day.clone(), "dimension", string(35, "Variable")),
+        (day.clone(), "dimension", string(36, "Fixed")),
+        (
+            day.clone(),
+            "dimension",
+            single.replace("CatalogRef.Goods", "DocumentRef.Sale"),
+        ),
+        (
+            day.clone(),
+            "dimension",
+            append_named_reference_members(&compound, &["CatalogRef.Member02"]),
+        ),
+        (
+            day.replace(
+                "<EnableTotalsSliceFirst>false",
+                "<EnableTotalsSliceFirst>true",
+            ),
+            "dimension",
+            single.clone(),
+        ),
+        (
+            day.replace(
+                "<EnableTotalsSliceLast>false",
+                "<EnableTotalsSliceLast>true",
+            ),
+            "dimension",
+            single.clone(),
+        ),
+        (
+            day.replace("<MainFilterOnPeriod>true</MainFilterOnPeriod>", ""),
+            "dimension",
+            single.clone(),
+        ),
+        (day.replace(">Day<", ">Month<"), "dimension", single.clone()),
+        (
+            day.replace("Independent", "RecorderSubordinate"),
+            "dimension",
+            single.clone(),
+        ),
+        (day.clone(), "resource", compound),
+        (day, "attribute", single),
+    ];
+    assert_rejected_register_profiles(&root, &owner, &definition, rejected);
+}
+
+#[test]
 fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
     let root = fixture();
     let source = root.0.join("src");

@@ -84,6 +84,7 @@ pub(super) enum DefinedTypeProfile {
     RecorderNonperiodicalDimension220,
     RegisterAttribute220,
     RegisterDimension220,
+    DayIndependentDimension220,
     AttributeCatalogReference222,
     IndependentRegisterReference222,
     DayRecorderResource222,
@@ -105,6 +106,7 @@ impl DefinedTypeProfile {
             | Self::RecorderResource220(_)
             | Self::RecorderNonperiodicalDimension220
             | Self::RegisterDimension220
+            | Self::DayIndependentDimension220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
@@ -162,6 +164,11 @@ impl ProjectSession {
                     && recorder_period(item) == Some(RecorderPeriod::Nonperiodical) =>
             {
                 Some(DefinedTypeProfile::RecorderNonperiodicalDimension220)
+            }
+            ("2.20", MetadataKind::InformationRegister, None)
+                if kind == CreationKind::Dimension && day_independent_without_totals(item) =>
+            {
+                Some(DefinedTypeProfile::DayIndependentDimension220)
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
@@ -680,29 +687,23 @@ fn recorder_resource_reference_members<'a>(
         RecorderPeriod::Day => MetadataKind::Document,
         _ => return None,
     };
-    if !plain_children(description, 2) {
-        return None;
-    }
-    let members: Vec<_> = description
-        .children()
-        .filter(Node::is_element)
-        .map(reference_identity)
-        .collect::<Option<_>>()?;
-    (members[0] != members[1] && members.iter().all(|(kind, _)| *kind == family)).then_some(members)
+    exact_reference_family_members(description, family, &[2])
 }
 
-// For a non-periodical register subordinate to a recorder, the native
-// key includes the dimensions: the same key on a different recorder is
-// still a duplicate. Only the observed document-link shapes are proven.
-fn recorder_nonperiodical_dimension_members<'a>(
+// The caller provides only independently verified member counts and a
+// single reference family. Bound the scan before reading member targets.
+fn exact_reference_family_members<'a>(
     description: Node<'a, '_>,
+    family: MetadataKind,
+    counts: &[usize],
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let limit = counts.iter().copied().max()?;
     let count = description
         .children()
         .filter(Node::is_element)
-        .take(20)
+        .take(limit + 1)
         .count();
-    if !matches!(count, 1 | 2 | 3 | 13 | 19) || !plain_children(description, count) {
+    if !counts.contains(&count) || !plain_children(description, count) {
         return None;
     }
     let members: Vec<_> = description
@@ -710,9 +711,7 @@ fn recorder_nonperiodical_dimension_members<'a>(
         .filter(Node::is_element)
         .map(reference_identity)
         .collect::<Option<_>>()?;
-    (members
-        .iter()
-        .all(|(kind, _)| *kind == MetadataKind::Document)
+    (members.iter().all(|(kind, _)| *kind == family)
         && members.iter().copied().collect::<BTreeSet<_>>().len() == count)
         .then_some(members)
 }
@@ -757,7 +756,12 @@ fn reference_members<'a>(
             recorder_resource_reference_members(description, period)
         }
         DefinedTypeProfile::RecorderNonperiodicalDimension220 => {
-            recorder_nonperiodical_dimension_members(description)
+            // On a non-periodical recorder, equal dimensions still form
+            // a duplicate key even across different recorders.
+            exact_reference_family_members(description, MetadataKind::Document, &[1, 2, 3, 13, 19])
+        }
+        DefinedTypeProfile::DayIndependentDimension220 => {
+            exact_reference_family_members(description, MetadataKind::Catalog, &[1, 2])
         }
         DefinedTypeProfile::RegisterAttribute220 => {
             register_attribute_reference_members(description)
@@ -1009,6 +1013,22 @@ fn independent_register(item: Node<'_, '_>) -> bool {
     })
 }
 
+// Do not infer a periodic profile from the non-periodical one. Native
+// Day controls exercised both values of MainFilterOnPeriod without totals.
+fn day_independent_without_totals(item: Node<'_, '_>) -> bool {
+    one(item, MD, "Properties").is_some_and(|properties| {
+        !has_borrowed_identity(properties)
+            && one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar) == Some("Day")
+            && one(properties, MD, "WriteMode").and_then(scalar) == Some("Independent")
+            && matches!(
+                one(properties, MD, "MainFilterOnPeriod").and_then(scalar),
+                Some("true" | "false")
+            )
+            && one(properties, MD, "EnableTotalsSliceFirst").and_then(scalar) == Some("false")
+            && one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) == Some("false")
+    })
+}
+
 fn recorder_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
     let properties = one(item, MD, "Properties")?;
     if has_borrowed_identity(properties)
@@ -1115,6 +1135,9 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::RegisterDimension220 => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
+        }
+        DefinedTypeProfile::DayIndependentDimension220 => {
+            matches!(variable_string(description), Some(36 | 50 | 200))
         }
         DefinedTypeProfile::RegisterAttribute220 => {
             variable_string(description).is_some_and(|length| length > 0)
