@@ -2358,6 +2358,139 @@ fn document_and_catalog_columns_can_preserve_supported_named_types() {
     }
 }
 
+const DIRECT_RESOURCE_SCHEMA: &[&str] = &[
+    "create-schema",
+    "--owner",
+    "information-register:Codes",
+    "--kind",
+    "resource",
+];
+
+fn direct_resource_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut full = vec![
+        "add",
+        "resource",
+        "--owner",
+        "information-register:Codes",
+        "--name",
+        "NewValue",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    full.extend_from_slice(args);
+    full
+}
+
+#[test]
+fn own_nonperiodical_resources_offer_direct_scalar_types_without_named_definitions() {
+    let root = fixture();
+    let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";
+    let owner = declare_codes_register(&root, dimension);
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(schema["result"]["references"], json!([]));
+    assert_eq!(
+        schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        schema["result"]["capabilities"]["limits"]["numberDigitsMin"],
+        1
+    );
+    for (args, marker) in [
+        (vec!["--type", "boolean"], "<v8:Type>xs:boolean</v8:Type>"),
+        (
+            vec!["--type", "string", "--length", "1024"],
+            "<v8:Length>1024</v8:Length>",
+        ),
+        (
+            vec!["--type", "string", "--length", "0"],
+            "<v8:Length>0</v8:Length>",
+        ),
+        (
+            vec!["--type", "string", "--length", "100", "--fixed-length"],
+            "<v8:AllowedLength>Fixed</v8:AllowedLength>",
+        ),
+        (
+            vec![
+                "--type",
+                "number",
+                "--digits",
+                "38",
+                "--fraction-digits",
+                "38",
+                "--nonnegative",
+            ],
+            "<v8:FractionDigits>38</v8:FractionDigits>",
+        ),
+        (
+            vec!["--type", "date", "--date-fractions", "time"],
+            "<v8:DateFractions>Time</v8:DateFractions>",
+        ),
+    ] {
+        fs::write(&owner, &before).unwrap();
+        let args = direct_resource_args(&args);
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        assert!(
+            plan["result"]["prepared"]
+                .get("definedTypeSnapshot")
+                .is_none_or(Value::is_null)
+        );
+        json_output(
+            &root,
+            "en",
+            &["add", "--plan", "-", "--no-input", "--format", "json"],
+            Some(&plan),
+            true,
+        );
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(after.contains(marker) && after.contains(dimension));
+        assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+    }
+}
+#[test]
+fn direct_resource_rejects_unverified_qualifiers_and_owner_profiles() {
+    let root = fixture();
+    let owner = declare_codes_register(
+        &root,
+        "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>",
+    );
+    let before = fs::read_to_string(&owner).unwrap();
+    fs::write(&owner, &before).unwrap();
+    for args in [
+        vec!["--type", "number", "--digits", "0"],
+        vec!["--type", "number", "--digits", "39"],
+        vec!["--type", "string", "--length", "1025"],
+        vec!["--type", "string", "--length", "0", "--fixed-length"],
+    ] {
+        let args = direct_resource_args(&args);
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    for other in [
+        before.replace("Nonperiodical", "Day"),
+        before.replace("Independent", "RecorderSubordinate"),
+        before.replace("2.20", "2.22"),
+    ] {
+        fs::write(&owner, &other).unwrap();
+        let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        assert_eq!(
+            schema["result"]["capabilities"]["primitiveTypes"],
+            json!([])
+        );
+        let args = direct_resource_args(&["--type", "boolean"]);
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), other);
+    }
+}
+
 #[test]
 fn only_independent_nonperiodical_resources_accept_one_named_reference() {
     let root = fixture();

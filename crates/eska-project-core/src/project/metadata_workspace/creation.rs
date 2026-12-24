@@ -173,13 +173,13 @@ impl ProjectSession {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
             Err(error) => return Err(EditError::Io(error).into()),
         };
-        let named_only = object.kind == MetadataKind::InformationRegister;
-        let defined_profile = (named_only || include_defined_types)
+        let register_field = object.kind == MetadataKind::InformationRegister;
+        let defined_profile = (register_field || include_defined_types)
             .then(|| {
                 self.defined_type_profile(
                     owner,
                     &input,
-                    requested_kind.unwrap_or(if named_only {
+                    requested_kind.unwrap_or(if register_field {
                         CreationKind::Resource
                     } else {
                         CreationKind::Attribute
@@ -187,14 +187,16 @@ impl ProjectSession {
                 )
             })
             .flatten();
-        let mut writable = (!named_only || defined_profile.is_some())
+        let direct_resource_primitives = defined_profile
+            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_resource_primitives);
+        let mut writable = (!register_field || defined_profile.is_some())
             && lease_available
             && self.can_edit(owner, &location.path)?
             && !std::fs::metadata(self.project().source().join(&location.path))
                 .map_err(EditError::Io)?
                 .permissions()
                 .readonly();
-        let mut references = if named_only {
+        let mut references = if register_field {
             Vec::new()
         } else {
             self.creation_references()
@@ -207,13 +209,17 @@ impl ProjectSession {
         }
         let mut capabilities = metadata_create::capabilities();
         if requested_kind == Some(CreationKind::Dimension)
-            || (named_only && requested_kind == Some(CreationKind::Attribute))
+            || (register_field && requested_kind == Some(CreationKind::Attribute))
         {
             capabilities.kinds.clone_from(&kinds);
         }
-        if named_only {
-            capabilities.primitive_types.clear();
-            writable &= !include_defined_types || !references.is_empty();
+        if register_field {
+            if direct_resource_primitives {
+                capabilities.limits.number_digits_min = 1;
+            } else {
+                capabilities.primitive_types.clear();
+                writable &= !include_defined_types || !references.is_empty();
+            }
         }
         let languages = self.creation_languages()?;
         Ok(CreationSchema {

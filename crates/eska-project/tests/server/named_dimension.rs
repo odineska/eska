@@ -158,3 +158,50 @@ fn defined_register_attribute_negotiates_minor_and_preserves_old_resource_discov
         client.finish();
     }
 }
+
+#[test]
+fn direct_resource_discovery_and_preview_without_defined_types() {
+    let stand = named_dimension_fixture();
+    let config = stand.0.join("src/Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("<DefinedType>SharedReference</DefinedType>", ""),
+    )
+    .unwrap();
+    fs::remove_file(stand.0.join("src/DefinedTypes/SharedReference.xml")).unwrap();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"direct-resource","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(schema["kinds"], json!(["resource"]));
+    assert_eq!(schema["writable"], true);
+    assert_eq!(schema["references"], json!([]));
+    assert_eq!(
+        schema["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Enabled","types":[{"kind":"boolean"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] = json!([{"kind":"boolean"},{"kind":"string","length":10}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/resource:Enabled"));
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("<v8:Type>xs:boolean</v8:Type>"));
+    assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+    client.finish();
+}

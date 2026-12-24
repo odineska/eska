@@ -106,6 +106,11 @@ pub(super) enum RecorderPeriod {
 }
 
 impl DefinedTypeProfile {
+    // Native direct scalar resources are verified only for this own XML 2.20 profile.
+    pub(super) const fn supports_direct_resource_primitives(self) -> bool {
+        matches!(self, Self::RegisterResource220)
+    }
+
     const fn xml_version(self) -> &'static str {
         match self {
             Self::Attribute220
@@ -225,7 +230,7 @@ impl ProjectSession {
         request: &CreateRequest,
         input: &str,
     ) -> Result<Option<DefinedChoice>, CreationError> {
-        let named_required = matches!(
+        let register_field = matches!(
             request.kind,
             CreationKind::Resource | CreationKind::Dimension
         ) || (request.kind == CreationKind::Attribute
@@ -233,7 +238,7 @@ impl ProjectSession {
                 .objects
                 .get(&request.owner)
                 .is_some_and(|owner| owner.kind == MetadataKind::InformationRegister));
-        let choice = if (request.kind == CreationKind::Attribute || named_required)
+        let choice = if (request.kind == CreationKind::Attribute || register_field)
             && let [CreateType::Reference { object }] = request.types.as_slice()
             && self
                 .objects
@@ -245,11 +250,33 @@ impl ProjectSession {
         } else {
             None
         };
-        if named_required && choice.is_none() {
-            return Err(CreationError::Invalid {
-                field: "types",
-                reason: "unknown_reference",
-            });
+        if register_field && choice.is_none() {
+            let direct_primitive = matches!(
+                request.types.as_slice(),
+                [CreateType::String { .. }
+                    | CreateType::Boolean {}
+                    | CreateType::Date { .. }
+                    | CreateType::Number { .. }]
+            );
+            if !direct_primitive
+                || !self
+                    .defined_type_profile(&request.owner, input, request.kind)
+                    .is_some_and(DefinedTypeProfile::supports_direct_resource_primitives)
+            {
+                return Err(CreationError::Invalid {
+                    field: "types",
+                    reason: "unknown_reference",
+                });
+            }
+            if matches!(
+                request.types.as_slice(),
+                [CreateType::Number { digits: 0, .. }]
+            ) {
+                return Err(CreationError::Invalid {
+                    field: "types",
+                    reason: "number_qualifiers",
+                });
+            }
         }
         Ok(choice)
     }
