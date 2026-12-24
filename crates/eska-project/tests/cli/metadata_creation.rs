@@ -4932,6 +4932,96 @@ fn day_independent_dimensions_require_exact_period_and_no_slice_totals() {
 }
 
 #[test]
+fn second_independent_dimensions_validate_real_compositions_and_filter_mode() {
+    let root = fixture();
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    declare_reference_members(&root, 660);
+    let owner = declare_codes_register(
+        &root,
+        "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>",
+    );
+    let second = fs::read_to_string(&owner).unwrap().replace("Nonperiodical","Second").replace(
+        "</WriteMode>",
+        "</WriteMode><MainFilterOnPeriod>true</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>",
+    );
+    let without_filter = second.replace("<MainFilterOnPeriod>true", "<MainFilterOnPeriod>false");
+    let members = |catalogs, documents| {
+        let mut values: Vec<String> = (0..catalogs)
+            .map(|i| format!("CatalogRef.Member{:02}", 2 * i))
+            .collect();
+        values.extend((0..documents).map(|i| format!("DocumentRef.Member{:02}", 2 * i + 1)));
+        let first = values.remove(0);
+        append_named_reference_members(
+            &single.replace("CatalogRef.Goods", &first),
+            &values.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (base, catalogs, documents) in [
+        (&second, 0, 1),
+        (&without_filter, 5, 0),
+        (&second, 4, 43),
+        (&second, 330, 0),
+        (&second, 0, 4),
+        (&second, 2, 0),
+    ] {
+        let value = members(catalogs, documents);
+        fs::write(&owner, base).unwrap();
+        fs::write(&definition, &value).unwrap();
+        assert!(register_offers_shared_type(&root, "dimension"));
+        let plan = json_output(&root, "en", NAMED_DIMENSION_ARGS, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+        if catalogs + documents > 1 {
+            assert_eq!(
+                plan["result"]["prepared"]["referenceSnapshots"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                catalogs + documents
+            );
+        }
+        fs::write(&definition, format!("{value}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), *base);
+        fs::write(&definition, &value).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(
+            fs::read_to_string(&owner)
+                .unwrap()
+                .contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>")
+        );
+        assert_eq!(fs::read_to_string(&definition).unwrap(), value);
+    }
+    assert_rejected_register_profiles(
+        &root,
+        &owner,
+        &definition,
+        [
+            (second.clone(), "dimension", members(5, 0)),
+            (without_filter, "dimension", members(2, 0)),
+            (second.clone(), "dimension", members(3, 44)),
+            (second.clone(), "dimension", members(0, 3)),
+            (second.clone(), "dimension", members(1, 0)),
+            (
+                second.replace(
+                    "<EnableTotalsSliceLast>false",
+                    "<EnableTotalsSliceLast>true",
+                ),
+                "dimension",
+                members(2, 0),
+            ),
+            (
+                second.replace("Independent", "RecorderSubordinate"),
+                "dimension",
+                members(2, 0),
+            ),
+            (second.clone(), "resource", members(0, 4)),
+            (second, "attribute", members(2, 0)),
+        ],
+    );
+}
+
+#[test]
 fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
     let root = fixture();
     let source = root.0.join("src");

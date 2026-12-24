@@ -85,6 +85,7 @@ pub(super) enum DefinedTypeProfile {
     RegisterAttribute220,
     RegisterDimension220,
     DayIndependentDimension220,
+    SecondIndependentDimension220(bool),
     AttributeCatalogReference222,
     IndependentRegisterReference222,
     DayRecorderResource222,
@@ -107,6 +108,7 @@ impl DefinedTypeProfile {
             | Self::RecorderNonperiodicalDimension220
             | Self::RegisterDimension220
             | Self::DayIndependentDimension220
+            | Self::SecondIndependentDimension220(_)
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
@@ -166,9 +168,16 @@ impl ProjectSession {
                 Some(DefinedTypeProfile::RecorderNonperiodicalDimension220)
             }
             ("2.20", MetadataKind::InformationRegister, None)
-                if kind == CreationKind::Dimension && day_independent_without_totals(item) =>
+                if kind == CreationKind::Dimension
+                    && independent_period_without_totals(item, "Day").is_some() =>
             {
                 Some(DefinedTypeProfile::DayIndependentDimension220)
+            }
+            ("2.20", MetadataKind::InformationRegister, None)
+                if kind == CreationKind::Dimension =>
+            {
+                independent_period_without_totals(item, "Second")
+                    .map(DefinedTypeProfile::SecondIndependentDimension220)
             }
             ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
                 match kind {
@@ -690,11 +699,10 @@ fn recorder_resource_reference_members<'a>(
     exact_reference_family_members(description, family, &[2])
 }
 
-// The caller provides only independently verified member counts and a
-// single reference family. Bound the scan before reading member targets.
-fn exact_reference_family_members<'a>(
+// Bound the scan before reading member targets. Each caller provides
+// independently proven counts; no duplicate type identities are accepted.
+fn exact_reference_members<'a>(
     description: Node<'a, '_>,
-    family: MetadataKind,
     counts: &[usize],
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
     let limit = counts.iter().copied().max()?;
@@ -711,9 +719,42 @@ fn exact_reference_family_members<'a>(
         .filter(Node::is_element)
         .map(reference_identity)
         .collect::<Option<_>>()?;
-    (members.iter().all(|(kind, _)| *kind == family)
-        && members.iter().copied().collect::<BTreeSet<_>>().len() == count)
+    (members.iter().copied().collect::<BTreeSet<_>>().len() == count).then_some(members)
+}
+
+fn exact_reference_family_members<'a>(
+    description: Node<'a, '_>,
+    family: MetadataKind,
+    counts: &[usize],
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    let members = exact_reference_members(description, counts)?;
+    members
+        .iter()
+        .all(|(kind, _)| *kind == family)
         .then_some(members)
+}
+
+// Native second-period controls verified only the observed shapes with
+// each MainFilterOnPeriod mode, including the 330-catalog real-world type.
+fn second_dimension_members<'a>(
+    description: Node<'a, '_>,
+    main_filter: bool,
+) -> Option<Vec<(MetadataKind, &'a str)>> {
+    if !main_filter {
+        return exact_reference_family_members(description, MetadataKind::Catalog, &[5]);
+    }
+    let members = exact_reference_members(description, &[1, 2, 4, 47, 330])?;
+    let catalogs = members
+        .iter()
+        .filter(|(kind, _)| *kind == MetadataKind::Catalog)
+        .count();
+    let documents = members
+        .iter()
+        .filter(|(kind, _)| *kind == MetadataKind::Document)
+        .count();
+    let valid = catalogs + documents == members.len()
+        && matches!((catalogs, documents), (0, 1 | 4) | (2 | 330, 0) | (4, 43));
+    valid.then_some(members)
 }
 
 // Native 8.5.4 controls confirm only one catalog reference or a single
@@ -762,6 +803,9 @@ fn reference_members<'a>(
         }
         DefinedTypeProfile::DayIndependentDimension220 => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[1, 2])
+        }
+        DefinedTypeProfile::SecondIndependentDimension220(main_filter) => {
+            second_dimension_members(description, main_filter)
         }
         DefinedTypeProfile::RegisterAttribute220 => {
             register_attribute_reference_members(description)
@@ -1013,20 +1057,22 @@ fn independent_register(item: Node<'_, '_>) -> bool {
     })
 }
 
-// Do not infer a periodic profile from the non-periodical one. Native
-// Day controls exercised both values of MainFilterOnPeriod without totals.
-fn day_independent_without_totals(item: Node<'_, '_>) -> bool {
-    one(item, MD, "Properties").is_some_and(|properties| {
-        !has_borrowed_identity(properties)
-            && one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar) == Some("Day")
-            && one(properties, MD, "WriteMode").and_then(scalar) == Some("Independent")
-            && matches!(
-                one(properties, MD, "MainFilterOnPeriod").and_then(scalar),
-                Some("true" | "false")
-            )
-            && one(properties, MD, "EnableTotalsSliceFirst").and_then(scalar) == Some("false")
-            && one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) == Some("false")
-    })
+// Periodicity and totals are checked independently of the named type.
+fn independent_period_without_totals(item: Node<'_, '_>, period: &str) -> Option<bool> {
+    let properties = one(item, MD, "Properties")?;
+    if has_borrowed_identity(properties)
+        || one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar) != Some(period)
+        || one(properties, MD, "WriteMode").and_then(scalar) != Some("Independent")
+        || one(properties, MD, "EnableTotalsSliceFirst").and_then(scalar) != Some("false")
+        || one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) != Some("false")
+    {
+        return None;
+    }
+    match one(properties, MD, "MainFilterOnPeriod").and_then(scalar)? {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 fn recorder_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
@@ -1131,7 +1177,8 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
     match profile {
         DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
-        | DefinedTypeProfile::DayRecorderResource222 => false,
+        | DefinedTypeProfile::DayRecorderResource222
+        | DefinedTypeProfile::SecondIndependentDimension220(_) => false,
         DefinedTypeProfile::RegisterDimension220 => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
