@@ -7,9 +7,9 @@ use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     ProjectType,
     metadata_create::{
-        self, CreateRequest, CreateType, CreationError, CreationIdentity, CreationKind,
-        CreationLanguage, CreationPlan, CreationReference, CreationResult, CreationSchema,
-        PreparedCreate,
+        self, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationIdentity,
+        CreationKind, CreationLanguage, CreationPlan, CreationReference, CreationResult,
+        CreationSchema, PreparedCreate,
     },
     metadata_edit::{EditError, snapshot, types},
     metadata_model::{MetadataKind, MetadataValue, ObjectId, PropertyKey},
@@ -223,15 +223,10 @@ impl ProjectSession {
         {
             capabilities.kinds.clone_from(&kinds);
         }
-        if register_field {
-            if let Some(profile) =
-                defined_profile.filter(|profile| profile.supports_direct_primitives())
-            {
-                profile.configure_direct_primitives(&mut capabilities);
-            } else {
-                capabilities.primitive_types.clear();
-                writable &= !include_defined_types || !references.is_empty();
-            }
+        if register_field
+            && !self.configure_register_creation_types(&mut capabilities, defined_profile)
+        {
+            writable &= !include_defined_types || !references.is_empty();
         }
         if !register_field
             && kinds.contains(&CreationKind::Attribute)
@@ -251,6 +246,29 @@ impl ProjectSession {
             references,
             languages,
         })
+    }
+
+    /// Returns whether the exact register profile has direct type choices.
+    fn configure_register_creation_types(
+        &self,
+        capabilities: &mut CreationCapabilities,
+        profile: Option<defined_type::DefinedTypeProfile>,
+    ) -> bool {
+        if let Some(profile) = profile.filter(|profile| profile.supports_direct_primitives()) {
+            profile.configure_direct_primitives(capabilities);
+        } else if profile
+            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_recorder_number)
+            && self.root_version_is("2.20")
+        {
+            capabilities
+                .primitive_types
+                .retain(|choice| matches!(choice.default, CreateType::Number { .. }));
+            capabilities.limits.number_digits_min = 1;
+        } else {
+            capabilities.primitive_types.clear();
+            return false;
+        }
+        true
     }
 
     fn creation_direct_references(

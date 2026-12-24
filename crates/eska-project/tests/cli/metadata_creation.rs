@@ -6686,3 +6686,86 @@ fn special_object_attributes_require_exact_configuration_version() {
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
 }
+
+#[test]
+fn recorder_direct_numbers_require_verified_period_flags_not_named_types() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, "");
+    let base = fs::read_to_string(&owner).unwrap().replace("Independent", "RecorderSubordinate").replace("</WriteMode>", "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    let args = direct_resource_args(&[
+        "--type",
+        "number",
+        "--digits",
+        "15",
+        "--fraction-digits",
+        "2",
+        "--nonnegative",
+    ]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for period in [
+        "Nonperiodical",
+        "Day",
+        "Month",
+        "RecorderPosition",
+        "Second",
+    ] {
+        let before = base.replace("Nonperiodical", period);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        let choices = schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["default"]["kind"], "number");
+        assert_eq!(schema["result"]["writable"], true);
+        assert_eq!(
+            schema["result"]["capabilities"]["limits"]["numberDigitsMin"],
+            1
+        );
+        for values in [
+            vec!["--type", "boolean"],
+            vec!["--type", "number", "--digits", "0"],
+            vec![
+                "--type",
+                "number",
+                "--digits",
+                "1",
+                "--fraction-digits",
+                "2",
+            ],
+        ] {
+            json_output(&root, "en", &direct_resource_args(&values), None, false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        assert!(
+            plan["result"]["prepared"]
+                .get("definedTypeSnapshot")
+                .is_none()
+        );
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(
+            after.contains("<v8:Type>xs:decimal</v8:Type>")
+                && after.contains("<v8:AllowedSign>Nonnegative</v8:AllowedSign>")
+        );
+        assert!(!after.contains("TypeSet"));
+    }
+    for marker in [
+        "MainFilterOnPeriod",
+        "EnableTotalsSliceFirst",
+        "EnableTotalsSliceLast",
+    ] {
+        let changed = base.replace(&format!("<{marker}>false"), &format!("<{marker}>true"));
+        fs::write(&owner, &changed).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+    }
+    fs::write(&owner, &base).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let source = fs::read_to_string(&config).unwrap();
+    fs::write(&config, source.replace("2.20", "2.22")).unwrap();
+    json_output(&root, "en", &args, None, false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), base);
+}

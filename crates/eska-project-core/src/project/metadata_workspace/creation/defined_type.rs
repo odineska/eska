@@ -85,7 +85,7 @@ pub(super) enum DefinedTypeProfile {
     Attribute220,
     RegisterResource220,
     DirectRegisterResource220,
-    RecorderResource220(RecorderPeriod),
+    RecorderResource220(RecorderPeriod, bool),
     RecorderDimension220(RecorderPeriod),
     RegisterAttribute220,
     DirectRegisterAttribute220,
@@ -123,6 +123,13 @@ impl DefinedTypeProfile {
                 | Self::IndependentRegisterResource222
                 | Self::DirectRegisterDimension220
                 | Self::DirectRegisterAttribute220
+        )
+    }
+
+    pub(super) const fn supports_direct_recorder_number(self) -> bool {
+        matches!(
+            self,
+            Self::RecorderResource220(_, true) | Self::SecondRecorderResource220
         )
     }
 
@@ -232,7 +239,7 @@ impl DefinedTypeProfile {
             Self::Attribute220
             | Self::RegisterResource220
             | Self::DirectRegisterResource220
-            | Self::RecorderResource220(_)
+            | Self::RecorderResource220(..)
             | Self::RecorderDimension220(_)
             | Self::RegisterDimension220
             | Self::DirectRegisterDimension220
@@ -415,67 +422,79 @@ impl ProjectSession {
             None
         };
         if register_field && choice.is_none() {
-            let direct_primitive = matches!(
-                request.types.as_slice(),
-                [CreateType::String { .. }
-                    | CreateType::Boolean {}
-                    | CreateType::Date { .. }
-                    | CreateType::Number { .. }]
-            );
-            let profile = self.defined_type_profile(&request.owner, input, request.kind);
-            let direct_reference = profile.is_some_and(|profile| {
-                let mut kinds = request.types.iter().map(|value| {
-                    let CreateType::Reference { object } = value else {
-                        return None;
-                    };
-                    self.objects
-                        .get(object)
-                        .filter(|item| {
-                            item.parent.is_none()
-                                && profile.supports_direct_field_reference(item.kind)
-                        })
-                        .map(|item| item.kind)
-                });
-                let Some(Some(first)) = kinds.next() else {
-                    return false;
-                };
-                if request.types.len() == 1 {
-                    return true;
-                }
-                profile
-                    .same_family_reference_limit(first)
-                    .is_some_and(|limit| request.types.len() <= limit)
-                    && kinds.all(|kind| kind == Some(first))
-            });
-            if !(direct_reference
-                || direct_primitive
-                    && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))
-            {
-                return Err(CreationError::Invalid {
-                    field: "types",
-                    reason: "unknown_reference",
-                });
-            }
-            if profile == Some(DefinedTypeProfile::DirectRegisterDimension220)
-                && let [CreateType::String { length, .. }] = request.types.as_slice()
-                && !(DIRECT_DIMENSION_STRING_MIN..=DIRECT_DIMENSION_STRING_MAX).contains(length)
-            {
-                return Err(CreationError::Invalid {
-                    field: "types",
-                    reason: "string_length",
-                });
-            }
-            if matches!(
-                request.types.as_slice(),
-                [CreateType::Number { digits: 0, .. }]
-            ) {
-                return Err(CreationError::Invalid {
-                    field: "types",
-                    reason: "number_qualifiers",
-                });
-            }
+            self.validate_direct_register_creation(request, input)?;
         }
         Ok(choice)
+    }
+
+    fn validate_direct_register_creation(
+        &self,
+        request: &CreateRequest,
+        input: &str,
+    ) -> Result<(), CreationError> {
+        let direct_primitive = matches!(
+            request.types.as_slice(),
+            [CreateType::String { .. }
+                | CreateType::Boolean {}
+                | CreateType::Date { .. }
+                | CreateType::Number { .. }]
+        );
+        let profile = self.defined_type_profile(&request.owner, input, request.kind);
+        let direct_reference = profile.is_some_and(|profile| {
+            let mut kinds = request.types.iter().map(|value| {
+                let CreateType::Reference { object } = value else {
+                    return None;
+                };
+                self.objects
+                    .get(object)
+                    .filter(|item| {
+                        item.parent.is_none() && profile.supports_direct_field_reference(item.kind)
+                    })
+                    .map(|item| item.kind)
+            });
+            let Some(Some(first)) = kinds.next() else {
+                return false;
+            };
+            if request.types.len() == 1 {
+                return true;
+            }
+            profile
+                .same_family_reference_limit(first)
+                .is_some_and(|limit| request.types.len() <= limit)
+                && kinds.all(|kind| kind == Some(first))
+        });
+        let direct_number = matches!(request.types.as_slice(), [CreateType::Number { .. }])
+            && profile.is_some_and(DefinedTypeProfile::supports_direct_recorder_number)
+            && self.root_version_is("2.20");
+        if !(direct_reference
+            || direct_number
+            || direct_primitive
+                && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))
+        {
+            return Err(CreationError::Invalid {
+                field: "types",
+                reason: "unknown_reference",
+            });
+        }
+        if profile == Some(DefinedTypeProfile::DirectRegisterDimension220)
+            && let [CreateType::String { length, .. }] = request.types.as_slice()
+            && !(DIRECT_DIMENSION_STRING_MIN..=DIRECT_DIMENSION_STRING_MAX).contains(length)
+        {
+            return Err(CreationError::Invalid {
+                field: "types",
+                reason: "string_length",
+            });
+        }
+        if matches!(
+            request.types.as_slice(),
+            [CreateType::Number { digits: 0, .. }]
+        ) {
+            return Err(CreationError::Invalid {
+                field: "types",
+                reason: "number_qualifiers",
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn defined_choice(
@@ -1089,7 +1108,7 @@ fn reference_members<'a>(
         DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
             resource_reference_members(description)
         }
-        DefinedTypeProfile::RecorderResource220(period) => {
+        DefinedTypeProfile::RecorderResource220(period, _) => {
             recorder_resource_reference_members(description, period)
         }
         DefinedTypeProfile::RecorderDimension220(period) => {
@@ -1402,7 +1421,19 @@ fn register_period_filter(
 
 fn periodic_resource_profile(item: Node<'_, '_>) -> Option<DefinedTypeProfile> {
     if let Some(period) = recorder_period(item) {
-        return Some(DefinedTypeProfile::RecorderResource220(period));
+        let direct_number = one(item, MD, "Properties").is_some_and(|properties| {
+            [
+                "MainFilterOnPeriod",
+                "EnableTotalsSliceFirst",
+                "EnableTotalsSliceLast",
+            ]
+            .iter()
+            .all(|name| one(properties, MD, name).and_then(scalar) == Some("false"))
+        });
+        return Some(DefinedTypeProfile::RecorderResource220(
+            period,
+            direct_number,
+        ));
     }
     if register_period_filter(item, "Second", "RecorderSubordinate", "false") == Some(false) {
         Some(DefinedTypeProfile::SecondRecorderResource220)
@@ -1598,7 +1629,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                 && one(description, CORE, "NumberQualifiers")
                     .is_some_and(|q| decimal_qualifiers(q, "1", "0", &["Nonnegative"]))
         }
-        DefinedTypeProfile::RecorderResource220(period) => {
+        DefinedTypeProfile::RecorderResource220(period, _) => {
             recorder_resource_primitive(description, period)
         }
         DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
