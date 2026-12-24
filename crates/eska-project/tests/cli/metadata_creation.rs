@@ -2408,7 +2408,7 @@ fn own_nonperiodical_resources_offer_direct_scalar_types_without_named_definitio
             .as_array()
             .unwrap()
             .len(),
-        4
+        6
     );
     assert_eq!(
         schema["result"]["capabilities"]["limits"]["numberDigitsMin"],
@@ -4193,7 +4193,7 @@ fn independent_fields_offer_direct_reference_families(kind: &str) {
             .as_array()
             .unwrap()
             .len(),
-        4
+        if kind == "dimension" { 5 } else { 6 }
     );
     let refs = schema["result"]["references"].as_array().unwrap();
     assert!(refs.iter().all(|item| matches!(
@@ -6255,7 +6255,7 @@ fn direct_register_attribute_scalars_preserve_other_fields_and_reject_unproved_p
             .iter()
             .any(|item| item["object"] == "catalog:Goods")
     );
-    assert_eq!(capabilities["primitiveTypes"].as_array().unwrap().len(), 4);
+    assert_eq!(capabilities["primitiveTypes"].as_array().unwrap().len(), 6);
     assert_eq!(capabilities["limits"]["stringLengthMin"], 0);
     assert_eq!(capabilities["limits"]["numberDigitsMin"], 1);
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
@@ -6366,7 +6366,7 @@ fn register_attribute_keeps_named_profile_and_legacy_resource_schema() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        6
     );
     let mut args = NAMED_DIMENSION_ARGS.to_vec();
     args[1] = "attribute";
@@ -6504,4 +6504,86 @@ fn indexed_resource_workflow_and_attribute_enum_profiles_respect_boundaries() {
             .unwrap()
             .contains("cfg:DefinedType.SharedReference")
     );
+}
+
+#[test]
+fn special_register_types_are_exact_single_native_core_values() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, "");
+    let before = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "resource", "attribute"] {
+        fs::write(&owner, &before).unwrap();
+        let schema_args = [
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            kind,
+        ];
+        let schema = json_output(&root, "ru", &schema_args, None, true);
+        let choices = schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap();
+        assert!(
+            choices.iter().any(
+                |choice| choice["default"]["kind"] == "uuid" && choice["key"]["name"] == "UUID"
+            )
+        );
+        assert_eq!(
+            choices
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "valueStorage"),
+            kind != "dimension"
+        );
+        for (cli, wire, xml) in [
+            ("uuid", "uuid", "UUID"),
+            ("value-storage", "valueStorage", "ValueStorage"),
+        ] {
+            fs::write(&owner, &before).unwrap();
+            let supported = kind != "dimension" || wire == "uuid";
+            let mut args = direct_resource_args(&["--type", cli]);
+            args[1] = kind;
+            let plan = json_output(&root, "en", &args, None, supported);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"Special","types":[{"kind":wire}]}});
+            let json_plan = json_output(&root, "ru", &preview, Some(&request), supported);
+            for types in [
+                json!([{"kind":wire},{"kind":"boolean"}]),
+                json!([{"kind":wire,"length":9}]),
+            ] {
+                let mut invalid = request.clone();
+                invalid["request"]["types"] = types;
+                json_output(&root, "en", &preview, Some(&invalid), false);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            }
+            if supported {
+                assert_eq!(
+                    plan["result"]["prepared"]["request"]["types"],
+                    json!([{"kind":wire}])
+                );
+                json_output(&root, "en", &apply, Some(&json_plan), true);
+                let after = fs::read_to_string(&owner).unwrap();
+                assert!(after.contains(&format!("<v8:Type>v8:{xml}</v8:Type>")));
+                assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+                assert!(!after.contains("TypeSet"));
+            }
+        }
+    }
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let source = fs::read_to_string(&config).unwrap();
+    fs::write(&config, source.replace("2.20", "2.22")).unwrap();
+    let args = direct_resource_args(&["--type", "uuid"]);
+    json_output(&root, "en", &args, None, false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
 }

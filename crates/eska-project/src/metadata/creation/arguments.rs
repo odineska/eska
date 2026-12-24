@@ -28,6 +28,8 @@ pub(super) const fn type_name(value: &CreateType) -> &'static str {
         CreateType::Number { .. } => "number",
         CreateType::Boolean { .. } => "boolean",
         CreateType::Date { .. } => "date",
+        CreateType::Uuid {} => "uuid",
+        CreateType::ValueStorage {} => "value-storage",
         CreateType::Reference { .. } => "reference",
     }
 }
@@ -124,7 +126,10 @@ fn value_type(args: &AddArgs, schema: &CreationSchema) -> Result<CreateType, Val
                 };
             }
         }
-        CreateType::Boolean { .. } | CreateType::Reference { .. } => {}
+        CreateType::Boolean { .. }
+        | CreateType::Uuid {}
+        | CreateType::ValueStorage {}
+        | CreateType::Reference { .. } => {}
     }
     Ok(value)
 }

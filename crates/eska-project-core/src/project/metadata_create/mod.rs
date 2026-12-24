@@ -81,6 +81,8 @@ mod wire_type {
             non_negative: bool,
         },
         Boolean {},
+        Uuid {},
+        ValueStorage {},
         Date {
             #[serde(default)]
             fractions: DateFractions,
@@ -88,6 +90,18 @@ mod wire_type {
         Reference {
             object: ObjectId,
         },
+    }
+}
+
+impl CreateType {
+    /// Native core types have neither XML Schema qualifiers nor reference identities.
+    #[must_use]
+    pub const fn special_core_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Uuid {} => Some("UUID"),
+            Self::ValueStorage {} => Some("ValueStorage"),
+            _ => None,
+        }
     }
 }
 

@@ -417,3 +417,39 @@ fn direct_field_composite_discovery_and_exact_preview(kind: &str) {
     );
     client.finish();
 }
+
+#[test]
+fn special_register_types_are_negotiated_and_previewed_without_write() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    for minor in [132, 133] {
+        let mut client = Client::new(&stand.0, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"special-register","version":"1"},"allowPropertyEdits":true}));
+        let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+        let schema = client.request("metadata/creationSchema", &args);
+        let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+        for kind in ["uuid", "valueStorage"] {
+            assert_eq!(
+                choices
+                    .iter()
+                    .any(|choice| choice["default"]["kind"] == kind),
+                minor == 133
+            );
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Special","types":[{"kind":kind}]});
+            if minor == 132 {
+                args["prepared"] = json!({"request":args["request"].clone()});
+                for method in ["metadata/previewCreate", "metadata/create"] {
+                    assert_eq!(client.response(method, &args)["error"]["code"], -32602);
+                }
+            } else {
+                let plan = client.request("metadata/previewCreate", &args);
+                assert_eq!(plan["prepared"]["request"]["types"], json!([{"kind":kind}]));
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        client.finish();
+    }
+}

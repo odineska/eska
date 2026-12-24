@@ -17,6 +17,12 @@ pub(super) struct ValidatedTypes {
 /// A named type enters the reference choices only after its profile and target are checked.
 fn native_fill_check_types(types: &[CreateType], references: &[MetadataKind]) -> bool {
     use MetadataKind::{Catalog, DefinedType, Document, Enum};
+    if types
+        .iter()
+        .any(|value| value.special_core_name().is_some())
+    {
+        return false;
+    }
     match (types, references) {
         ([_], [] | [Catalog | Document | Enum | DefinedType])
         | ([_, _], [Catalog, Document | Enum] | [Document | Enum, Catalog]) => true,
@@ -72,6 +78,8 @@ pub(super) fn validate(
             }
             CreateType::Boolean {} => "boolean",
             CreateType::Date { .. } => "dateTime",
+            CreateType::Uuid {} => "UUID",
+            CreateType::ValueStorage {} => "ValueStorage",
             CreateType::Reference { object } => {
                 let reference = references
                     .iter()
@@ -86,7 +94,14 @@ pub(super) fn validate(
             }
         };
         let key = PropertyKey {
-            namespace: Some(super::XS.to_owned()),
+            namespace: Some(
+                if value.special_core_name().is_some() {
+                    super::CORE
+                } else {
+                    super::XS
+                }
+                .to_owned(),
+            ),
             name: name.to_owned(),
         };
         if !unique.insert((key.namespace.clone(), key.name.clone())) {

@@ -298,9 +298,11 @@ fn fill_type(args: &mut AddArgs, schema: &CreationSchema, locale: &Localizer) ->
         CreateType::Date { fractions } if args.type_args.date_fractions.is_none() => {
             fill_date(args, locale, *fractions)
         }
-        CreateType::Boolean { .. } | CreateType::Date { .. } | CreateType::Reference { .. } => {
-            Ok(())
-        }
+        CreateType::Boolean { .. }
+        | CreateType::Uuid {}
+        | CreateType::ValueStorage {}
+        | CreateType::Date { .. }
+        | CreateType::Reference { .. } => Ok(()),
     }
 }
 

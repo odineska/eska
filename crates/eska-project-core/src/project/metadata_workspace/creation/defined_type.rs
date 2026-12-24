@@ -12,7 +12,7 @@ use crate::project::{
     ProjectType,
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
-        CreationReference, MD, SameFamilyReferenceCombination, XS,
+        CreationReference, CreationTypeChoice, MD, SameFamilyReferenceCombination, XS,
     },
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -142,7 +142,36 @@ impl DefinedTypeProfile {
         }
     }
 
+    const fn supports_special_primitive(self, value: &CreateType) -> bool {
+        match value {
+            CreateType::Uuid {} => matches!(
+                self,
+                Self::DirectRegisterDimension220
+                    | Self::DirectRegisterResource220
+                    | Self::DirectRegisterAttribute220
+            ),
+            CreateType::ValueStorage {} => matches!(
+                self,
+                Self::DirectRegisterResource220 | Self::DirectRegisterAttribute220
+            ),
+            _ => false,
+        }
+    }
+
     pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
+        for default in [CreateType::Uuid {}, CreateType::ValueStorage {}] {
+            if self.supports_special_primitive(&default)
+                && let Some(name) = default.special_core_name()
+            {
+                capabilities.primitive_types.push(CreationTypeChoice {
+                    key: PropertyKey {
+                        namespace: Some(CORE.to_owned()),
+                        name: name.to_owned(),
+                    },
+                    default,
+                });
+            }
+        }
         capabilities.limits.number_digits_min = 1;
         capabilities.same_family_reference_combinations = self
             .direct_reference_kinds()
@@ -343,6 +372,25 @@ impl ProjectSession {
         input: &str,
     ) -> Result<Option<DefinedChoice>, CreationError> {
         let register_field = self.is_register_field_creation(request);
+        if request
+            .types
+            .iter()
+            .any(|value| value.special_core_name().is_some())
+        {
+            return if register_field
+                && let [value] = request.types.as_slice()
+                && self
+                    .defined_type_profile(&request.owner, input, request.kind)
+                    .is_some_and(|profile| profile.supports_special_primitive(value))
+            {
+                Ok(None)
+            } else {
+                Err(CreationError::Invalid {
+                    field: "types",
+                    reason: "unsupported_type",
+                })
+            };
+        }
         let choice = if (request.kind == CreationKind::Attribute || register_field)
             && let [CreateType::Reference { object }] = request.types.as_slice()
             && self
