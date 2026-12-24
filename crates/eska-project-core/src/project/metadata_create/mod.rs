@@ -215,6 +215,15 @@ pub struct CreationLimits {
     pub number_digits_max: u8,
 }
 
+/// Verified homogeneous direct reference combinations for the current owner.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SameFamilyReferenceCombination {
+    pub kind: MetadataKind,
+    pub min_members: usize,
+    pub max_members: usize,
+}
+
 /// Static capability discovery does not open a project or generate IDs.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,6 +231,8 @@ pub struct CreationCapabilities {
     pub owner_kinds: Vec<MetadataKind>,
     pub kinds: Vec<CreationKind>,
     pub primitive_types: Vec<CreationTypeChoice>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub same_family_reference_combinations: Vec<SameFamilyReferenceCombination>,
     pub limits: CreationLimits,
 }
 

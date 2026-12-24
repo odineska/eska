@@ -21,6 +21,14 @@ use serde_json::{Value, json};
 pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     let mut result = json!(value);
     result["kindOptions"] = kind_options(labels, &value.kinds);
+    if let Some(combinations) = result["sameFamilyReferenceCombinations"].as_array_mut() {
+        for (choice, native) in combinations
+            .iter_mut()
+            .zip(&value.same_family_reference_combinations)
+        {
+            choice["caption"] = kind_caption(labels, native.kind);
+        }
+    }
     result["ownerOptions"] = json!(
         value
             .owner_kinds

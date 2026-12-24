@@ -12,7 +12,7 @@ use crate::project::{
     ProjectType,
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
-        CreationReference, MD, XS,
+        CreationReference, MD, SameFamilyReferenceCombination, XS,
     },
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -124,8 +124,34 @@ impl DefinedTypeProfile {
         )
     }
 
+    const fn same_family_reference_limit(self, kind: MetadataKind) -> Option<usize> {
+        if matches!(self, Self::DirectRegisterDimension220)
+            && matches!(
+                kind,
+                MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
+            )
+        {
+            Some(4)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
         capabilities.limits.number_digits_min = 1;
+        capabilities.same_family_reference_combinations = self
+            .direct_reference_kinds()
+            .iter()
+            .filter_map(|kind| {
+                self.same_family_reference_limit(*kind).map(|max_members| {
+                    SameFamilyReferenceCombination {
+                        kind: *kind,
+                        min_members: 2,
+                        max_members,
+                    }
+                })
+            })
+            .collect();
         if self == Self::DirectRegisterDimension220 {
             capabilities.limits.string_length_min = DIRECT_DIMENSION_STRING_MIN;
             capabilities.limits.string_length_max = DIRECT_DIMENSION_STRING_MAX;
@@ -328,17 +354,30 @@ impl ProjectSession {
                     | CreateType::Number { .. }]
             );
             let profile = self.defined_type_profile(&request.owner, input, request.kind);
-            let direct_reference =
-                if let [CreateType::Reference { object }] = request.types.as_slice() {
-                    self.objects.get(object).is_some_and(|item| {
-                        item.parent.is_none()
-                            && profile.is_some_and(|profile| {
-                                profile.supports_direct_field_reference(item.kind)
-                            })
-                    })
-                } else {
-                    false
+            let direct_reference = profile.is_some_and(|profile| {
+                let mut kinds = request.types.iter().map(|value| {
+                    let CreateType::Reference { object } = value else {
+                        return None;
+                    };
+                    self.objects
+                        .get(object)
+                        .filter(|item| {
+                            item.parent.is_none()
+                                && profile.supports_direct_field_reference(item.kind)
+                        })
+                        .map(|item| item.kind)
+                });
+                let Some(Some(first)) = kinds.next() else {
+                    return false;
                 };
+                if request.types.len() == 1 {
+                    return true;
+                }
+                profile
+                    .same_family_reference_limit(first)
+                    .is_some_and(|limit| request.types.len() <= limit)
+                    && kinds.all(|kind| kind == Some(first))
+            });
             if !(direct_reference
                 || direct_primitive
                     && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))

@@ -59,6 +59,7 @@ pub fn capabilities() -> CreationCapabilities {
             CreationKind::TablePart,
             CreationKind::Resource,
         ],
+        same_family_reference_combinations: Vec::new(),
         primitive_types: vec![
             primitive(
                 "string",

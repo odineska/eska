@@ -4252,6 +4252,82 @@ fn independent_fields_offer_direct_reference_families(kind: &str) {
 }
 
 #[test]
+fn direct_dimension_composites_are_homogeneous_bounded_and_snapshot_each_target() {
+    let root = fixture();
+    let members = declare_reference_members(&root, 8);
+    let owner = declare_codes_register(&root, "");
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+    let combinations = &schema["result"]["capabilities"]["sameFamilyReferenceCombinations"];
+    assert_eq!(combinations.as_array().unwrap().len(), 3);
+    assert!(
+        combinations
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|group| group["minMembers"] == 2 && group["maxMembers"] == 4)
+    );
+    let ref_type = |id: &str| json!({"kind":"reference","object":id});
+    let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"Composite","types":[ref_type("catalog:Goods"),ref_type("catalog:Member00")]}});
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for types in [
+        json!([ref_type("catalog:Goods"), ref_type("document:Sale")]),
+        json!([ref_type("catalog:Goods"), ref_type("catalog:Goods")]),
+        json!([ref_type("catalog:Goods"), json!({"kind":"boolean"})]),
+        json!([
+            ref_type("catalog:Goods"),
+            ref_type("catalog:Member00"),
+            ref_type("catalog:Member02"),
+            ref_type("catalog:Member04"),
+            ref_type("catalog:Member06")
+        ]),
+    ] {
+        let mut invalid = request.clone();
+        invalid["request"]["types"] = types;
+        json_output(&root, "en", &preview, Some(&invalid), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    let plan = json_output(&root, "en", &preview, Some(&request), true);
+    assert_eq!(
+        plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    let target = &members[0].2;
+    let original = fs::read_to_string(target).unwrap();
+    fs::write(target, original.replace("2.20", "2.22")).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    fs::write(target, original).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), true);
+    let after = fs::read_to_string(&owner).unwrap();
+    assert!(
+        after.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>")
+            && after.contains("<v8:Type>cfg:CatalogRef.Member00</v8:Type>")
+    );
+    assert!(!after.contains("TypeSet"));
+    fs::write(&owner, &before).unwrap();
+    for kind in ["attribute", "resource"] {
+        let mut invalid = request.clone();
+        invalid["request"]["kind"] = json!(kind);
+        json_output(&root, "en", &preview, Some(&invalid), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+}
+
+#[test]
 fn direct_dimension_primitive_limits_and_preview_are_owner_specific() {
     let root = fixture();
     let dimension = "<Dimension uuid='00000000-0000-4000-8000-000000000009'><Properties><Name>Code</Name></Properties></Dimension>";

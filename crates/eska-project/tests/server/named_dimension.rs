@@ -338,3 +338,68 @@ fn direct_register_attribute_snapshots_reference_target() {
     );
     client.finish();
 }
+
+#[test]
+fn direct_dimension_composite_discovery_and_exact_preview() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let config = stand.0.join("src/Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<Catalog>Goods</Catalog>",
+            "<Catalog>Goods</Catalog><Catalog>Other</Catalog>",
+        ),
+    )
+    .unwrap();
+    let target = stand.0.join("src/Catalogs/Other.xml");
+    let original = descriptor(
+        "Catalog",
+        "55555555-5555-4555-8555-555555555555",
+        "Other",
+        "",
+        "",
+    );
+    fs::write(&target, &original).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"composite-dimension","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"dimension"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert!(
+        schema["capabilities"]["sameFamilyReferenceCombinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["kind"] == "Catalog"
+                && group["maxMembers"] == 4
+                && group["caption"]["ru-RU"].is_string())
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"Composite","types":[{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"catalog:Other"}]});
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(
+        plan["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    fs::write(&target, original.replace("2.20", "2.22")).unwrap();
+    assert!(client.response("metadata/create", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(&target, original).unwrap();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/dimension:Composite"));
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("cfg:CatalogRef.Goods")
+            && after.contains("cfg:CatalogRef.Other")
+            && !after.contains("TypeSet")
+    );
+    client.finish();
+}
