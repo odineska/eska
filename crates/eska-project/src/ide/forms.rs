@@ -269,7 +269,8 @@ impl Server {
 fn header(id: &str, entry: &Entry) -> Value {
     let mut result = json!({"formSessionId":id,"revision":entry.revision.to_string(),"contextFingerprint":entry.preview.context_fingerprint,"application":entry.preview.application,
         "limitedContext":entry.preview.limited_context,"status":if entry.last_error.is_some(){"stale"}else{"ready"},"lastError":entry.last_error,"modelComplete":entry.preview.form.diagnostics.is_empty() && entry.preview.presentation.diagnostics.is_empty(),
-        "profile":"taxi-8.3.27","dependencies":entry.preview.dependencies.iter().filter(|dependency| entry.pictures || dependency.role != eska_project_core::project::forms::FormDependencyRole::Picture).map(dto::dependency).collect::<Vec<_>>(),"model":entry.model});
+        "profile":"taxi-8.3.27","dependencies":entry.preview.dependencies.iter().filter(|dependency| entry.pictures || dependency.role != eska_project_core::project::forms::FormDependencyRole::Picture).map(dto::dependency).collect::<Vec<_>>()});
+    result["model"] = entry.model.clone();
     if entry.profiles {
         let compatibility = configuration_value(&entry.preview, "CompatibilityMode");
         let interface = configuration_value(&entry.preview, "InterfaceCompatibilityMode");

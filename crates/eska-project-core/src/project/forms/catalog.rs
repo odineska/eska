@@ -18,7 +18,7 @@ pub enum ElementFamily {
 macro_rules! element_kinds {
     ($( $kind:ident => ($name:literal, $family:ident) ),+ $(,)?) => {
         /// Known XML names for the 8.3.27 form profile; recognition does not assert visual parity.
-        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
         pub enum ElementKind {
             $( #[serde(rename = $name)] $kind, )+
         }

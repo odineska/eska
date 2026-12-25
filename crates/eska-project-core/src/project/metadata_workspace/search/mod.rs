@@ -105,7 +105,11 @@ pub(crate) struct SearchIndex {
     pub(super) pending: BTreeMap<ObjectId, Vec<NodeId>>,
     pub(super) references: BTreeMap<ObjectId, BTreeSet<ObjectId>>,
     pub(super) failures: BTreeMap<ObjectId, IndexFailure>,
-    pub(super) dirty: BTreeSet<ObjectId>,
+    dirty: BTreeSet<ObjectId>,
+    /// Number of records hidden by one or more dirty ancestors.
+    hidden: usize,
+    /// Fall back to typed scans if a projection breaks the logical ID hierarchy.
+    non_hierarchical: bool,
     pub(super) state: IndexState,
     pub(crate) paths: BTreeMap<PathBuf, ObjectId>,
 }
@@ -125,7 +129,7 @@ impl SearchIndex {
         };
         if let Some(ancestry) = ancestry {
             self.pending.insert(owner.clone(), ancestry);
-            self.dirty.insert(owner.clone());
+            self.hide(owner, root);
             self.failures.remove(owner);
             if self.state != IndexState::Cancelled {
                 self.state = IndexState::Building;
@@ -133,12 +137,89 @@ impl SearchIndex {
         }
     }
 
+    /// IDs only narrow the scan. Membership still requires exact ownership or typed ancestry.
+    /// Configuration children do not include the project root in their IDs.
+    fn candidates<'a>(
+        &'a self,
+        owner: &'a ObjectId,
+        root: &ObjectId,
+    ) -> impl Iterator<Item = (&'a ObjectId, &'a Record)> {
+        use std::ops::Bound::{Included, Unbounded};
+        let all = owner == root || self.non_hierarchical;
+        let start = if all { Unbounded } else { Included(owner) };
+        self.records
+            .range::<ObjectId, _>((start, Unbounded))
+            .take_while(move |(id, _)| all || id.as_str().starts_with(owner.as_str()))
+    }
+
+    /// Count only records whose visibility changes when this one dirty flag toggles.
+    fn visible_branch(&self, owner: &ObjectId, root: &ObjectId) -> usize {
+        self.candidates(owner, root)
+            .filter(|(_, record)| {
+                record
+                    .ancestry
+                    .iter()
+                    .any(|node| matches!(node, NodeId::Object(id) if id == owner))
+                    && self.visible(record)
+            })
+            .count()
+    }
+
+    fn hide(&mut self, owner: &ObjectId, root: &ObjectId) {
+        if !self.dirty.contains(owner) {
+            self.hidden += self.visible_branch(owner, root);
+            self.dirty.insert(owner.clone());
+        }
+    }
+
+    fn restore(&mut self, owner: &ObjectId, root: &ObjectId) {
+        if self.dirty.remove(owner) {
+            self.hidden -= self.visible_branch(owner, root);
+        }
+    }
+
+    fn insert(&mut self, id: &ObjectId, record: Record, root: &ObjectId) {
+        let outside =
+            |parent: &ObjectId| parent != root && !id.as_str().starts_with(parent.as_str());
+        self.non_hierarchical |= outside(&record.owner)
+            || record
+                .ancestry
+                .iter()
+                .any(|node| matches!(node, NodeId::Object(parent) if outside(parent)));
+        self.hidden += usize::from(!self.visible(&record));
+        if let Some(old) = self.records.insert(id.clone(), record) {
+            self.hidden -= usize::from(!self.visible(&old));
+        }
+    }
+
+    /// A failed first attempt can leave partial records even without a complete descriptor.
+    fn remove_owner(&mut self, owner: &ObjectId, root: &ObjectId) {
+        if !self.dirty.contains(owner) {
+            return;
+        }
+        let old: Vec<_> = self
+            .candidates(owner, root)
+            .filter(|(_, record)| &record.owner == owner)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in old {
+            self.remove(&id);
+        }
+    }
+
+    fn remove(&mut self, id: &ObjectId) {
+        if let Some(old) = self.records.remove(id) {
+            self.hidden -= usize::from(!self.visible(&old));
+        }
+    }
+
     /// Membership is tested by typed ancestry, never by ambiguous textual ID prefixes.
     pub(super) fn visible(&self, record: &Record) -> bool {
-        !record
-            .ancestry
-            .iter()
-            .any(|node| matches!(node, NodeId::Object(id) if self.dirty.contains(id)))
+        self.dirty.is_empty()
+            || !record
+                .ancestry
+                .iter()
+                .any(|node| matches!(node, NodeId::Object(id) if self.dirty.contains(id)))
     }
 
     /// Settle completed cooperative work without losing cancellation intent.

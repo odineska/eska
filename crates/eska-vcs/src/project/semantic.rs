@@ -16,12 +16,12 @@ pub use model::{
 
 use super::{
     Project,
-    diff::{ProjectDiff, RevisionProjectDiff},
+    diff::{ProjectDiff, RevisionComparison, RevisionProjectDiff, RevisionSnapshot},
     metadata::{self, MetadataPath},
     object_model::{LogicalObject, ObjectModel},
 };
 use crate::vcs::{
-    diff::ResolvedCommit,
+    diff::{ResolvedCommit, TreeChange},
     repository::{Error as RepositoryError, Operation, Repository},
     status::Change,
 };
@@ -133,30 +133,59 @@ pub fn diff_revisions(
     diff: &RevisionProjectDiff,
 ) -> Result<SemanticDiff, SemanticDiffError> {
     let repository = semantic_repository(project)?;
-    let effective_from = diff
-        .comparison
+    compare_revisions(project, &repository, &diff.comparison)
+}
+
+/// A workspace member can have a nested repository. Never use another worktree's paths or blobs.
+pub(crate) fn diff_snapshot(
+    project: &Project,
+    snapshot: &RevisionSnapshot<'_>,
+) -> Result<SemanticDiff, SemanticDiffError> {
+    let repository = semantic_repository(project)?;
+    if repository.work_dir() != snapshot.repository.work_dir()
+        || repository.git_dir() != snapshot.repository.git_dir()
+    {
+        return compare_revisions(project, &repository, &snapshot.comparison);
+    }
+    analyze_entries(project, &repository, &snapshot.entries)
+}
+
+fn compare_revisions(
+    project: &Project,
+    repository: &Repository,
+    comparison: &RevisionComparison,
+) -> Result<SemanticDiff, SemanticDiffError> {
+    let effective_from = comparison
         .merge_base_commit
-        .unwrap_or(diff.comparison.from_commit);
+        .unwrap_or(comparison.from_commit);
     let changes = repository
         .diff_commits(
             ResolvedCommit { id: effective_from },
             ResolvedCommit {
-                id: diff.comparison.to_commit,
+                id: comparison.to_commit,
             },
         )
         .map_err(SemanticDiffError::Repository)?;
+    analyze_entries(project, repository, &changes)
+}
+
+fn analyze_entries(
+    project: &Project,
+    repository: &Repository,
+    changes: &[TreeChange],
+) -> Result<SemanticDiff, SemanticDiffError> {
     let mut events = BTreeSet::new();
     let mut fallbacks = BTreeSet::new();
     for change in changes {
-        let Some(project_path) = project_relative_path(&repository, project, change.path.as_bstr())
+        let Some(project_path) = project_relative_path(repository, project, change.path.as_bstr())
         else {
             continue;
         };
         let Some(source_path) = source_relative_path(project, project_path.as_bstr()) else {
             continue;
         };
-        let before = load_blob(&repository, change.before)?;
-        let after = load_blob(&repository, change.after)?;
+        let before = load_blob(repository, change.before)?;
+        let after = load_blob(repository, change.after)?;
         let snapshot = SnapshotChange {
             source_path: &source_path,
             project_path,

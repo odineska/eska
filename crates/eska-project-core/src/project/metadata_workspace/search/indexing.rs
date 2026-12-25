@@ -32,7 +32,7 @@ impl ProjectSession {
                 self.search_index
                     .failures
                     .insert(owner.clone(), IndexFailure::Read(error));
-                self.search_index.dirty.insert(owner);
+                self.search_index.hide(&owner, self.source.root().id());
             }
         }
         self.search_index.settle();
@@ -70,12 +70,8 @@ impl ProjectSession {
             .cloned()
             .collect();
         self.remove_search_subtrees(&removed)?;
-        // First-time descriptors cannot own old records. Avoid a quadratic full-index scan.
-        if self.search_index.references.contains_key(owner) {
-            self.search_index
-                .records
-                .retain(|_, record| &record.owner != owner);
-        }
+        self.search_index
+            .remove_owner(owner, self.source.root().id());
         for object in &parsed.objects {
             let id = object.metadata.id();
             self.insert_search_record(
@@ -108,6 +104,11 @@ impl ProjectSession {
                 )?;
             }
         }
+        // A later payload failure hides this branch, but its children are already scheduled.
+        // A retry must still be able to remove references dropped from the next descriptor.
+        self.search_index
+            .references
+            .insert(owner.clone(), references);
         for object in &parsed.objects {
             if !crate::project::configurator::ConfiguratorSchema::collections(
                 object.metadata.kind(),
@@ -133,10 +134,7 @@ impl ProjectSession {
             }
             diagnostics.extend(predefined.diagnostics.iter().cloned());
         }
-        self.search_index
-            .references
-            .insert(owner.clone(), references);
-        self.search_index.dirty.remove(owner);
+        self.search_index.restore(owner, self.source.root().id());
         self.search_index.failures.remove(owner);
         if !diagnostics.is_empty() {
             self.search_index
@@ -163,8 +161,8 @@ impl ProjectSession {
         for path in paths {
             self.search_index.paths.insert(path, descriptor.clone());
         }
-        self.search_index.records.insert(
-            id.clone(),
+        self.search_index.insert(
+            id,
             Record {
                 owner: owner.clone(),
                 kind,
@@ -177,6 +175,7 @@ impl ProjectSession {
                     .collect(),
                 ancestry,
             },
+            self.source.root().id(),
         );
         Ok(())
     }
@@ -202,11 +201,11 @@ impl ProjectSession {
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
-            self.search_index.records.remove(&id);
+            self.search_index.remove(&id);
             self.search_index.pending.remove(&id);
             self.search_index.references.remove(&id);
             self.search_index.failures.remove(&id);
-            self.search_index.dirty.remove(&id);
+            self.search_index.restore(&id, self.source.root().id());
             let (_, paths) = self
                 .source
                 .descriptor_candidates(&id)

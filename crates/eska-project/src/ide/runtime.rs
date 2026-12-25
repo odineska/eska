@@ -105,7 +105,7 @@ pub(super) fn run(identity: Identity) -> u8 {
                 send(&shared, &writer, &event, Vec::new());
             }
             if let Some(result) = result {
-                send(&shared, &writer, &result, job.ids);
+                send_body(&shared, &writer, result, job.ids);
             }
             let exit = shared.exit.load(Ordering::Acquire);
             if exit >= 0 {
@@ -237,7 +237,7 @@ fn enqueue(shared: &Shared, writer: &Writer, value: Value, bytes: usize) {
             shared.worker.unpark();
         }
         drop(queue);
-        let replies: Vec<_> = items.iter().filter_map(|item|match envelope::request(item) {
+        let mut replies: Vec<_> = items.iter().filter_map(|item|match envelope::request(item) {
             Ok(request) => request.id.as_ref().map(|id|response(Some(id),Err(domain("resource_limit",json!({"resource":if oversized {"batch"} else {"queue"},"limit":if oversized {16} else {MAX_PENDING}}))))),
             Err(failure) => Some(response(None,Err(failure))),
         }).collect();
@@ -245,7 +245,7 @@ fn enqueue(shared: &Shared, writer: &Writer, value: Value, bytes: usize) {
             let result = if value.is_array() {
                 Value::Array(replies)
             } else {
-                replies[0].clone()
+                replies.swap_remove(0)
             };
             send(shared, writer, &result, Vec::new());
         }
@@ -288,13 +288,12 @@ fn process(
     writer: &Writer,
     value: &Value,
     events: &mut Vec<Value>,
-) -> Option<Value> {
+) -> Option<Vec<u8>> {
     if let Some(items) = value.as_array() {
         if items.is_empty() {
-            return Some(response(None, Err(error(-32600))));
+            return encode(shared, &response(None, Err(error(-32600))));
         }
-        let mut replies = Vec::new();
-        let mut bytes = 2;
+        let mut body = vec![b'['];
         let mut reset = std::collections::HashSet::new();
         for item in items {
             if shared.stop.load(Ordering::Acquire) >= 0 || shared.exit.load(Ordering::Acquire) >= 0
@@ -302,14 +301,8 @@ fn process(
                 break;
             }
             let scope = (
-                item["params"]["sessionId"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned(),
-                item["params"]["projectId"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned(),
+                item["params"]["sessionId"].as_str().unwrap_or(""),
+                item["params"]["projectId"].as_str().unwrap_or(""),
             );
             if item.get("id").is_none()
                 && item["method"] == "workspace/didChangeFiles"
@@ -317,28 +310,38 @@ fn process(
             {
                 continue;
             }
-            if let Some(mut result) = process_one(server, shared, item, events) {
+            if let Some(result) = process_one(server, shared, item, events) {
                 if item["method"] == "metadata/refresh"
                     && item["params"]["resetFileSequence"] == true
                     && result.get("result").is_some()
                 {
                     reset.insert(scope);
                 }
-                let size =
-                    serde_json::to_vec(&result).map_or(framing::MAX_RESPONSE, |body| body.len());
-                if bytes + size + 8192 > framing::MAX_RESPONSE {
-                    result = too_large(&result);
+                if body.len() > 1 {
+                    body.push(b',');
                 }
-                bytes += serde_json::to_vec(&result).map_or(0, |body| body.len()) + 1;
-                replies.push(result);
+                // Keep the closing bracket and the original reserve for later error replies.
+                let budget = framing::MAX_RESPONSE.saturating_sub(body.len() + 1 + 8192);
+                if append_reply(&mut body, &result, budget).is_err() {
+                    stop(shared, 1);
+                    return None;
+                }
             }
             for event in events.drain(..) {
                 send(shared, writer, &event, Vec::new());
             }
         }
-        (!replies.is_empty()).then_some(Value::Array(replies))
+        if body.len() == 1 {
+            return None;
+        }
+        body.push(b']');
+        if body.len() > framing::MAX_RESPONSE {
+            return encode(shared, &too_large(&Value::Null));
+        }
+        Some(body)
     } else {
-        process_one(server, shared, value, events)
+        let result = process_one(server, shared, value, events)?;
+        encode(shared, &result)
     }
 }
 
@@ -514,18 +517,39 @@ fn purge_events(shared: &Shared, params: &Value) {
     }
 }
 
-/// Bound serialization before transferring a complete response to the writer.
-fn send(shared: &Shared, writer: &Writer, value: &Value, ids: Vec<Id>) {
+/// Roll back only this item on overflow, preserving all previous batch acknowledgements.
+fn append_reply(body: &mut Vec<u8>, value: &Value, budget: usize) -> serde_json::Result<()> {
+    let start = body.len();
+    if framing::write_json(&mut *body, value, budget)?.is_none() {
+        body.truncate(start);
+        if start == 0 {
+            // Do not queue a tiny error with the allocation of a rejected response.
+            body.shrink_to_fit();
+        }
+        serde_json::to_writer(body, &too_large(value))?;
+    }
+    Ok(())
+}
+
+fn encode(shared: &Shared, value: &Value) -> Option<Vec<u8>> {
     if shared.stop.load(Ordering::Acquire) >= 0 {
-        return;
+        return None;
     }
-    let Ok(mut body) = serde_json::to_vec(value) else {
+    let mut body = Vec::new();
+    if append_reply(&mut body, value, framing::MAX_RESPONSE).is_err() {
         stop(shared, 1);
-        return;
-    };
-    if body.len() > framing::MAX_RESPONSE {
-        body = serde_json::to_vec(&too_large(value)).unwrap_or_default();
+        return None;
     }
+    Some(body)
+}
+
+fn send(shared: &Shared, writer: &Writer, value: &Value, ids: Vec<Id>) {
+    if let Some(body) = encode(shared, value) {
+        send_body(shared, writer, body, ids);
+    }
+}
+
+fn send_body(shared: &Shared, writer: &Writer, body: Vec<u8>, ids: Vec<Id>) {
     let mut output = Output { body, ids };
     while shared.stop.load(Ordering::Acquire) < 0 {
         match writer.try_send(output) {
@@ -606,6 +630,27 @@ mod tests {
         );
         assert!(lock(&shared.queue).overflow);
         assert_eq!(lock(&shared.queue).pending.len(), MAX_PENDING);
+    }
+
+    #[test]
+    fn batch_overflow_rolls_back_just_one_typed_reply() {
+        let first = response(Some(&Id::Number(7)), Ok(json!({"saved":true})));
+        let second = response(
+            Some(&Id::Text("7".into())),
+            Ok(json!({"text":"Ю".repeat(50)})),
+        );
+        let last = response(None, Err(error(-32600)));
+        let mut body = vec![b'['];
+        append_reply(&mut body, &first, first.to_string().len()).unwrap();
+        body.push(b',');
+        append_reply(&mut body, &second, second.to_string().len() - 1).unwrap();
+        body.push(b',');
+        append_reply(&mut body, &last, 1024).unwrap();
+        body.push(b']');
+        assert_eq!(
+            body,
+            serde_json::to_vec(&[first, too_large(&second), last]).unwrap()
+        );
     }
 
     /// A complete oversized result is replaced, preserving the original correlation ID.

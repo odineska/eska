@@ -233,3 +233,81 @@ fn missing_base_and_unresolvable_borrowing_are_explicit() {
     );
     assert!(result.root.children.is_empty());
 }
+
+#[test]
+fn bindings_distinguish_kind_absent_and_empty_names_and_reject_ambiguity_in_order() {
+    let mut base = form(
+        "base",
+        &tree(&format!(
+            "{}{}<Button name='Same' id='3'/>{}{}",
+            field("Same", 1, ""),
+            field("Same", 2, ""),
+            field("A", 4, ""),
+            field("B", 5, "")
+        )),
+        None,
+    );
+    base.root.children[3].name = None;
+    base.root.children[4].name = Some(String::new());
+    let mut graph = Graph::default();
+    let root = graph.insert_tree(&base.root, &base.source, &HashMap::new());
+    let mut baseline = base.root.clone();
+    baseline.children.remove(1);
+    baseline.children[1].identity.as_mut().unwrap().key = ElementKey::Xml(30);
+    let mut auxiliary = baseline.children[2].clone();
+    auxiliary.name = Some(String::new());
+    baseline.auxiliary.push(auxiliary);
+    let mut bindings = HashMap::new();
+    let mut diagnostics = Vec::new();
+    BorrowIndex::new(&graph).bind(
+        &baseline,
+        root.as_ref(),
+        &base,
+        &mut bindings,
+        &mut diagnostics,
+    );
+    assert_eq!(bindings[&ElementKey::Xml(30)].key, ElementKey::Xml(3));
+    for key in [ElementKey::Root, ElementKey::Xml(4), ElementKey::Xml(5)] {
+        assert_eq!(bindings[&key].key, key);
+    }
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|d| (d.issue, d.element))
+            .collect::<Vec<_>>(),
+        [
+            (CompositionIssue::DuplicateName, Some(ElementKey::Xml(1))),
+            (
+                CompositionIssue::MissingBorrowedElement,
+                Some(ElementKey::Xml(4))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn simultaneous_moves_keep_target_order_and_detach_every_old_parent() {
+    let a = field("A", 1, "first");
+    let b = field("B", 2, "second");
+    let groups = |left: &str, right: &str| {
+        tree(&format!(
+            "<UsualGroup name='Left' id='3'>{}</UsualGroup><UsualGroup name='Right' id='4'>{}</UsualGroup>",
+            tree(left),
+            tree(right)
+        ))
+    };
+    let original = groups("", &format!("{a}{b}"));
+    let changed = groups(&format!("{b}{a}"), "");
+    let result = compose(
+        &form("base", &original, None),
+        &[&form("ext", &changed, Some(&original))],
+    );
+    assert!(result.diagnostics.is_empty());
+    assert!(result.root.children[1].children.is_empty());
+    let moved = &result.root.children[0].children;
+    assert_eq!(
+        moved.iter().map(title).collect::<Vec<_>>(),
+        [Some("second"), Some("first")]
+    );
+    assert!(moved.iter().all(|item| item.identity.source == "base"));
+}

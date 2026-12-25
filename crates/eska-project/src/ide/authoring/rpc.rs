@@ -96,31 +96,29 @@ fn form_schema(
             .unwrap_or(false))
     };
     let include_types = enabled("includeTypes")?;
-    project
+    let schema = project
         .form_edit_schema_with_controls(
             &form,
             enabled("includeUseAlways")?,
             enabled("includeChoiceLinks")?,
             enabled("includeChoiceLinkAdds")?,
         )
-        .map(|schema| {
-            let mut result = super::form_schema(labels, &schema);
-            if include_types {
-                let options = super::form_type_options(labels, project);
-                if let Some(known) = args.get("ifTypeOptionsHash") {
-                    let hash =
-                        eska_project_core::project::metadata_edit::snapshot(&options.to_string());
-                    if known.as_str() != Some(hash.as_str()) {
-                        result["typeOptions"] = options;
-                    }
-                    result["typeOptionsHash"] = json!(hash);
-                } else {
-                    result["typeOptions"] = options;
-                }
+        .map_err(super::form_failure)?;
+    let mut result = super::form_schema(labels, &schema);
+    if include_types {
+        let options = super::form_type_options(labels, project);
+        if let Some(known) = args.get("ifTypeOptionsHash") {
+            let hash = eska_project_core::project::metadata_edit::json_snapshot(&options)
+                .map_err(|_| error(-32603))?;
+            if known.as_str() != Some(hash.as_str()) {
+                result["typeOptions"] = options;
             }
-            result
-        })
-        .map_err(super::form_failure)
+            result["typeOptionsHash"] = Value::String(hash);
+        } else {
+            result["typeOptions"] = options;
+        }
+    }
+    Ok(result)
 }
 
 pub(in crate::ide) fn apply(

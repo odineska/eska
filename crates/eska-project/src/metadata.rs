@@ -1681,19 +1681,19 @@ fn xdto_edit(project: &mut ProjectSession, file: &Path, apply: bool) -> Result<V
 
 /// Every metadata JSON operation emits one locale-independent result envelope.
 fn json_result(result: Result<Value, Value>) -> ExitCode {
-    match result {
-        Ok(result) => {
-            println!("{}", json!({"schema_version":1,"result":result}));
+    let mut envelope = json!({"schema_version":1});
+    let status = match result {
+        Ok(value) => {
+            envelope["result"] = value;
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            println!(
-                "{}",
-                json!({"schema_version":1,"error":error.get("data").unwrap_or(&error)})
-            );
+        Err(mut error) => {
+            envelope["error"] = error.get_mut("data").map(Value::take).unwrap_or(error);
             ExitCode::FAILURE
         }
-    }
+    };
+    println!("{envelope}");
+    status
 }
 
 /// Apply the same verified plan exposed by check, returning a fresh editing schema.

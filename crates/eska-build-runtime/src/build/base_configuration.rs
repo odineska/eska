@@ -190,14 +190,11 @@ where
     execute::validate_existing_output(&stamp)?;
     let used = workspace.join(CACHE_CF);
     let input = input_key(source, library);
-    let current =
-        snapshot_id(&source_snapshot::digest(source, &[]).map_err(BuildError::SourceSnapshot)?);
     if let Some(state) = read_state(&stamp)
         && state.schema_version == 1
         && state.input == input
         && state.platform_version == ibcmd.version().as_str()
-        && state.source_snapshot == current
-        && cf.is_file()
+        && matches_cached_source(&cf, source, &[], &state.source_snapshot)?
     {
         match source_snapshot::file_digest(&cf, Some(&used)) {
             Ok(digest) if hex(&digest) == state.cf_sha256 => {
@@ -236,6 +233,21 @@ where
     let mut result = prepared(used, library, snapshot);
     result.tool_output = output;
     Ok(result)
+}
+
+/// Under the cache lease, only a compatible state with a CF can save a capture.
+/// Keep the file check after hashing as well, immediately before the verified copy.
+pub(super) fn matches_cached_source(
+    cf: &Path,
+    source: &Path,
+    excluded: &[&Path],
+    expected: &str,
+) -> Result<bool, BuildError> {
+    if !cf.is_file() {
+        return Ok(false);
+    }
+    let current = source_snapshot::digest(source, excluded).map_err(BuildError::SourceSnapshot)?;
+    Ok(snapshot_id(&current) == expected && cf.is_file())
 }
 
 pub(super) fn compile_xml<F>(
@@ -331,4 +343,47 @@ fn hex(bytes: &[u8]) -> String {
         write!(value, "{byte:02x}").expect("writing to String cannot fail");
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_cf_skips_probe_but_capture_and_cache_hits_verify_the_same_bytes() {
+        let temp = crate::test_support::TestDir::new();
+        let source = temp.0.join("source");
+        let cf = temp.0.join(CACHE_CF);
+        let excluded = source.join("excluded");
+        let refs = [excluded.as_path()];
+        // An absent tree would fail any attempt to digest it.
+        assert!(!matches_cached_source(&cf, &source, &refs, "missing").unwrap());
+        fs::write(&cf, b"artifact").unwrap();
+        assert!(matches!(
+            matches_cached_source(&cf, &source, &refs, "missing"),
+            Err(BuildError::SourceSnapshot(_))
+        ));
+
+        fs::create_dir(&source).unwrap();
+        let descriptor = source.join("Configuration.xml");
+        fs::write(&descriptor, b"first").unwrap();
+        fs::write(&excluded, b"ignored").unwrap();
+        let modified = fs::metadata(&descriptor).unwrap().modified().unwrap();
+        let copy = temp.0.join("copy");
+        let expected = snapshot_id(&source_snapshot::capture(&source, &copy, &refs).unwrap());
+        assert!(!copy.join("excluded").exists());
+        fs::write(&excluded, b"changed").unwrap();
+        assert!(matches_cached_source(&cf, &source, &refs, &expected).unwrap());
+        assert!(!matches_cached_source(&cf, &source, &[], &expected).unwrap());
+
+        fs::write(&descriptor, b"other").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&descriptor)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(!matches_cached_source(&cf, &source, &refs, &expected).unwrap());
+        assert_eq!(fs::read(copy.join("Configuration.xml")).unwrap(), b"first");
+    }
 }

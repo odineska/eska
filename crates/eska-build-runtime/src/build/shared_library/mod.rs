@@ -85,19 +85,16 @@ where
     let used = workspace.join("base.cf");
     let excluded = exclusions(input);
     let refs: Vec<_> = excluded.iter().map(PathBuf::as_path).collect();
-    let current =
-        snapshot_id(&source_snapshot::digest(input, &refs).map_err(BuildError::SourceSnapshot)?);
     if let Some(state) = storage::read::<State>(&stamp)
         && state.schema_version == 1
         && state.platform_version == ibcmd.version().as_str()
-        && state.source_snapshot == current
-        && cf.is_file()
+        && base_configuration::matches_cached_source(&cf, input, &refs, &state.source_snapshot)?
     {
         match source_snapshot::file_digest(&cf, Some(&used)) {
             Ok(digest) if hex(&digest) == state.cf_sha256 => {
                 return Ok(PreparedLibrary {
                     path: used,
-                    snapshot: current,
+                    snapshot: state.source_snapshot.clone(),
                     tool_output: Vec::new(),
                     lease,
                     state,

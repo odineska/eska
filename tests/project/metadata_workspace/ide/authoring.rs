@@ -346,6 +346,60 @@ fn conditional_appearance_requires_minor_51_and_discovery_negotiates_editor() {
 }
 
 #[test]
+fn form_type_catalog_preserves_serialized_hash_order_and_bilingual_captions() {
+    let directory = source();
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut client = Client::new(locale);
+        initialize(&mut client, 52, true);
+        let opened = client.open(&directory.0);
+        let schema = client.ok("metadata/formEditSchema", context(&opened, json!({
+            "form":"catalog:Контрагенты/form:ФормаЭлемента", "includeTypes":true, "ifTypeOptionsHash":null
+        })));
+        let options = &schema["typeOptions"];
+        let serialized = options.to_string();
+        assert_eq!(
+            schema["typeOptionsHash"],
+            eska_project_core::project::metadata_edit::snapshot(&serialized)
+        );
+        if let Some(first) = previous.replace(serialized) {
+            assert_eq!(options.to_string(), first);
+        }
+        let choices = options["choices"].as_array().unwrap();
+        let names: Vec<_> = choices
+            .iter()
+            .filter(|choice| choice["metadataKind"] == "catalog")
+            .map(|choice| choice["key"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            &names[..5],
+            &[
+                "CatalogObject.БезФайла",
+                "CatalogRef.БезФайла",
+                "CatalogSelection.БезФайла",
+                "CatalogList.БезФайла",
+                "CatalogManager.БезФайла"
+            ]
+        );
+        let reference = choices
+            .iter()
+            .find(|choice| choice["key"]["name"] == "CatalogRef.Контрагенты")
+            .unwrap();
+        assert_eq!(reference["member"], "Type");
+        for language in ["ru-RU", "en-US"] {
+            assert!(
+                reference["caption"][language]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(": Контрагенты")
+            );
+        }
+        assert_ne!(reference["caption"]["ru-RU"], reference["caption"]["en-US"]);
+        client.finish();
+    }
+}
+
+#[test]
 fn form_type_catalog_is_sent_again_only_when_its_contents_change() {
     let directory = source();
     let mut client = Client::new("ru-RU");

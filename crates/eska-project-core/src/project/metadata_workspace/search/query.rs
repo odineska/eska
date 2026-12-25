@@ -3,21 +3,19 @@ use crate::project::metadata_model::{CollectionKind, MetadataKind, NodeId};
 use crate::project::metadata_workspace::{ProjectSession, WorkspaceError};
 
 impl ProjectSession {
+    /// Check whether the scheduler should advance this session.
+    #[must_use]
+    pub const fn search_index_state(&self) -> IndexState {
+        self.search_index.state
+    }
+
     /// Inspect indexing progress without starting work or reading files.
     #[must_use]
     pub fn search_progress(&self) -> IndexProgress {
         IndexProgress {
             state: self.search_index.state,
             generation: self.generation,
-            indexed_objects: if self.search_index.dirty.is_empty() {
-                self.search_index.records.len()
-            } else {
-                self.search_index
-                    .records
-                    .values()
-                    .filter(|record| self.search_index.visible(record))
-                    .count()
-            },
+            indexed_objects: self.search_index.records.len() - self.search_index.hidden,
             pending_descriptors: self.search_index.pending.len(),
             failed_descriptors: self.search_index.failures.len(),
         }

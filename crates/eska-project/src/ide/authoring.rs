@@ -330,34 +330,49 @@ pub fn form_type_options(
     labels: &Labels,
     project: &eska_project_core::project::metadata_workspace::ProjectSession,
 ) -> Value {
-    let choices: Vec<_> = project
-        .form_type_options()
-        .iter()
-        .map(|option| {
-            let mut choice = editing::type_choice(labels, &option.choice);
-            let key = &option.choice.key;
-            if option.member == "TypeSet" && !key.name.contains('.') {
-                let family = if matches!(key.name.as_str(), "AnyRef" | "AnyIBRef") {
-                    key.name.as_str()
-                } else {
-                    key.name.trim_end_matches("Ref")
-                };
-                choice["caption"] = labels.caption(&format!("platform-type-set-{family}"));
-            } else if key.name.contains('.') {
-                choice["caption"] = editing::paired(labels, |locale| {
-                    super::property_presentation::qualified_type_caption(locale, key)
-                        .unwrap_or_else(|| key.name.clone())
-                });
-            }
-            choice["member"] = json!(option.member);
-            if let Some((name, defaults)) = option.qualifier() {
-                choice["qualifier"] = json!({"name":name,"defaults":defaults});
-            }
-            choice
-        })
-        .collect();
+    let options = project.form_type_option_views();
+    let mut categories = BTreeMap::new();
+    let mut choices = Vec::with_capacity(options.len());
+    for option in &options {
+        let key = &option.key;
+        let caption = if let Some((prefix, name)) = key.name.split_once('.') {
+            // All qualified form options are generated in the configuration namespace.
+            let (ru, en) = categories.entry(prefix).or_insert_with(|| {
+                use super::property_presentation::type_category;
+                (
+                    type_category(&labels.ru, prefix),
+                    type_category(&labels.en, prefix),
+                )
+            });
+            let caption = |category: Option<&str>| {
+                category.map_or_else(
+                    || key.name.clone(),
+                    |category| format!("{category}: {name}"),
+                )
+            };
+            json!({"ru-RU":caption(ru.as_deref()),"en-US":caption(en.as_deref())})
+        } else if option.member == "TypeSet" {
+            let family = if matches!(key.name.as_str(), "AnyRef" | "AnyIBRef") {
+                key.name.as_str()
+            } else {
+                key.name.trim_end_matches("Ref")
+            };
+            labels.caption(&format!("platform-type-set-{family}"))
+        } else {
+            labels.type_caption(key)
+        };
+        let mut choice = json!({"key":key,"caption":null,"metadataKind":option.metadata_kind.map(eska_project_core::project::metadata_model::MetadataKind::as_str),"member":option.member});
+        choice["caption"] = caption;
+        if let Some((name, defaults)) = option.qualifier() {
+            choice["qualifier"] = json!({"name":name,"defaults":defaults});
+        }
+        choices.push(choice);
+    }
     let limits = eska_project_core::project::metadata_create::capabilities().limits;
-    json!({"choices":choices,"limits":limits,"qualifiers":form_type_qualifiers(labels)})
+    let mut result =
+        json!({"choices":null,"limits":limits,"qualifiers":form_type_qualifiers(labels)});
+    result["choices"] = Value::Array(choices);
+    result
 }
 
 fn form_type_qualifiers(labels: &Labels) -> Value {

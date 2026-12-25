@@ -126,8 +126,11 @@ pub(super) const fn semantic_error_code(error: &SemanticDiffError) -> &'static s
 
 impl<'a> SemanticDiffDocument<'a> {
     /// Build semantic schema version 4 with explicit analysis completeness.
-    pub(super) fn new(diff: &SemanticDiff, revisions: Option<&'a RevisionProjectDiff>) -> Self {
-        let comparison = semantic_comparison(revisions.map(|diff| &diff.comparison));
+    pub(super) fn new(
+        diff: &SemanticDiff,
+        revisions: Option<&'a diff::RevisionComparison>,
+    ) -> Self {
+        let comparison = semantic_comparison(revisions);
         Self {
             schema_version: 4,
             kind: "semantic",

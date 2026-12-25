@@ -104,6 +104,24 @@ pub fn snapshot_bytes(input: &[u8]) -> String {
     snapshot_digest(&Sha256::digest(input))
 }
 
+/// Hash the compact JSON display bytes without retaining the full serialized string.
+///
+/// # Errors
+/// Returns a formatting error if JSON serialization fails.
+pub fn json_snapshot(value: &serde_json::Value) -> Result<String, std::fmt::Error> {
+    struct Writer(Sha256);
+    impl Write for Writer {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.update(text.as_bytes());
+            Ok(())
+        }
+    }
+
+    let mut writer = Writer(Sha256::new());
+    write!(writer, "{value}")?;
+    Ok(snapshot_digest(&writer.0.finalize()))
+}
+
 /// Bind a reviewed output to its operation family and observed source snapshot.
 #[must_use]
 pub fn reviewed_resource_output(family: &str, source: &str, content: &str) -> String {

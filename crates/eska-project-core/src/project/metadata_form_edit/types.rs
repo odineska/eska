@@ -63,19 +63,6 @@ pub struct FormTypeOption {
 }
 
 impl FormTypeOption {
-    fn new(namespace: &str, name: String, owner: Option<ObjectSummary>, set: bool) -> Self {
-        Self {
-            choice: PropertyTypeChoice {
-                key: PropertyKey {
-                    namespace: Some(namespace.to_owned()),
-                    name,
-                },
-                object: owner,
-            },
-            member: if set { "TypeSet" } else { "Type" },
-        }
-    }
-
     /// The same primitive qualifiers and defaults used by metadata property editing.
     #[must_use]
     pub fn qualifier(&self) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
@@ -83,19 +70,78 @@ impl FormTypeOption {
     }
 }
 
+/// Lightweight form type option used for rendering the catalog without cloning
+/// each owner's complete metadata summary. The owned Rust API remains available.
+#[derive(Debug)]
+pub struct FormTypeOptionView<'a> {
+    pub key: PropertyKey,
+    pub metadata_kind: Option<MetadataKind>,
+    pub member: &'static str,
+    owner: Option<&'a ObjectSummary>,
+}
+
+impl<'a> FormTypeOptionView<'a> {
+    fn new(namespace: &str, name: String, owner: Option<&'a ObjectSummary>, set: bool) -> Self {
+        Self {
+            key: PropertyKey {
+                namespace: Some(namespace.to_owned()),
+                name,
+            },
+            metadata_kind: owner.map(|object| object.kind),
+            member: if set { "TypeSet" } else { "Type" },
+            owner,
+        }
+    }
+
+    /// The same primitive qualifiers and defaults used by metadata property editing.
+    #[must_use]
+    pub fn qualifier(&self) -> Option<(&'static str, &'static [(&'static str, &'static str)])> {
+        types::qualifier(&self.key)
+    }
+
+    fn into_owned(self) -> FormTypeOption {
+        FormTypeOption {
+            choice: PropertyTypeChoice {
+                key: self.key,
+                object: self.owner.cloned(),
+            },
+            member: self.member,
+        }
+    }
+}
+
 pub fn type_options(objects: &BTreeMap<ObjectId, ObjectSummary>) -> Vec<FormTypeOption> {
+    type_option_views(objects)
+        .into_iter()
+        .map(FormTypeOptionView::into_owned)
+        .collect()
+}
+
+pub fn type_option_views(
+    objects: &BTreeMap<ObjectId, ObjectSummary>,
+) -> Vec<FormTypeOptionView<'_>> {
     let mut options: Vec<_> = types::PRIMITIVES
         .iter()
         .chain(BUILTINS)
-        .map(|(namespace, name)| FormTypeOption::new(namespace, (*name).to_owned(), None, false))
+        .map(|(namespace, name)| {
+            FormTypeOptionView::new(namespace, (*name).to_owned(), None, false)
+        })
         .collect();
     options.extend(
         ["AnyRef", "AnyIBRef"]
             .into_iter()
             .chain(types::REFERENCE_TYPES.iter().map(|(family, _)| *family))
-            .map(|family| FormTypeOption::new(types::CFG, family.to_owned(), None, true)),
+            .map(|family| FormTypeOptionView::new(types::CFG, family.to_owned(), None, true)),
     );
-    for kind in MetadataKind::ALL.iter().copied() {
+    // Keep the original kind, object-ID and generated-family order on the wire.
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for object in objects.values().filter(|object| object.parent.is_none()) {
+        groups.entry(object.kind).or_default().push(object);
+    }
+    for &kind in MetadataKind::ALL {
+        let Some(group) = groups.get(&kind) else {
+            continue;
+        };
         let families: Vec<_> = generated_types(kind)
             .into_iter()
             .filter(|(family, _)| family.starts_with(kind.designer_tag()) || set_family(family))
@@ -103,15 +149,12 @@ pub fn type_options(objects: &BTreeMap<ObjectId, ObjectSummary>) -> Vec<FormType
         if families.is_empty() {
             continue;
         }
-        for object in objects
-            .values()
-            .filter(|object| object.parent.is_none() && object.kind == kind)
-        {
+        for object in group {
             options.extend(families.iter().map(|(family, _)| {
-                FormTypeOption::new(
+                FormTypeOptionView::new(
                     types::CFG,
                     format!("{family}.{}", object.name),
-                    Some(object.clone()),
+                    Some(*object),
                     set_family(family),
                 )
             }));
@@ -204,4 +247,41 @@ fn supported(key: &PropertyKey, set: bool) -> bool {
         .chain(BUILTINS)
         .any(|(namespace, name)| key.namespace.as_deref() == Some(namespace) && key.name == *name)
         || key.namespace.as_deref() == Some(CORE) && key.name == "ValueList"
+}
+
+#[cfg(test)]
+mod type_option_tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_catalog_preserves_owned_api_and_owner_identity() {
+        let id = ObjectId::from_parts(None, "catalog", "Товары");
+        let object = ObjectSummary {
+            id: id.clone(),
+            kind: MetadataKind::Catalog,
+            name: "Товары".into(),
+            parent: None,
+            uuid: None,
+            synonyms: Vec::new(),
+        };
+        let objects = BTreeMap::from([(id, object.clone())]);
+        let views = type_option_views(&objects);
+        let owned = type_options(&objects);
+        assert_eq!(views.len(), owned.len());
+        let mut owner_seen = false;
+        for (view, option) in views.iter().zip(&owned) {
+            assert_eq!(view.key, option.choice.key);
+            assert_eq!(view.member, option.member);
+            assert_eq!(view.qualifier(), option.qualifier());
+            assert_eq!(
+                view.metadata_kind,
+                option.choice.object.as_ref().map(|o| o.kind)
+            );
+            assert_eq!(view.owner, option.choice.object.as_ref());
+            if view.owner == Some(&object) {
+                owner_seen = true;
+            }
+        }
+        assert!(owner_seen);
+    }
 }

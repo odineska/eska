@@ -7,7 +7,7 @@ use crate::{
     },
     project::{
         ProjectName, WorkspaceMember,
-        diff::{ProjectDiff, RevisionProjectDiff, WorkspaceDiff, WorkspaceRevisionDiff},
+        diff::{ProjectDiff, RevisionSnapshot, WorkspaceDiff},
         semantic::{self, SemanticDiff, SemanticDiffError},
     },
 };
@@ -31,10 +31,10 @@ pub(super) fn analyze_workspace_semantics(
 /// Analyze committed tree blob pairs independently of the current worktree contents.
 pub(super) fn analyze_revision_semantics(
     project: &crate::project::Project,
-    changes: &RevisionProjectDiff,
+    snapshot: &RevisionSnapshot<'_>,
     localizer: &Localizer,
 ) -> Result<SemanticDiff, SemanticDiffError> {
-    let diff = semantic::diff_revisions(project, changes)?;
+    let diff = semantic::diff_snapshot(project, snapshot)?;
     report_semantic_fallbacks(&diff, None, localizer);
     Ok(diff)
 }
@@ -62,19 +62,17 @@ pub(super) fn analyze_workspace_group(
 
 /// Analyze committed member changes in the same order as their file diffs.
 pub(super) fn analyze_workspace_revision_group(
-    changes: &WorkspaceRevisionDiff,
+    snapshot: &RevisionSnapshot<'_>,
     selected: &[&WorkspaceMember],
     localizer: &Localizer,
 ) -> Result<Vec<NamedSemanticDiff>, SemanticDiffError> {
-    changes
-        .projects
+    selected
         .iter()
-        .zip(selected)
-        .map(|(changes, member)| {
-            let diff = semantic::diff_revisions(member.project(), &changes.diff)?;
-            report_semantic_fallbacks(&diff, Some(changes.name.as_str()), localizer);
+        .map(|member| {
+            let diff = semantic::diff_snapshot(member.project(), snapshot)?;
+            report_semantic_fallbacks(&diff, Some(member.name().as_str()), localizer);
             Ok(NamedSemanticDiff {
-                name: changes.name.clone(),
+                name: member.name().clone(),
                 diff,
             })
         })
