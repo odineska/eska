@@ -245,15 +245,15 @@ impl DefinedTypeProfile {
                 MetadataKind::ChartOfAccounts,
                 MetadataKind::ExchangePlan,
             ],
-            Self::RecorderResource220(_, true)
-            | Self::SecondRecorderResource220(true)
-            | Self::RecorderDimension220(_, true)
+            Self::RecorderDimension220(_, true)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
             | Self::SecondIndependentDimension220(_, true)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
-            Self::MonthIndependentResource220(true)
+            Self::RecorderResource220(_, true)
+            | Self::SecondRecorderResource220(true)
+            | Self::MonthIndependentResource220(true)
             | Self::DayIndependentResource220(false, true)
             | Self::SecondIndependentResource220(true)
             | Self::DirectIndependentPeriodicResource220 => {

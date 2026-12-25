@@ -858,88 +858,111 @@ fn recorder_catalog_resources_keep_named_choices_and_reject_mixed_roots() {
 
 #[test]
 fn independent_periodic_enum_resources_are_scoped_and_preserve_existing_choices() {
-    for (write_mode, kind, mixed, allowed) in [
-        ("Independent", "resource", false, true),
-        ("Independent", "resource", true, false),
-        ("Independent", "dimension", false, false),
-        ("RecorderSubordinate", "resource", false, false),
+    for (kind, mixed, allowed) in [
+        ("resource", false, true),
+        ("resource", true, false),
+        ("dimension", false, false),
     ] {
-        let stand = named_dimension_fixture();
-        let path = stand.0.join("src/InformationRegisters/Codes.xml");
-        let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("Independent",write_mode).replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
-        fs::write(&path, &before).unwrap();
-        let config = stand.0.join("src/Configuration.xml");
-        let mut xml = fs::read_to_string(&config).unwrap().replace(
-            "<Catalog>Goods</Catalog>",
-            "<Catalog>Goods</Catalog><Enum>Status</Enum><Enum>Other</Enum>",
+        check_periodic_enum_resources("Second", "Independent", kind, mixed, allowed);
+    }
+}
+
+fn check_periodic_enum_resources(
+    period: &str,
+    write_mode: &str,
+    kind: &str,
+    mixed: bool,
+    allowed: bool,
+) {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("Independent",write_mode).replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let config = stand.0.join("src/Configuration.xml");
+    let mut xml = fs::read_to_string(&config).unwrap().replace(
+        "<Catalog>Goods</Catalog>",
+        "<Catalog>Goods</Catalog><Enum>Status</Enum><Enum>Other</Enum>",
+    );
+    if mixed {
+        xml = xml.replace("2.20", "2.22");
+    }
+    fs::write(&config, xml).unwrap();
+    fs::create_dir_all(stand.0.join("src/Enums")).unwrap();
+    for (name, uuid) in [
+        ("Status", "55555555-5555-4555-8555-555555555555"),
+        ("Other", "66666666-6666-4666-8666-666666666666"),
+    ] {
+        fs::write(
+            stand.0.join(format!("src/Enums/{name}.xml")),
+            descriptor("Enum", uuid, name, "", ""),
+        )
+        .unwrap();
+    }
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"register-enum","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
+    let schema = client.request("metadata/creationSchema", &args);
+    let refs = schema["references"].as_array().unwrap();
+    assert_eq!(refs.iter().any(|r| r["object"] == "enum:Status"), allowed);
+    assert_eq!(refs.iter().any(|r| r["object"] == "catalog:Goods"), !mixed);
+    if kind == "resource" && period == "Second" {
+        assert!(
+            refs.iter()
+                .any(|r| r["object"] == "defined-type:SharedReference")
         );
-        if mixed {
-            xml = xml.replace("2.20", "2.22");
-        }
-        fs::write(&config, xml).unwrap();
-        fs::create_dir_all(stand.0.join("src/Enums")).unwrap();
-        for (name, uuid) in [
-            ("Status", "55555555-5555-4555-8555-555555555555"),
-            ("Other", "66666666-6666-4666-8666-666666666666"),
-        ] {
-            fs::write(
-                stand.0.join(format!("src/Enums/{name}.xml")),
-                descriptor("Enum", uuid, name, "", ""),
-            )
-            .unwrap();
-        }
-        let mut client = Client::new(&stand.0, "en");
-        client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-enum","version":"1"},"allowPropertyEdits":true}));
-        let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-        let project = &session["projects"][0];
-        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
-        let schema = client.request("metadata/creationSchema", &args);
-        let refs = schema["references"].as_array().unwrap();
-        assert_eq!(refs.iter().any(|r| r["object"] == "enum:Status"), allowed);
-        assert_eq!(refs.iter().any(|r| r["object"] == "catalog:Goods"), !mixed);
-        if kind == "resource" {
-            assert!(
-                refs.iter()
-                    .any(|r| r["object"] == "defined-type:SharedReference")
-            );
-        }
-        if allowed {
-            assert_eq!(
-                schema["capabilities"]["primitiveTypes"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                2
-            );
-        }
-        args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"State","types":[{"kind":"reference","object":"enum:Status"}]});
-        if allowed {
-            let single = args["request"]["types"].clone();
-            for other in ["enum:Other", "catalog:Goods"] {
-                args["request"]["types"] = json!([{"kind":"reference","object":"enum:Status"},{"kind":"reference","object":other}]);
-                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
-                assert_eq!(fs::read_to_string(&path).unwrap(), before);
-            }
-            args["request"]["types"] = single;
-            let plan = client.request("metadata/previewCreate", &args);
-            assert_eq!(fs::read_to_string(&path).unwrap(), before);
-            let target = stand.0.join("src/Enums/Status.xml");
-            let original = fs::read_to_string(&target).unwrap();
-            fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
-            args["prepared"] = plan["prepared"].clone();
-            assert!(client.response("metadata/create", &args)["error"].is_object());
-            assert_eq!(fs::read_to_string(&path).unwrap(), before);
-            fs::write(&target, original).unwrap();
-            client.request("metadata/create", &args);
-            assert!(
-                fs::read_to_string(&path)
-                    .unwrap()
-                    .contains("<v8:Type>cfg:EnumRef.Status</v8:Type>")
-            );
-        } else {
+    }
+    if allowed {
+        assert_eq!(
+            schema["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"State","types":[{"kind":"reference","object":"enum:Status"}]});
+    if allowed {
+        let single = args["request"]["types"].clone();
+        for other in ["enum:Other", "catalog:Goods"] {
+            args["request"]["types"] = json!([{"kind":"reference","object":"enum:Status"},{"kind":"reference","object":other}]);
             assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
         }
-        client.finish();
+        args["request"]["types"] = single;
+        let plan = client.request("metadata/previewCreate", &args);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        let target = stand.0.join("src/Enums/Status.xml");
+        let original = fs::read_to_string(&target).unwrap();
+        fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+        args["prepared"] = plan["prepared"].clone();
+        assert!(client.response("metadata/create", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        fs::write(&target, original).unwrap();
+        client.request("metadata/create", &args);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("<v8:Type>cfg:EnumRef.Status</v8:Type>")
+        );
+    } else {
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    client.finish();
+}
+
+#[test]
+fn recorder_enum_resources_are_scoped_and_preserve_existing_choices() {
+    for period in ["Day", "Second"] {
+        for (kind, mixed, allowed) in [
+            ("resource", false, true),
+            ("resource", true, false),
+            ("dimension", false, false),
+        ] {
+            // Day recorder dimensions have the same allowed catalog profile as Second.
+            check_periodic_enum_resources(period, "RecorderSubordinate", kind, mixed, allowed);
+        }
     }
 }

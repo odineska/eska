@@ -7514,3 +7514,102 @@ fn assert_periodic_number_qualifiers(root: &TestDir, owner: &std::path::Path, be
         fs::write(owner, before).unwrap();
     }
 }
+
+#[test]
+fn direct_recorder_enum_resources_require_exact_profile_and_snapshots() {
+    let root = fixture();
+    declare_enum(&root);
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let target = root.0.join("src/Enums/Status.xml");
+    let configuration = root.0.join("src/Configuration.xml");
+    let original_target = fs::read_to_string(&target).unwrap();
+    let original_configuration = fs::read_to_string(&configuration).unwrap();
+    let base = fs::read_to_string(&owner).unwrap()
+        .replace("Independent", "RecorderSubordinate")
+        .replace("</WriteMode>", "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    let args = direct_resource_args(&["--type", "reference", "--reference", "enum:Status"]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for period in [
+        "Nonperiodical",
+        "Day",
+        "Month",
+        "RecorderPosition",
+        "Second",
+    ] {
+        let before = base.replace(">Nonperiodical<", &format!(">{period}<"));
+        fs::write(&owner, &before).unwrap();
+        fs::write(
+            &configuration,
+            original_configuration.replace("2.20", "2.22"),
+        )
+        .unwrap();
+        let mixed = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        assert!(
+            !mixed["result"]["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|choice| choice["object"] == "enum:Status")
+        );
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(&configuration, &original_configuration).unwrap();
+        let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        assert_eq!(schema["result"]["writable"], true);
+        let refs = schema["result"]["references"].as_array().unwrap();
+        assert_eq!(refs.len(), 2);
+        for object in ["catalog:Goods", "enum:Status"] {
+            assert!(refs.iter().any(|r| r["object"] == object));
+        }
+        assert_eq!(
+            schema["result"]["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(&target, format!("{original_target}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(&target, &original_target).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        assert!(
+            after.contains("<v8:Type>cfg:EnumRef.Status</v8:Type>")
+                && after.contains(DIRECT_RESOURCE_DIMENSION)
+        );
+        assert!(after.contains("<Indexing>DontIndex</Indexing>") && !after.contains("TypeSet"));
+        fs::write(&owner, &before).unwrap();
+        for types in [
+            vec!["--type", "reference", "--reference", "document:Sale"],
+            vec!["--type", "boolean"],
+        ] {
+            let invalid = direct_resource_args(&types);
+            json_output(&root, "en", &invalid, None, false);
+        }
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    for invalid in [
+        base.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        base.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        base.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        base.replace("2.20", "2.22"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+    fs::write(&owner, &base).unwrap();
+    fs::write(
+        &configuration,
+        original_configuration.replace("2.20", "2.22"),
+    )
+    .unwrap();
+    json_output(&root, "en", &args, None, false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), base);
+}
