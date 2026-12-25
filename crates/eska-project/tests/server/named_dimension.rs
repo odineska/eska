@@ -687,8 +687,10 @@ fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     assert_eq!(choices.len(), 1);
     assert_eq!(choices[0]["default"]["kind"], "boolean");
     let refs = schema["references"].as_array().unwrap();
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0]["object"], "defined-type:SharedReference");
+    assert_eq!(refs.len(), 2);
+    for object in ["defined-type:SharedReference", "catalog:Goods"] {
+        assert!(refs.iter().any(|reference| reference["object"] == object));
+    }
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Flag","types":[{"kind":"boolean"}]});
     args["request"] = request.clone();
     args["request"]["types"] =
@@ -698,8 +700,50 @@ fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     let plan = client.request("metadata/previewCreate", &args);
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
     args["prepared"] = plan["prepared"].clone();
-    client.request("metadata/create", &args);
+    let applied = client.request("metadata/create", &args);
+    args["generation"] = applied["generation"].clone();
     let after = fs::read_to_string(&path).unwrap();
     assert!(after.contains("<v8:Type>xs:boolean</v8:Type>") && !after.contains("TypeSet"));
+    let schema = client.request("metadata/creationSchema", &args);
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    let plan = client.request("metadata/previewCreate", &args);
+    let target = stand.0.join("src/Catalogs/Goods.xml");
+    let original_target = fs::read_to_string(&target).unwrap();
+    fs::write(&target, format!("{original_target}<!-- stale -->")).unwrap();
+    args["prepared"] = plan["prepared"].clone();
+    assert!(client.response("metadata/create", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), after);
+    fs::write(&target, original_target).unwrap();
+    client.request("metadata/create", &args);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>")
+    );
+    client.finish();
+}
+
+#[test]
+fn independent_periodic_catalog_resources_reject_mixed_root_without_regressing_named_choices() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical", "Second").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let configuration = stand.0.join("src/Configuration.xml");
+    let xml = fs::read_to_string(&configuration).unwrap();
+    fs::write(&configuration, xml.replace("2.20", "2.22")).unwrap();
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-catalog-mixed-root","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+    let schema = client.request("metadata/creationSchema", &args);
+    let refs = schema["references"].as_array().unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0]["object"], "defined-type:SharedReference");
+    assert_eq!(schema["capabilities"]["primitiveTypes"], json!([]));
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
     client.finish();
 }
