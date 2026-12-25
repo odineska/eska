@@ -72,6 +72,7 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result["allowedLength"] = json!(
         [(false, "Variable"), (true, "Fixed"),]
             .into_iter()
+            .filter(|(fixed, _)| !fixed || value.string_fixed_supported)
             .map(|(value, token)| json!({"value":value,
         "caption":enum_caption(labels,"AllowedLength",token)}))
             .collect::<Vec<_>>()

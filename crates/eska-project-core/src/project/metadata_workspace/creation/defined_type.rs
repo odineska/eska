@@ -510,7 +510,9 @@ impl ProjectSession {
             && self.root_version_is("2.20");
         let direct_periodic_primitive = matches!(
             request.types.as_slice(),
-            [CreateType::Boolean {} | CreateType::Number { .. }]
+            [CreateType::Boolean {}
+                | CreateType::Number { .. }
+                | CreateType::String { fixed: false, .. }]
         ) && profile
             .is_some_and(DefinedTypeProfile::supports_direct_periodic_primitives)
             && self.root_version_is("2.20");

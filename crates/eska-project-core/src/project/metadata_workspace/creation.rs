@@ -274,10 +274,13 @@ impl ProjectSession {
             capabilities.primitive_types.retain(|choice| {
                 matches!(
                     choice.default,
-                    CreateType::Boolean {} | CreateType::Number { .. }
+                    CreateType::Boolean {}
+                        | CreateType::Number { .. }
+                        | CreateType::String { fixed: false, .. }
                 )
             });
             capabilities.limits.number_digits_min = 1;
+            capabilities.string_fixed_supported = false;
         } else {
             capabilities.primitive_types.clear();
             return false;

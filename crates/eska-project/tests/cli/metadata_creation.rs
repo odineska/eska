@@ -7158,7 +7158,7 @@ fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snaps
                     .as_array()
                     .unwrap()
                     .len(),
-                2
+                3
             );
             let plan = json_output(&root, "en", &args, None, true);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -7258,7 +7258,7 @@ fn direct_independent_periodic_enum_resources_require_exact_profile_and_snapshot
                     .as_array()
                     .unwrap()
                     .len(),
-                2
+                3
             );
             let plan = json_output(&root, "en", &args, None, true);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -7334,7 +7334,7 @@ fn independent_periodic_boolean_resources_require_exact_owner_and_root_profiles(
             let choices = schema["result"]["capabilities"]["primitiveTypes"]
                 .as_array()
                 .unwrap();
-            assert_eq!(choices.len(), 2);
+            assert_eq!(choices.len(), 3);
             for kind in ["boolean", "number"] {
                 assert!(
                     choices
@@ -7685,4 +7685,81 @@ fn direct_recorder_boolean_resources_require_exact_profile_and_stale_owner_guard
     fs::write(config, configuration.replace("2.20", "2.22")).unwrap();
     json_output(&root, "en", &args, None, false);
     assert_eq!(fs::read_to_string(&owner).unwrap(), base);
+}
+
+#[test]
+fn independent_periodic_variable_strings_are_scoped_and_bounded() {
+    let root = fixture();
+    declare_enum(&root);
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let config = root.0.join("src/Configuration.xml");
+    let config_xml = fs::read_to_string(&config).unwrap();
+    let base = fs::read_to_string(&owner).unwrap().replace("</WriteMode>", "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for period in ["Day", "Month", "Year", "Quarter", "Second"] {
+        for main in ["true", "false"] {
+            let before = base
+                .replace(">Nonperiodical<", &format!(">{period}<"))
+                .replace(
+                    "MainFilterOnPeriod>false",
+                    &format!("MainFilterOnPeriod>{main}"),
+                );
+            fs::write(&owner, &before).unwrap();
+            let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+            let caps = &schema["result"]["capabilities"];
+            assert_eq!(caps["stringFixedSupported"], false);
+            assert_eq!(caps["limits"]["stringLengthMin"], 0);
+            assert_eq!(caps["limits"]["stringLengthMax"], 1024);
+            let supported = caps["primitiveTypes"].as_array().unwrap();
+            assert_eq!(supported.len(), 3);
+            for kind in ["string", "boolean", "number"] {
+                assert!(supported.iter().any(|c| c["default"]["kind"] == kind));
+            }
+            let refs = schema["result"]["references"].as_array().unwrap();
+            for target in ["catalog:Goods", "enum:Status"] {
+                assert!(refs.iter().any(|c| c["object"] == target));
+            }
+            for length in ["0", "1", "1024"] {
+                let args = direct_resource_args(&["--type", "string", "--length", length]);
+                let plan = json_output(&root, "en", &args, None, true);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+                json_output(&root, "en", &apply, Some(&plan), true);
+                let after = fs::read_to_string(&owner).unwrap();
+                assert!(
+                    after.contains("<v8:Type>xs:string</v8:Type>")
+                        && after.contains(&format!("<v8:Length>{length}</v8:Length>"))
+                        && after.contains("<v8:AllowedLength>Variable</v8:AllowedLength>")
+                        && after.contains(DIRECT_RESOURCE_DIMENSION)
+                );
+                fs::write(&owner, &before).unwrap();
+            }
+            for args in [
+                direct_resource_args(&["--type", "string", "--length", "1025"]),
+                direct_resource_args(&["--type", "string", "--length", "20", "--fixed-length"]),
+            ] {
+                json_output(&root, "en", &args, None, false);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            }
+            fs::write(&config, config_xml.replace("2.20", "2.22")).unwrap();
+            let args = direct_resource_args(&["--type", "string", "--length", "10"]);
+            json_output(&root, "en", &args, None, false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(&config, &config_xml).unwrap();
+        }
+    }
+    let day = base.replace(">Nonperiodical<", ">Day<");
+    let args = direct_resource_args(&["--type", "string", "--length", "10"]);
+    for invalid in [
+        day.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        day.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        day.replace("Independent", "RecorderSubordinate"),
+        day.replace("2.20", "2.22"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
 }

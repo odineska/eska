@@ -245,6 +245,8 @@ pub struct CreationCapabilities {
     pub owner_kinds: Vec<MetadataKind>,
     pub kinds: Vec<CreationKind>,
     pub primitive_types: Vec<CreationTypeChoice>,
+    /// Whether fixed-length strings are verified for this owner profile.
+    pub string_fixed_supported: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_family_reference_combinations: Vec<SameFamilyReferenceCombination>,
     pub limits: CreationLimits,
