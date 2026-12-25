@@ -7062,7 +7062,7 @@ fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snaps
                     .as_array()
                     .unwrap()
                     .len(),
-                1
+                2
             );
             let plan = json_output(&root, "en", &args, None, true);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -7138,11 +7138,17 @@ fn independent_periodic_boolean_resources_require_exact_owner_and_root_profiles(
             let choices = schema["result"]["capabilities"]["primitiveTypes"]
                 .as_array()
                 .unwrap();
-            assert_eq!(choices.len(), 1);
-            assert_eq!(choices[0]["default"]["kind"], "boolean");
+            assert_eq!(choices.len(), 2);
+            for kind in ["boolean", "number"] {
+                assert!(
+                    choices
+                        .iter()
+                        .any(|choice| choice["default"]["kind"] == kind)
+                );
+            }
             for values in [
                 vec!["--type", "reference", "--reference", "document:Sale"],
-                vec!["--type", "number", "--digits", "15"],
+                vec!["--type", "number", "--digits", "39"],
                 vec!["--type", "date"],
             ] {
                 json_output(&root, "en", &direct_resource_args(&values), None, false);
@@ -7187,4 +7193,128 @@ fn independent_periodic_boolean_resources_require_exact_owner_and_root_profiles(
     .unwrap();
     json_output(&root, "en", &args, None, false);
     assert_eq!(fs::read_to_string(&owner).unwrap(), day);
+}
+
+#[test]
+fn independent_periodic_number_resources_require_exact_profiles_and_qualifiers() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let configuration = root.0.join("src/Configuration.xml");
+    let original_configuration = fs::read_to_string(&configuration).unwrap();
+    let base = fs::read_to_string(&owner).unwrap().replace(
+        "</WriteMode>", "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    let args = direct_resource_args(&[
+        "--type",
+        "number",
+        "--digits",
+        "5",
+        "--fraction-digits",
+        "2",
+        "--nonnegative",
+    ]);
+    for period in ["Day", "Month", "Year", "Quarter", "Second"] {
+        for main in ["true", "false"] {
+            let before = base
+                .replace(">Nonperiodical<", &format!(">{period}<"))
+                .replace(
+                    "MainFilterOnPeriod>false",
+                    &format!("MainFilterOnPeriod>{main}"),
+                );
+            fs::write(&owner, &before).unwrap();
+            fs::write(
+                &configuration,
+                original_configuration.replace("2.20", "2.22"),
+            )
+            .unwrap();
+            let mixed = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+            assert!(
+                !mixed["result"]["capabilities"]["primitiveTypes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|choice| choice["default"]["kind"] == "number")
+            );
+            json_output(&root, "en", &args, None, false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(&configuration, &original_configuration).unwrap();
+            assert_periodic_number_qualifiers(&root, &owner, &before);
+            for invalid in [
+                vec!["--type", "number", "--digits", "0"],
+                vec!["--type", "number", "--digits", "39"],
+                vec![
+                    "--type",
+                    "number",
+                    "--digits",
+                    "5",
+                    "--fraction-digits",
+                    "6",
+                ],
+                vec!["--type", "date"],
+            ] {
+                json_output(&root, "en", &direct_resource_args(&invalid), None, false);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            }
+        }
+    }
+    let day = base.replace(">Nonperiodical<", ">Day<");
+    for invalid in [
+        day.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        day.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        day.replace("2.20", "2.22"),
+        day.replace(">Day<", ">RecorderPosition<"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+}
+
+fn assert_periodic_number_qualifiers(root: &TestDir, owner: &std::path::Path, before: &str) {
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (digits, fraction, nonnegative) in [
+        ("15", "2", false),
+        ("15", "2", true),
+        ("10", "0", false),
+        ("10", "0", true),
+        ("1", "0", false),
+        ("38", "0", false),
+        ("38", "38", false),
+        ("5", "2", true),
+    ] {
+        let mut values = vec![
+            "--type",
+            "number",
+            "--digits",
+            digits,
+            "--fraction-digits",
+            fraction,
+        ];
+        if nonnegative {
+            values.push("--nonnegative");
+        }
+        let plan = json_output(root, "en", &direct_resource_args(&values), None, true);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+        json_output(root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(owner).unwrap();
+        assert!(
+            after.contains("<v8:Type>xs:decimal</v8:Type>")
+                && after.contains(DIRECT_RESOURCE_DIMENSION)
+                && after.contains("<Indexing>DontIndex</Indexing>")
+                && !after.contains("TypeSet")
+        );
+        for (tag, value) in [
+            ("Digits", digits),
+            ("FractionDigits", fraction),
+            (
+                "AllowedSign",
+                if nonnegative { "Nonnegative" } else { "Any" },
+            ),
+        ] {
+            assert!(after.contains(&format!("<v8:{tag}>{value}</v8:{tag}>")));
+        }
+        fs::write(owner, before).unwrap();
+    }
 }

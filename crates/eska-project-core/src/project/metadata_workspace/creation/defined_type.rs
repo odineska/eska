@@ -136,7 +136,7 @@ impl DefinedTypeProfile {
         )
     }
 
-    pub(super) const fn supports_direct_periodic_boolean(self) -> bool {
+    pub(super) const fn supports_direct_periodic_primitives(self) -> bool {
         matches!(
             self,
             Self::MonthIndependentResource220(_)
@@ -504,12 +504,15 @@ impl ProjectSession {
         ) && profile
             .is_some_and(DefinedTypeProfile::supports_direct_recorder_primitives)
             && self.root_version_is("2.20");
-        let direct_boolean = matches!(request.types.as_slice(), [CreateType::Boolean {}])
-            && profile.is_some_and(DefinedTypeProfile::supports_direct_periodic_boolean)
+        let direct_periodic_primitive = matches!(
+            request.types.as_slice(),
+            [CreateType::Boolean {} | CreateType::Number { .. }]
+        ) && profile
+            .is_some_and(DefinedTypeProfile::supports_direct_periodic_primitives)
             && self.root_version_is("2.20");
         if !(direct_reference
             || direct_recorder_primitive
-            || direct_boolean
+            || direct_periodic_primitive
             || direct_primitive
                 && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))
         {

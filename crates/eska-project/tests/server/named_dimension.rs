@@ -684,8 +684,14 @@ fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
     let schema = client.request("metadata/creationSchema", &args);
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 1);
-    assert_eq!(choices[0]["default"]["kind"], "boolean");
+    assert_eq!(choices.len(), 2);
+    for kind in ["boolean", "number"] {
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice["default"]["kind"] == kind)
+        );
+    }
     let refs = schema["references"].as_array().unwrap();
     assert_eq!(refs.len(), 2);
     for object in ["defined-type:SharedReference", "catalog:Goods"] {
@@ -694,7 +700,7 @@ fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Flag","types":[{"kind":"boolean"}]});
     args["request"] = request.clone();
     args["request"]["types"] =
-        json!([{"kind":"number","digits":15,"fractionDigits":0,"nonNegative":false}]);
+        json!([{"kind":"number","digits":39,"fractionDigits":0,"nonNegative":false}]);
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
@@ -714,12 +720,31 @@ fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     assert!(client.response("metadata/create", &args)["error"].is_object());
     assert_eq!(fs::read_to_string(&path).unwrap(), after);
     fs::write(&target, original_target).unwrap();
-    client.request("metadata/create", &args);
+    let applied = client.request("metadata/create", &args);
+    args["generation"] = applied["generation"].clone();
     assert!(
         fs::read_to_string(&path)
             .unwrap()
             .contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>")
     );
+    let schema = client.request("metadata/creationSchema", &args);
+    let before_number = fs::read_to_string(&path).unwrap();
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Amount","types":[{"kind":"number","digits":5,"fractionDigits":2,"nonNegative":true}]});
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before_number);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    let final_xml = fs::read_to_string(&path).unwrap();
+    for part in [
+        "<v8:Type>xs:decimal</v8:Type>",
+        "<v8:Digits>5</v8:Digits>",
+        "<v8:FractionDigits>2</v8:FractionDigits>",
+        "<v8:AllowedSign>Nonnegative</v8:AllowedSign>",
+        "<v8:Type>xs:boolean</v8:Type>",
+        "<v8:Type>cfg:CatalogRef.Goods</v8:Type>",
+    ] {
+        assert!(final_xml.contains(part));
+    }
     client.finish();
 }
 
@@ -743,6 +768,9 @@ fn independent_periodic_catalog_resources_reject_mixed_root_without_regressing_n
     assert_eq!(refs[0]["object"], "defined-type:SharedReference");
     assert_eq!(schema["capabilities"]["primitiveTypes"], json!([]));
     args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"]["types"] =
+        json!([{"kind":"number","digits":5,"fractionDigits":2,"nonNegative":true}]);
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
     client.finish();
