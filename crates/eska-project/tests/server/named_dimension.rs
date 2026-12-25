@@ -559,6 +559,55 @@ fn recorder_catalog_dimension_schema_preview_apply_and_other_families() {
 }
 
 #[test]
+fn independent_periodic_catalog_dimension_keeps_named_choices() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Day").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"independent-periodic-catalog-dimension","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"dimension"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(
+        schema["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let refs = schema["references"].as_array().unwrap();
+    assert!(
+        refs.iter()
+            .any(|choice| choice["object"] == "catalog:Goods")
+    );
+    assert!(
+        refs.iter()
+            .any(|choice| choice["object"] == "defined-type:SharedReference")
+    );
+    assert!(
+        refs.iter()
+            .all(|choice| choice["object"] == "defined-type:SharedReference"
+                || choice["object"].as_str().unwrap().starts_with("catalog:"))
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"DirectCatalog","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] = json!([{"kind":"reference","object":"document:Sale"}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>") && !after.contains("TypeSet")
+    );
+    client.finish();
+}
+
+#[test]
 fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     let stand = named_dimension_fixture();
     let path = stand.0.join("src/InformationRegisters/Codes.xml");

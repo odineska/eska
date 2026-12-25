@@ -6853,6 +6853,89 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
 }
 
 #[test]
+fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snapshots() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let catalog = root.0.join("src/Catalogs/Goods.xml");
+    let configuration = root.0.join("src/Configuration.xml");
+    let original_catalog = fs::read_to_string(&catalog).unwrap();
+    let original_configuration = fs::read_to_string(&configuration).unwrap();
+    let base = fs::read_to_string(&owner).unwrap()
+        .replace("</WriteMode>", "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    let mut args = direct_resource_args(&["--type", "reference", "--reference", "catalog:Goods"]);
+    args[1] = "dimension";
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for period in ["Day", "Month", "Year", "Quarter", "Second"] {
+        for main in ["true", "false"] {
+            let before = base
+                .replace(">Nonperiodical<", &format!(">{period}<"))
+                .replace(
+                    "MainFilterOnPeriod>false",
+                    &format!("MainFilterOnPeriod>{main}"),
+                );
+            fs::write(&owner, &before).unwrap();
+            let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+            assert_eq!(schema["result"]["writable"], true);
+            let refs = schema["result"]["references"].as_array().unwrap();
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0]["object"], "catalog:Goods");
+            assert_eq!(
+                schema["result"]["capabilities"]["primitiveTypes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                0
+            );
+            let plan = json_output(&root, "en", &args, None, true);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(&catalog, format!("{original_catalog}<!-- stale -->")).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(&catalog, &original_catalog).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            let after = fs::read_to_string(&owner).unwrap();
+            assert!(
+                after.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>")
+                    && after.contains(DIRECT_RESOURCE_DIMENSION)
+            );
+            assert!(after.contains("<Indexing>DontIndex</Indexing>") && !after.contains("TypeSet"));
+            fs::write(&owner, &before).unwrap();
+            for types in [
+                vec!["--type", "reference", "--reference", "document:Sale"],
+                vec!["--type", "boolean"],
+            ] {
+                let mut invalid = direct_resource_args(&types);
+                invalid[1] = "dimension";
+                json_output(&root, "en", &invalid, None, false);
+            }
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+    }
+    let base = base.replace(">Nonperiodical<", ">Day<");
+    for invalid in [
+        base.replace(">Day<", ">RecorderPosition<"),
+        base.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        base.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        base.replace("2.20", "2.22"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+    fs::write(&owner, &base).unwrap();
+    fs::write(
+        &configuration,
+        original_configuration.replace("2.20", "2.22"),
+    )
+    .unwrap();
+    json_output(&root, "en", &args, None, false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), base);
+}
+
+#[test]
 fn independent_periodic_boolean_resources_require_exact_owner_and_root_profiles() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
