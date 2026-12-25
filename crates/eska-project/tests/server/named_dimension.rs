@@ -775,3 +775,83 @@ fn independent_periodic_catalog_resources_reject_mixed_root_without_regressing_n
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
     client.finish();
 }
+
+#[test]
+fn recorder_catalog_resources_keep_named_choices_and_reject_mixed_roots() {
+    for period in ["Day", "Second"] {
+        for mixed in [false, true] {
+            let stand = named_dimension_fixture();
+            let path = stand.0.join("src/InformationRegisters/Codes.xml");
+            let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+            fs::write(&path, &before).unwrap();
+            let config = stand.0.join("src/Configuration.xml");
+            let mut descriptor_xml = fs::read_to_string(&config).unwrap().replace(
+                "<Catalog>Goods</Catalog>",
+                "<Catalog>Goods</Catalog><Catalog>Other</Catalog>",
+            );
+            if mixed {
+                descriptor_xml = descriptor_xml.replace("2.20", "2.22");
+            }
+            fs::write(&config, descriptor_xml).unwrap();
+            fs::write(
+                stand.0.join("src/Catalogs/Other.xml"),
+                descriptor(
+                    "Catalog",
+                    "55555555-5555-4555-8555-555555555555",
+                    "Other",
+                    "",
+                    "",
+                ),
+            )
+            .unwrap();
+            let mut client = Client::new(&stand.0, "en");
+            client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"recorder-catalog","version":"1"},"allowPropertyEdits":true}));
+            let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let project = &session["projects"][0];
+            let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+            let schema = client.request("metadata/creationSchema", &args);
+            let refs = schema["references"].as_array().unwrap();
+            assert_eq!(refs.iter().any(|c| c["object"] == "catalog:Goods"), !mixed);
+            if period == "Second" {
+                assert!(
+                    refs.iter()
+                        .any(|c| c["object"] == "defined-type:SharedReference")
+                );
+            }
+            assert_eq!(
+                schema["capabilities"]["primitiveTypes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                if mixed { 0 } else { 2 }
+            );
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+            if mixed {
+                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            } else {
+                let original_types = args["request"]["types"].clone();
+                args["request"]["types"] = json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"catalog:Other"}]);
+                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+                args["request"]["types"] = original_types;
+                let plan = client.request("metadata/previewCreate", &args);
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+                let target = stand.0.join("src/Catalogs/Goods.xml");
+                let original = fs::read_to_string(&target).unwrap();
+                fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+                args["prepared"] = plan["prepared"].clone();
+                assert!(client.response("metadata/create", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+                fs::write(&target, &original).unwrap();
+                client.request("metadata/create", &args);
+                assert!(
+                    fs::read_to_string(&path)
+                        .unwrap()
+                        .contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>")
+                );
+            }
+            client.finish();
+        }
+    }
+}
