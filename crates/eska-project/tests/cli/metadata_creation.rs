@@ -6715,8 +6715,17 @@ fn recorder_direct_numbers_require_verified_period_flags_not_named_types() {
         let choices = schema["result"]["capabilities"]["primitiveTypes"]
             .as_array()
             .unwrap();
-        assert_eq!(choices.len(), 1);
-        assert_eq!(choices[0]["default"]["kind"], "number");
+        assert_eq!(choices.len(), 2);
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "number")
+        );
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "date")
+        );
         assert_eq!(schema["result"]["writable"], true);
         assert_eq!(
             schema["result"]["capabilities"]["limits"]["numberDigitsMin"],
@@ -6766,6 +6775,77 @@ fn recorder_direct_numbers_require_verified_period_flags_not_named_types() {
     let config = root.0.join("src/Configuration.xml");
     let source = fs::read_to_string(&config).unwrap();
     fs::write(&config, source.replace("2.20", "2.22")).unwrap();
+    json_output(&root, "en", &args, None, false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), base);
+}
+
+#[test]
+fn recorder_direct_dates_require_exact_owner_and_root_profiles() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, "");
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    let base = fs::read_to_string(&owner).unwrap().replace("Independent", "RecorderSubordinate").replace("</WriteMode>", "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for period in [
+        "Nonperiodical",
+        "Day",
+        "Month",
+        "RecorderPosition",
+        "Second",
+    ] {
+        let before = base.replace(">Nonperiodical<", &format!(">{period}<"));
+        for (fractions, native) in [
+            ("date", "Date"),
+            ("time", "Time"),
+            ("date-time", "DateTime"),
+        ] {
+            fs::write(&owner, &before).unwrap();
+            let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+            let choices = schema["result"]["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap();
+            assert_eq!(choices.len(), 2);
+            assert!(
+                choices
+                    .iter()
+                    .any(|choice| choice["default"]["kind"] == "date")
+            );
+            let args = direct_resource_args(&["--type", "date", "--date-fractions", fractions]);
+            let plan = json_output(&root, "en", &args, None, true);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            let stale = format!("{before}<!-- stale -->");
+            fs::write(&owner, &stale).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), stale);
+            fs::write(&owner, &before).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            let after = fs::read_to_string(&owner).unwrap();
+            assert!(
+                after.contains("<v8:Type>xs:dateTime</v8:Type>")
+                    && after.contains(&format!("<v8:DateFractions>{native}</v8:DateFractions>"))
+                    && after.contains("<Indexing>DontIndex</Indexing>")
+                    && !after.contains("TypeSet")
+            );
+        }
+    }
+    let args = direct_resource_args(&["--type", "date"]);
+    for invalid in [
+        base.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        base.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        base.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        base.replace("2.20", "2.22"),
+        base.replace(">Nonperiodical<", ">Year<"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+    fs::write(&owner, &base).unwrap();
+    fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
     json_output(&root, "en", &args, None, false);
     assert_eq!(fs::read_to_string(&owner).unwrap(), base);
 }

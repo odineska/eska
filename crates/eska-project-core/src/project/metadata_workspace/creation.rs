@@ -257,12 +257,15 @@ impl ProjectSession {
         if let Some(profile) = profile.filter(|profile| profile.supports_direct_primitives()) {
             profile.configure_direct_primitives(capabilities);
         } else if profile
-            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_recorder_number)
+            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_recorder_primitives)
             && self.root_version_is("2.20")
         {
-            capabilities
-                .primitive_types
-                .retain(|choice| matches!(choice.default, CreateType::Number { .. }));
+            capabilities.primitive_types.retain(|choice| {
+                matches!(
+                    choice.default,
+                    CreateType::Number { .. } | CreateType::Date { .. }
+                )
+            });
             capabilities.limits.number_digits_min = 1;
         } else if profile
             .is_some_and(defined_type::DefinedTypeProfile::supports_direct_periodic_boolean)

@@ -129,7 +129,7 @@ impl DefinedTypeProfile {
         )
     }
 
-    pub(super) const fn supports_direct_recorder_number(self) -> bool {
+    pub(super) const fn supports_direct_recorder_primitives(self) -> bool {
         matches!(
             self,
             Self::RecorderResource220(_, true) | Self::SecondRecorderResource220
@@ -494,14 +494,17 @@ impl ProjectSession {
                 .is_some_and(|limit| request.types.len() <= limit)
                 && kinds.all(|kind| kind == Some(first))
         });
-        let direct_number = matches!(request.types.as_slice(), [CreateType::Number { .. }])
-            && profile.is_some_and(DefinedTypeProfile::supports_direct_recorder_number)
+        let direct_recorder_primitive = matches!(
+            request.types.as_slice(),
+            [CreateType::Number { .. } | CreateType::Date { .. }]
+        ) && profile
+            .is_some_and(DefinedTypeProfile::supports_direct_recorder_primitives)
             && self.root_version_is("2.20");
         let direct_boolean = matches!(request.types.as_slice(), [CreateType::Boolean {}])
             && profile.is_some_and(DefinedTypeProfile::supports_direct_periodic_boolean)
             && self.root_version_is("2.20");
         if !(direct_reference
-            || direct_number
+            || direct_recorder_primitive
             || direct_boolean
             || direct_primitive
                 && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))
@@ -1465,7 +1468,7 @@ fn register_period_filter(
 
 fn periodic_resource_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
     if let Some(period) = recorder_period(item) {
-        let direct_number = one(item, MD, "Properties").is_some_and(|properties| {
+        let direct_primitives = one(item, MD, "Properties").is_some_and(|properties| {
             [
                 "MainFilterOnPeriod",
                 "EnableTotalsSliceFirst",
@@ -1476,7 +1479,7 @@ fn periodic_resource_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defin
         });
         return Some(DefinedTypeProfile::RecorderResource220(
             period,
-            direct_number,
+            direct_primitives,
         ));
     }
     if register_period_filter(item, "Second", "RecorderSubordinate", "false") == Some(false) {

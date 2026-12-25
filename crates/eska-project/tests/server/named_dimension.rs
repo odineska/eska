@@ -475,7 +475,7 @@ fn special_register_types_are_negotiated_and_previewed_without_write() {
 }
 
 #[test]
-fn recorder_numbers_discover_one_direct_primitive_and_keep_named_reference() {
+fn recorder_numbers_keep_named_reference_and_discover_date() {
     let stand = named_dimension_fixture();
     let path = stand.0.join("src/InformationRegisters/Codes.xml");
     let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
@@ -487,8 +487,17 @@ fn recorder_numbers_discover_one_direct_primitive_and_keep_named_reference() {
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
     let schema = client.request("metadata/creationSchema", &args);
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 1);
-    assert_eq!(choices[0]["default"]["kind"], "number");
+    assert_eq!(choices.len(), 2);
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "number")
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "date")
+    );
     assert!(
         schema["references"]
             .as_array()
@@ -509,6 +518,61 @@ fn recorder_numbers_discover_one_direct_primitive_and_keep_named_reference() {
         fs::read_to_string(&path)
             .unwrap()
             .contains("<v8:Type>xs:decimal</v8:Type>")
+    );
+    client.finish();
+}
+
+#[test]
+fn recorder_dates_discover_all_fractions_and_apply_exact_preview() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"recorder-date","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(
+        schema["capabilities"]["dateFractions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+    assert_eq!(choices.len(), 2);
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "number")
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "date")
+    );
+    assert!(
+        schema["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["object"] == "defined-type:SharedReference")
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Appointment","types":[{"kind":"date","fractions":"time"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] = json!([{"kind":"boolean"}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:DateFractions>Time</v8:DateFractions>")
     );
     client.finish();
 }
