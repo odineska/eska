@@ -5,7 +5,7 @@ use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, json};
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Id {
@@ -58,17 +58,19 @@ pub(super) fn domain(kind: &str, details: Value) -> Value {
 
 /// A response always echoes a valid ID, or null for an uncorrelatable request.
 pub(super) fn response(id: Option<&Id>, result: Result<Value, Value>) -> Value {
-    let id = id.map_or(Value::Null, Id::value);
+    let mut reply = json!({"jsonrpc":"2.0"});
+    reply["id"] = id.map_or(Value::Null, Id::value);
     match result {
-        Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
-        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
+        Ok(value) => reply["result"] = value,
+        Err(error) => reply["error"] = error,
     }
+    reply
 }
 
 pub(super) struct Request<'a> {
     pub id: Option<Id>,
     pub method: &'a str,
-    pub params: Value,
+    pub params: Cow<'a, Value>,
 }
 
 /// Validate the envelope before considering any method or side effect.
@@ -88,7 +90,9 @@ pub(super) fn request(value: &Value) -> Result<Request<'_>, Value> {
     Ok(Request {
         id,
         method,
-        params: object.get("params").cloned().unwrap_or_else(|| json!({})),
+        params: object
+            .get("params")
+            .map_or_else(|| Cow::Owned(json!({})), Cow::Borrowed),
     })
 }
 
@@ -206,6 +210,24 @@ mod tests {
         assert_eq!(parse(b"{").unwrap_err()["code"], -32700);
         assert!(parse(br#"{"ignored":[1,true,null,"{}"]}"#).is_ok());
     }
+    #[test]
+    fn params_preserve_omission_null_and_ignored_fields() {
+        let mut call = json!({"jsonrpc":"2.0","method":"test","id":"1"});
+        assert_eq!(*request(&call).unwrap().params, json!({}));
+        call["params"] = Value::Null;
+        assert!(request(&call).unwrap().params.is_null());
+        call["params"] = json!({"sessionId":"s1","ignored":[1,2,3]});
+        let input = request(&call).unwrap();
+        assert!(matches!(input.params, Cow::Borrowed(_)));
+        let decoded: crate::ide::params::Session =
+            crate::ide::params::decode(&input.params).unwrap();
+        assert_eq!(decoded.session_id, "s1");
+        assert_eq!(
+            response(input.id.as_ref(), Ok(call["params"].clone())),
+            json!({"jsonrpc":"2.0","id":"1","result":call["params"]})
+        );
+    }
+
     /// Correlation keys have exact JSON types and the JavaScript safe integer bound.
     #[test]
     fn validates_identifiers() {

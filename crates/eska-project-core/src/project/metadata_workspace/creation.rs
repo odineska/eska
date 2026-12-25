@@ -1,15 +1,15 @@
 //! Child creation resolves fresh declarations, permissions and references through the shared session.
 
 mod defined_type;
-use defined_type::DefinedReferenceTargets;
-use std::{collections::BTreeMap, path::Path};
+use std::path::{Path, PathBuf};
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     ProjectType,
     metadata_create::{
-        self, CreateRequest, CreateType, CreationError, CreationIdentity, CreationLanguage,
-        CreationPlan, CreationReference, CreationResult, CreationSchema, PreparedCreate,
+        self, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationIdentity,
+        CreationKind, CreationLanguage, CreationPlan, CreationReference, CreationResult,
+        CreationSchema, PreparedCreate,
     },
     metadata_edit::{EditError, snapshot, types},
     metadata_model::{MetadataKind, MetadataValue, ObjectId, PropertyKey},
@@ -25,7 +25,47 @@ impl ProjectSession {
     /// Rejects unavailable owners, unsupported project contexts and invalid source descriptors.
     pub fn creation_schema(&mut self, owner: &ObjectId) -> Result<CreationSchema, CreationError> {
         self.creation_current()?
-            .creation_schema_current(owner, true)
+            .creation_schema_current(owner, true, None)
+    }
+
+    /// Discover only the requested creation kind, including opt-in dimension support.
+    ///
+    /// # Errors
+    /// Rejects unavailable or unsupported owners and invalid descriptors.
+    pub fn creation_schema_for_kind(
+        &mut self,
+        owner: &ObjectId,
+        kind: CreationKind,
+    ) -> Result<CreationSchema, CreationError> {
+        self.creation_current()?
+            .creation_schema_current(owner, true, Some(kind))
+    }
+
+    /// Obtain defaults and the owner snapshot for an explicitly typed request.
+    /// Unlike the interactive schema, this does not enumerate named types:
+    /// preview validates the requested reference and every target descriptor.
+    ///
+    /// # Errors
+    /// Rejects unavailable owners, unsupported project contexts and invalid source descriptors.
+    pub fn creation_request_schema(
+        &mut self,
+        owner: &ObjectId,
+    ) -> Result<CreationSchema, CreationError> {
+        self.creation_current()?
+            .creation_schema_current(owner, false, None)
+    }
+
+    /// Discover explicit kind defaults without enumerating named types.
+    ///
+    /// # Errors
+    /// Rejects unavailable or unsupported owners and invalid descriptors.
+    pub fn creation_request_schema_for_kind(
+        &mut self,
+        owner: &ObjectId,
+        kind: CreationKind,
+    ) -> Result<CreationSchema, CreationError> {
+        self.creation_current()?
+            .creation_schema_current(owner, false, Some(kind))
     }
 
     /// Allocate native identities and compute a complete source plan from semantic input.
@@ -110,9 +150,21 @@ impl ProjectSession {
         &mut self,
         owner: &ObjectId,
         include_defined_types: bool,
+        requested_kind: Option<CreationKind>,
     ) -> Result<CreationSchema, CreationError> {
         let object = self.reveal_declared_object(owner)?;
-        let kinds = metadata_create::kinds_for_owner(object.kind);
+        let kinds: Vec<_> = metadata_create::kinds_for_owner(object.kind)
+            .iter()
+            .copied()
+            .filter(|kind| {
+                requested_kind.map_or(
+                    *kind != CreationKind::Dimension
+                        && !(object.kind == MetadataKind::InformationRegister
+                            && *kind == CreationKind::Attribute),
+                    |requested| *kind == requested,
+                )
+            })
+            .collect();
         if kinds.is_empty()
             || self.project().configuration().project_type() == ProjectType::Extension
         {
@@ -134,41 +186,55 @@ impl ProjectSession {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
             Err(error) => return Err(EditError::Io(error).into()),
         };
-        let named_only = object.kind == MetadataKind::InformationRegister;
-        let defined_profile = (named_only || include_defined_types)
-            .then(|| self.defined_type_profile(owner, &input))
-            .flatten();
-        let mut writable = (!named_only || defined_profile.is_some())
+        let register_field = object.kind == MetadataKind::InformationRegister;
+        let defined_profile = (register_field
+            || include_defined_types
+            || requested_kind == Some(CreationKind::Attribute))
+        .then(|| {
+            self.defined_type_profile(
+                owner,
+                &input,
+                requested_kind.unwrap_or(if register_field {
+                    CreationKind::Resource
+                } else {
+                    CreationKind::Attribute
+                }),
+            )
+        })
+        .flatten();
+        let mut writable = (!register_field || defined_profile.is_some())
             && lease_available
             && self.can_edit(owner, &location.path)?
             && !std::fs::metadata(self.project().source().join(&location.path))
                 .map_err(EditError::Io)?
                 .permissions()
                 .readonly();
-        let mut references = if named_only {
-            Vec::new()
-        } else {
-            self.creation_references()
-        };
+        let mut references =
+            self.creation_direct_references(register_field, writable, defined_profile);
         if writable
             && include_defined_types
             && let Some(profile) = defined_profile
         {
-            let mut targets = DefinedReferenceTargets::default();
-            references.extend(
-                self.objects
-                    .values()
-                    .filter(|object| object.kind == MetadataKind::DefinedType)
-                    .filter_map(|object| {
-                        self.defined_choice(&object.id, profile, &mut targets)
-                            .map(|item| item.reference)
-                    }),
-            );
+            references.extend(self.defined_choices(profile));
         }
         let mut capabilities = metadata_create::capabilities();
-        if named_only {
-            capabilities.primitive_types.clear();
+        if requested_kind == Some(CreationKind::Dimension)
+            || (register_field && requested_kind == Some(CreationKind::Attribute))
+        {
+            capabilities.kinds.clone_from(&kinds);
+        }
+        if register_field
+            && !self.configure_register_creation_types(&mut capabilities, defined_profile)
+        {
             writable &= !include_defined_types || !references.is_empty();
+        }
+        if !register_field
+            && kinds.contains(&CreationKind::Attribute)
+            && defined_profile == Some(defined_type::DefinedTypeProfile::Attribute220)
+            && self.root_version_is("2.20")
+        {
+            defined_type::DefinedTypeProfile::Attribute220
+                .configure_special_primitives(&mut capabilities);
         }
         let languages = self.creation_languages()?;
         Ok(CreationSchema {
@@ -176,10 +242,73 @@ impl ProjectSession {
             snapshot: snapshot(&input),
             writable,
             capabilities,
-            kinds: kinds.to_vec(),
+            kinds,
             references,
             languages,
         })
+    }
+
+    /// Returns whether the exact register profile has direct type choices.
+    fn configure_register_creation_types(
+        &self,
+        capabilities: &mut CreationCapabilities,
+        profile: Option<defined_type::DefinedTypeProfile>,
+    ) -> bool {
+        if let Some(profile) = profile.filter(|profile| profile.supports_direct_primitives()) {
+            profile.configure_direct_primitives(capabilities);
+        } else if profile
+            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_recorder_primitives)
+            && self.root_version_is("2.20")
+        {
+            capabilities.primitive_types.retain(|choice| {
+                matches!(
+                    choice.default,
+                    CreateType::Boolean {} | CreateType::Number { .. } | CreateType::Date { .. }
+                )
+            });
+            capabilities.limits.number_digits_min = 1;
+        } else if profile
+            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_periodic_primitives)
+            && self.root_version_is("2.20")
+        {
+            capabilities.primitive_types.retain(|choice| {
+                matches!(
+                    choice.default,
+                    CreateType::Boolean {}
+                        | CreateType::Number { .. }
+                        | CreateType::String { fixed: false, .. }
+                )
+            });
+            capabilities.limits.number_digits_min = 1;
+            capabilities.string_fixed_supported = false;
+        } else {
+            capabilities.primitive_types.clear();
+            return false;
+        }
+        true
+    }
+
+    fn creation_direct_references(
+        &self,
+        register_field: bool,
+        writable: bool,
+        profile: Option<defined_type::DefinedTypeProfile>,
+    ) -> Vec<CreationReference> {
+        if !register_field {
+            return self.creation_references();
+        }
+        let kinds = profile.map_or(
+            &[][..],
+            defined_type::DefinedTypeProfile::direct_reference_kinds,
+        );
+        if !writable || kinds.is_empty() {
+            return Vec::new();
+        }
+        // Use the root index; validate only the selected target on the exact plan bytes.
+        self.creation_references()
+            .into_iter()
+            .filter(|reference| kinds.contains(&reference.kind))
+            .collect()
     }
 
     fn creation_references(&self) -> Vec<CreationReference> {
@@ -242,7 +371,8 @@ impl ProjectSession {
         identity: CreationIdentity,
     ) -> Result<CreationPlan, CreationError> {
         let mut current = self.creation_current()?;
-        let mut schema = current.creation_schema_current(&request.owner, false)?;
+        let mut schema =
+            current.creation_schema_current(&request.owner, false, Some(request.kind))?;
         if !schema.writable {
             return Err(EditError::ReadOnly.into());
         }
@@ -250,27 +380,7 @@ impl ProjectSession {
             return Err(EditError::Conflict.into());
         }
         let (location, input) = current.editing_source(&request.owner)?;
-        let resource = request.kind == metadata_create::CreationKind::Resource;
-        let definition = if matches!(
-            request.kind,
-            metadata_create::CreationKind::Attribute | metadata_create::CreationKind::Resource
-        ) && let [CreateType::Reference { object }] = request.types.as_slice()
-            && current
-                .objects
-                .get(object)
-                .is_some_and(|item| item.kind == MetadataKind::DefinedType)
-            && let Some(profile) = current.defined_type_profile(&request.owner, &input)
-        {
-            current.defined_choice(object, profile, &mut DefinedReferenceTargets::default())
-        } else {
-            None
-        };
-        if resource && definition.is_none() {
-            return Err(CreationError::Invalid {
-                field: "types",
-                reason: "unknown_reference",
-            });
-        }
+        let definition = current.selected_definition(request, &input)?;
         if let Some(choice) = &definition {
             schema.references.push(choice.reference.clone());
         }
@@ -297,8 +407,10 @@ impl ProjectSession {
             defined_type_snapshot: definition.as_ref().map(|choice| choice.snapshot.clone()),
             defined_type_target_snapshot: definition
                 .as_ref()
-                .and_then(|choice| choice.target.as_ref().map(|(_, hash)| hash.clone())),
-            reference_snapshots: BTreeMap::new(),
+                .and_then(defined_type::DefinedChoice::single_target_snapshot),
+            reference_snapshots: definition
+                .as_ref()
+                .map_or_default(defined_type::DefinedChoice::composite_target_snapshots),
         };
         let (object_id, edit) = metadata_create::plan(
             &input,
@@ -308,26 +420,13 @@ impl ProjectSession {
             own_configuration,
         )?;
         prepared.expected_output_snapshot = snapshot(edit.output());
-        let mut reference_sources = Vec::new();
-        if let Some(choice) = definition {
-            reference_sources.push((choice.path, choice.snapshot));
-            reference_sources.extend(choice.target);
+        let reference_sources = if let Some(choice) = definition {
+            let mut sources = vec![(choice.path, choice.snapshot)];
+            sources.extend(choice.targets.into_values());
+            sources
         } else {
-            // Only the distinct, declared choices accepted by the type validator reach disk.
-            for value in &request.types {
-                if let CreateType::Reference { object } = value {
-                    let (location, input) =
-                        metadata_parser::descriptor_source(&current.source, object)
-                            .map_err(WorkspaceError::Load)?;
-                    reference_descriptor(&input, &location.path, object)?;
-                    let hash = snapshot(&input);
-                    prepared
-                        .reference_snapshots
-                        .insert(object.clone(), hash.clone());
-                    reference_sources.push((location.path, hash));
-                }
-            }
-        }
+            current.direct_creation_sources(&input, &schema.references, &mut prepared)?
+        };
         Ok(CreationPlan {
             prepared,
             object_id,
@@ -335,6 +434,62 @@ impl ProjectSession {
             edit,
             reference_sources,
         })
+    }
+
+    fn is_register_field_creation(&self, request: &CreateRequest) -> bool {
+        matches!(
+            request.kind,
+            CreationKind::Resource | CreationKind::Dimension
+        ) || (request.kind == CreationKind::Attribute
+            && self
+                .objects
+                .get(&request.owner)
+                .is_some_and(|owner| owner.kind == MetadataKind::InformationRegister))
+    }
+
+    fn direct_creation_sources(
+        &self,
+        owner_input: &str,
+        references: &[CreationReference],
+        prepared: &mut PreparedCreate,
+    ) -> Result<Vec<(PathBuf, String)>, CreationError> {
+        let request = &prepared.request;
+        let register_field = self.is_register_field_creation(request);
+        let mut sources = Vec::new();
+        // Only references accepted by the typed plan builder may reach the write guard.
+        for value in &request.types {
+            let CreateType::Reference { object } = value else {
+                continue;
+            };
+            let (location, input) = metadata_parser::descriptor_source(&self.source, object)
+                .map_err(WorkspaceError::Load)?;
+            let document = reference_descriptor(&input, &location.path, object)?;
+            if register_field {
+                let profile = self.defined_type_profile(&request.owner, owner_input, request.kind);
+                if !references
+                    .iter()
+                    .find(|reference| &reference.object == object)
+                    .is_some_and(|reference| {
+                        defined_type::direct_field_target_valid(
+                            document.root_element(),
+                            reference,
+                            profile,
+                        )
+                    })
+                {
+                    return Err(CreationError::Invalid {
+                        field: "types",
+                        reason: "unknown_reference",
+                    });
+                }
+            }
+            let hash = snapshot(&input);
+            prepared
+                .reference_snapshots
+                .insert(object.clone(), hash.clone());
+            sources.push((location.path, hash));
+        }
+        Ok(sources)
     }
 
     fn forget_descriptor_history(&mut self, path: &std::path::Path) {
@@ -371,13 +526,8 @@ fn reference_descriptor<'a>(
     };
     let document = metadata_parser::parse_xml(input, metadata_parser::MAX_DESCRIPTOR_NODES)
         .map_err(invalid)?;
-    let parsed = metadata_parser::parse_descriptor(&document, None, PropertiesMode::Summary)
-        .map_err(invalid)?;
-    if parsed
-        .objects
-        .first()
-        .is_none_or(|object| object.metadata.id() != expected)
-    {
+    let identity = metadata_parser::descriptor_identity(&document).map_err(invalid)?;
+    if &identity != expected {
         return Err(WorkspaceError::Load(LoadError::ObjectNotFound(
             expected.clone(),
         )));

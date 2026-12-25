@@ -6,7 +6,7 @@ mod references;
 mod types;
 
 pub(super) use references::reference_name;
-pub(super) use types::qualified_type_caption;
+pub(super) use types::{qualified_type_caption, type_category};
 
 use super::dto::Labels;
 use eska_presentation::localization::Localizer;

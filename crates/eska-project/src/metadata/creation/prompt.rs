@@ -37,6 +37,7 @@ pub(super) fn request(
             &[
                 ("attribute".into(), locale.text("platform-kind-attribute")),
                 ("resource".into(), locale.text("platform-kind-resource")),
+                ("dimension".into(), locale.text("platform-kind-dimension")),
                 (
                     "table-part".into(),
                     locale.text("platform-kind-tabular-section"),
@@ -47,6 +48,7 @@ pub(super) fn request(
         filled.kind = Some(match value.as_str() {
             "attribute" => ArgumentKind::Attribute,
             "resource" => ArgumentKind::Resource,
+            "dimension" => ArgumentKind::Dimension,
             _ => ArgumentKind::TablePart,
         });
     }
@@ -59,7 +61,10 @@ pub(super) fn request(
             .as_deref()
             .ok_or_else(|| arguments::required(&["owner"]))?,
     )?;
-    let schema = project.creation_schema(&id).map_err(shared::failure)?;
+    let selected = arguments::kind(filled.kind.ok_or_else(|| arguments::required(&["kind"]))?);
+    let schema = project
+        .creation_schema_for_kind(&id, selected)
+        .map_err(shared::failure)?;
     if !schema.writable {
         return Err(failure("property_read_only"));
     }
@@ -68,7 +73,7 @@ pub(super) fn request(
     }
     if matches!(
         filled.kind,
-        Some(ArgumentKind::Attribute | ArgumentKind::Resource)
+        Some(ArgumentKind::Attribute | ArgumentKind::Resource | ArgumentKind::Dimension)
     ) {
         fill_type(&mut filled, &schema, locale)?;
     }
@@ -293,9 +298,11 @@ fn fill_type(args: &mut AddArgs, schema: &CreationSchema, locale: &Localizer) ->
         CreateType::Date { fractions } if args.type_args.date_fractions.is_none() => {
             fill_date(args, locale, *fractions)
         }
-        CreateType::Boolean { .. } | CreateType::Date { .. } | CreateType::Reference { .. } => {
-            Ok(())
-        }
+        CreateType::Boolean { .. }
+        | CreateType::Uuid {}
+        | CreateType::ValueStorage {}
+        | CreateType::Date { .. }
+        | CreateType::Reference { .. } => Ok(()),
     }
 }
 

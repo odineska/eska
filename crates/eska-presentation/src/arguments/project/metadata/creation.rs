@@ -10,6 +10,7 @@ use crate::localization::Localizer;
 pub enum CreationKind {
     Attribute,
     Resource,
+    Dimension,
     TablePart,
 }
 
@@ -22,6 +23,8 @@ pub enum DateFractions {
 
 #[derive(Debug, Args)]
 pub struct CreationSchemaArgs {
+    #[arg(long, value_enum, requires = "owner")]
+    pub kind: Option<CreationKind>,
     #[arg(long)]
     pub owner: Option<String>,
     #[arg(short, long, action = clap::ArgAction::Help)]
@@ -86,6 +89,9 @@ pub(super) fn localize(command: clap::Command, locale: &Localizer) -> clap::Comm
                 .about(locale.text("metadata-create-schema-about"))
                 .mut_arg("owner", |arg| {
                     arg.help(locale.text("metadata-create-owner-help"))
+                })
+                .mut_arg("kind", |arg| {
+                    arg.help(locale.text("metadata-create-kind-help"))
                 })
                 .mut_arg("help", |arg| arg.help(locale.text("cli-help")))
         })

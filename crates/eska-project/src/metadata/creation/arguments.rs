@@ -17,6 +17,7 @@ pub(super) const fn kind(value: ArgumentKind) -> CreationKind {
     match value {
         ArgumentKind::Attribute => CreationKind::Attribute,
         ArgumentKind::Resource => CreationKind::Resource,
+        ArgumentKind::Dimension => CreationKind::Dimension,
         ArgumentKind::TablePart => CreationKind::TablePart,
     }
 }
@@ -27,6 +28,8 @@ pub(super) const fn type_name(value: &CreateType) -> &'static str {
         CreateType::Number { .. } => "number",
         CreateType::Boolean { .. } => "boolean",
         CreateType::Date { .. } => "date",
+        CreateType::Uuid {} => "uuid",
+        CreateType::ValueStorage {} => "value-storage",
         CreateType::Reference { .. } => "reference",
     }
 }
@@ -123,7 +126,10 @@ fn value_type(args: &AddArgs, schema: &CreationSchema) -> Result<CreateType, Val
                 };
             }
         }
-        CreateType::Boolean { .. } | CreateType::Reference { .. } => {}
+        CreateType::Boolean { .. }
+        | CreateType::Uuid {}
+        | CreateType::ValueStorage {}
+        | CreateType::Reference { .. } => {}
     }
     Ok(value)
 }
@@ -179,7 +185,7 @@ pub(super) fn missing(args: &AddArgs) -> Vec<&'static str> {
     }
     if matches!(
         args.kind,
-        Some(ArgumentKind::Attribute | ArgumentKind::Resource)
+        Some(ArgumentKind::Attribute | ArgumentKind::Resource | ArgumentKind::Dimension)
     ) {
         if args.type_args.value_type.is_none() {
             missing.push("type");

@@ -59,8 +59,12 @@ pub(super) fn run(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> 
 fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<Value, Value> {
     let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
     if matches!(&args.command, MetadataCommand::CreateSchema(args) if args.owner.is_none()) {
+        let mut available = capabilities();
+        available
+            .kinds
+            .push(eska_project_core::project::metadata_create::CreationKind::Dimension);
         return Ok(
-            json!({"schemaVersion":1,"capabilities":shared::capabilities(&labels, &capabilities())}),
+            json!({"schemaVersion":1,"capabilities":shared::capabilities(&labels, &available)}),
         );
     }
     let selected: Vec<_> = args.project.iter().cloned().collect();
@@ -80,8 +84,12 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
                     .as_deref()
                     .ok_or_else(|| arguments::required(&["owner"]))?,
             )?;
-            project
-                .creation_schema(&id)
+            let result = if let Some(kind) = args.kind {
+                project.creation_schema_for_kind(&id, arguments::kind(kind))
+            } else {
+                project.creation_schema(&id)
+            };
+            result
                 .map(|schema| shared::schema(&labels, &schema))
                 .map_err(shared::failure)
         }
@@ -139,7 +147,21 @@ fn add(
                 .as_deref()
                 .ok_or_else(|| arguments::required(&["owner"]))?,
         )?;
-        let schema = project.creation_schema(&owner).map_err(shared::failure)?;
+        // The type was supplied explicitly. Enumerating every definition here
+        // is redundant; preview checks the selected definition and its targets.
+        let schema = if matches!(
+            args.type_args.value_type.as_deref(),
+            Some("uuid" | "value-storage")
+        ) {
+            let kind = args
+                .kind
+                .map(arguments::kind)
+                .ok_or_else(|| arguments::required(&["kind"]))?;
+            project.creation_request_schema_for_kind(&owner, kind)
+        } else {
+            project.creation_request_schema(&owner)
+        }
+        .map_err(shared::failure)?;
         arguments::request(args, &schema)?
     };
     let plan = project.preview_create(&request).map_err(shared::failure)?;

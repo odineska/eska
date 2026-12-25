@@ -210,17 +210,7 @@ fn read_descriptor(
     configuration_collections: Option<&dyn Fn(MetadataKind) -> bool>,
 ) -> Result<ParsedDescriptor, ParseError> {
     let root = document.root_element();
-    let mut children = root.children().filter(Node::is_element);
-    let object = children
-        .next()
-        .filter(|_| root.has_tag_name((MD_NAMESPACE, "MetaDataObject")))
-        .filter(|_| children.next().is_none())
-        .ok_or_else(|| {
-            ParseError::Invalid(Diagnostic {
-                range: root.range(),
-                issue: ParseIssue::UnsupportedRoot,
-            })
-        })?;
+    let object = root_object(document)?;
     let mut parser = Parser {
         result: ParsedDescriptor {
             version: root.attribute("version").map(str::to_owned),
@@ -235,6 +225,59 @@ fn read_descriptor(
         .object(object, parent, configuration_collections)
         .map_err(ParseError::Invalid)?;
     Ok(parser.result)
+}
+
+/// Resolve the canonical top-level identity without collecting summaries of all
+/// descendants. Creation reference validation needs the same root checks as a
+/// full descriptor parse, but does not consume child summaries or diagnostics.
+pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, ParseError> {
+    let (metadata, _) =
+        object_metadata(root_object(document)?, None).map_err(ParseError::Invalid)?;
+    Ok(metadata.id().clone())
+}
+
+fn root_object<'a, 'i>(document: &'a Document<'i>) -> Result<Node<'a, 'i>, ParseError> {
+    let root = document.root_element();
+    let mut children = root.children().filter(Node::is_element);
+    children
+        .next()
+        .filter(|_| root.has_tag_name((MD_NAMESPACE, "MetaDataObject")))
+        .filter(|_| children.next().is_none())
+        .ok_or_else(|| {
+            ParseError::Invalid(Diagnostic {
+                range: root.range(),
+                issue: ParseIssue::UnsupportedRoot,
+            })
+        })
+}
+
+fn object_metadata<'a, 'i>(
+    node: Node<'a, 'i>,
+    parent: Option<ObjectId>,
+) -> Result<(MetadataObject, Node<'a, 'i>), Diagnostic> {
+    let kind = kind(node)?;
+    let mut property_nodes = node
+        .children()
+        .filter(|node| node.has_tag_name((MD_NAMESPACE, "Properties")));
+    let properties = property_nodes
+        .next()
+        .filter(|_| property_nodes.next().is_none())
+        .ok_or_else(|| invalid(node))?;
+    let mut names = properties
+        .children()
+        .filter(|node| node.has_tag_name((MD_NAMESPACE, "Name")));
+    let name = names
+        .next()
+        .and_then(simple_text)
+        .filter(|_| names.next().is_none())
+        .ok_or_else(|| invalid(node))?;
+    let uuid = node
+        .attribute("uuid")
+        .filter(|uuid| !uuid.is_empty())
+        .ok_or_else(|| invalid(node))?;
+    let metadata = MetadataObject::new(kind, name.trim().to_owned(), uuid.to_owned(), parent)
+        .map_err(|_| invalid(node))?;
+    Ok((metadata, properties))
 }
 
 /// Bound nesting before entering roxmltree's recursive tokenizer, including debug builds.
@@ -277,28 +320,8 @@ impl Parser {
         parent: Option<ObjectId>,
         configuration_collections: Option<&dyn Fn(MetadataKind) -> bool>,
     ) -> Result<ObjectId, Diagnostic> {
-        let kind = kind(node)?;
-        let mut property_nodes = node
-            .children()
-            .filter(|node| node.has_tag_name((MD_NAMESPACE, "Properties")));
-        let properties = property_nodes
-            .next()
-            .filter(|_| property_nodes.next().is_none())
-            .ok_or_else(|| invalid(node))?;
-        let mut names = properties
-            .children()
-            .filter(|node| node.has_tag_name((MD_NAMESPACE, "Name")));
-        let name = names
-            .next()
-            .and_then(simple_text)
-            .filter(|_| names.next().is_none())
-            .ok_or_else(|| invalid(node))?;
-        let uuid = node
-            .attribute("uuid")
-            .filter(|uuid| !uuid.is_empty())
-            .ok_or_else(|| invalid(node))?;
-        let metadata = MetadataObject::new(kind, name.trim().to_owned(), uuid.to_owned(), parent)
-            .map_err(|_| invalid(node))?;
+        let (metadata, properties) = object_metadata(node, parent)?;
+        let kind = metadata.kind();
         let id = metadata.id().clone();
         if !self.identities.insert(id.clone()) {
             return Err(Diagnostic {

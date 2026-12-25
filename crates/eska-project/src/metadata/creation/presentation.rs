@@ -159,6 +159,8 @@ fn type_caption(value: &CreateType, locale: &Localizer) -> String {
         CreateType::Number { .. } => "decimal",
         CreateType::Boolean { .. } => "boolean",
         CreateType::Date { .. } => "dateTime",
+        CreateType::Uuid {} => "UUID",
+        CreateType::ValueStorage {} => "ValueStorage",
         CreateType::Reference { object } => {
             return format!(
                 "{}: {object}",
@@ -167,7 +169,14 @@ fn type_caption(value: &CreateType, locale: &Localizer) -> String {
         }
     };
     let key = PropertyKey {
-        namespace: Some("http://www.w3.org/2001/XMLSchema".into()),
+        namespace: Some(
+            if value.special_core_name().is_some() {
+                "http://v8.1c.ru/8.1/data/core"
+            } else {
+                "http://www.w3.org/2001/XMLSchema"
+            }
+            .into(),
+        ),
         name: name.into(),
     };
     let caption = locale.type_caption(&key).unwrap_or_else(|| name.into());
@@ -196,7 +205,10 @@ fn type_caption(value: &CreateType, locale: &Localizer) -> String {
             "{caption} ({})",
             enum_caption(locale, "DateFractions", date_token(*fractions))
         ),
-        CreateType::Boolean { .. } | CreateType::Reference { .. } => caption,
+        CreateType::Boolean { .. }
+        | CreateType::Uuid {}
+        | CreateType::ValueStorage {}
+        | CreateType::Reference { .. } => caption,
     }
 }
 
@@ -222,6 +234,7 @@ pub(super) fn equivalent(request: &CreateRequest, selected: Option<&str>, locale
         match request.kind {
             CreationKind::Attribute => "attribute".into(),
             CreationKind::Resource => "resource".into(),
+            CreationKind::Dimension => "dimension".into(),
             CreationKind::TablePart => "table-part".into(),
         },
     ];
@@ -260,7 +273,7 @@ pub(super) fn equivalent(request: &CreateRequest, selected: Option<&str>, locale
                 },
             ),
             CreateType::Reference { object } => option(&mut args, "reference", object.as_str()),
-            CreateType::Boolean { .. } => {}
+            CreateType::Boolean { .. } | CreateType::Uuid {} | CreateType::ValueStorage {} => {}
         }
     }
     for synonym in &request.synonyms {

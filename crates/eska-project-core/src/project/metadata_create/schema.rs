@@ -33,7 +33,11 @@ pub const fn kinds_for_owner(kind: MetadataKind) -> &'static [CreationKind] {
         | MetadataKind::DataProcessor
         | MetadataKind::Report => &[CreationKind::Attribute, CreationKind::TablePart],
         MetadataKind::TabularSection => &[CreationKind::Attribute],
-        MetadataKind::InformationRegister => &[CreationKind::Resource],
+        MetadataKind::InformationRegister => &[
+            CreationKind::Resource,
+            CreationKind::Dimension,
+            CreationKind::Attribute,
+        ],
         _ => &[],
     }
 }
@@ -55,6 +59,8 @@ pub fn capabilities() -> CreationCapabilities {
             CreationKind::TablePart,
             CreationKind::Resource,
         ],
+        same_family_reference_combinations: Vec::new(),
+        string_fixed_supported: true,
         primitive_types: vec![
             primitive(
                 "string",

@@ -20,6 +20,14 @@ pub(in crate::ide) fn qualified_type_caption(
     if name.is_empty() {
         return None;
     }
+    let category = type_category(locale, prefix)?;
+    Some(format!("{category}: {name}"))
+}
+
+pub(in crate::ide) fn type_category(
+    locale: &eska_presentation::localization::Localizer,
+    prefix: &str,
+) -> Option<String> {
     let (tag, role) = generated_type(prefix)?;
     let kind = MetadataKind::from_xml_tag(tag).ok()?;
     let category = locale.text(&format!("platform-kind-{}", kind.as_str()));
@@ -37,7 +45,7 @@ pub(in crate::ide) fn qualified_type_caption(
     } else {
         category
     };
-    Some(format!("{category}: {name}"))
+    Some(category)
 }
 
 impl Presenter<'_> {

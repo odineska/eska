@@ -17,10 +17,8 @@ use crate::{
         localization::{LocalizationValue, Localizer},
     },
     project::{
-        Project, RepositoryContextError, WorkspaceMember,
-        diff::{
-            self, DiffError, ProjectDiff, RevisionProjectDiff, WorkspaceDiff, WorkspaceRevisionDiff,
-        },
+        Project, RepositoryContextError, Workspace, WorkspaceMember,
+        diff::{self, DiffError, ProjectDiff, RevisionProjectDiff, WorkspaceDiff},
         discovery::DiscoveryContext,
         repository_context, selected_repository,
         selection::{SelectionIntent, select_projects},
@@ -163,10 +161,8 @@ impl DiffHandler<'_> {
         } else {
             let from = &self.args.revisions[0];
             let to = self.args.revisions.get(1).map_or("HEAD", String::as_str);
-            let changes = match diff::compare_workspace_in_repository(
-                workspace,
-                &selected,
-                include_workspace_files,
+            let snapshot = match diff::revision_snapshot(
+                workspace.root(),
                 &repository,
                 from,
                 to,
@@ -175,7 +171,13 @@ impl DiffHandler<'_> {
                 Ok(changes) => changes,
                 Err(error) => return report_error(&error, localizer),
             };
-            self.render_workspace_revisions(&changes, &selected, &repository, localizer)
+            self.render_workspace_revisions(
+                snapshot,
+                workspace,
+                &selected,
+                include_workspace_files,
+                localizer,
+            )
         }
     }
 
@@ -205,8 +207,8 @@ impl DiffHandler<'_> {
         } else {
             let from = &self.args.revisions[0];
             let to = self.args.revisions.get(1).map_or("HEAD", String::as_str);
-            let changes = match diff::compare_in_repository(
-                project,
+            let snapshot = match diff::revision_snapshot(
+                project.root(),
                 repository,
                 from,
                 to,
@@ -216,15 +218,23 @@ impl DiffHandler<'_> {
                 Err(error) => return report_error(&error, localizer),
             };
             if self.args.semantic {
-                let semantic = match analyze_revision_semantics(project, &changes, localizer) {
+                let semantic = match analyze_revision_semantics(project, &snapshot, localizer) {
                     Ok(changes) => changes,
                     Err(error) => return self.report_semantic_error(&error, "semantic", localizer),
                 };
+                drop(snapshot.entries);
                 let order = self.for_human(|| {
-                    TreeOrder::semantic(project, repository, Some(&changes.comparison), &semantic)
+                    TreeOrder::semantic(project, repository, Some(&snapshot.comparison), &semantic)
                 });
-                return self.render_semantic(&semantic, Some(&changes), &order, localizer);
+                return self.render_semantic(
+                    &semantic,
+                    Some(&snapshot.comparison),
+                    &order,
+                    localizer,
+                );
             }
+            let changes = snapshot.project_diff(project);
+            drop(snapshot);
             let order = self.for_human(|| TreeOrder::revisions(project, repository, &changes));
             self.render_revisions(&changes, &order, localizer)
         }
@@ -280,7 +290,7 @@ impl DiffHandler<'_> {
     fn render_semantic(
         &self,
         changes: &SemanticDiff,
-        revisions: Option<&RevisionProjectDiff>,
+        revisions: Option<&diff::RevisionComparison>,
         order: &TreeOrder,
         localizer: &Localizer,
     ) -> ExitCode {
@@ -366,18 +376,23 @@ impl DiffHandler<'_> {
     /// Present committed changes for the selected workspace members.
     fn render_workspace_revisions(
         &self,
-        changes: &WorkspaceRevisionDiff,
+        snapshot: diff::RevisionSnapshot<'_>,
+        workspace: &Workspace,
         selected: &[&WorkspaceMember],
-        repository: &Repository,
+        include_workspace_files: bool,
         localizer: &Localizer,
     ) -> ExitCode {
+        let repository = snapshot.repository;
         if self.args.semantic {
-            let semantic = match analyze_workspace_revision_group(changes, selected, localizer) {
+            let semantic = match analyze_workspace_revision_group(&snapshot, selected, localizer) {
                 Ok(changes) => changes,
                 Err(error) => {
                     return self.report_semantic_error(&error, "semantic_workspace", localizer);
                 }
             };
+            let workspace_files =
+                include_workspace_files.then(|| snapshot.workspace_files(workspace));
+            drop(snapshot.entries);
             let orders: Vec<_> = selected
                 .iter()
                 .zip(&semantic)
@@ -386,7 +401,7 @@ impl DiffHandler<'_> {
                         TreeOrder::semantic(
                             member.project(),
                             repository,
-                            Some(&changes.comparison),
+                            Some(&snapshot.comparison),
                             &group.diff,
                         )
                     })
@@ -396,14 +411,13 @@ impl DiffHandler<'_> {
                 self.args,
                 &semantic,
                 &orders,
-                changes
-                    .workspace_files
-                    .as_ref()
-                    .map(WorkspaceFileDiff::Revisions),
-                Some(&changes.comparison),
+                workspace_files.as_ref().map(WorkspaceFileDiff::Revisions),
+                Some(&snapshot.comparison),
                 localizer,
             );
         }
+        let changes = &snapshot.workspace_diff(workspace, selected, include_workspace_files);
+        drop(snapshot);
         if self.args.raw {
             print!("{}", render_workspace_revision_raw(changes));
             return ExitCode::SUCCESS;

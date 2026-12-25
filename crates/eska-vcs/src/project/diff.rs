@@ -371,28 +371,14 @@ pub fn compare(
     since_branch_point: bool,
 ) -> Result<RevisionProjectDiff, DiffError> {
     let repository = Repository::discover(project.root()).map_err(DiffError::Repository)?;
-    compare_in_repository(
-        project,
+    let snapshot = revision_snapshot(
+        project.root(),
         &repository,
         from_revision,
         to_revision,
         since_branch_point,
-    )
-}
-
-pub(crate) fn compare_in_repository(
-    project: &Project,
-    repository: &Repository,
-    from_revision: &str,
-    to_revision: &str,
-    since_branch_point: bool,
-) -> Result<RevisionProjectDiff, DiffError> {
-    ensure_root_in_repository(project.root(), repository)?;
-    let (comparison, changes) =
-        compare_entries(repository, from_revision, to_revision, since_branch_point)?;
-    Ok(revision_diff_from_entries(
-        project, repository, &changes, comparison,
-    ))
+    )?;
+    Ok(snapshot.project_diff(project))
 }
 
 /// Compare revisions once and group their changes by selected workspace scopes.
@@ -408,48 +394,78 @@ pub fn compare_workspace(
     since_branch_point: bool,
 ) -> Result<WorkspaceRevisionDiff, DiffError> {
     let repository = Repository::discover(workspace.root()).map_err(DiffError::Repository)?;
-    compare_workspace_in_repository(
-        workspace,
-        selected,
-        include_workspace_files,
+    let snapshot = revision_snapshot(
+        workspace.root(),
         &repository,
         from_revision,
         to_revision,
         since_branch_point,
-    )
+    )?;
+    Ok(snapshot.workspace_diff(workspace, selected, include_workspace_files))
 }
 
-pub(crate) fn compare_workspace_in_repository(
-    workspace: &Workspace,
-    selected: &[&WorkspaceMember],
-    include_workspace_files: bool,
-    repository: &Repository,
+/// Keep resolved endpoints and their ordered blob pairs together for one CLI operation.
+pub(crate) struct RevisionSnapshot<'a> {
+    pub repository: &'a Repository,
+    pub comparison: RevisionComparison,
+    pub entries: Vec<TreeChange>,
+}
+
+pub(crate) fn revision_snapshot<'a>(
+    root: &Path,
+    repository: &'a Repository,
     from_revision: &str,
     to_revision: &str,
     since_branch_point: bool,
-) -> Result<WorkspaceRevisionDiff, DiffError> {
-    ensure_root_in_repository(workspace.root(), repository)?;
-    let (comparison, changes) =
+) -> Result<RevisionSnapshot<'a>, DiffError> {
+    ensure_root_in_repository(root, repository)?;
+    let (comparison, entries) =
         compare_entries(repository, from_revision, to_revision, since_branch_point)?;
-    let projects = selected
-        .iter()
-        .map(|member| WorkspaceRevisionProjectDiff {
-            name: member.name().clone(),
-            diff: revision_diff_from_entries(
-                member.project(),
-                repository,
-                &changes,
-                comparison.clone(),
-            ),
-        })
-        .collect();
-    let workspace_files = include_workspace_files
-        .then(|| workspace_revision_files(workspace, repository, &changes, comparison.clone()));
-    Ok(WorkspaceRevisionDiff {
+    Ok(RevisionSnapshot {
+        repository,
         comparison,
-        projects,
-        workspace_files,
+        entries,
     })
+}
+
+impl RevisionSnapshot<'_> {
+    pub(crate) fn project_diff(&self, project: &Project) -> RevisionProjectDiff {
+        revision_diff_from_entries(
+            project,
+            self.repository,
+            &self.entries,
+            self.comparison.clone(),
+        )
+    }
+
+    pub(crate) fn workspace_files(&self, workspace: &Workspace) -> RevisionProjectDiff {
+        workspace_revision_files(
+            workspace,
+            self.repository,
+            &self.entries,
+            self.comparison.clone(),
+        )
+    }
+
+    pub(crate) fn workspace_diff(
+        &self,
+        workspace: &Workspace,
+        selected: &[&WorkspaceMember],
+        include_workspace_files: bool,
+    ) -> WorkspaceRevisionDiff {
+        let projects = selected
+            .iter()
+            .map(|member| WorkspaceRevisionProjectDiff {
+                name: member.name().clone(),
+                diff: self.project_diff(member.project()),
+            })
+            .collect();
+        WorkspaceRevisionDiff {
+            comparison: self.comparison.clone(),
+            projects,
+            workspace_files: include_workspace_files.then(|| self.workspace_files(workspace)),
+        }
+    }
 }
 
 fn compare_entries(

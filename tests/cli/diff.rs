@@ -216,6 +216,88 @@ fn workspace_diff_preserves_single_json_and_supports_revisions_and_semantics() {
     assert_eq!(document["workspace_files"][0]["path"], "README.md");
 }
 
+/// Check the shared CLI snapshot against independent per-member comparisons.
+#[test]
+fn semantic_workspace_revisions_match_independent_member_diffs_in_both_locales() {
+    use eska_vcs::project::{diff, discovery, semantic};
+
+    let (_fixture, root, report) = workspace();
+    let processing = root.join("src/import-orders");
+    fs::write(
+        processing.join("ImportOrders.xml"),
+        semantic_object_descriptor(
+            "ExternalDataProcessor",
+            "ImportOrders",
+            "00000000-0000-0000-0000-000000000002",
+        ),
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "Valid descriptors"]);
+    let members = [
+        (report, "SalesReport.xml"),
+        (processing, "ImportOrders.xml"),
+    ];
+    for (member, file) in &members {
+        let path = member.join(file);
+        let xml = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            xml.replace("</Properties>", "<Comment>Обновлено</Comment></Properties>"),
+        )
+        .unwrap();
+    }
+    fs::write(root.join("README.md"), "changed").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "Change both members"]);
+    fs::write(members[0].0.join("SalesReport.xml"), "<broken").unwrap();
+
+    let args = [
+        "diff",
+        "HEAD^",
+        "HEAD",
+        "--since-branch-point",
+        "--semantic",
+        "--format",
+        "json",
+    ];
+    let en = eska(&root, "en", &args);
+    let ru = eska(&root, "ru", &args);
+    assert!(en.status.success() && ru.status.success(), "{en:?} {ru:?}");
+    assert!(en.stderr.is_empty() && ru.stderr.is_empty());
+    assert_eq!(en.stdout, ru.stdout);
+    let document: Value = serde_json::from_slice(&en.stdout).unwrap();
+    assert_eq!(document["comparison"]["strategy"], "merge_base");
+    assert_eq!(document["workspace_files"]["files"][0]["path"], "README.md");
+    assert_eq!(
+        document["projects"].as_array().unwrap().len(),
+        members.len()
+    );
+    for (index, (member, file)) in members.iter().enumerate() {
+        let project = discovery::discover(member).unwrap();
+        let changes = diff::compare(&project, "HEAD^", "HEAD", true).unwrap();
+        let independent = semantic::diff_revisions(&project, &changes).unwrap();
+        assert!(!independent.is_empty());
+        let actual = &document["projects"][index];
+        assert_eq!(actual["analysis"]["complete"], independent.is_complete());
+        assert_eq!(
+            actual["events"].as_array().unwrap().len(),
+            independent.events().len()
+        );
+        for (event, expected) in actual["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(independent.events())
+        {
+            assert_eq!(event["kind"], expected.kind().as_str());
+            assert_eq!(event["object"]["id"], expected.object().id());
+            assert_eq!(event["stage"], "revision");
+            assert_eq!(event["path"], *file);
+        }
+    }
+}
+
 /// Human output is localized, while raw output stays compact and stable.
 #[test]
 fn human_and_raw_modes_report_file_states() {

@@ -32,7 +32,11 @@ impl CreationIdentity {
     ) -> Result<(), CreationError> {
         let mut values = vec![self.uuid.as_str()];
         match (kind, &self.table, &self.row) {
-            (CreationKind::Attribute | CreationKind::Resource, None, None) => (),
+            (
+                CreationKind::Attribute | CreationKind::Resource | CreationKind::Dimension,
+                None,
+                None,
+            ) => (),
             (CreationKind::TablePart, Some(table), Some(row)) => {
                 values.extend([
                     table.type_id.as_str(),

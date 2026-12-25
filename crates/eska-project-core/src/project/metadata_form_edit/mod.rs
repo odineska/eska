@@ -34,8 +34,8 @@ pub use schema::{
     FormDefinitionSchema, FormDraftSchema, FormEditNode, FormEditProperty, FormEditSchema,
     FormElementKindSchema, child_kinds, inspect, inspect_draft,
 };
-pub use types::FormTypeOption;
-pub(crate) use types::{type_options, type_reference};
+pub use types::{FormTypeOption, FormTypeOptionView};
+pub(crate) use types::{type_option_views, type_options, type_reference};
 
 pub use wire_type::FormTarget;
 

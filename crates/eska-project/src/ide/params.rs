@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 /// Decode typed method parameters, keeping parser failures out of wire diagnostics.
 pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Value> {
-    serde_json::from_value(value.clone()).map_err(|_| error(-32602))
+    T::deserialize(value).map_err(|_| error(-32602))
 }
 
 #[derive(Deserialize)]

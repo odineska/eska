@@ -7,7 +7,10 @@ use super::{
 };
 use eska_project_core::project::{
     metadata_model::ProjectScope,
-    metadata_workspace::{MetadataWorkspace, search::IndexState},
+    metadata_workspace::{
+        MetadataWorkspace,
+        search::{IndexProgress, IndexState},
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,7 +24,7 @@ pub(super) struct ProjectState {
     pub file: u64,
     pub refresh: bool,
     pub reopen: bool,
-    pub last_progress: Option<(Value, Instant)>,
+    pub last_progress: Option<(IndexProgress, Instant)>,
     pub inactive: Option<Box<eska_project_core::project::metadata_workspace::SuspendedProject>>,
 }
 pub(super) struct Session {
@@ -241,6 +244,12 @@ impl Server {
         }
         if self.client_minor >= 115 {
             capabilities["styleColorOverride"] = json!(self.property_editing);
+        }
+        if self.client_minor >= 131 {
+            capabilities["definedDimensionCreation"] = json!(self.property_editing);
+        }
+        if self.client_minor >= 132 {
+            capabilities["definedRegisterAttributeCreation"] = json!(self.property_editing);
         }
         if self.client_minor >= 48 {
             capabilities["definedStringCreation"] = json!(self.property_editing);
@@ -551,11 +560,11 @@ impl Server {
             let Ok(project) = session.workspace.project_mut(&state.scope) else {
                 continue;
             };
-            if project.search_progress().state != IndexState::Building {
+            if project.search_index_state() != IndexState::Building {
                 continue;
             }
-            project.index_search_step(1);
-            Self::progress_event(&session.id, state, project, events);
+            let progress = project.index_search_step(1);
+            Self::emit_progress(&session.id, state, progress, events);
             return true;
         }
         false
@@ -568,16 +577,69 @@ impl Server {
         project: &eska_project_core::project::metadata_workspace::ProjectSession,
         events: &mut Vec<Value>,
     ) {
-        let progress = dto::progress(&project.search_progress());
+        Self::emit_progress(id, state, project.search_progress(), events);
+    }
+
+    fn emit_progress(
+        id: &str,
+        state: &mut ProjectState,
+        progress: IndexProgress,
+        events: &mut Vec<Value>,
+    ) {
         let now = Instant::now();
-        let send = state.last_progress.as_ref().is_none_or(|(previous, sent)| {
-            previous["state"] != progress["state"]
-                || (*previous != progress
-                    && now.duration_since(*sent) >= Duration::from_millis(100))
-        });
-        if send {
-            events.push(json!({"jsonrpc":"2.0","method":"metadata/indexProgress","params":{"sessionId":id,"projectId":state.id,"generation":project.generation().to_string(),"progress":progress}}));
-            state.last_progress = Some((progress, now));
+        if let Some((previous, sent)) = &state.last_progress
+            && !progress_due(previous, &progress, now.duration_since(*sent))
+        {
+            return;
+        }
+        events.push(json!({"jsonrpc":"2.0","method":"metadata/indexProgress","params":{"sessionId":id,"projectId":state.id,"generation":progress.generation.to_string(),"progress":dto::progress(&progress)}}));
+        state.last_progress = Some((progress, now));
+    }
+}
+
+/// Generation belongs to the envelope, not the coalesced progress fields.
+fn progress_due(previous: &IndexProgress, current: &IndexProgress, elapsed: Duration) -> bool {
+    previous.state != current.state
+        || (elapsed >= Duration::from_millis(100)
+            && (previous.indexed_objects != current.indexed_objects
+                || previous.pending_descriptors != current.pending_descriptors
+                || previous.failed_descriptors != current.failed_descriptors))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_coalesces_only_counts_and_emits_transitions_immediately() {
+        let previous = IndexProgress {
+            state: IndexState::Building,
+            generation: 1,
+            indexed_objects: 1,
+            pending_descriptors: 2,
+            failed_descriptors: 0,
+        };
+        let mut current = previous.clone();
+        current.generation += 1;
+        assert!(!progress_due(&previous, &current, Duration::from_secs(1)));
+        current.failed_descriptors += 1;
+        assert!(!progress_due(
+            &previous,
+            &current,
+            Duration::from_millis(99)
+        ));
+        assert!(progress_due(
+            &previous,
+            &current,
+            Duration::from_millis(100)
+        ));
+        for state in [
+            IndexState::Cancelled,
+            IndexState::Incomplete,
+            IndexState::Ready,
+        ] {
+            current.state = state;
+            assert!(progress_due(&previous, &current, Duration::ZERO));
         }
     }
 }

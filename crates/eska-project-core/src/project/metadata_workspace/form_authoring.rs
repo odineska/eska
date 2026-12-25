@@ -12,7 +12,7 @@ use crate::project::{
     metadata_form_edit::{
         self, FormChanges, FormClipboardFragment, FormEditError, FormEditHistory, FormEditPlan,
         FormEditRequest, FormEditResult, FormEditSchema, FormOperation, FormTarget, FormTypeOption,
-        PreparedFormEdit, RemovedFormTarget,
+        FormTypeOptionView, PreparedFormEdit, RemovedFormTarget,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_rename::{
@@ -104,6 +104,12 @@ impl ProjectSession {
     #[must_use]
     pub fn form_type_options(&self) -> Vec<FormTypeOption> {
         metadata_form_edit::type_options(&self.objects)
+    }
+
+    /// Borrow the metadata owners while preparing a type catalog for presentation.
+    #[must_use]
+    pub fn form_type_option_views(&self) -> Vec<FormTypeOptionView<'_>> {
+        metadata_form_edit::type_option_views(&self.objects)
     }
 
     /// Compute a semantic preview with deterministic local identity allocation.

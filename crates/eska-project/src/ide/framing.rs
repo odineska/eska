@@ -6,6 +6,43 @@ pub(super) const MAX_HEADER: usize = 8192;
 pub(super) const MAX_REQUEST: usize = 1_048_576;
 pub(super) const MAX_RESPONSE: usize = 67_108_864;
 
+/// Serialize to a frame buffer or a counting sink. An oversized value can leave a partial
+/// prefix in the caller's buffer, which must be discarded before publishing the frame.
+pub(super) fn write_json(
+    output: impl Write,
+    value: &serde_json::Value,
+    limit: usize,
+) -> serde_json::Result<Option<usize>> {
+    struct Limited<W> {
+        output: W,
+        remaining: usize,
+    }
+    impl<W: Write> Write for Limited<W> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > self.remaining {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            let written = self.output.write(bytes)?;
+            self.remaining -= written;
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.output.flush()
+        }
+    }
+
+    let mut writer = Limited {
+        output,
+        remaining: limit,
+    };
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) => Ok(Some(limit - writer.remaining)),
+        Err(error) if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Read exactly one frame, distinguishing clean EOF from a truncated header or body.
 pub(super) fn read_frame(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut header = Vec::new();
@@ -94,6 +131,18 @@ mod tests {
             let length = out.len().min(1);
             self.0.read(&mut out[..length])
         }
+    }
+
+    #[test]
+    fn json_limit_counts_escaped_utf8_bytes_including_the_last_delimiter() {
+        let value = serde_json::json!({"text":"Я\n😀\"\\"});
+        let expected = serde_json::to_vec(&value).unwrap();
+        let size = expected.len();
+        let mut output = Vec::new();
+        assert_eq!(write_json(&mut output, &value, size).unwrap(), Some(size));
+        assert_eq!(output, expected);
+        assert_eq!(write_json(io::sink(), &value, size).unwrap(), Some(size));
+        assert_eq!(write_json(io::sink(), &value, size - 1).unwrap(), None);
     }
 
     /// Byte counts preserve Cyrillic and concatenated frames across one-byte reads.

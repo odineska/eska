@@ -240,7 +240,7 @@ pub fn compose(base: &FormDocument, extensions: &[&FormDocument]) -> ComposedFor
             continue;
         };
         let mut bindings = HashMap::new();
-        graph.bind(
+        BorrowIndex::new(&graph).bind(
             &snapshot.root,
             root.as_ref(),
             extension,
@@ -482,6 +482,72 @@ struct Entry {
     auxiliary: Vec<ElementIdentity>,
 }
 
+/// An absent name and an explicit empty name are distinct. Both require the original key.
+#[derive(Eq, Hash, PartialEq)]
+struct BorrowKey<'a> {
+    kind: Option<ElementKind>,
+    name: Option<&'a str>,
+    unnamed: Option<ElementKey>,
+}
+
+impl<'a> BorrowKey<'a> {
+    fn new(kind: Option<ElementKind>, name: Option<&'a str>, key: ElementKey) -> Self {
+        Self {
+            kind,
+            name,
+            unnamed: name.is_none_or(str::is_empty).then_some(key),
+        }
+    }
+}
+
+/// Borrow only the reachable graph as it stood before the current layer.
+struct BorrowIndex<'a>(HashMap<BorrowKey<'a>, Result<&'a ElementIdentity, CompositionIssue>>);
+
+impl<'a> BorrowIndex<'a> {
+    fn new(graph: &'a Graph) -> Self {
+        let mut entries = HashMap::with_capacity(graph.nodes.len());
+        for (id, entry) in &graph.nodes {
+            let value = &entry.value;
+            let key = BorrowKey::new(value.kind, value.name.as_deref(), value.identity.key);
+            entries
+                .entry(key)
+                .and_modify(|candidate| *candidate = Err(CompositionIssue::DuplicateName))
+                .or_insert(Ok(id));
+        }
+        Self(entries)
+    }
+
+    fn bind(
+        &self,
+        baseline: &FormElement,
+        root: Option<&ElementIdentity>,
+        document: &FormDocument,
+        bindings: &mut HashMap<ElementKey, ElementIdentity>,
+        diagnostics: &mut Vec<FormCompositionDiagnostic>,
+    ) {
+        if let Some(raw) = baseline.identity.as_ref() {
+            let candidate = if raw.key == ElementKey::Root {
+                root.ok_or(CompositionIssue::MissingBorrowedElement)
+            } else {
+                let key = BorrowKey::new(baseline.kind, baseline.name.as_deref(), raw.key);
+                self.0
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(Err(CompositionIssue::MissingBorrowedElement))
+            };
+            match candidate {
+                Ok(id) => {
+                    bindings.insert(raw.key, id.clone());
+                }
+                Err(reason) => issue(diagnostics, document, reason, Some(raw.key)),
+            }
+        }
+        for child in baseline.children.iter().chain(&baseline.auxiliary) {
+            self.bind(child, root, document, bindings, diagnostics);
+        }
+    }
+}
+
 impl Graph {
     fn reachable(&self, id: &ElementIdentity, output: &mut HashSet<ElementIdentity>) {
         if output.insert(id.clone())
@@ -532,49 +598,6 @@ impl Graph {
         Some(id)
     }
 
-    fn bind(
-        &self,
-        baseline: &FormElement,
-        root: Option<&ElementIdentity>,
-        document: &FormDocument,
-        bindings: &mut HashMap<ElementKey, ElementIdentity>,
-        diagnostics: &mut Vec<FormCompositionDiagnostic>,
-    ) {
-        if let Some(raw) = baseline.identity.as_ref() {
-            let candidates: Vec<_> = if raw.key == ElementKey::Root {
-                root.into_iter().collect()
-            } else {
-                self.nodes
-                    .iter()
-                    .filter(|(_, entry)| {
-                        entry.value.name == baseline.name
-                            && entry.value.kind == baseline.kind
-                            && (baseline.name.as_ref().is_some_and(|name| !name.is_empty())
-                                || entry.value.identity.key == raw.key)
-                    })
-                    .map(|(id, _)| id)
-                    .collect()
-            };
-            if candidates.len() == 1 {
-                bindings.insert(raw.key, candidates[0].clone());
-            } else {
-                issue(
-                    diagnostics,
-                    document,
-                    if candidates.is_empty() {
-                        CompositionIssue::MissingBorrowedElement
-                    } else {
-                        CompositionIssue::DuplicateName
-                    },
-                    Some(raw.key),
-                );
-            }
-        }
-        for child in baseline.children.iter().chain(&baseline.auxiliary) {
-            self.bind(child, root, document, bindings, diagnostics);
-        }
-    }
-
     fn apply_tree(
         &mut self,
         modified: &FormElement,
@@ -616,19 +639,21 @@ impl Graph {
         let old_auxiliary = mapped(&before.auxiliary, bindings);
         let new_auxiliary = current_ids(&modified.auxiliary, bindings);
         // Moving a borrowed node detaches it from its previous parent, including cross-group moves.
-        for moved in new_children
-            .iter()
-            .filter(|child| !old_children.contains(child))
-            .chain(
-                new_auxiliary
-                    .iter()
-                    .filter(|child| !old_auxiliary.contains(child)),
-            )
-        {
+        let mut moved = HashSet::<&ElementIdentity>::new();
+        for (old, new) in [
+            (&old_children, &new_children),
+            (&old_auxiliary, &new_auxiliary),
+        ] {
+            if old != new {
+                let previous: HashSet<_> = old.iter().collect();
+                moved.extend(new.iter().filter(|child| !previous.contains(child)));
+            }
+        }
+        if !moved.is_empty() {
             for (parent, entry) in &mut self.nodes {
                 if parent != &id {
-                    entry.children.retain(|child| child != moved);
-                    entry.auxiliary.retain(|child| child != moved);
+                    entry.children.retain(|child| !moved.contains(child));
+                    entry.auxiliary.retain(|child| !moved.contains(child));
                 }
             }
         }

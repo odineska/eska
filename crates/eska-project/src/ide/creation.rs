@@ -21,6 +21,17 @@ use serde_json::{Value, json};
 pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     let mut result = json!(value);
     result["kindOptions"] = kind_options(labels, &value.kinds);
+    if let Some(combinations) = result
+        .get_mut("sameFamilyReferenceCombinations")
+        .and_then(Value::as_array_mut)
+    {
+        for (choice, native) in combinations
+            .iter_mut()
+            .zip(&value.same_family_reference_combinations)
+        {
+            choice["caption"] = kind_caption(labels, native.kind);
+        }
+    }
     result["ownerOptions"] = json!(
         value
             .owner_kinds
@@ -61,6 +72,7 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result["allowedLength"] = json!(
         [(false, "Variable"), (true, "Fixed"),]
             .into_iter()
+            .filter(|(fixed, _)| !fixed || value.string_fixed_supported)
             .map(|(value, token)| json!({"value":value,
         "caption":enum_caption(labels,"AllowedLength",token)}))
             .collect::<Vec<_>>()
@@ -75,6 +87,9 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     if let Some(types) = result["primitiveTypes"].as_array_mut() {
         for (choice, native) in types.iter_mut().zip(&value.primitive_types) {
             choice["caption"] = labels.type_caption(&native.key);
+            if native.default.special_core_name().is_some() {
+                choice["singleOnly"] = json!(true);
+            }
         }
     }
     result
@@ -168,10 +183,12 @@ pub(super) fn query(
     match method {
         "metadata/creationSchema" => {
             let owner: ObjectId = params::decode(&args["owner"])?;
-            project
-                .creation_schema(&owner)
-                .map(|value| schema(labels, &value))
-                .map_err(failure)
+            let result = if let Some(kind) = args.get("kind") {
+                project.creation_schema_for_kind(&owner, params::decode(kind)?)
+            } else {
+                project.creation_schema(&owner)
+            };
+            result.map(|value| schema(labels, &value)).map_err(failure)
         }
         "metadata/previewCreate" => {
             let request: CreateRequest = params::decode(&args["request"])?;

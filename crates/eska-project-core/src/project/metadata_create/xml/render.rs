@@ -70,12 +70,9 @@ impl Names {
             bind(owner, MD, "md", &mut declarations)
         };
         let core = bind(owner, CORE, "v8", &mut declarations);
-        let xs = if prepared
-            .request
-            .types
-            .iter()
-            .any(|value| !matches!(value, CreateType::Reference { .. }))
-        {
+        let xs = if prepared.request.types.iter().any(|value| {
+            !matches!(value, CreateType::Reference { .. }) && value.special_core_name().is_none()
+        }) {
             bind(owner, XS, "xs", &mut declarations)
         } else {
             String::new()
@@ -208,7 +205,20 @@ pub(super) fn declaration(
     if fill_check_default {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
-    if prepared.request.kind == CreationKind::Resource {
+    if prepared.request.kind == CreationKind::Dimension {
+        for (name, value) in [
+            ("Master", "false"),
+            ("MainFilter", "true"),
+            ("DenyIncompleteValues", "false"),
+            ("Indexing", "DontIndex"),
+            ("TypeReductionMode", "TransformValues"),
+        ] {
+            xml.scalar(&format!("{}{name}", names.md), value)?;
+        }
+    } else if prepared.request.kind == CreationKind::Resource
+        || (prepared.request.kind == CreationKind::Attribute
+            && owner.has_tag_name((MD, "InformationRegister")))
+    {
         xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
     }
     xml.close(&properties);
@@ -315,6 +325,7 @@ fn value_types(
     for key in keys {
         let (prefix, member) = match key.namespace.as_deref() {
             Some(XS) => (&names.xs, "Type"),
+            Some(CORE) => (&names.core, "Type"),
             Some(CFG) if key.name.starts_with("DefinedType.") => (&names.cfg, "TypeSet"),
             Some(CFG) => (&names.cfg, "Type"),
             _ => return Err(EditError::UnsupportedValue),

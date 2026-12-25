@@ -72,6 +72,8 @@ pub(super) fn validate(
             }
             CreateType::Boolean {} => "boolean",
             CreateType::Date { .. } => "dateTime",
+            CreateType::Uuid {} => "UUID",
+            CreateType::ValueStorage {} => "ValueStorage",
             CreateType::Reference { object } => {
                 let reference = references
                     .iter()
@@ -86,7 +88,14 @@ pub(super) fn validate(
             }
         };
         let key = PropertyKey {
-            namespace: Some(super::XS.to_owned()),
+            namespace: Some(
+                if value.special_core_name().is_some() {
+                    super::CORE
+                } else {
+                    super::XS
+                }
+                .to_owned(),
+            ),
             name: name.to_owned(),
         };
         if !unique.insert((key.namespace.clone(), key.name.clone())) {

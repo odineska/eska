@@ -295,12 +295,9 @@ pub(super) fn model(
     api_minor: u32,
 ) -> Result<(Value, usize), Value> {
     let model = model_value(labels, preview, api_minor)?;
-    let bytes = serde_json::to_vec(&model)
+    let bytes = crate::ide::framing::write_json(std::io::sink(), &model, super::MAX_MODEL_BYTES)
         .map_err(|_| super::failure("invalid_model"))?
-        .len();
-    if bytes > super::MAX_MODEL_BYTES {
-        return Err(super::limit());
-    }
+        .ok_or_else(super::limit)?;
     let retained = bytes.saturating_mul(3).saturating_add(
         preview
             .documents

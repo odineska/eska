@@ -9,7 +9,6 @@ use gix::{
 
 mod index_tree;
 mod parallel_walk;
-use index_tree::index_tree;
 
 use super::repository::{Error, Operation, Repository};
 
@@ -333,7 +332,7 @@ fn compare_large_index(
     // The same captured index is used throughout. The TREE extension may be
     // stale even when its root ID matches HEAD.
     let kind = repo.object_hash();
-    let Some((derived, memory)) = index_tree(index, kind) else {
+    let Some(staged) = index_tree::compare(index, kind, head) else {
         return Ok(Box::new(
             platform.head_tree(head).into_iter(Vec::<BString>::new())?,
         ));
@@ -341,13 +340,13 @@ fn compare_large_index(
     let worktree = platform
         .into_index_worktree_iter(Vec::<BString>::new())?
         .map(|item| item.map(gix::status::Item::IndexWorktree));
-    if derived != head {
+    if let index_tree::Comparison::Different { id, memory } = staged {
         // The overlay is private to this call. Only trees on differing paths
         // are read by the diff; neither tree nor blob objects are written.
         let mut overlay = repo.clone();
         overlay.objects.set_object_memory(memory);
         let old = overlay.find_tree(head)?;
-        let new = overlay.find_tree(derived)?;
+        let new = overlay.find_tree(id)?;
         let mut recorder = gix::diff::tree::Recorder::default();
         gix::diff::tree(
             gix::objs::TreeRefIter::from_bytes(&old.data, kind),

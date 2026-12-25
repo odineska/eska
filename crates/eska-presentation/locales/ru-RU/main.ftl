@@ -1065,10 +1065,10 @@ metadata-rename-recovery-about = Проверить или восстанови�
 
 metadata-create-about = Добавить реквизит или табличную часть через общую модель метаданных
 metadata-create-schema-about = Прочитать доступные операции создания, владельцев, типы и ограничения
-metadata-create-kind-help = Создаваемый элемент: реквизит или табличная часть
+metadata-create-kind-help = Создаваемый элемент: реквизит, ресурс, измерение или табличная часть
 metadata-create-owner-help = ID существующего владельца: справочника, документа или поддерживаемой табличной части
 metadata-create-name-help = Имя нового элемента в конфигурации
-metadata-create-type-help = Тип реквизита: string, number, boolean, date или reference; для составного типа используйте --input
+metadata-create-type-help = Тип реквизита: string, number, boolean, date, reference, uuid или value-storage (если доступны для объекта); для составного типа используйте --input
 metadata-create-reference-help = ID существующего объекта метаданных для ссылочного типа
 metadata-create-length-help = Длина строки; значения по умолчанию доступны в create-schema
 metadata-create-digits-help = Общая разрядность числа

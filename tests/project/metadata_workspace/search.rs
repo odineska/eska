@@ -445,3 +445,152 @@ fn malformed_descriptor_recovers_without_reopening_workspace() {
         1
     );
 }
+
+/// Every fixture object matches Q, so search is an independent oracle for visibility.
+#[test]
+fn progress_tracks_missing_owners_overlapping_refresh_and_resume() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    let names = ["QA", "QA2", "QB", "QC", "QD"];
+    let paths = names.map(|name| PathBuf::from(format!("Catalogs/{name}.xml")));
+    let mut children = String::new();
+    for name in names {
+        write!(children, "<Catalog>{name}</Catalog>").unwrap();
+    }
+    fs::write(source.join("Configuration.xml"), format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'><Configuration uuid='id'><Properties><Name>QRoot</Name></Properties><ChildObjects>{children}</ChildObjects></Configuration></MetaDataObject>")).unwrap();
+    let write = |n: usize, attr: &str| {
+        let name = names[n];
+        fs::write(source.join(&paths[n]), format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'><Catalog uuid='id'><Properties><Name>{name}</Name></Properties><ChildObjects><Attribute uuid='attr'><Properties><Name>{attr}</Name></Properties></Attribute></ChildObjects></Catalog></MetaDataObject>")).unwrap();
+    };
+    write(1, "QOld");
+    write(3, "QOld");
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let check = |session: &ProjectSession, count| {
+        let response = session.search("Q", &SearchOptions::default());
+        assert_eq!(response.hits.len(), count);
+        assert_eq!(response.progress.indexed_objects, count);
+        assert_eq!(session.search_progress().indexed_objects, count);
+    };
+    session.start_search_index();
+    for count in [6, 5, 6, 5, 6, 5] {
+        assert_eq!(session.index_search_step(1).indexed_objects, count);
+        check(session, count);
+    }
+    assert_eq!(session.search_progress().failed_descriptors, 3);
+    for n in 0..names.len() {
+        write(n, "QNew");
+    }
+    session.changed_paths(&paths).unwrap();
+    check(session, 1);
+    session.index_search_step(1);
+    check(session, 3);
+    session.cancel_search_index();
+    session
+        .changed_paths(&[paths[1].clone(), "Configuration.xml".into()])
+        .unwrap();
+    check(session, 0);
+    assert_eq!(session.index_search_step(64).state, IndexState::Cancelled);
+    session.resume_search_index();
+    for _ in 0..=names.len() {
+        let step = session.index_search_step(1);
+        check(session, step.indexed_objects);
+        if step.state != IndexState::Building {
+            break;
+        }
+    }
+    check(session, 11);
+    assert_eq!(session.search_progress().state, IndexState::Ready);
+    assert!(
+        session
+            .search("QOld", &SearchOptions::default())
+            .hits
+            .is_empty()
+    );
+    let hits = session.search("QNew", &SearchOptions::default()).hits;
+    assert_eq!(hits.len(), names.len());
+    assert!(hits.windows(2).all(|pair| pair[0].object < pair[1].object));
+
+    // QA2 remains visible while QA is refreshed. A failure in the middle stays local.
+    fs::write(source.join(&paths[2]), "<broken>").unwrap();
+    session
+        .changed_paths(&[paths[0].clone(), paths[2].clone(), paths[3].clone()])
+        .unwrap();
+    check(session, 5);
+    for count in [7, 7, 9] {
+        assert_eq!(session.index_search_step(1).indexed_objects, count);
+        check(session, count);
+    }
+    assert_eq!(session.search_progress().state, IndexState::Incomplete);
+    write(2, "QRecovered");
+    session.changed_paths(&paths[2..3]).unwrap();
+    assert_eq!(session.index_search_step(1).state, IndexState::Ready);
+    check(session, 11);
+}
+
+/// A late payload error happens after the descriptor and its inline objects were inserted.
+#[test]
+fn failed_first_predefined_load_does_not_resurrect_stale_inline_records() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    let path = PathBuf::from("Catalogs/Контрагенты.xml");
+    let payload = source.join("Catalogs/Контрагенты/Ext/Predefined.xml");
+    fs::create_dir_all(payload.parent().unwrap()).unwrap();
+    fs::write(&payload, "<broken>").unwrap();
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    session.start_search_index();
+    finish(session);
+    let before = session.search_progress();
+    assert_eq!(before.failed_descriptors, 2);
+    assert!(
+        session
+            .search("ИНН", &SearchOptions::default())
+            .hits
+            .is_empty()
+    );
+    let file = source.join(&path);
+    fs::write(
+        &file,
+        fs::read_to_string(&file)
+            .unwrap()
+            .replace("ИНН", "НовыйКод")
+            .replace("<Form>ФормаЭлемента</Form>", ""),
+    )
+    .unwrap();
+    fs::remove_file(payload).unwrap();
+    session.changed_paths(&[path]).unwrap();
+    assert_eq!(
+        session.search_progress().indexed_objects,
+        before.indexed_objects
+    );
+    finish(session);
+    let removed = object(
+        MetadataKind::Form,
+        "ФормаЭлемента",
+        Some(object(MetadataKind::Catalog, "Контрагенты", None)),
+    );
+    assert!(
+        session
+            .search("ФормаЭлемента", &SearchOptions::default())
+            .hits
+            .iter()
+            .all(|hit| hit.object != removed)
+    );
+    assert_eq!(session.search_progress().failed_descriptors, 1);
+    assert!(
+        session
+            .search("ИНН", &SearchOptions::default())
+            .hits
+            .is_empty()
+    );
+    assert_eq!(
+        session
+            .search("НовыйКод", &SearchOptions::default())
+            .hits
+            .len(),
+        1
+    );
+}

@@ -1,0 +1,1092 @@
+use super::{Client, fs, json, support};
+
+const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
+const OWNER: &str = "information-register:Codes";
+
+fn descriptor(tag: &str, uuid: &str, name: &str, properties: &str, children: &str) -> String {
+    format!(
+        "<MetaDataObject xmlns='{MD}' xmlns:v8='http://v8.1c.ru/8.1/data/core' xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config' version='2.20'><{tag} uuid='{uuid}'><Properties><Name>{name}</Name>{properties}</Properties><ChildObjects>{children}</ChildObjects></{tag}></MetaDataObject>"
+    )
+}
+
+fn named_dimension_fixture() -> support::TestDir {
+    let stand = support::TestDir::new();
+    let src = stand.0.join("src");
+    for dir in ["Catalogs", "DefinedTypes", "InformationRegisters"] {
+        fs::create_dir_all(src.join(dir)).unwrap();
+    }
+    fs::write(
+        stand.0.join("eska.toml"),
+        "[project]\ntype='configuration'\n",
+    )
+    .unwrap();
+    for (file, tag, uuid, name, props, children) in [
+        (
+            "Configuration.xml",
+            "Configuration",
+            "11111111-1111-4111-8111-111111111111",
+            "Demo",
+            "",
+            "<Catalog>Goods</Catalog><DefinedType>SharedReference</DefinedType><InformationRegister>Codes</InformationRegister>",
+        ),
+        (
+            "Catalogs/Goods.xml",
+            "Catalog",
+            "22222222-2222-4222-8222-222222222222",
+            "Goods",
+            "",
+            "",
+        ),
+        (
+            "DefinedTypes/SharedReference.xml",
+            "DefinedType",
+            "33333333-3333-4333-8333-333333333333",
+            "SharedReference",
+            "<Type><v8:Type>cfg:CatalogRef.Goods</v8:Type></Type>",
+            "",
+        ),
+        (
+            "InformationRegisters/Codes.xml",
+            "InformationRegister",
+            "44444444-4444-4444-8444-444444444444",
+            "Codes",
+            "<InformationRegisterPeriodicity>Nonperiodical</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode>",
+            "",
+        ),
+    ] {
+        fs::write(src.join(file), descriptor(tag, uuid, name, props, children)).unwrap();
+    }
+    stand
+}
+
+#[test]
+fn defined_dimension_requires_negotiation_and_replays_the_reviewed_plan() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    for minor in [130, 131] {
+        let mut client = Client::new(&stand.0, "ru");
+        let init = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"named-dimension","version":"1"},"allowPropertyEdits":true}));
+        assert_eq!(
+            init["capabilities"]["definedDimensionCreation"].as_bool(),
+            (minor == 131).then_some(true)
+        );
+        let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER});
+        let legacy = client.request("metadata/creationSchema", &args);
+        assert_eq!(legacy["kinds"], json!(["resource"]));
+        args["kind"] = json!("dimension");
+        let request = json!({"owner":OWNER,"snapshot":legacy["snapshot"],"kind":"dimension","name":"Buyer","types":[{"kind":"reference","object":"defined-type:SharedReference"}]});
+        args["request"] = request;
+        if minor == 130 {
+            args["prepared"] = json!({"request":args["request"].clone()});
+            for method in [
+                "metadata/creationSchema",
+                "metadata/previewCreate",
+                "metadata/create",
+            ] {
+                assert_eq!(client.response(method, &args)["error"]["code"], -32602);
+            }
+        } else {
+            let schema = client.request("metadata/creationSchema", &args);
+            assert_eq!(schema["kinds"], json!(["dimension"]));
+            assert!(
+                schema["references"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["object"] == "defined-type:SharedReference")
+            );
+            assert!(
+                schema["references"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["object"] == "catalog:Goods")
+            );
+            let plan = client.request("metadata/previewCreate", &args);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            assert!(plan["prepared"]["definedTypeTargetSnapshot"].is_string());
+            args["prepared"] = plan["prepared"].clone();
+            let created = client.request("metadata/create", &args);
+            assert_eq!(created["objectId"], format!("{OWNER}/dimension:Buyer"));
+            assert!(
+                fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("<Name>Buyer</Name>")
+            );
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn defined_register_attribute_negotiates_minor_and_preserves_old_resource_discovery() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    for minor in [131, 132] {
+        let mut client = Client::new(&stand.0, "ru");
+        let init = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"named-register-attribute","version":"1"},"allowPropertyEdits":true}));
+        assert_eq!(
+            init["capabilities"]["definedRegisterAttributeCreation"].as_bool(),
+            (minor == 132).then_some(true)
+        );
+        let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER});
+        let legacy = client.request("metadata/creationSchema", &args);
+        assert_eq!(legacy["kinds"], json!(["resource"]));
+        args["kind"] = json!("attribute");
+        args["request"] = json!({"owner":OWNER,"snapshot":legacy["snapshot"],"kind":"attribute","name":"Buyer","types":[{"kind":"reference","object":"defined-type:SharedReference"}]});
+        if minor == 131 {
+            args["prepared"] = json!({"request":args["request"].clone()});
+            for method in [
+                "metadata/creationSchema",
+                "metadata/previewCreate",
+                "metadata/create",
+            ] {
+                assert_eq!(client.response(method, &args)["error"]["code"], -32602);
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        } else {
+            let schema = client.request("metadata/creationSchema", &args);
+            assert_eq!(schema["kinds"], json!(["attribute"]));
+            let plan = client.request("metadata/previewCreate", &args);
+            assert!(plan["prepared"]["definedTypeTargetSnapshot"].is_string());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            args["prepared"] = plan["prepared"].clone();
+            let result = client.request("metadata/create", &args);
+            assert_eq!(result["objectId"], format!("{OWNER}/attribute:Buyer"));
+            assert!(
+                fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("<Indexing>DontIndex</Indexing>")
+            );
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn direct_resource_discovery_and_preview_without_defined_types() {
+    let stand = named_dimension_fixture();
+    let config = stand.0.join("src/Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("<DefinedType>SharedReference</DefinedType>", ""),
+    )
+    .unwrap();
+    fs::remove_file(stand.0.join("src/DefinedTypes/SharedReference.xml")).unwrap();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"direct-resource","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(schema["kinds"], json!(["resource"]));
+    assert_eq!(schema["writable"], true);
+    assert_eq!(schema["references"].as_array().unwrap().len(), 1);
+    assert_eq!(schema["references"][0]["object"], "catalog:Goods");
+    assert_eq!(
+        schema["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Enabled","types":[{"kind":"boolean"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] = json!([{"kind":"boolean"},{"kind":"string","length":10}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/resource:Enabled"));
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("<v8:Type>xs:boolean</v8:Type>"));
+    assert!(after.contains("<Indexing>DontIndex</Indexing>"));
+    client.finish();
+}
+
+#[test]
+fn direct_dimension_primitive_schema_rejects_unbounded_and_composite_keys() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"direct-dimension","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"dimension"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(schema["capabilities"]["limits"]["stringLengthMin"], 1);
+    assert_eq!(schema["capabilities"]["limits"]["stringLengthMax"], 255);
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"Enabled","types":[{"kind":"boolean"}]});
+    for types in [
+        json!([{"kind":"string","length":0,"fixed":false}]),
+        json!([{"kind":"string","length":256,"fixed":false}]),
+        json!([{"kind":"boolean"},{"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}]),
+    ] {
+        args["request"] = request.clone();
+        args["request"]["types"] = types;
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/dimension:Enabled"));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:Type>xs:boolean</v8:Type>")
+    );
+    client.finish();
+}
+
+#[test]
+fn direct_register_attribute_accepts_one_scalar_and_keeps_named_types() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"direct-attribute","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"attribute"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(schema["capabilities"]["limits"]["stringLengthMin"], 0);
+    assert!(
+        schema["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["object"] == "defined-type:SharedReference")
+    );
+    assert!(
+        schema["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["object"] == "catalog:Goods")
+    );
+    assert_eq!(
+        schema["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Enabled","types":[{"kind":"boolean"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] =
+        json!([{"kind":"boolean"},{"kind":"string","length":0,"fixed":false}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/attribute:Enabled"));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:Type>xs:boolean</v8:Type>")
+    );
+    client.finish();
+}
+
+#[test]
+fn direct_register_attribute_snapshots_reference_target() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let target = stand.0.join("src/Catalogs/Goods.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let original = fs::read_to_string(&target).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"direct-attribute-reference","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"attribute"});
+    let schema = client.request("metadata/creationSchema", &args);
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    assert!(plan["prepared"]["referenceSnapshots"]["catalog:Goods"].is_string());
+    args["prepared"] = plan["prepared"].clone();
+    fs::write(&target, original.replace("2.20", "2.22")).unwrap();
+    assert!(client.response("metadata/create", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(&target, original).unwrap();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/attribute:Buyer"));
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>") && !after.contains("TypeSet")
+    );
+    client.finish();
+}
+
+#[test]
+fn direct_dimension_composite_discovery_and_exact_preview() {
+    direct_field_composite_discovery_and_exact_preview("dimension");
+}
+
+#[test]
+fn direct_resource_composite_discovery_and_exact_preview() {
+    direct_field_composite_discovery_and_exact_preview("resource");
+}
+
+#[test]
+fn direct_attribute_composite_discovery_and_exact_preview() {
+    direct_field_composite_discovery_and_exact_preview("attribute");
+}
+
+fn direct_field_composite_discovery_and_exact_preview(kind: &str) {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    let config = stand.0.join("src/Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<Catalog>Goods</Catalog>",
+            "<Catalog>Goods</Catalog><Catalog>Other</Catalog>",
+        ),
+    )
+    .unwrap();
+    let target = stand.0.join("src/Catalogs/Other.xml");
+    let original = descriptor(
+        "Catalog",
+        "55555555-5555-4555-8555-555555555555",
+        "Other",
+        "",
+        "",
+    );
+    fs::write(&target, &original).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"composite-dimension","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert!(
+        schema["capabilities"]["sameFamilyReferenceCombinations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["kind"] == "Catalog"
+                && group["maxMembers"] == 4
+                && group["caption"]["ru-RU"].is_string())
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Composite","types":[{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"catalog:Other"}]});
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(
+        plan["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    fs::write(&target, original.replace("2.20", "2.22")).unwrap();
+    assert!(client.response("metadata/create", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(&target, original).unwrap();
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/{kind}:Composite"));
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("cfg:CatalogRef.Goods")
+            && after.contains("cfg:CatalogRef.Other")
+            && !after.contains("TypeSet")
+    );
+    client.finish();
+}
+
+#[test]
+fn special_register_types_are_negotiated_and_previewed_without_write() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap();
+    for minor in [132, 133] {
+        let mut client = Client::new(&stand.0, "ru");
+        client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"special-register","version":"1"},"allowPropertyEdits":true}));
+        let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+        let schema = client.request("metadata/creationSchema", &args);
+        let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+        for kind in ["uuid", "valueStorage"] {
+            assert_eq!(
+                choices
+                    .iter()
+                    .any(|choice| choice["default"]["kind"] == kind),
+                minor == 133
+            );
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Special","types":[{"kind":kind}]});
+            if minor == 132 {
+                args["prepared"] = json!({"request":args["request"].clone()});
+                for method in ["metadata/previewCreate", "metadata/create"] {
+                    assert_eq!(client.response(method, &args)["error"]["code"], -32602);
+                }
+            } else {
+                let plan = client.request("metadata/previewCreate", &args);
+                assert_eq!(plan["prepared"]["request"]["types"], json!([{"kind":kind}]));
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        let catalog = stand.0.join("src/Catalogs/Goods.xml");
+        let unchanged = fs::read_to_string(&catalog).unwrap();
+        args["owner"] = json!("catalog:Goods");
+        args["kind"] = json!("attribute");
+        let schema = client.request("metadata/creationSchema", &args);
+        for kind in ["uuid", "valueStorage"] {
+            let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+            assert_eq!(choices.iter().any(|choice| choice["default"]["kind"] == kind && choice["singleOnly"] == true), minor == 133);
+            args["request"] = json!({"owner":"catalog:Goods","snapshot":schema["snapshot"],"kind":"attribute","name":"Special","types":[{"kind":kind}]});
+            if minor == 132 {
+                assert_eq!(
+                    client.response("metadata/previewCreate", &args)["error"]["code"],
+                    -32602
+                );
+            } else {
+                let plan = client.request("metadata/previewCreate", &args);
+                assert_eq!(plan["prepared"]["request"]["types"], json!([{"kind":kind}]));
+            }
+            assert_eq!(fs::read_to_string(&catalog).unwrap(), unchanged);
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn recorder_numbers_keep_named_reference_and_discover_date() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"recorder-number","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+    let schema = client.request("metadata/creationSchema", &args);
+    let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+    assert_eq!(choices.len(), 3);
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "number")
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "date")
+    );
+    assert!(
+        schema["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["object"] == "defined-type:SharedReference")
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Numeric","types":[{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}]});
+    args["request"] = request.clone();
+    args["request"]["types"] = json!([{"kind":"string","length":10}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:Type>xs:decimal</v8:Type>")
+    );
+    client.finish();
+}
+
+#[test]
+fn recorder_dates_discover_all_fractions_and_apply_exact_preview() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":132},"client":{"name":"recorder-date","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(
+        schema["capabilities"]["dateFractions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+    assert_eq!(choices.len(), 3);
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "number")
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["default"]["kind"] == "date")
+    );
+    assert!(
+        schema["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["object"] == "defined-type:SharedReference")
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Appointment","types":[{"kind":"date","fractions":"time"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] = json!([{"kind":"string","length":10}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:DateFractions>Time</v8:DateFractions>")
+    );
+    client.finish();
+}
+
+#[test]
+fn recorder_catalog_dimension_schema_preview_apply_and_other_families() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"recorder-catalog-dimension","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"dimension"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(
+        schema["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let refs = schema["references"].as_array().unwrap();
+    assert!(
+        refs.iter()
+            .any(|choice| choice["object"] == "catalog:Goods")
+    );
+    assert!(
+        refs.iter()
+            .all(|choice| choice["object"].as_str().unwrap().starts_with("catalog:"))
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"DirectCatalog","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] =
+        json!([{"kind":"reference","object":"defined-type:SharedReference"}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>") && !after.contains("TypeSet")
+    );
+    client.finish();
+}
+
+#[test]
+fn independent_periodic_catalog_dimension_keeps_named_choices() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Day").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"independent-periodic-catalog-dimension","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"dimension"});
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(
+        schema["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let refs = schema["references"].as_array().unwrap();
+    assert!(
+        refs.iter()
+            .any(|choice| choice["object"] == "catalog:Goods")
+    );
+    assert!(
+        refs.iter()
+            .any(|choice| choice["object"] == "defined-type:SharedReference")
+    );
+    assert!(
+        refs.iter()
+            .all(|choice| choice["object"] == "defined-type:SharedReference"
+                || choice["object"].as_str().unwrap().starts_with("catalog:"))
+    );
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"DirectCatalog","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] = json!([{"kind":"reference","object":"document:Sale"}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>") && !after.contains("TypeSet")
+    );
+    client.finish();
+}
+
+#[test]
+fn independent_periodic_boolean_resources_keep_verified_named_choices() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical","Second").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-boolean-resource","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+    let schema = client.request("metadata/creationSchema", &args);
+    let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+    assert_eq!(choices.len(), 3);
+    for kind in ["boolean", "number"] {
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice["default"]["kind"] == kind)
+        );
+    }
+    let refs = schema["references"].as_array().unwrap();
+    assert_eq!(refs.len(), 2);
+    for object in ["defined-type:SharedReference", "catalog:Goods"] {
+        assert!(refs.iter().any(|reference| reference["object"] == object));
+    }
+    let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Flag","types":[{"kind":"boolean"}]});
+    args["request"] = request.clone();
+    args["request"]["types"] =
+        json!([{"kind":"number","digits":39,"fractionDigits":0,"nonNegative":false}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"] = request;
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    let applied = client.request("metadata/create", &args);
+    args["generation"] = applied["generation"].clone();
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(after.contains("<v8:Type>xs:boolean</v8:Type>") && !after.contains("TypeSet"));
+    let schema = client.request("metadata/creationSchema", &args);
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    let plan = client.request("metadata/previewCreate", &args);
+    let target = stand.0.join("src/Catalogs/Goods.xml");
+    let original_target = fs::read_to_string(&target).unwrap();
+    fs::write(&target, format!("{original_target}<!-- stale -->")).unwrap();
+    args["prepared"] = plan["prepared"].clone();
+    assert!(client.response("metadata/create", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), after);
+    fs::write(&target, original_target).unwrap();
+    let applied = client.request("metadata/create", &args);
+    args["generation"] = applied["generation"].clone();
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>")
+    );
+    let schema = client.request("metadata/creationSchema", &args);
+    let before_number = fs::read_to_string(&path).unwrap();
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Amount","types":[{"kind":"number","digits":5,"fractionDigits":2,"nonNegative":true}]});
+    let plan = client.request("metadata/previewCreate", &args);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before_number);
+    args["prepared"] = plan["prepared"].clone();
+    client.request("metadata/create", &args);
+    let final_xml = fs::read_to_string(&path).unwrap();
+    for part in [
+        "<v8:Type>xs:decimal</v8:Type>",
+        "<v8:Digits>5</v8:Digits>",
+        "<v8:FractionDigits>2</v8:FractionDigits>",
+        "<v8:AllowedSign>Nonnegative</v8:AllowedSign>",
+        "<v8:Type>xs:boolean</v8:Type>",
+        "<v8:Type>cfg:CatalogRef.Goods</v8:Type>",
+    ] {
+        assert!(final_xml.contains(part));
+    }
+    client.finish();
+}
+
+#[test]
+fn independent_periodic_catalog_resources_reject_mixed_root_without_regressing_named_choices() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read_to_string(&path).unwrap().replace("Nonperiodical", "Second").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let configuration = stand.0.join("src/Configuration.xml");
+    let xml = fs::read_to_string(&configuration).unwrap();
+    fs::write(&configuration, xml.replace("2.20", "2.22")).unwrap();
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-catalog-mixed-root","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+    let schema = client.request("metadata/creationSchema", &args);
+    let refs = schema["references"].as_array().unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0]["object"], "defined-type:SharedReference");
+    assert_eq!(schema["capabilities"]["primitiveTypes"], json!([]));
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    args["request"]["types"] =
+        json!([{"kind":"number","digits":5,"fractionDigits":2,"nonNegative":true}]);
+    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    client.finish();
+}
+
+#[test]
+fn recorder_catalog_resources_keep_named_choices_and_reject_mixed_roots() {
+    for period in ["Day", "Second"] {
+        for mixed in [false, true] {
+            let stand = named_dimension_fixture();
+            let path = stand.0.join("src/InformationRegisters/Codes.xml");
+            let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+            fs::write(&path, &before).unwrap();
+            let config = stand.0.join("src/Configuration.xml");
+            let mut descriptor_xml = fs::read_to_string(&config).unwrap().replace(
+                "<Catalog>Goods</Catalog>",
+                "<Catalog>Goods</Catalog><Catalog>Other</Catalog>",
+            );
+            if mixed {
+                descriptor_xml = descriptor_xml.replace("2.20", "2.22");
+            }
+            fs::write(&config, descriptor_xml).unwrap();
+            fs::write(
+                stand.0.join("src/Catalogs/Other.xml"),
+                descriptor(
+                    "Catalog",
+                    "55555555-5555-4555-8555-555555555555",
+                    "Other",
+                    "",
+                    "",
+                ),
+            )
+            .unwrap();
+            let mut client = Client::new(&stand.0, "en");
+            client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"recorder-catalog","version":"1"},"allowPropertyEdits":true}));
+            let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let project = &session["projects"][0];
+            let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
+            let schema = client.request("metadata/creationSchema", &args);
+            let refs = schema["references"].as_array().unwrap();
+            assert_eq!(refs.iter().any(|c| c["object"] == "catalog:Goods"), !mixed);
+            if period == "Second" {
+                assert!(
+                    refs.iter()
+                        .any(|c| c["object"] == "defined-type:SharedReference")
+                );
+            }
+            assert_eq!(
+                schema["capabilities"]["primitiveTypes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                if mixed { 0 } else { 3 }
+            );
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
+            if mixed {
+                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            } else {
+                let original_types = args["request"]["types"].clone();
+                args["request"]["types"] = json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"catalog:Other"}]);
+                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+                args["request"]["types"] = original_types;
+                let plan = client.request("metadata/previewCreate", &args);
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+                let target = stand.0.join("src/Catalogs/Goods.xml");
+                let original = fs::read_to_string(&target).unwrap();
+                fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+                args["prepared"] = plan["prepared"].clone();
+                assert!(client.response("metadata/create", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+                fs::write(&target, &original).unwrap();
+                client.request("metadata/create", &args);
+                assert!(
+                    fs::read_to_string(&path)
+                        .unwrap()
+                        .contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>")
+                );
+            }
+            client.finish();
+        }
+    }
+}
+
+#[test]
+fn independent_periodic_enum_resources_are_scoped_and_preserve_existing_choices() {
+    for (kind, mixed, allowed) in [
+        ("resource", false, true),
+        ("resource", true, false),
+        ("dimension", false, false),
+    ] {
+        check_periodic_enum_resources("Second", "Independent", kind, mixed, allowed);
+    }
+}
+
+fn check_periodic_enum_resources(
+    period: &str,
+    write_mode: &str,
+    kind: &str,
+    mixed: bool,
+    allowed: bool,
+) {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("Independent",write_mode).replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+    fs::write(&path, &before).unwrap();
+    let config = stand.0.join("src/Configuration.xml");
+    let mut xml = fs::read_to_string(&config).unwrap().replace(
+        "<Catalog>Goods</Catalog>",
+        "<Catalog>Goods</Catalog><Enum>Status</Enum><Enum>Other</Enum>",
+    );
+    if mixed {
+        xml = xml.replace("2.20", "2.22");
+    }
+    fs::write(&config, xml).unwrap();
+    fs::create_dir_all(stand.0.join("src/Enums")).unwrap();
+    for (name, uuid) in [
+        ("Status", "55555555-5555-4555-8555-555555555555"),
+        ("Other", "66666666-6666-4666-8666-666666666666"),
+    ] {
+        fs::write(
+            stand.0.join(format!("src/Enums/{name}.xml")),
+            descriptor("Enum", uuid, name, "", ""),
+        )
+        .unwrap();
+    }
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"register-enum","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
+    let schema = client.request("metadata/creationSchema", &args);
+    let refs = schema["references"].as_array().unwrap();
+    assert_eq!(refs.iter().any(|r| r["object"] == "enum:Status"), allowed);
+    assert_eq!(refs.iter().any(|r| r["object"] == "catalog:Goods"), !mixed);
+    if kind == "resource" && period == "Second" {
+        assert!(
+            refs.iter()
+                .any(|r| r["object"] == "defined-type:SharedReference")
+        );
+    }
+    if allowed {
+        assert_eq!(
+            schema["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"State","types":[{"kind":"reference","object":"enum:Status"}]});
+    if allowed {
+        let single = args["request"]["types"].clone();
+        for other in ["enum:Other", "catalog:Goods"] {
+            args["request"]["types"] = json!([{"kind":"reference","object":"enum:Status"},{"kind":"reference","object":other}]);
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        args["request"]["types"] = single;
+        let plan = client.request("metadata/previewCreate", &args);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        let target = stand.0.join("src/Enums/Status.xml");
+        let original = fs::read_to_string(&target).unwrap();
+        fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+        args["prepared"] = plan["prepared"].clone();
+        assert!(client.response("metadata/create", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        fs::write(&target, original).unwrap();
+        client.request("metadata/create", &args);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("<v8:Type>cfg:EnumRef.Status</v8:Type>")
+        );
+    } else {
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    client.finish();
+}
+
+#[test]
+fn recorder_enum_resources_are_scoped_and_preserve_existing_choices() {
+    for period in ["Day", "Second"] {
+        for (kind, mixed, allowed) in [
+            ("resource", false, true),
+            ("resource", true, false),
+            ("dimension", false, false),
+        ] {
+            // Day recorder dimensions have the same allowed catalog profile as Second.
+            check_periodic_enum_resources(period, "RecorderSubordinate", kind, mixed, allowed);
+        }
+    }
+}
+
+#[test]
+fn recorder_boolean_resources_are_scoped_and_apply_exact_preview() {
+    for (period, mixed, kind, allowed) in [
+        ("Day", false, "resource", true),
+        ("Second", false, "resource", true),
+        ("Day", true, "resource", false),
+        ("Second", true, "resource", false),
+        ("Second", false, "dimension", false),
+    ] {
+        let stand = named_dimension_fixture();
+        let path = stand.0.join("src/InformationRegisters/Codes.xml");
+        let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+        fs::write(&path, &before).unwrap();
+        if mixed {
+            let config = stand.0.join("src/Configuration.xml");
+            fs::write(
+                &config,
+                fs::read_to_string(&config).unwrap().replace("2.20", "2.22"),
+            )
+            .unwrap();
+        }
+        let mut client = Client::new(&stand.0, "ru");
+        client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"recorder-boolean","version":"1"},"allowPropertyEdits":true}));
+        let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
+        let schema = client.request("metadata/creationSchema", &args);
+        let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+        assert_eq!(
+            choices.iter().any(|c| c["default"]["kind"] == "boolean"),
+            allowed
+        );
+        args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Flag","types":[{"kind":"boolean"}]});
+        if allowed {
+            for old in ["number", "date"] {
+                assert!(choices.iter().any(|c| c["default"]["kind"] == old));
+            }
+            let original = args["request"]["types"].clone();
+            args["request"]["types"] =
+                json!([{"kind":"boolean"},{"kind":"reference","object":"catalog:Goods"}]);
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            args["request"]["types"] = original;
+            let plan = client.request("metadata/previewCreate", &args);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            args["prepared"] = plan["prepared"].clone();
+            client.request("metadata/create", &args);
+            assert!(
+                fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("<v8:Type>xs:boolean</v8:Type>")
+            );
+        } else {
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn independent_periodic_string_rpc_offers_variable_only_and_rejects_fixed() {
+    for (period, mixed, kind, allowed) in [
+        ("Day", false, "resource", true),
+        ("Second", false, "resource", true),
+        ("Day", true, "resource", false),
+        ("Second", false, "dimension", false),
+    ] {
+        let stand = named_dimension_fixture();
+        let path = stand.0.join("src/InformationRegisters/Codes.xml");
+        let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+        fs::write(&path, &before).unwrap();
+        if mixed {
+            let config = stand.0.join("src/Configuration.xml");
+            fs::write(
+                &config,
+                fs::read_to_string(&config).unwrap().replace("2.20", "2.22"),
+            )
+            .unwrap();
+        }
+        let mut client = Client::new(&stand.0, "ru");
+        client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-string","version":"1"},"allowPropertyEdits":true}));
+        let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
+        let schema = client.request("metadata/creationSchema", &args);
+        let caps = &schema["capabilities"];
+        let choices = caps["primitiveTypes"].as_array().unwrap();
+        assert_eq!(
+            choices.iter().any(|c| c["default"]["kind"] == "string"),
+            allowed
+        );
+        if allowed {
+            let modes = caps["allowedLength"].as_array().unwrap();
+            assert_eq!(modes.len(), 1);
+            assert_eq!(modes[0]["value"], false);
+            let unrelated = client.request("metadata/creationSchema",&json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":"catalog:Goods","kind":"attribute"}));
+            let other_modes = unrelated["capabilities"]["allowedLength"]
+                .as_array()
+                .unwrap();
+            assert_eq!(other_modes.len(), 2);
+            assert!(other_modes.iter().any(|m| m["value"] == true));
+        }
+        args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Text","types":[{"kind":"string","length":20,"fixed":true}]});
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        args["request"]["types"] = json!([{"kind":"string","length":0,"fixed":false}]);
+        if allowed {
+            let plan = client.request("metadata/previewCreate", &args);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            args["prepared"] = plan["prepared"].clone();
+            client.request("metadata/create", &args);
+            let after = fs::read_to_string(&path).unwrap();
+            assert!(
+                after.contains("<v8:Length>0</v8:Length>")
+                    && after.contains("<v8:AllowedLength>Variable</v8:AllowedLength>")
+            );
+        } else {
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        client.finish();
+    }
+}

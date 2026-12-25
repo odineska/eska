@@ -26,6 +26,7 @@ pub(crate) use xml::plan;
 pub enum CreationKind {
     Attribute,
     Resource,
+    Dimension,
     TablePart,
 }
 
@@ -36,6 +37,7 @@ impl CreationKind {
         match self {
             Self::Attribute => MetadataKind::Attribute,
             Self::Resource => MetadataKind::Resource,
+            Self::Dimension => MetadataKind::Dimension,
             Self::TablePart => MetadataKind::TabularSection,
         }
     }
@@ -79,6 +81,8 @@ mod wire_type {
             non_negative: bool,
         },
         Boolean {},
+        Uuid {},
+        ValueStorage {},
         Date {
             #[serde(default)]
             fractions: DateFractions,
@@ -86,6 +90,18 @@ mod wire_type {
         Reference {
             object: ObjectId,
         },
+    }
+}
+
+impl CreateType {
+    /// Native core types have neither XML Schema qualifiers nor reference identities.
+    #[must_use]
+    pub const fn special_core_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Uuid {} => Some("UUID"),
+            Self::ValueStorage {} => Some("ValueStorage"),
+            _ => None,
+        }
     }
 }
 
@@ -135,7 +151,7 @@ pub struct PreparedCreate {
     pub defined_type_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_type_target_snapshot: Option<String>,
-    /// Direct reference descriptors keyed by their exact logical identities.
+    /// Direct references and members of composite named types, keyed by exact logical identities.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reference_snapshots: BTreeMap<ObjectId, String>,
 }
@@ -213,6 +229,15 @@ pub struct CreationLimits {
     pub number_digits_max: u8,
 }
 
+/// Verified homogeneous direct reference combinations for the current owner.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SameFamilyReferenceCombination {
+    pub kind: MetadataKind,
+    pub min_members: usize,
+    pub max_members: usize,
+}
+
 /// Static capability discovery does not open a project or generate IDs.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -220,6 +245,10 @@ pub struct CreationCapabilities {
     pub owner_kinds: Vec<MetadataKind>,
     pub kinds: Vec<CreationKind>,
     pub primitive_types: Vec<CreationTypeChoice>,
+    /// Whether fixed-length strings are verified for this owner profile.
+    pub string_fixed_supported: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub same_family_reference_combinations: Vec<SameFamilyReferenceCombination>,
     pub limits: CreationLimits,
 }
 
