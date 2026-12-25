@@ -487,7 +487,7 @@ fn recorder_numbers_keep_named_reference_and_discover_date() {
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
     let schema = client.request("metadata/creationSchema", &args);
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 2);
+    assert_eq!(choices.len(), 3);
     assert!(
         choices
             .iter()
@@ -507,7 +507,7 @@ fn recorder_numbers_keep_named_reference_and_discover_date() {
     );
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Numeric","types":[{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}]});
     args["request"] = request.clone();
-    args["request"]["types"] = json!([{"kind":"boolean"}]);
+    args["request"]["types"] = json!([{"kind":"string","length":10}]);
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
@@ -542,7 +542,7 @@ fn recorder_dates_discover_all_fractions_and_apply_exact_preview() {
         3
     );
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 2);
+    assert_eq!(choices.len(), 3);
     assert!(
         choices
             .iter()
@@ -562,7 +562,7 @@ fn recorder_dates_discover_all_fractions_and_apply_exact_preview() {
     );
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Appointment","types":[{"kind":"date","fractions":"time"}]});
     args["request"] = request.clone();
-    args["request"]["types"] = json!([{"kind":"boolean"}]);
+    args["request"]["types"] = json!([{"kind":"string","length":10}]);
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
@@ -823,7 +823,7 @@ fn recorder_catalog_resources_keep_named_choices_and_reject_mixed_roots() {
                     .as_array()
                     .unwrap()
                     .len(),
-                if mixed { 0 } else { 2 }
+                if mixed { 0 } else { 3 }
             );
             args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
             if mixed {
@@ -919,7 +919,11 @@ fn check_periodic_enum_resources(
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            if write_mode == "RecorderSubordinate" {
+                3
+            } else {
+                2
+            }
         );
     }
     args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"State","types":[{"kind":"reference","object":"enum:Status"}]});
@@ -964,5 +968,64 @@ fn recorder_enum_resources_are_scoped_and_preserve_existing_choices() {
             // Day recorder dimensions have the same allowed catalog profile as Second.
             check_periodic_enum_resources(period, "RecorderSubordinate", kind, mixed, allowed);
         }
+    }
+}
+
+#[test]
+fn recorder_boolean_resources_are_scoped_and_apply_exact_preview() {
+    for (period, mixed, kind, allowed) in [
+        ("Day", false, "resource", true),
+        ("Second", false, "resource", true),
+        ("Day", true, "resource", false),
+        ("Second", true, "resource", false),
+        ("Second", false, "dimension", false),
+    ] {
+        let stand = named_dimension_fixture();
+        let path = stand.0.join("src/InformationRegisters/Codes.xml");
+        let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("Independent","RecorderSubordinate").replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
+        fs::write(&path, &before).unwrap();
+        if mixed {
+            let config = stand.0.join("src/Configuration.xml");
+            fs::write(
+                &config,
+                fs::read_to_string(&config).unwrap().replace("2.20", "2.22"),
+            )
+            .unwrap();
+        }
+        let mut client = Client::new(&stand.0, "ru");
+        client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"recorder-boolean","version":"1"},"allowPropertyEdits":true}));
+        let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
+        let schema = client.request("metadata/creationSchema", &args);
+        let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+        assert_eq!(
+            choices.iter().any(|c| c["default"]["kind"] == "boolean"),
+            allowed
+        );
+        args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Flag","types":[{"kind":"boolean"}]});
+        if allowed {
+            for old in ["number", "date"] {
+                assert!(choices.iter().any(|c| c["default"]["kind"] == old));
+            }
+            let original = args["request"]["types"].clone();
+            args["request"]["types"] =
+                json!([{"kind":"boolean"},{"kind":"reference","object":"catalog:Goods"}]);
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            args["request"]["types"] = original;
+            let plan = client.request("metadata/previewCreate", &args);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            args["prepared"] = plan["prepared"].clone();
+            client.request("metadata/create", &args);
+            assert!(
+                fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("<v8:Type>xs:boolean</v8:Type>")
+            );
+        } else {
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        client.finish();
     }
 }

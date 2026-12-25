@@ -504,7 +504,7 @@ impl ProjectSession {
         });
         let direct_recorder_primitive = matches!(
             request.types.as_slice(),
-            [CreateType::Number { .. } | CreateType::Date { .. }]
+            [CreateType::Boolean {} | CreateType::Number { .. } | CreateType::Date { .. }]
         ) && profile
             .is_some_and(DefinedTypeProfile::supports_direct_recorder_primitives)
             && self.root_version_is("2.20");

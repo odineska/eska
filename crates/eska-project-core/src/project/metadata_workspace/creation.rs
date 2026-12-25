@@ -263,7 +263,7 @@ impl ProjectSession {
             capabilities.primitive_types.retain(|choice| {
                 matches!(
                     choice.default,
-                    CreateType::Number { .. } | CreateType::Date { .. }
+                    CreateType::Boolean {} | CreateType::Number { .. } | CreateType::Date { .. }
                 )
             });
             capabilities.limits.number_digits_min = 1;
