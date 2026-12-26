@@ -8198,6 +8198,80 @@ fn periodic_attribute_month_offers_only_declared_documents_and_applies_one_refer
 }
 
 #[test]
+fn daily_attribute_with_last_slice_totals_accepts_only_variable_120() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let before = periodic_attribute_xml(&original, "Independent", "Day", [true, false, true]);
+    fs::write(&owner, &before).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    let schema = json_output(&root, "ru", &schema_args, None, true);
+    assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(schema["result"]["references"], json!([]));
+    let caps = &schema["result"]["capabilities"];
+    let string = json!({"kind":"string","length":120,"fixed":false});
+    assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 1);
+    assert_eq!(caps["primitiveTypes"][0]["default"], string);
+    assert_eq!(caps["limits"]["stringLengthMin"], 120);
+    assert_eq!(caps["limits"]["stringLengthMax"], 120);
+    assert_eq!(caps["stringFixedSupported"], false);
+
+    let args = direct_register_args("attribute", &["--type", "string"]);
+    let plan = json_output(&root, "ru", &args, None, true);
+    assert_eq!(
+        plan["result"]["prepared"]["request"]["types"],
+        json!([string])
+    );
+    for length in ["0", "119", "121", "1024"] {
+        let bad = direct_register_args("attribute", &["--type", "string", "--length", length]);
+        let error = json_output(&root, "en", &bad, None, false);
+        assert_eq!(error["error"]["details"]["reason"], "string_length");
+    }
+    for rejected in [
+        direct_register_args("attribute", &["--type", "string", "--fixed-length"]),
+        direct_register_args("attribute", &["--type", "date"]),
+        direct_register_args("attribute", &["--type", "boolean"]),
+        direct_register_args("attribute", &["--type", "number"]),
+    ] {
+        json_output(&root, "ru", &rejected, None, false);
+    }
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let mut altered = plan.clone();
+    altered["result"]["prepared"]["request"]["types"][0]["length"] = json!(119);
+    json_output(&root, "ru", &apply, Some(&altered), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    for invalid in [
+        periodic_attribute_xml(&original, "Independent", "Day", [false, false, true]),
+        periodic_attribute_xml(&original, "Independent", "Day", [true, true, true]),
+        periodic_attribute_xml(&original, "Independent", "Month", [true, false, true]),
+        periodic_attribute_xml(&original, "RecorderSubordinate", "Day", [true, false, true]),
+        before.replace("2.20", "2.22"),
+        before.replace("<EnableTotalsSliceLast>true</EnableTotalsSliceLast>", ""),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        json_output(&root, "ru", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
+    json_output(&root, "en", &args, None, false);
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    fs::write(&config, configuration).unwrap();
+    apply_periodic_attribute(&root, &owner, &before, &plan, None);
+}
+
+#[test]
 fn periodic_attribute_catalog_references_require_the_seven_native_profiles() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
@@ -8639,7 +8713,7 @@ fn periodic_attribute_dates_expose_only_native_fractions_and_apply_exact_plans()
     ];
     for (mode, period, main, fractions) in [
         ("Independent", "Day", false, &["date"][..]),
-        ("Independent", "Day", true, &["dateTime"][..]),
+        ("Independent", "Day", true, &["date", "dateTime"][..]),
         ("Independent", "Month", true, &["date"][..]),
         ("Independent", "Quarter", true, &["date"][..]),
         ("Independent", "Second", false, &["dateTime"][..]),
@@ -8751,6 +8825,10 @@ fn apply_periodic_attribute(
     if let Some(token) = date_fraction {
         assert!(field.contains("<v8:Type>xs:dateTime</v8:Type>"));
         assert!(field.contains(&format!("<v8:DateFractions>{token}</v8:DateFractions>")));
+    } else if field_type["kind"] == "string" {
+        assert!(field.contains("<v8:Type>xs:string</v8:Type>"));
+        assert!(field.contains("<v8:Length>120</v8:Length>"));
+        assert!(field.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
     } else if field_type["kind"] == "reference" {
         let token = match field_type["object"].as_str().unwrap() {
             "document:Sale" => "DocumentRef.Sale",

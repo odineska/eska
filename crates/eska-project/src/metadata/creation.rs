@@ -156,7 +156,7 @@ fn add(
             (_, Some("uuid" | "value-storage"))
                 | (
                     Some(CreationKind::Attribute),
-                    Some("date" | "boolean" | "number")
+                    Some("string" | "date" | "boolean" | "number")
                 )
         ) {
             let kind = args

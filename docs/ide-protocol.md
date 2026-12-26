@@ -2913,7 +2913,21 @@ capability; новые методы для них возвращают `-32601`.
 Параметр `stringFixedSupported` равен `false`, в `allowedLength` один вариант
 с `value:false`. Для прямой строки передайте в `request` одно значение,
 например `"types":[{"kind":"string","length":100,"fixed":false}]`.
-В `references` по-прежнему перечислены доступные определяемые типы.
+Проверяйте пределы `capabilities.limits.stringLengthMin` и `stringLengthMax`.
+У независимого дневного регистра с основным отбором по периоду и итогами
+только последнего среза оба предела и `default.length` равны 120.
+Здесь разрешён один тип `{"kind":"string","length":120,"fixed":false}`,
+список `references` пуст. Без итогов у этого же профиля для типа даты
+доступны `date` и `dateTime`, по умолчанию `dateTime`.
+
+Для [индекса нового реквизита](metadata-coverage.md#индексирование-реквизитов-периодических-регистров)
+после `metadata/create` вызовите `metadata/propertyEditing` с полученными
+`generation` и `objectId`. Проверьте `writable`, найдите поле с доменом
+`Indexing` и возьмите его `path`, допустимые значения и снимок файла.
+Проверьте замену через `metadata/previewProperty`, затем передайте тот же
+запрос в `metadata/updateProperty`. Для изменения `FillChecking` заново
+запросите свойства с актуальной `generation`. В запрос создания эти
+свойства не входят.
 
 Для [проверенных сочетаний флагов](metadata-coverage.md#ссылка-на-справочник-в-реквизите-периодического-регистра)
 при `writable:true` в `references` также доступны объявленные справочники.

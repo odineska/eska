@@ -1493,6 +1493,18 @@ fn apply_periodic_catalog_attribute(
     assert!(field.contains("<Indexing>DontIndex</Indexing>"));
     assert!(field.contains("<FillChecking>DontCheck</FillChecking>"));
     assert!(!field.contains("TypeSet") && !field.contains("TypeId"));
+    if before.contains("<WriteMode>RecorderSubordinate</WriteMode>")
+        && before.contains("<InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>")
+    {
+        check_new_attribute_index(
+            client,
+            args,
+            &result,
+            path,
+            &after,
+            "IndexWithAdditionalOrder",
+        );
+    }
 }
 
 fn periodic_attribute_date_fractions(
@@ -1503,10 +1515,9 @@ fn periodic_attribute_date_fractions(
     match (mode, period, flag) {
         ("Independent", "Day", None)
         | ("Independent", "Month" | "Quarter", Some("MainFilterOnPeriod")) => &["date"],
-        ("Independent", "Day", Some("MainFilterOnPeriod")) | ("Independent", "Second", None) => {
-            &["dateTime"]
-        }
-        ("RecorderSubordinate", "RecorderPosition", None) => &["date", "dateTime"],
+        ("Independent", "Second", None) => &["dateTime"],
+        ("Independent", "Day", Some("MainFilterOnPeriod"))
+        | ("RecorderSubordinate", "RecorderPosition", None) => &["date", "dateTime"],
         _ => &[],
     }
 }
@@ -1730,6 +1741,132 @@ fn periodic_attribute_dates_discover_exact_fractions_and_replay_reviewed_plan() 
             args["request"]["snapshot"] = next["snapshot"].clone();
         }
         client.finish();
+    }
+}
+
+#[test]
+fn periodic_attribute_last_total_string_is_exact_and_can_be_indexed_after_creation() {
+    for (locale, minor) in [("ru", 133), ("en", 134)] {
+        let (stand, path, before) =
+            periodic_field_fixture("Day", "Independent", Some("MainFilterOnPeriod"), false);
+        let before = before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true");
+        fs::write(&path, &before).unwrap();
+        let (mut client, mut args) = periodic_attribute_client(&stand, locale, minor);
+        let schema = client.request("metadata/creationSchema", &args);
+        let caps = &schema["capabilities"];
+        assert_eq!(schema["writable"], true);
+        assert_eq!(schema["kinds"], json!(["attribute"]));
+        assert_eq!(schema["references"], json!([]));
+        let choices = caps["primitiveTypes"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        let string = json!({"kind":"string","length":120,"fixed":false});
+        assert_eq!(choices[0]["default"], string);
+        assert_eq!(caps["limits"]["stringLengthMin"], 120);
+        assert_eq!(caps["limits"]["stringLengthMax"], 120);
+        assert_eq!(caps["stringFixedSupported"], false);
+        assert_eq!(caps["allowedLength"].as_array().unwrap().len(), 1);
+        assert_eq!(caps["allowedLength"][0]["value"], false);
+        args["request"] = json!({
+            "owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Text"
+        });
+        for value in [
+            json!({"kind":"string","length":119,"fixed":false}),
+            json!({"kind":"string","length":121,"fixed":false}),
+            json!({"kind":"string","length":120,"fixed":true}),
+        ] {
+            args["request"]["types"] = json!([value]);
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+        }
+        args["request"]["types"] = json!([string]);
+        let plan = client.request("metadata/previewCreate", &args);
+        assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+        let expected = reviewed_attribute_output(&before, &plan);
+        for token in [
+            "<v8:Type>xs:string</v8:Type>",
+            "<v8:Length>120</v8:Length>",
+            "<v8:AllowedLength>Variable</v8:AllowedLength>",
+            "<Indexing>DontIndex</Indexing>",
+            "<FillChecking>DontCheck</FillChecking>",
+        ] {
+            assert!(expected.contains(token), "{token}");
+        }
+        assert_eq!(expected.matches("<v8:Type>").count(), 1);
+        assert!(!expected.contains("TypeSet"));
+        args["prepared"] = plan["prepared"].clone();
+        let created = client.request("metadata/create", &args);
+        assert_eq!(created["objectId"], format!("{OWNER}/attribute:Text"));
+        assert_eq!(created["uuid"], plan["prepared"]["identity"]["uuid"]);
+        assert_eq!(
+            created["snapshot"],
+            plan["prepared"]["expectedOutputSnapshot"]
+        );
+        assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+        args["generation"] = created["generation"].clone();
+        assert_eq!(
+            client.response("metadata/previewCreate", &args)["error"]["data"]["kind"],
+            "property_conflict"
+        );
+        assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+        check_new_attribute_index(&mut client, &args, &created, &path, &expected, "Index");
+        client.finish();
+    }
+}
+
+fn check_new_attribute_index(
+    client: &mut Client,
+    args: &serde_json::Value,
+    created: &serde_json::Value,
+    path: &std::path::Path,
+    expected: &str,
+    value: &str,
+) {
+    let mut edit = json!({
+        "sessionId":args["sessionId"],"projectId":args["projectId"],
+        "generation":created["generation"],"objectId":created["objectId"]
+    });
+    let info = client.request("metadata/propertyEditing", &edit);
+    assert_eq!(info["writable"], true);
+    assert_eq!(info["snapshot"], created["snapshot"]);
+    let field = info["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["schema"]["domain"] == "Indexing")
+        .unwrap();
+    assert_eq!(field["value"], "DontIndex");
+    assert!(
+        field["schema"]["values"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(value))
+    );
+    edit["snapshot"] = info["snapshot"].clone();
+    edit["path"] = field["path"].clone();
+    edit["change"] = json!({"kind":"text","value":value});
+    let preview = client.request("metadata/previewProperty", &edit);
+    assert_eq!(preview["valid"], true);
+    assert_eq!(preview["changed"], true);
+    assert_eq!(preview["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["changes"][0]["replacement"], value);
+    assert_eq!(fs::read(path).unwrap(), expected.as_bytes());
+    let updated = expected.replace(
+        "<Indexing>DontIndex</Indexing>",
+        &format!("<Indexing>{value}</Indexing>"),
+    );
+    let result = client.request("metadata/updateProperty", &edit);
+    assert_eq!(fs::read(path).unwrap(), updated.as_bytes());
+    assert_eq!(
+        result["editing"]["snapshot"],
+        eska_project_core::project::metadata_edit::snapshot(&updated)
+    );
+    edit["generation"] = result["generation"].clone();
+    for method in ["metadata/previewProperty", "metadata/updateProperty"] {
+        assert_eq!(
+            client.response(method, &edit)["error"]["data"]["kind"],
+            "property_conflict"
+        );
+        assert_eq!(fs::read(path).unwrap(), updated.as_bytes());
     }
 }
 

@@ -109,11 +109,20 @@ pub(super) enum DefinedTypeProfile {
     DayRecorderResource222,
 }
 
+// Exact constrains the declared maximum length. Values remain variable-length.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum VariableString {
+    #[default]
+    Unsupported,
+    Standard,
+    Exact(u32),
+}
+
 // Permissions belong to the Attribute profile. A matching resource or dimension
 // profile does not qualify a register for any of these choices.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct PeriodicAttributeTypes {
-    variable_string: bool,
+    variable_string: VariableString,
     boolean: bool,
     named_catalog_pair: bool,
     direct_references: &'static [MetadataKind],
@@ -146,7 +155,14 @@ impl DefinedTypeProfile {
     pub(super) fn supports_register_primitive(self, value: &CreateType) -> bool {
         if let Self::PeriodicAttribute220(types) = self {
             return match value {
-                CreateType::String { fixed: false, .. } => types.variable_string,
+                CreateType::String {
+                    fixed: false,
+                    length,
+                } => match types.variable_string {
+                    VariableString::Unsupported => false,
+                    VariableString::Standard => true,
+                    VariableString::Exact(expected) => *length == expected,
+                },
                 CreateType::Boolean {} => types.boolean,
                 CreateType::Date { fractions } => types.dates.contains(fractions),
                 CreateType::Number { .. } => {
@@ -180,6 +196,15 @@ impl DefinedTypeProfile {
         let Self::PeriodicAttribute220(types) = self else {
             return;
         };
+        if let VariableString::Exact(required) = types.variable_string {
+            capabilities.limits.string_length_min = required;
+            capabilities.limits.string_length_max = required;
+            for choice in &mut capabilities.primitive_types {
+                if let CreateType::String { length, .. } = &mut choice.default {
+                    *length = required;
+                }
+            }
+        }
         if let Some(first) = types.dates.first() {
             capabilities.date_fractions = types.dates;
             // Keep the general DateTime default whenever the owner allows it.
@@ -577,6 +602,16 @@ impl ProjectSession {
                     Some(DefinedTypeProfile::PeriodicAttribute220(types)),
                     [CreateType::Number { .. }],
                 ) if !types.numbers.is_empty() => "number_qualifiers",
+                (
+                    Some(DefinedTypeProfile::PeriodicAttribute220(types)),
+                    [CreateType::String { fixed, .. }],
+                ) if matches!(types.variable_string, VariableString::Exact(_)) => {
+                    if *fixed {
+                        "unsupported_type"
+                    } else {
+                        "string_length"
+                    }
+                }
                 (
                     Some(DefinedTypeProfile::PeriodicAttribute220(_)),
                     [
@@ -1557,6 +1592,20 @@ const fn number(digits: u8, fraction_digits: u8, non_negative: bool) -> NumberQu
     }
 }
 
+fn periodic_attribute_flags<'a>(
+    item: Node<'a, '_>,
+) -> Option<(&'a str, &'a str, &'a str, &'a str, &'a str)> {
+    let properties = one(item, MD, "Properties").filter(|p| !has_borrowed_identity(*p))?;
+    let value = |key| scalar(one(properties, MD, key)?);
+    Some((
+        value("WriteMode")?,
+        value("InformationRegisterPeriodicity")?,
+        value("MainFilterOnPeriod")?,
+        value("EnableTotalsSliceFirst")?,
+        value("EnableTotalsSliceLast")?,
+    ))
+}
+
 fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
     const DAY: &[NumberQualifiers] = &[number(10, 0, false)];
     const MONTH: &[NumberQualifiers] = &[number(5, 2, true)];
@@ -1566,40 +1615,31 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         number(25, 0, false),
     ];
     const POSITION: &[NumberQualifiers] = &[number(15, 2, false), number(10, 4, true)];
-    let properties = one(item, MD, "Properties").filter(|p| !has_borrowed_identity(*p))?;
-    let value = |key| scalar(one(properties, MD, key)?);
-    let flags = (
-        value("WriteMode")?,
-        value("InformationRegisterPeriodicity")?,
-        value("MainFilterOnPeriod")?,
-        value("EnableTotalsSliceFirst")?,
-        value("EnableTotalsSliceLast")?,
-    );
     let string = PeriodicAttributeTypes {
-        variable_string: true,
+        variable_string: VariableString::Standard,
         ..PeriodicAttributeTypes::default()
     };
     let string_and_catalog = PeriodicAttributeTypes {
         direct_references: &[MetadataKind::Catalog],
         ..string
     };
-    let types = match flags {
-        ("Independent", "Second", "false", "false", "false") => {
-            // The pre-existing named catalog pair has its own version checks.
+    let types = match periodic_attribute_flags(item)? {
+        // The pre-existing named catalog pair has its own version checks.
+        ("Independent", "Second", "false", "false", "false") if !root_220 => {
             PeriodicAttributeTypes {
                 named_catalog_pair: true,
-                variable_string: root_220,
-                boolean: root_220,
-                direct_references: if root_220 { &[MetadataKind::Enum] } else { &[] },
-                numbers: if root_220 { SECOND } else { &[] },
-                dates: if root_220 {
-                    &[DateFractions::DateTime]
-                } else {
-                    &[]
-                },
+                ..PeriodicAttributeTypes::default()
             }
         }
         _ if !root_220 => return None,
+        ("Independent", "Second", "false", "false", "false") => PeriodicAttributeTypes {
+            named_catalog_pair: true,
+            boolean: true,
+            direct_references: &[MetadataKind::Enum],
+            numbers: SECOND,
+            dates: &[DateFractions::DateTime],
+            ..string
+        },
         ("Independent", "Second", "true", "false", "false") => string,
         ("Independent", "Month", "false", "false", "false") => PeriodicAttributeTypes {
             direct_references: &[MetadataKind::Document],
@@ -1625,9 +1665,13 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         ("Independent", "Day", "true", "false", "false") => PeriodicAttributeTypes {
             boolean: true,
             direct_references: &[MetadataKind::Catalog, MetadataKind::Enum],
-            dates: &[DateFractions::DateTime],
+            dates: &[DateFractions::Date, DateFractions::DateTime],
             numbers: DAY,
             ..string
+        },
+        ("Independent", "Day", "true", "false", "true") => PeriodicAttributeTypes {
+            variable_string: VariableString::Exact(120),
+            ..PeriodicAttributeTypes::default()
         },
         ("RecorderSubordinate", "RecorderPosition", "false", "false", "false") => {
             PeriodicAttributeTypes {
@@ -2042,6 +2086,39 @@ fn plain_children(node: Node<'_, '_>, count: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_slice_attribute_requires_the_exact_variable_string() {
+        let xml = format!(
+            r#"<InformationRegister xmlns="{MD}"><Properties>
+                <WriteMode>Independent</WriteMode>
+                <InformationRegisterPeriodicity>Day</InformationRegisterPeriodicity>
+                <MainFilterOnPeriod>true</MainFilterOnPeriod>
+                <EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>
+                <EnableTotalsSliceLast>true</EnableTotalsSliceLast>
+            </Properties></InformationRegister>"#
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        assert!(periodic_attribute_profile(doc.root_element(), false).is_none());
+        let profile = periodic_attribute_profile(doc.root_element(), true).unwrap();
+        assert!(!profile.has_named_types());
+        assert_eq!(profile.direct_reference_kinds(), []);
+        for length in 0..=1025 {
+            for fixed in [false, true] {
+                assert_eq!(
+                    profile.supports_register_primitive(&CreateType::String { length, fixed }),
+                    !fixed && length == 120
+                );
+            }
+        }
+        for fractions in [
+            DateFractions::Date,
+            DateFractions::DateTime,
+            DateFractions::Time,
+        ] {
+            assert!(!profile.supports_register_primitive(&CreateType::Date { fractions }));
+        }
+    }
 
     #[test]
     fn periodic_attribute_numbers_require_the_whole_native_combination() {

@@ -603,9 +603,7 @@ fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verif
         ("RecorderSubordinate", "Day", true, false),
         ("RecorderSubordinate", "Month", false, false),
     ] {
-        let xml = format!(
-            "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><InformationRegister uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Codes</Name><InformationRegisterPeriodicity>{period}</InformationRegisterPeriodicity><WriteMode>{mode}</WriteMode><MainFilterOnPeriod>{main}</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast></Properties><ChildObjects/></InformationRegister></MetaDataObject>"
-        );
+        let xml = periodic_attribute_xml(mode, period, main, false);
         std::fs::write(&owner, &xml).unwrap();
         let input = json!({"owner":"information-register:Codes","kind":"attribute"});
         let schema = call(
@@ -670,6 +668,69 @@ fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verif
             std::fs::read_to_string(source.join("Configuration.xml")).unwrap(),
             configuration
         );
+    }
+    assert_periodic_day_attribute_profiles(&dir.0, &owner);
+}
+
+fn periodic_attribute_xml(mode: &str, period: &str, main: bool, last: bool) -> String {
+    format!(
+        "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><InformationRegister uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Codes</Name><InformationRegisterPeriodicity>{period}</InformationRegisterPeriodicity><WriteMode>{mode}</WriteMode><MainFilterOnPeriod>{main}</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>{last}</EnableTotalsSliceLast></Properties><ChildObjects/></InformationRegister></MetaDataObject>"
+    )
+}
+
+fn assert_periodic_day_attribute_profiles(root: &std::path::Path, owner: &std::path::Path) {
+    let input = json!({"owner":"information-register:Codes","kind":"attribute"});
+    for last in [false, true] {
+        let xml = periodic_attribute_xml("Independent", "Day", true, last);
+        std::fs::write(owner, &xml).unwrap();
+        let schema = call(
+            root,
+            &["call", "metadata.create_schema", "--lang", "en"],
+            Some(&input),
+            true,
+        );
+        assert_eq!(
+            schema,
+            call(
+                root,
+                &["call", "metadata.create_schema", "--lang", "ru"],
+                Some(&input),
+                true
+            )
+        );
+        assert_eq!(schema["result"]["writable"], true);
+        let caps = &schema["result"]["capabilities"];
+        let types = caps["primitiveTypes"].as_array().unwrap();
+        if last {
+            assert_eq!(types.len(), 1);
+            assert_eq!(
+                types[0]["default"],
+                json!({"kind":"string","length":120,"fixed":false})
+            );
+            assert_eq!(caps["limits"]["stringLengthMin"], 120);
+            assert_eq!(caps["limits"]["stringLengthMax"], 120);
+            assert_eq!(caps["stringFixedSupported"], false);
+            assert_eq!(caps["allowedLength"].as_array().unwrap().len(), 1);
+            assert_eq!(caps["allowedLength"][0]["value"], false);
+            assert_eq!(schema["result"]["references"], json!([]));
+        } else {
+            let fractions: Vec<_> = caps["dateFractions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|choice| choice["value"].as_str().unwrap())
+                .collect();
+            assert_eq!(fractions, ["date", "dateTime"]);
+            let date = types
+                .iter()
+                .find(|choice| choice["default"]["kind"] == "date")
+                .unwrap();
+            assert_eq!(
+                date["default"],
+                json!({"kind":"date","fractions":"dateTime"})
+            );
+        }
+        assert_eq!(std::fs::read_to_string(owner).unwrap(), xml);
     }
 }
 
