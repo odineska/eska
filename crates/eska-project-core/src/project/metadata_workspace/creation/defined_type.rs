@@ -102,11 +102,18 @@ pub(super) enum DefinedTypeProfile {
     SecondIndependentResource220(bool),
     SecondRecorderResource220(bool),
     SecondIndependentAttribute220(bool),
-    DirectPeriodicAttribute220,
+    DirectPeriodicAttribute220(PeriodicAttributeTypes),
     AttributeCatalogReference222,
     IndependentRegisterReference222,
     IndependentRegisterResource222,
     DayRecorderResource222,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PeriodicAttributeTypes {
+    VariableString,
+    Catalog,
+    VariableStringOrCatalog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -147,7 +154,11 @@ impl DefinedTypeProfile {
             );
         let periodic_attribute = matches!(
             self,
-            Self::SecondIndependentAttribute220(true) | Self::DirectPeriodicAttribute220
+            Self::SecondIndependentAttribute220(true)
+                | Self::DirectPeriodicAttribute220(
+                    PeriodicAttributeTypes::VariableString
+                        | PeriodicAttributeTypes::VariableStringOrCatalog
+                )
         );
         match value {
             CreateType::Boolean {} | CreateType::Number { .. } => full || resource,
@@ -163,7 +174,7 @@ impl DefinedTypeProfile {
         !matches!(
             self,
             Self::DirectRecorderDimension220
-                | Self::DirectPeriodicAttribute220
+                | Self::DirectPeriodicAttribute220(_)
                 | Self::DirectIndependentPeriodicResource220
                 | Self::DirectIndependentPeriodicDimension220
         )
@@ -261,6 +272,9 @@ impl DefinedTypeProfile {
             ],
             Self::RecorderDimension220(_, true)
             | Self::DirectRecorderDimension220
+            | Self::DirectPeriodicAttribute220(
+                PeriodicAttributeTypes::Catalog | PeriodicAttributeTypes::VariableStringOrCatalog,
+            )
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
             | Self::SecondIndependentDimension220(_, true)
@@ -304,7 +318,7 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentResource220(_)
             | Self::SecondRecorderResource220(_)
             | Self::SecondIndependentAttribute220(_)
-            | Self::DirectPeriodicAttribute220
+            | Self::DirectPeriodicAttribute220(_)
             | Self::DirectRegisterAttribute220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
@@ -1166,7 +1180,7 @@ fn reference_members<'a>(
             exact_reference_family_members(description, MetadataKind::Catalog, &[5])
         }
         DefinedTypeProfile::DirectRecorderDimension220
-        | DefinedTypeProfile::DirectPeriodicAttribute220
+        | DefinedTypeProfile::DirectPeriodicAttribute220(_)
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentResource220(..) => None,
@@ -1469,19 +1483,45 @@ fn register_period_filter(
 }
 
 fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
-    let second = independent_period_without_totals(item, "Second");
-    if second == Some(false) {
-        // The existing named pair of catalog references has its own version checks.
-        return Some(DefinedTypeProfile::SecondIndependentAttribute220(root_220));
+    let properties = one(item, MD, "Properties")?;
+    if has_borrowed_identity(properties) {
+        return None;
     }
-    (root_220
-        && (second == Some(true)
-            || independent_period_without_totals(item, "Day").is_some()
-            || independent_period_without_totals(item, "Month") == Some(true)
-            || ["Day", "Month", "RecorderPosition"].iter().any(|period| {
-                register_period_filter(item, period, "RecorderSubordinate", "false") == Some(false)
-            })))
-    .then_some(DefinedTypeProfile::DirectPeriodicAttribute220)
+    let value = |key| scalar(one(properties, MD, key)?);
+    let flags = (
+        value("WriteMode")?,
+        value("InformationRegisterPeriodicity")?,
+        value("MainFilterOnPeriod")?,
+        value("EnableTotalsSliceFirst")?,
+        value("EnableTotalsSliceLast")?,
+    );
+    // The two native matrices overlap only on four profiles. Neither implies the other.
+    let types = match flags {
+        ("Independent", "Second", "false", "false", "false") => {
+            // Preserve the existing named pair of catalog references and its version checks.
+            return Some(DefinedTypeProfile::SecondIndependentAttribute220(root_220));
+        }
+        _ if !root_220 => return None,
+        ("Independent", "Second" | "Month", "true", "false", "false")
+        | ("Independent", "Day", "false", "false", "false") => {
+            PeriodicAttributeTypes::VariableString
+        }
+        ("Independent", "Day", "true", "false", "false")
+        | (
+            "RecorderSubordinate",
+            "Day" | "Month" | "RecorderPosition",
+            "false",
+            "false",
+            "false",
+        ) => PeriodicAttributeTypes::VariableStringOrCatalog,
+        ("RecorderSubordinate", "Second", "false", "false", "false")
+        | ("RecorderSubordinate", "RecorderPosition", "false", "true", "false")
+        | ("RecorderSubordinate", "RecorderPosition", "false", "false", "true") => {
+            PeriodicAttributeTypes::Catalog
+        }
+        _ => return None,
+    };
+    Some(DefinedTypeProfile::DirectPeriodicAttribute220(types))
 }
 
 fn periodic_resource_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
@@ -1691,7 +1731,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::SecondIndependentResource220(_)
         | DefinedTypeProfile::SecondRecorderResource220(_)
         | DefinedTypeProfile::SecondIndependentAttribute220(_)
-        | DefinedTypeProfile::DirectPeriodicAttribute220
+        | DefinedTypeProfile::DirectPeriodicAttribute220(_)
         | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220

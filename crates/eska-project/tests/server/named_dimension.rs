@@ -1141,32 +1141,7 @@ fn check_periodic_string_field(
     allowed: bool,
     minor: u32,
 ) {
-    let stand = named_dimension_fixture();
-    let path = stand.0.join("src/InformationRegisters/Codes.xml");
-    let mut before = fs::read_to_string(&path)
-        .unwrap()
-        .replace("Nonperiodical", period)
-        .replace("Independent", write_mode)
-        .replace(
-            "</WriteMode>",
-            concat!(
-                "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod>",
-                "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>",
-                "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>"
-            ),
-        );
-    if let Some(flag) = enabled_flag {
-        before = before.replace(&format!("{flag}>false"), &format!("{flag}>true"));
-    }
-    fs::write(&path, &before).unwrap();
-    if mixed {
-        let config = stand.0.join("src/Configuration.xml");
-        fs::write(
-            &config,
-            fs::read_to_string(&config).unwrap().replace("2.20", "2.22"),
-        )
-        .unwrap();
-    }
+    let (stand, path, mut before) = periodic_field_fixture(period, write_mode, enabled_flag, mixed);
     let mut client = Client::new(&stand.0, "ru");
     client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"periodic-string","version":"1"},"allowPropertyEdits":true}));
     let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
@@ -1175,7 +1150,13 @@ fn check_periodic_string_field(
     let schema = client.request("metadata/creationSchema", &args);
     assert_string_choices(&schema["capabilities"], kind, write_mode, allowed);
     if kind == "attribute" {
-        assert_eq!(schema["references"], json!([]));
+        let catalog_allowed =
+            !mixed && PERIODIC_CATALOG_ATTRIBUTES.contains(&(write_mode, period, enabled_flag));
+        let references = schema["references"].as_array().unwrap();
+        assert_eq!(references.len(), usize::from(catalog_allowed));
+        if catalog_allowed {
+            assert_eq!(references[0]["object"], "catalog:Goods");
+        }
         assert_eq!(schema["kinds"], json!(["attribute"]));
     }
     if allowed {
@@ -1278,4 +1259,188 @@ fn assert_string_choices(
         assert_eq!(modes.len(), 1);
         assert_eq!(modes[0]["value"], false);
     }
+}
+
+fn periodic_field_fixture(
+    period: &str,
+    write_mode: &str,
+    enabled_flag: Option<&str>,
+    mixed: bool,
+) -> (support::TestDir, std::path::PathBuf, String) {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let mut before = fs::read_to_string(&path)
+        .unwrap()
+        .replace("Nonperiodical", period)
+        .replace("Independent", write_mode)
+        .replace(
+            "</WriteMode>",
+            concat!(
+                "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod>",
+                "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>",
+                "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>"
+            ),
+        );
+    if let Some(flag) = enabled_flag {
+        before = before.replace(&format!("{flag}>false"), &format!("{flag}>true"));
+    }
+    fs::write(&path, &before).unwrap();
+    if mixed {
+        let config = stand.0.join("src/Configuration.xml");
+        fs::write(
+            &config,
+            fs::read_to_string(&config).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    (stand, path, before)
+}
+
+const PERIODIC_CATALOG_ATTRIBUTES: &[(&str, &str, Option<&str>)] = &[
+    ("Independent", "Day", Some("MainFilterOnPeriod")),
+    ("RecorderSubordinate", "Day", None),
+    ("RecorderSubordinate", "Month", None),
+    ("RecorderSubordinate", "Second", None),
+    ("RecorderSubordinate", "RecorderPosition", None),
+    (
+        "RecorderSubordinate",
+        "RecorderPosition",
+        Some("EnableTotalsSliceFirst"),
+    ),
+    (
+        "RecorderSubordinate",
+        "RecorderPosition",
+        Some("EnableTotalsSliceLast"),
+    ),
+];
+
+#[test]
+fn periodic_catalog_attribute_rpc_is_limited_to_verified_profiles() {
+    for &(mode, period, flag) in PERIODIC_CATALOG_ATTRIBUTES {
+        check_periodic_catalog_attribute(mode, period, flag, false, true);
+    }
+    for (mode, period, flag, mixed) in [
+        ("Independent", "Day", None, false),
+        ("Independent", "Month", Some("MainFilterOnPeriod"), false),
+        (
+            "RecorderSubordinate",
+            "Second",
+            Some("EnableTotalsSliceFirst"),
+            false,
+        ),
+        ("RecorderSubordinate", "Day", None, true),
+    ] {
+        check_periodic_catalog_attribute(mode, period, flag, mixed, false);
+    }
+}
+
+fn check_periodic_catalog_attribute(
+    mode: &str,
+    period: &str,
+    enabled_flag: Option<&str>,
+    mixed: bool,
+    allowed: bool,
+) {
+    let (stand, path, before) = periodic_field_fixture(period, mode, enabled_flag, mixed);
+    // A valid descriptor without a root declaration must not become a candidate.
+    fs::write(
+        stand.0.join("src/Catalogs/Orphan.xml"),
+        descriptor(
+            "Catalog",
+            "55555555-5555-4555-8555-555555555555",
+            "Orphan",
+            "",
+            "",
+        ),
+    )
+    .unwrap();
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-catalog-attribute","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"attribute"});
+    let schema = client.request("metadata/creationSchema", &args);
+    let references = schema["references"].as_array().unwrap();
+    assert_eq!(
+        references.len(),
+        usize::from(allowed),
+        "{mode}/{period}/{enabled_flag:?}/{mixed}"
+    );
+    let catalog = json!([{"kind":"reference","object":"catalog:Goods"}]);
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Buyer","types":catalog});
+    if allowed {
+        assert_eq!(schema["writable"], true);
+        assert_eq!(references[0]["object"], "catalog:Goods");
+        assert!(
+            schema["capabilities"]
+                .get("sameFamilyReferenceCombinations")
+                .is_none()
+        );
+        let mut rejected = vec![
+            json!([{"kind":"reference","object":"catalog:Orphan"}]),
+            json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
+            json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"string","length":20}]),
+        ];
+        if period == "Second" || enabled_flag.is_some_and(|flag| flag.starts_with("EnableTotals")) {
+            assert_eq!(schema["capabilities"]["primitiveTypes"], json!([]));
+            rejected.push(json!([{"kind":"string","length":20,"fixed":false}]));
+        }
+        for types in rejected {
+            args["request"]["types"] = types;
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        args["request"]["types"] = catalog;
+        apply_periodic_catalog_attribute(&mut client, &mut args, &stand, &path, &before);
+    } else {
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    client.finish();
+}
+
+fn apply_periodic_catalog_attribute(
+    client: &mut Client,
+    args: &mut serde_json::Value,
+    stand: &support::TestDir,
+    path: &std::path::Path,
+    before: &str,
+) {
+    let target = stand.0.join("src/Catalogs/Goods.xml");
+    let original = fs::read_to_string(&target).unwrap();
+    // Discovery does not validate the descriptor, but preview and apply do.
+    fs::write(&target, original.replace("2.20", "2.22")).unwrap();
+    assert!(client.response("metadata/previewCreate", args)["error"].is_object());
+    fs::write(&target, &original).unwrap();
+    let plan = client.request("metadata/previewCreate", args);
+    let snapshots = plan["prepared"]["referenceSnapshots"].as_object().unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert!(snapshots["catalog:Goods"].is_string());
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+    assert!(client.response("metadata/create", args)["error"].is_object());
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    fs::write(&target, &original).unwrap();
+    let result = client.request("metadata/create", args);
+    assert_eq!(result["objectId"], format!("{OWNER}/attribute:Buyer"));
+    assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
+    assert_eq!(
+        result["snapshot"],
+        plan["prepared"]["expectedOutputSnapshot"]
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    let after = fs::read_to_string(path).unwrap();
+    let field = after
+        .split_once("<Name>Buyer</Name>")
+        .unwrap()
+        .1
+        .split_once("</Attribute>")
+        .unwrap()
+        .0;
+    assert!(field.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>"));
+    assert_eq!(field.matches("<v8:Type>").count(), 1);
+    assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+    assert!(field.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(!field.contains("TypeSet") && !field.contains("TypeId"));
 }
