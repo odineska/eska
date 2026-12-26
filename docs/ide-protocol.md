@@ -3679,7 +3679,7 @@ CLI: `metadata role-direct-relations --object ID` либо `--role ID`.
 `owner: "information-register:ИсторияЦен"` и `allKinds: true`.
 Допустим также собственный регистр накопления основной конфигурации,
 например `owner: "accumulation-register:Продажи"`. Для него в
-[подтверждённом профиле](metadata-coverage.md#числовой-ресурс-регистра-накопления)
+[подтверждённых профилях](metadata-coverage.md#числовой-ресурс-регистра-накопления)
 доступен только `resource` с одной тройкой `numberQualifiers`.
 Одиночная схема сохраняет прежний формат. Сервер возвращает
 `-32602`, если вместе с `allKinds: true` передан `kind` или значение

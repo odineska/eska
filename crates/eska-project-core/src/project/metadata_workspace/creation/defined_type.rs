@@ -1684,8 +1684,12 @@ fn accumulation_owner(item: Node<'_, '_>, name: &str) -> bool {
     let value = |key| one(properties, MD, key).and_then(scalar);
     !has_borrowed_identity(properties)
         && value("Name") == Some(name)
-        && value("RegisterType") == Some("Turnovers")
-        && value("DataLockControlMode") == Some("Managed")
+        // All four owner combinations were verified with a Managed root only.
+        // accumulation_sources checks the root independently at discovery and apply.
+        && matches!(
+            (value("RegisterType"), value("DataLockControlMode")),
+            (Some("Balance" | "Turnovers"), Some("Managed" | "Automatic"))
+        )
         && value("EnableTotalsSplitting") == Some("true")
         && value("FullTextSearch") == Some("DontUse")
 }
@@ -2255,9 +2259,20 @@ mod tests {
             accumulation_owner(doc.root_element(), "Sales")
         };
         assert!(supports(&owner));
-        for (name, expected, unsupported) in [
+        for (key, original, alternative) in [
             ("RegisterType", "Turnovers", "Balance"),
             ("DataLockControlMode", "Managed", "Automatic"),
+        ] {
+            let field = format!("<{key}>{original}</{key}>");
+            let other = format!("<{key}>{alternative}</{key}>");
+            assert!(supports(&owner.replace(&field, &other)));
+            assert!(!supports(
+                &owner.replace(&field, &format!("{field}{other}"))
+            ));
+        }
+        for (name, expected, unsupported) in [
+            ("RegisterType", "Turnovers", "BalanceAndTurnovers"),
+            ("DataLockControlMode", "Managed", "ManagedAndAutomatic"),
             ("EnableTotalsSplitting", "true", "false"),
             ("FullTextSearch", "DontUse", "Use"),
         ] {

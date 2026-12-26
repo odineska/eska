@@ -11,7 +11,7 @@ use fixture::OWNER;
 #[test]
 fn accumulation_resource_keeps_single_schema_for_legacy_clients() {
     let stand = support::TestDir::new();
-    fixture::populate(&stand.0);
+    fixture::populate(&stand.0, "Turnovers", "Managed");
     let mut client = Client::new(&stand.0, "en");
     client.request("initialize", &json!({"apiVersion":{"major":1,"minor":134},"client":{"name":"legacy","version":"1"},"allowPropertyEdits":true}));
     let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
@@ -34,9 +34,15 @@ fn accumulation_resource_keeps_single_schema_for_legacy_clients() {
 
 #[test]
 fn accumulation_resource_rpc_discovers_and_applies_only_reviewed_bytes() {
+    for (register_type, owner_lock) in fixture::PROFILES {
+        check_rpc_profile(register_type, owner_lock);
+    }
+}
+
+fn check_rpc_profile(register_type: &str, owner_lock: &str) {
     for locale in ["ru", "en"] {
         let stand = support::TestDir::new();
-        fixture::populate(&stand.0);
+        fixture::populate(&stand.0, register_type, owner_lock);
         let path = stand.0.join(fixture::TARGET);
         let before = fs::read_to_string(&path).unwrap();
         let mut client = Client::new(&stand.0, locale);

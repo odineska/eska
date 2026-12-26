@@ -2,6 +2,12 @@ use std::{fs, path::Path};
 
 pub const OWNER: &str = "accumulation-register:Turnovers";
 pub const TARGET: &str = "src/AccumulationRegisters/Turnovers.xml";
+pub const PROFILES: [(&str, &str); 4] = [
+    ("Turnovers", "Managed"),
+    ("Balance", "Managed"),
+    ("Balance", "Automatic"),
+    ("Turnovers", "Automatic"),
+];
 
 fn descriptor(kind: &str, name: &str, id: u8, properties: &str, children: &str) -> String {
     format!(
@@ -9,7 +15,8 @@ fn descriptor(kind: &str, name: &str, id: u8, properties: &str, children: &str) 
     )
 }
 
-pub fn populate(root: &Path) {
+// Keep the same object ID and recorder binding when only the owner profile changes.
+pub fn populate(root: &Path, register_type: &str, owner_lock: &str) {
     fs::write(root.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
     for folder in ["AccumulationRegisters", "Documents"] {
         fs::create_dir_all(root.join("src").join(folder)).unwrap();
@@ -20,7 +27,7 @@ pub fn populate(root: &Path) {
     fs::write(root.join("src/Documents/Recorder.xml"), descriptor("Document", "Recorder", 2,
         "<Posting>Allow</Posting><RegisterRecords><xr:Item xsi:type=\"xr:MDObjectRef\">AccumulationRegister.Turnovers</xr:Item></RegisterRecords>", "")).unwrap();
     fs::write(root.join(TARGET), descriptor("AccumulationRegister", "Turnovers", 3,
-        "<RegisterType>Turnovers</RegisterType><DataLockControlMode>Managed</DataLockControlMode><EnableTotalsSplitting>true</EnableTotalsSplitting><FullTextSearch>DontUse</FullTextSearch>",
+        &format!("<RegisterType>{register_type}</RegisterType><DataLockControlMode>{owner_lock}</DataLockControlMode><EnableTotalsSplitting>true</EnableTotalsSplitting><FullTextSearch>DontUse</FullTextSearch>"),
         "<Resource uuid=\"11111111-1111-4111-8111-000000000004\"><Properties><Name>ProbeValue</Name><Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>0</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type><FillChecking>DontCheck</FillChecking></Properties></Resource><Dimension uuid=\"11111111-1111-4111-8111-000000000005\"><Properties><Name>ProbeKey</Name><Type><v8:Type>xs:boolean</v8:Type></Type><Indexing>DontIndex</Indexing><UseInTotals>true</UseInTotals></Properties></Dimension>")).unwrap();
 }
 

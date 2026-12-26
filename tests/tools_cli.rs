@@ -986,9 +986,15 @@ mod accumulation_sample;
 
 #[test]
 fn tools_accumulation_resource_discovery_does_not_authorize_generic_object_creation() {
+    for (register_type, owner_lock) in accumulation_sample::PROFILES {
+        check_accumulation_resource(register_type, owner_lock);
+    }
+}
+
+fn check_accumulation_resource(register_type: &str, owner_lock: &str) {
     let dir = support::TestDir::new();
     let root = &dir.0;
-    accumulation_sample::populate(root);
+    accumulation_sample::populate(root, register_type, owner_lock);
     let owner = root.join(accumulation_sample::TARGET);
     let before = std::fs::read_to_string(&owner).unwrap();
     let query = json!({"owner":accumulation_sample::OWNER,"allKinds":true});

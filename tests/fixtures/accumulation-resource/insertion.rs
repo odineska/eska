@@ -9,6 +9,7 @@ pub fn assert_insertion(before: &str, after: &str, uuid: &str) {
         "<v8:FractionDigits>2</v8:FractionDigits>",
         "<v8:AllowedSign>Any</v8:AllowedSign>",
         "<FillChecking>DontCheck</FillChecking>",
+        "<FullTextSearch>Use</FullTextSearch>",
     ] {
         assert!(inserted.contains(marker), "{marker}: {inserted}");
     }

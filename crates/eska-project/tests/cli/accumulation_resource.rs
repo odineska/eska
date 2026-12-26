@@ -18,15 +18,21 @@ const PREVIEW: &[&str] = &[
 ];
 const APPLY: &[&str] = &["add", "--plan", "-", "--no-input", "--format", "json"];
 
-fn fixture() -> TestDir {
+fn fixture(register_type: &str, owner_lock: &str) -> TestDir {
     let root = TestDir::new();
-    sample::populate(&root.0);
+    sample::populate(&root.0, register_type, owner_lock);
     root
 }
 
 #[test]
 fn accumulation_resource_discovery_direct_preview_and_apply_share_exact_profile() {
-    let root = fixture();
+    for (register_type, owner_lock) in sample::PROFILES {
+        check_creation(register_type, owner_lock);
+    }
+}
+
+fn check_creation(register_type: &str, owner_lock: &str) {
+    let root = fixture(register_type, owner_lock);
     let owner = root.0.join(sample::TARGET);
     let before = fs::read_to_string(&owner).unwrap();
     let config = fs::read(root.0.join("src/Configuration.xml")).unwrap();
@@ -109,7 +115,8 @@ fn accumulation_resource_discovery_direct_preview_and_apply_share_exact_profile(
             .as_str()
             .unwrap(),
     );
-    json_output(&root, "en", APPLY, Some(&plan), false);
+    let replay = json_output(&root, "en", APPLY, Some(&plan), false);
+    assert_eq!(replay["error"]["kind"], "property_conflict");
     assert_eq!(fs::read_to_string(&owner).unwrap(), after);
     assert_eq!(
         fs::read(root.0.join("src/Configuration.xml")).unwrap(),
@@ -123,7 +130,7 @@ fn accumulation_resource_discovery_direct_preview_and_apply_share_exact_profile(
 
 #[test]
 fn accumulation_resource_uses_schema_default_after_last_resource_before_attributes() {
-    let root = fixture();
+    let root = fixture("Turnovers", "Managed");
     let path = root.0.join(sample::TARGET);
     let before = fs::read_to_string(&path).unwrap().replace("<Dimension ", concat!(
         r#"<Resource uuid="11111111-1111-4111-8111-000000000006"><Properties><Name>Second</Name>"#,
@@ -161,7 +168,13 @@ fn accumulation_resource_uses_schema_default_after_last_resource_before_attribut
 
 #[test]
 fn accumulation_resource_rejects_request_bypasses_and_stale_or_forged_plans_without_writing() {
-    let root = fixture();
+    for (register_type, owner_lock) in sample::PROFILES {
+        check_invalid_requests(register_type, owner_lock);
+    }
+}
+
+fn check_invalid_requests(register_type: &str, owner_lock: &str) {
+    let root = fixture(register_type, owner_lock);
     let owner = root.0.join(sample::TARGET);
     let before = fs::read_to_string(&owner).unwrap();
     let schema = json_output(&root, "en", SCHEMA, None, true);
@@ -219,8 +232,41 @@ fn accumulation_resource_rejects_request_bypasses_and_stale_or_forged_plans_with
 }
 
 #[test]
+fn accumulation_resource_rejects_stale_plans_between_supported_profiles() {
+    let root = fixture("Turnovers", "Managed");
+    let owner = root.0.join(sample::TARGET);
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(&root, "en", SCHEMA, None, true);
+    let request = sample::request(&schema["result"]["snapshot"]);
+    let plan = json_output(&root, "en", PREVIEW, Some(&request), true);
+    for changed in [
+        before.replace(">Turnovers</RegisterType>", ">Balance</RegisterType>"),
+        before.replace(
+            ">Managed</DataLockControlMode>",
+            ">Automatic</DataLockControlMode>",
+        ),
+    ] {
+        fs::write(&owner, &changed).unwrap();
+        let current = json_output(&root, "ru", SCHEMA, None, true);
+        assert_eq!(current["result"]["writable"], true);
+        assert_ne!(current["result"]["snapshot"], schema["result"]["snapshot"]);
+        let stale = json_output(&root, "en", PREVIEW, Some(&request), false);
+        assert_eq!(stale["error"]["kind"], "property_conflict");
+        let rejected = json_output(&root, "ru", APPLY, Some(&plan), false);
+        assert_eq!(rejected["error"]["kind"], "property_conflict");
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+    }
+}
+
+#[test]
 fn accumulation_resource_rechecks_owner_root_and_recorder_before_apply() {
-    let root = fixture();
+    for (register_type, owner_lock) in sample::PROFILES {
+        check_profile_dependencies(register_type, owner_lock);
+    }
+}
+
+fn check_profile_dependencies(register_type: &str, owner_lock: &str) {
+    let root = fixture(register_type, owner_lock);
     let owner = root.0.join(sample::TARGET);
     let before = fs::read_to_string(&owner).unwrap();
     let schema = json_output(&root, "en", SCHEMA, None, true);
@@ -229,13 +275,8 @@ fn accumulation_resource_rechecks_owner_root_and_recorder_before_apply() {
     for (relative, from, to) in [
         (
             sample::TARGET,
-            ">Turnovers</RegisterType>",
-            ">Balance</RegisterType>",
-        ),
-        (
-            sample::TARGET,
-            ">Managed</DataLockControlMode>",
-            ">Automatic</DataLockControlMode>",
+            "<RegisterType>",
+            "<ObjectBelonging>Adopted</ObjectBelonging><RegisterType>",
         ),
         (
             sample::TARGET,
@@ -260,6 +301,16 @@ fn accumulation_resource_rechecks_owner_root_and_recorder_before_apply() {
         ),
         (
             "src/Configuration.xml",
+            ">Managed</DataLockControlMode>",
+            ">ManagedAndAutomatic</DataLockControlMode>",
+        ),
+        (
+            "src/Configuration.xml",
+            "version=\"2.20\"",
+            "version=\"2.22\"",
+        ),
+        (
+            "src/Configuration.xml",
             "version=\"2.20\"",
             "version=\"2.21\"",
         ),
@@ -278,7 +329,16 @@ fn accumulation_resource_rechecks_owner_root_and_recorder_before_apply() {
         args.push("--all-kinds");
         let blocked = json_output(&root, "ru", &args, None, true);
         assert_eq!(blocked["result"]["availableKinds"], json!([]));
-        json_output(&root, "en", PREVIEW, Some(&request), false);
+        assert_eq!(blocked["result"]["kindOptions"][0]["writable"], false);
+        let current = sample::request(&blocked["result"]["snapshot"]);
+        let denied = json_output(&root, "en", PREVIEW, Some(&current), false);
+        assert_eq!(
+            denied["error"]["kind"], "property_read_only",
+            "{relative}: {to}"
+        );
+        if current != request {
+            json_output(&root, "en", PREVIEW, Some(&request), false);
+        }
         json_output(&root, "ru", APPLY, Some(&plan), false);
         assert_eq!(fs::read_to_string(&path).unwrap(), changed);
         fs::write(&path, original).unwrap();
@@ -288,7 +348,7 @@ fn accumulation_resource_rechecks_owner_root_and_recorder_before_apply() {
 
 #[test]
 fn accumulation_resource_rejects_a_consistent_extension_descriptor() {
-    let root = fixture();
+    let root = fixture("Turnovers", "Managed");
     let config = root.0.join("src/Configuration.xml");
     let before = fs::read(root.0.join(sample::TARGET)).unwrap();
     let schema = json_output(&root, "en", SCHEMA, None, true);
