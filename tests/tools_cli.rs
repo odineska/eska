@@ -746,3 +746,87 @@ fn tools_monthly_attribute_offers_only_the_document_with_all_three_flags_off() {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), document);
     }
 }
+
+#[test]
+fn document_form_wizard_routes_contextual_schemas_to_the_existing_reviewed_plan() {
+    let dir = property_sample::fixture();
+    let root = &dir.0;
+    let before = property_sample::files(root);
+    let list = call(root, &["list"], None, true);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
+    assert_eq!(tool("metadata.object_schema")["effect"], "read");
+    let preview = tool("metadata.create_preview");
+    assert_eq!(preview["effect"], "preview");
+    assert_eq!(
+        preview["discoveryFrom"],
+        "metadata.object_schema:result.documentFormWizard"
+    );
+    let routes = &preview["inputSchemaFromByOperation"];
+    assert_eq!(routes["create"], preview["inputSchemaFrom"]);
+    assert_eq!(
+        routes["create-document-form"],
+        "metadata.object_schema:result.requestSchemas.create-document-form"
+    );
+    let schema = call(
+        root,
+        &["call", "metadata.object_schema"],
+        Some(&json!({"parent":"document:Sale","kind":"form"})),
+        true,
+    );
+    let result = &schema["result"];
+    let wizard = &result["documentFormWizard"];
+    let contract = &result["requestSchemas"]["create-document-form"]["properties"];
+    let presets = wizard["presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 2);
+    let mut plans = Vec::new();
+    for preset in presets {
+        assert_eq!(preset["supported"], true);
+        let fields: Vec<_> = preset["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|field| field["selected"] == true)
+            .map(|field| &field["key"])
+            .collect();
+        assert!(fields.iter().all(|key| **key != "Target")); // Composite attribute.
+        let input = json!({"request":{
+            "schemaVersion":contract["schemaVersion"]["const"],
+            "request":{"operation":contract["request"]["properties"]["operation"]["const"],
+                "owner":wizard["owner"],"name":preset["defaultName"],"preset":preset["preset"],
+                "fields":fields,"makeDefault":true,"expectedDefault":preset["defaultForm"]}
+        }});
+        let plan = call(
+            root,
+            &["call", "metadata.create_preview"],
+            Some(&input),
+            true,
+        );
+        assert_eq!(
+            plan["result"]["prepared"]["request"],
+            input["request"]["request"]
+        );
+        let apply = json!({"plan":plan});
+        let denied = call(
+            root,
+            &["call", "metadata.create_apply"],
+            Some(&apply),
+            false,
+        );
+        assert_eq!(denied["error"]["kind"], "write_flag_required");
+        plans.push(apply);
+    }
+    assert_eq!(property_sample::files(root), before);
+    let apply = ["call", "metadata.create_apply", "--allow-write"];
+    let result = call(root, &apply, Some(&plans[0]), true);
+    assert_eq!(
+        result["result"]["snapshot"],
+        plans[0]["plan"]["result"]["prepared"]["expectedOutputSnapshot"]
+    );
+    let after = property_sample::files(root);
+    assert_ne!(after, before);
+    // Creating the first preset changes the shared owner, invalidating the other plan.
+    let stale = call(root, &apply, Some(&plans[1]), false);
+    assert_eq!(stale["error"]["kind"], "property_conflict");
+    assert_eq!(property_sample::files(root), after);
+}

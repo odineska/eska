@@ -56,7 +56,9 @@ eska metadata inspect --object 'document:ВыдачаЗайма'
 - `uniqueProperties`: свойства, которые копия должна изменить при совпадении
   с существующим объектом, например `RootURL` HTTP-сервиса;
 - `moduleRoles` и `moduleOptions`: отсутствующие допустимые роли модулей и их локализованные названия;
-- `requestSchemas`: JSON Schema запросов `create`, `create-module`, `copy`, `delete` и `form-edit`;
+- `requestSchemas` содержит JSON Schema запросов `create`, `create-module`, `copy`,
+  `delete`, `form-edit` и, для доступного [мастера формы документа](#мастер-формы-документа),
+  `create-document-form`;
 - `preparedPlans`: возможность проверить и затем применить точный сохранённый план.
 
 В CLI ключ вида имеет форму `common-module`, `document`, `catalog`.
@@ -83,6 +85,94 @@ eska metadata inspect --object 'document:ВыдачаЗайма'
 меняет набор обязательных полей, `creationVariant` описывает выбор и его
 привязку. Для обычной таблицы `requiredProperties` остаётся совместимой
 со старыми клиентами.
+
+## Мастер формы документа
+
+Получите ID документа из `metadata list --kind document`. Передайте его как
+родителя и укажите вид `form`. Обе команды только читают исходники и возвращают
+одинаковый `result`.
+
+```sh
+eska metadata object-schema --parent 'document:Заявка' --kind form --format json
+printf '%s\n' '{"parent":"document:Заявка","kind":"form"}' |
+  eska tools call metadata.object_schema > schema.json
+```
+
+Для пустой формы по-прежнему используйте `requestSchemas.create` с
+`operation: "create"` и `kind: "Form"`. Для формы с полями проверьте
+`create-document-form` в `operations`, наличие одноимённой схемы в
+`requestSchemas` и `supported: true` у выбранного варианта в
+`documentFormWizard.presets`. Пустой `initialFields` относится к обычному
+созданию объекта. Если мастер или схема отсутствуют, остановитесь.
+Не подставляйте ключи полей из другой конфигурации или версии программы.
+
+Варианты определяет Rust для объявленного документа основной конфигурации.
+Оба дескриптора должны иметь версию XML 2.20, 2.21 или 2.22. Сверьте
+[`xmlContext`](#контекст-designer-xml) с ожидаемыми версиями корня и владельца,
+`editingProfile` и `profileOrigin`. Профиль может быть выбран по умолчанию.
+В текущем шаблоне дескриптор новой формы и `Ext/Form.xml` имеют версию
+2.20 даже при входном XML 2.22. Сведения о входах не подтверждают приёмку
+результата платформой 1С.
+
+| Значение `preset` | Поля | Назначение при `makeDefault: true` |
+| --- | --- | --- |
+| `card` | Карточка документа, включая доступные колонки табличных частей | `DefaultObjectForm` |
+| `list` | Динамический список без колонок табличных частей | `DefaultListForm` |
+
+Используйте точные `fields[].key` выбранного варианта. Подписи `caption`
+даны на двух языках. `selected` определяет начальный выбор. Передавайте
+от одного до 256 разных ключей в пределах `items.enum` и `maxItems` своей
+ветви `oneOf`. Порядок на форме задаёт ядро. При неоднозначных ключах,
+неоднозначном назначении или превышении лимита соответствующий вариант
+не выдаётся. При запрете записи поля могут быть видны с `supported: false`.
+
+Пример выбирает карточку и предлагает назначить её основной. Проверьте
+текущее назначение `defaultForm` до подтверждения замены.
+
+```sh
+jq -e --arg preset card '
+  .result as $r | $r.documentFormWizard as $w |
+  $r.requestSchemas["create-document-form"].properties as $schema |
+  $w.presets[] | select(.supported and .preset == $preset) |
+  select($schema != null and ($r.operations | index("create-document-form"))) |
+  {schemaVersion:$schema.schemaVersion.const, request:{
+    operation:$schema.request.properties.operation.const, owner:$w.owner,
+    name:.defaultName, preset:.preset, fields:[.fields[] | select(.selected) | .key],
+    makeDefault:true, expectedDefault:.defaultForm
+  }}' schema.json > request.json
+```
+
+Проверьте весь `request.json` по `result.requestSchemas["create-document-form"]`
+(JSON Schema 2020-12). Схема связывает `owner`, `preset` и ключи полей.
+`name` можно изменить. Идентификатор занимает до 80 единиц UTF-16, начинается
+с буквы или подчёркивания, далее допустимы и десятичные цифры. Допускаются
+символы основной многоязычной плоскости Unicode. Точный алфавит, занятость
+имени, защиту файлов и генерацию сочетания полей проверяет предпросмотр.
+
+`makeDefault` обязателен. При `true` копируйте `defaultForm` в
+`expectedDefault` буквально, включая `null`. Пропуск эквивалентен `null`
+и допустим только при отсутствии назначения либо при `makeDefault: false`.
+При `false` ядро не сравнивает и не меняет назначение. При конфликте
+перечитайте схему и заново согласуйте план.
+
+```sh
+jq '{request:.}' request.json | eska tools call metadata.create_preview > plan.json
+jq '.result | {operation,objectId,inputs,files,directories,prepared}' plan.json
+# Только после проверки плана и разрешения записи
+jq '{plan:.}' plan.json | eska tools call metadata.create_apply --allow-write
+```
+
+В CLI тот же файл принимает `eska metadata create --input request.json
+--dry-run --no-input --format json`. Для применения сохранённого ответа
+используйте `eska metadata create --plan plan.json --no-input --format json`.
+
+`ownerSnapshot` и `configurationSnapshot` в `documentFormWizard` содержат
+SHA-256 точных байтов дескрипторов на момент чтения. Они помогают сравнить
+повторные ответы. В `request` их передавать нельзя. Предпросмотр заново читает
+XML. Проверьте `files[].before.snapshot` владельца, создаваемые файлы и
+зависимости. Для применения передайте весь ответ без изменений. Ядро проверяет
+`prepared.sourceSnapshot` и `prepared.expectedOutputSnapshot` с теми же UUID.
+После создания первой формы запросите схему заново, поскольку изменился владелец.
 
 ## Свойства нового объекта
 
@@ -1023,6 +1113,14 @@ printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
 вместе с владельцем и именем поля. Для [участника ЭДО](metadata-coverage.md#участники-эдо-в-секундном-регистре)
 выберите один `defined-type:УчастникЭДО`. Передача двух отдельных
 `catalog:Имя` не создаёт ссылку на определяемый тип.
+
+Для [формы документа](#мастер-формы-документа) используйте тот же инструмент
+`metadata.object_schema` с ID документа в `parent` и `kind: "form"`.
+В каталоге `metadata.create_preview` поле `discoveryFrom` указывает на
+варианты мастера, а `inputSchemaFromByOperation` связывает каждую операцию
+с её схемой. Прежнее `inputSchemaFrom` указывает на `create`. Каталог принадлежит
+`eska`, а живой ответ даёт `eska-project`. При разных версиях компонентов
+проверяйте наличие схемы в ответе, даже если в каталоге есть ссылка.
 
 Создание объекта верхнего уровня выполняется в два вызова.
 Вход для `metadata.create_preview` берётся

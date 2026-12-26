@@ -3631,3 +3631,27 @@ CLI: `metadata role-direct-relations --object ID` либо `--role ID`.
 При minor до 133 включительно новые поля и подписи не выдаются.
 В сеансе только для чтения схема доступна для изучения, `operations`
 остаётся пустым. Форматы запросов, планов и проверка прав не изменились.
+
+### API 1.134. Обнаружение мастера формы документа
+
+Для `metadata/objectSchema` укажите `parent` с ID документа и `kind: "Form"`.
+В дополнение к `xmlContext` ответ может содержать
+[`documentFormWizard`](metadata-authoring.md#мастер-формы-документа) с `owner`,
+`ownerSnapshot`, `configurationSnapshot` и массивом `presets`. Каждый элемент
+содержит `preset` и данные существующего метода `metadata/documentFormWizard`.
+Снимки описывают точные байты XML документа и конфигурации. Если байты
+расходятся с поколением сессии, мастер не публикуется. Обновите проект
+и повторите запрос.
+
+В сессии только для чтения поля доступны с `supported: false`, список
+`operations` пуст, схемы `create-document-form` нет. В сессии с разрешением
+записи проверьте `supported` у варианта, операцию в `operations` и схему
+`requestSchemas["create-document-form"]`. Она проверяет конверт CLI.
+Для `metadata/previewObject` передайте его внутренний `request` вместе
+с обычными `sessionId`, `projectId` и `generation`. Для `metadata/applyObject`
+используйте исходный `prepared` из предпросмотра в том же контексте.
+
+Клиентам с согласованным minor до 133 включительно дополнение не выдаётся.
+Ранние серверы 1.134 также могут его не возвращать. Прямой метод
+`metadata/documentFormWizard` и его capability действуют с 1.114 без
+изменений. Наличие capability само по себе не гарантирует новую схему.

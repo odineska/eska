@@ -21,13 +21,14 @@ pub(in crate::ide) fn query(
     method: &str,
     args: &Value,
     minor: u32,
+    writable: bool,
 ) -> Result<Value, Value> {
     match method {
         "metadata/documentFormWizard" => {
             let owner: ObjectId = params::decode(&args["owner"])?;
             let preset = params::decode(&args["preset"])?;
             project
-                .document_form_wizard(&owner, preset)
+                .document_form_wizard(&owner, preset, writable)
                 .map(|state| json!(state))
                 .map_err(super::object_failure)
         }
@@ -38,7 +39,7 @@ pub(in crate::ide) fn query(
                 .transpose()?
                 .flatten();
             let kind = args.get("kind").map(params::decode).transpose()?.flatten();
-            super::object_schema_for(labels, project, parent.as_ref(), kind, minor)
+            super::object_schema_for(labels, project, parent.as_ref(), kind, minor, writable)
         }
         "metadata/previewObject" => {
             let request: ObjectRequest = params::decode(&args["request"])?;

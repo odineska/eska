@@ -134,6 +134,7 @@ pub fn object_schema_for(
     parent: Option<&eska_project_core::project::metadata_model::ObjectId>,
     kind: Option<eska_project_core::project::metadata_model::MetadataKind>,
     minor: u32,
+    writable: bool,
 ) -> Result<Value, Value> {
     use eska_project_core::project::metadata_objects::ObjectInitialChoices;
     let (schema, context) = project
@@ -157,6 +158,13 @@ pub fn object_schema_for(
                 project.object_creation_properties(&schema, &context, kind),
                 false,
             );
+        }
+        if minor >= super::DOCUMENT_FORM_DISCOVERY_MINOR
+            && kind == eska_project_core::project::metadata_model::MetadataKind::Form
+            && let Some(owner) = &schema.parent
+            && let Some(discovery) = project.document_form_presets(owner, writable)
+        {
+            contracts::document_form(&mut result, owner, &discovery);
         }
         if let Some(variant) =
             eska_project_core::project::metadata_objects::object_creation_variant(kind)

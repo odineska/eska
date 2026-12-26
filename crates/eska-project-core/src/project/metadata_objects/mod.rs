@@ -98,6 +98,14 @@ pub struct DocumentFormWizard {
     pub fields: Vec<DocumentFormField>,
 }
 
+/// Presets read from the same two descriptors. These observations are not a prepared plan.
+#[derive(Debug)]
+pub struct DocumentFormDiscovery {
+    pub owner_snapshot: String,
+    pub configuration_snapshot: String,
+    pub presets: Vec<(DocumentFormPreset, DocumentFormWizard)>,
+}
+
 /// A portable plan can be replayed only against the exact discovery inputs and reviewed result.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -115,6 +115,80 @@ fn schema_xml_context_respects_minor_profile_origin_and_read_only_permissions() 
 }
 
 #[test]
+fn document_form_discovery_respects_negotiated_minor_and_write_permission() {
+    let dir = fixture(Some("8.3.27.2342"), "2.20");
+    for (minor, writable, locale) in [
+        (133, true, "en"),
+        (133, false, "ru"),
+        (134, true, "ru"),
+        (134, false, "en"),
+    ] {
+        let mut client = Client::new(&dir.0, locale);
+        let context = connect(&mut client, &dir, minor, writable);
+        let mut args = context.clone();
+        args["parent"] = json!("document:Sale");
+        let generic = client.request("metadata/objectSchema", &args);
+        assert!(generic.get("documentFormWizard").is_none());
+        assert!(
+            generic["requestSchemas"]
+                .get("create-document-form")
+                .is_none()
+        );
+
+        args["kind"] = json!("Form");
+        let schema = client.request("metadata/objectSchema", &args);
+        assert_context(&schema, minor, "2.20", "configured");
+        assert_eq!(schema.get("documentFormWizard").is_some(), minor == 134);
+        assert_eq!(
+            schema["requestSchemas"]
+                .get("create-document-form")
+                .is_some(),
+            minor == 134 && writable
+        );
+        assert_eq!(
+            schema["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("create-document-form")),
+            minor == 134 && writable
+        );
+        for preset in ["card", "list"] {
+            let mut query = context.clone();
+            query["owner"] = args["parent"].clone();
+            query["preset"] = json!(preset);
+            let direct = client.request("metadata/documentFormWizard", &query);
+            assert_eq!(direct["supported"], writable);
+            assert!(direct.get("requestSchemas").is_none());
+            if minor == 134 {
+                let wizard = &schema["documentFormWizard"];
+                assert_eq!(wizard["owner"], query["owner"]);
+                let row = wizard["presets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["preset"] == preset)
+                    .unwrap();
+                for key in ["defaultName", "defaultForm", "fields", "supported"] {
+                    assert_eq!(row[key], direct[key]);
+                }
+            }
+            if writable {
+                let mut preview_args = context.clone();
+                preview_args["request"] = json!({
+                    "operation":"create-document-form", "owner":query["owner"],
+                    "name":direct["defaultName"], "preset":preset, "fields":[direct["fields"][0]["key"]],
+                    "makeDefault":true, "expectedDefault":direct["defaultForm"]
+                });
+                let preview = client.request("metadata/previewObject", &preview_args);
+                assert_eq!(preview["valid"], true);
+                assert_eq!(preview["prepared"]["request"], preview_args["request"]);
+            }
+        }
+        client.finish();
+    }
+}
+
+#[test]
 fn object_property_discovery_is_additive_and_matches_preview_validation() {
     use eska_project_core::project::metadata_model::MetadataKind;
 
@@ -289,6 +363,67 @@ fn unsupported_queue_includes_xml_context_since_minor_134() {
                 error["details"]["xmlContext"]["targetXmlStatus"],
                 "unavailable"
             );
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn document_form_discovery_rejects_stale_generation_and_external_edits() {
+    for writable in [true, false] {
+        let dir = fixture(None, "2.22");
+        let mut client = Client::new(&dir.0, "ru");
+        let context = connect(&mut client, &dir, 134, writable);
+        let mut schema = context.clone();
+        schema["parent"] = json!("document:Sale");
+        schema["kind"] = json!("Form");
+        let mut direct = context;
+        direct["owner"] = schema["parent"].clone();
+        direct["preset"] = json!("card");
+        for (method, mut args) in [
+            ("metadata/objectSchema", schema.clone()),
+            ("metadata/documentFormWizard", direct.clone()),
+        ] {
+            args["generation"] = json!("999999");
+            assert_eq!(
+                client.response(method, &args)["error"]["data"]["kind"],
+                "stale_generation"
+            );
+        }
+        let before = client.request("metadata/objectSchema", &schema);
+        assert_eq!(
+            before["documentFormWizard"]["presets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        for path in ["Configuration.xml", "Documents/Sale.xml"] {
+            let file = dir.0.join("src").join(path);
+            let original = fs::read_to_string(&file).unwrap();
+            let changed = original
+                .replace("version='2.20'", "version='2.21'")
+                .replace("version='2.22'", "version='2.21'");
+            assert_ne!(original, changed);
+            assert_eq!(original.len(), changed.len());
+            fs::write(&file, &changed).unwrap();
+            let stale = client.request("metadata/objectSchema", &schema);
+            assert_eq!(stale["xmlContext"], before["xmlContext"]);
+            assert!(stale.get("documentFormWizard").is_none());
+            assert!(
+                stale["requestSchemas"]
+                    .get("create-document-form")
+                    .is_none()
+            );
+            assert!(
+                !stale["operations"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("create-document-form"))
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), changed);
+            fs::write(&file, original).unwrap();
+            assert_eq!(client.request("metadata/objectSchema", &schema), before);
         }
         client.finish();
     }

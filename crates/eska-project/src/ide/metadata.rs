@@ -183,7 +183,7 @@ impl Server {
         } else {
             metadata_request(
                 &self.labels,
-                self.client_minor,
+                (self.client_minor, self.property_editing),
                 (method, args),
                 &session.id,
                 state,
@@ -778,6 +778,16 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
             .and_then(Value::as_object_mut)
         {
             schemas.remove("create-module");
+            schemas.remove("create-document-form");
+        }
+        if let Some(presets) = result
+            .get_mut("documentFormWizard")
+            .and_then(|wizard| wizard.get_mut("presets"))
+            .and_then(Value::as_array_mut)
+        {
+            for preset in presets {
+                preset["supported"] = json!(false);
+            }
         }
     }
     if !writable {
@@ -827,7 +837,7 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
 /// Recovery refresh skips stale-generation checks only for the exact root node.
 fn metadata_request(
     labels: &dto::Labels,
-    minor: u32,
+    (minor, writable): (u32, bool),
     (method, args): (&str, &Value),
     session: &str,
     state: &mut ProjectState,
@@ -903,7 +913,7 @@ fn metadata_request(
         | "metadata/formEditHistory"
         | "metadata/formClipboard"
         | "metadata/previewFormEdit" => {
-            super::authoring::query(labels, project, method, args, minor)
+            super::authoring::query(labels, project, method, args, minor, writable)
         }
         "metadata/applyObject" | "metadata/applyFormEdit" | "metadata/replayFormEdit" => {
             super::authoring::apply(session, state, project, method, args, events)

@@ -130,7 +130,7 @@ fn execute(
         MetadataCommand::ObjectSchema(args) => {
             let parent = args.parent.as_deref().map(input::object_id).transpose()?;
             let kind = args.kind.as_deref().map(input::metadata_kind).transpose()?;
-            shared::object_schema_for(&labels, project, parent.as_ref(), kind, API_MINOR)
+            shared::object_schema_for(&labels, project, parent.as_ref(), kind, API_MINOR, true)
         }
         MetadataCommand::List(args) => {
             let parent = args.parent.as_deref().map(input::object_id).transpose()?;

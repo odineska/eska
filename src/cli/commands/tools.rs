@@ -116,6 +116,7 @@ struct Tool {
 }
 
 const PROPERTY_DISCOVERY: &str = "metadata.inspect:result.editing.fields[].discovery";
+const DOCUMENT_FORM_DISCOVERY: &str = "metadata.object_schema:result.documentFormWizard";
 
 const TOOLS: &[Tool] = &[
     Tool {
@@ -137,7 +138,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.object_schema",
-        description: "Discover allowedKinds for this project or parent, including a new scaffold. The create schema enum is syntax only. Pass a kindOptions.key to get allowedProperties and propertyScope for creation without a template, plus xmlContext.",
+        description: "Discover allowedKinds for this project or parent, including a new scaffold. The create schema enum is syntax only. Pass a kindOptions.key for allowedProperties, propertyScope and xmlContext. For document form presets pass the document ID as parent and kind=form. Check documentFormWizard.presets[].supported and requestSchemas before preview.",
         effect: "read",
         argv: &["metadata", "object-schema"],
         fields: &[
@@ -146,7 +147,7 @@ const TOOLS: &[Tool] = &[
             text("kind", "kind", false),
         ],
         input_schema_from: None,
-        discovery_from: None,
+        discovery_from: Some(DOCUMENT_FORM_DISCOVERY),
     },
     Tool {
         name: "metadata.create_schema",
@@ -273,12 +274,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.create_preview",
-        description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema; a new scaffold needs Configuration before other objects.",
+        description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema. A new scaffold needs Configuration first. For create-document-form use only the returned schema, preset field keys and exact defaultForm as expectedDefault. Stop if the backend omits the schema.",
         effect: "preview",
         argv: &["metadata", "create", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],
         input_schema_from: Some("metadata.object_schema:result.requestSchemas.create"),
-        discovery_from: None,
+        discovery_from: Some(DOCUMENT_FORM_DISCOVERY),
     },
     Tool {
         name: "metadata.create_apply",
@@ -312,6 +313,12 @@ impl Tool {
         });
         if let Some(source) = self.discovery_from {
             descriptor["discoveryFrom"] = json!(source);
+        }
+        if self.name == "metadata.create_preview" {
+            descriptor["inputSchemaFromByOperation"] = json!({
+                "create": self.input_schema_from,
+                "create-document-form": "metadata.object_schema:result.requestSchemas.create-document-form"
+            });
         }
         descriptor
     }

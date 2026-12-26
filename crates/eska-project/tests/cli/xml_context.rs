@@ -230,3 +230,103 @@ fn xml_context_never_guesses_missing_malformed_or_unsupported_versions() {
         );
     }
 }
+
+#[test]
+fn document_form_wizard_is_bound_to_the_owner_and_live_xml_context() {
+    let root = fixture();
+    configure(&root, "8.5.4.2072");
+    let path = root.0.join("src/Documents/Sale.xml");
+    let owner = fs::read_to_string(&path).unwrap().replace("2.20", "2.21");
+    fs::write(&path, &owner).unwrap();
+    let args = [
+        "object-schema",
+        "--parent",
+        "document:Sale",
+        "--kind",
+        "form",
+    ];
+    let schema = json_output(&root, "ru", &args, None, true);
+    assert_eq!(schema, json_output(&root, "en", &args, None, true));
+    let result = &schema["result"];
+    assert_eq!(result["xmlContext"]["mixedXml"], true);
+    assert_eq!(result["xmlContext"]["editingProfile"], "8.5.4");
+    let wizard = &result["documentFormWizard"];
+    assert_eq!(wizard["owner"], result["parent"]);
+    let schemas = &result["requestSchemas"];
+    assert_eq!(
+        schemas["create"]["properties"]["request"]["properties"]["operation"]["const"],
+        "create"
+    );
+    let contract = &schemas["create-document-form"]["properties"]["request"];
+    assert_eq!(contract["properties"]["owner"]["const"], wizard["owner"]);
+    assert_eq!(contract["additionalProperties"], false);
+    assert_eq!(contract["properties"]["fields"]["uniqueItems"], true);
+    let presets = wizard["presets"].as_array().unwrap();
+    assert_eq!(presets.len(), 2);
+    for preset in presets {
+        let fields: Vec<_> = preset["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| &field["key"])
+            .collect();
+        let branch = contract["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|branch| branch["properties"]["preset"]["const"] == preset["preset"])
+            .unwrap();
+        assert_eq!(
+            branch["properties"]["fields"]["items"]["enum"],
+            json!(fields)
+        );
+        let mut input = json!({"schemaVersion":1, "request":{
+            "operation":"create-document-form", "owner":wizard["owner"], "name":preset["defaultName"],
+            "preset":preset["preset"], "fields":fields, "makeDefault":true,
+            "expectedDefault":preset["defaultForm"]
+        }});
+        let preview = [
+            "create",
+            "--dry-run",
+            "--no-input",
+            "--format=json",
+            "--input=-",
+        ];
+        let plan = json_output(&root, "en", &preview, Some(&input), true);
+        assert_eq!(plan["result"]["prepared"]["request"], input["request"]);
+        input["request"]["expectedDefault"] = json!("Document.Sale.Form.Stale");
+        let rejected = json_output(&root, "ru", &preview, Some(&input), false);
+        assert_eq!(rejected["error"]["kind"], "property_conflict");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), owner);
+    assert!(!root.0.join("src/Documents/Sale/Forms").exists());
+
+    fs::write(&path, owner.replace("2.21", "9.99")).unwrap();
+    for query in [
+        &args[..],
+        &[
+            "object-schema",
+            "--parent",
+            "catalog:Goods",
+            "--kind",
+            "form",
+        ],
+        &["object-schema", "--parent", "document:Sale"],
+        &["object-schema"],
+    ] {
+        let reply = json_output(&root, "en", query, None, true);
+        let result = &reply["result"];
+        assert!(result.get("documentFormWizard").is_none());
+        assert!(
+            result["requestSchemas"]
+                .get("create-document-form")
+                .is_none()
+        );
+        assert!(
+            !result["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("create-document-form"))
+        );
+    }
+}

@@ -1202,21 +1202,24 @@ impl ProjectSession {
         Ok(())
     }
 
-    fn object_support(&mut self, plan: &ObjectPlan) -> Result<(), ObjectError> {
-        for path in &plan.inputs {
+    fn check_object_inputs(&self, inputs: &[std::path::PathBuf]) -> Result<(), EditError> {
+        for path in inputs {
             if self.source_protections.blocks(path, None) {
-                return Err(EditError::ReadOnly.into());
+                return Err(EditError::ReadOnly);
             }
         }
         SourceLease::check_many(
             self.project().root(),
-            &plan
-                .inputs
+            &inputs
                 .iter()
                 .map(|path| self.project().source().join(path))
                 .collect::<Vec<_>>(),
         )
-        .map_err(lock_error)?;
+        .map_err(lock_error)
+    }
+
+    fn object_support(&mut self, plan: &ObjectPlan) -> Result<(), ObjectError> {
+        self.check_object_inputs(&plan.inputs)?;
         let existing: Vec<_> = plan
             .files
             .iter()
@@ -1235,7 +1238,17 @@ impl ProjectSession {
         if matches!(plan.prepared.request, ObjectRequest::CreateModule { .. }) {
             permission_paths.extend(plan.files.iter().map(|file| file.path.clone()));
         }
-        let support = self.support_files(&permission_paths)?;
+        self.check_object_files(&permission_paths)?;
+        for directory in &plan.directories {
+            if self.source_protections.blocks_move(&directory.path) {
+                return Err(EditError::ReadOnly.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_object_files(&mut self, paths: &[std::path::PathBuf]) -> Result<(), ObjectError> {
+        let support = self.support_files(paths)?;
         if !support.diagnostics.is_empty()
             || support
                 .files
@@ -1243,11 +1256,6 @@ impl ProjectSession {
                 .any(|file| file.read_only || file.unknown)
         {
             return Err(EditError::ReadOnly.into());
-        }
-        for directory in &plan.directories {
-            if self.source_protections.blocks_move(&directory.path) {
-                return Err(EditError::ReadOnly.into());
-            }
         }
         Ok(())
     }

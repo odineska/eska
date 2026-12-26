@@ -5432,3 +5432,293 @@ fn extension_own_information_register_modules_are_profile_bound() {
     assert_eq!(fs::read_to_string(descriptor).unwrap(), native_shape);
     assert_eq!(schema(project), [] as [ModuleRole; 0]);
 }
+
+#[test]
+fn document_form_presets_match_wizard_and_hash_exact_bom_bytes() {
+    use crate::project::{metadata_edit, metadata_objects::DocumentFormPreset};
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    for (path, actual) in [
+        ("Documents/Origin.xml", &discovery.owner_snapshot),
+        ("Configuration.xml", &discovery.configuration_snapshot),
+    ] {
+        let bytes = fs::read(stand.source().join(path)).unwrap();
+        assert!(bytes.starts_with(b"\xef\xbb\xbf"));
+        assert_eq!(actual, &metadata_edit::snapshot_bytes(&bytes));
+        assert_ne!(actual, &metadata_edit::snapshot_bytes(&bytes[3..]));
+    }
+    assert_eq!(
+        discovery
+            .presets
+            .iter()
+            .map(|(preset, _)| *preset)
+            .collect::<Vec<_>>(),
+        [DocumentFormPreset::Card, DocumentFormPreset::List]
+    );
+    for (preset, state) in discovery.presets {
+        assert!(state.supported);
+        let wizard = project.document_form_wizard(&owner, preset, true).unwrap();
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::to_value(wizard).unwrap()
+        );
+    }
+}
+
+#[test]
+fn document_form_presets_keep_list_when_card_default_is_ambiguous() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    let path = stand.source().join("Documents/Origin.xml");
+    let input = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        input.replacen("</Properties>", "<DefaultObjectForm/></Properties>", 1),
+    )
+    .unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    assert!(
+        project
+            .document_form_wizard(&owner, DocumentFormPreset::Card, true)
+            .is_err()
+    );
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    assert_eq!(discovery.presets.len(), 1);
+    assert_eq!(discovery.presets[0].0, DocumentFormPreset::List);
+    assert!(discovery.presets[0].1.supported);
+}
+
+#[test]
+fn document_form_presets_do_not_advertise_unsupported_xml() {
+    let stand = Stand::new();
+    let path = stand.source().join("Documents/Origin.xml");
+    let input = fs::read_to_string(&path).unwrap();
+    fs::write(&path, input.replace("version=\"2.20\"", "version=\"2.19\"")).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    assert!(
+        project
+            .document_form_presets(&id(MetadataKind::Document, "Origin", None), true)
+            .is_none()
+    );
+}
+
+#[test]
+fn document_form_presets_mark_protected_descriptors_read_only() {
+    for protected in ["Documents/Origin.xml", "Configuration.xml"] {
+        let stand = Stand::new();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let project_root = project.project().root().to_path_buf();
+        let source_root = project.project().source().to_path_buf();
+        let _restriction = project
+            .source_protections
+            .acquire(
+                &project_root,
+                &source_root,
+                Path::new(protected),
+                Path::new(protected),
+            )
+            .unwrap();
+        let discovery = project
+            .document_form_presets(&id(MetadataKind::Document, "Origin", None), true)
+            .unwrap();
+        assert_eq!(discovery.presets.len(), 2);
+        assert!(
+            discovery.presets.iter().all(|(_, state)| !state.supported),
+            "{protected}"
+        );
+    }
+}
+
+#[test]
+fn document_form_presets_do_not_mix_changed_bytes_with_session_context() {
+    for path in ["Configuration.xml", "Documents/Origin.xml"] {
+        let stand = Stand::new();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let owner = id(MetadataKind::Document, "Origin", None);
+        project.object_schema_with_context(Some(&owner)).unwrap();
+        let source = stand.source().join(path);
+        let original = fs::read_to_string(&source).unwrap();
+        fs::write(&source, format!("{original}\r\n")).unwrap();
+        assert!(
+            project.document_form_presets(&owner, true).is_none(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn document_form_discovery_respects_another_sessions_lease() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let lease = SourceLease::acquire(
+        project.project().root(),
+        &[stand.source().join("Configuration.xml")],
+    )
+    .unwrap();
+    let locked = project.document_form_presets(&owner, true).unwrap();
+    assert!(locked.presets.iter().all(|(_, state)| !state.supported));
+    drop(lease);
+    let released = project.document_form_presets(&owner, true).unwrap();
+    assert!(released.presets.iter().all(|(_, state)| state.supported));
+}
+
+#[test]
+fn document_form_read_only_reuses_schema_and_reads_just_the_two_snapshots() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    stand.write("HTTPServices/Api.xml", "unrelated invalid descriptor");
+    stand.write("Documents/Origin/Forms/Main.xml", "unrelated invalid form");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    project.object_schema_with_context(Some(&owner)).unwrap();
+    let bytes = ["Documents/Origin.xml", "Configuration.xml"]
+        .map(|path| fs::metadata(stand.source().join(path)).unwrap().len())
+        .iter()
+        .sum::<u64>();
+    for preset in [
+        None,
+        Some(DocumentFormPreset::Card),
+        Some(DocumentFormPreset::List),
+    ] {
+        let before = project.source_io_stats();
+        let cache = project.cache_stats();
+        if let Some(preset) = preset {
+            let direct = project.document_form_wizard(&owner, preset, false).unwrap();
+            assert!(!direct.supported);
+            assert_eq!(direct.fields.len(), 3);
+        } else {
+            let discovery = project.document_form_presets(&owner, false).unwrap();
+            assert_eq!(discovery.presets.len(), 2);
+            assert!(
+                discovery
+                    .presets
+                    .iter()
+                    .all(|(_, item)| !item.supported && item.fields.len() == 3)
+            );
+        }
+        let after = project.source_io_stats();
+        assert_eq!(after.xml_reads - before.xml_reads, 2);
+        assert_eq!(after.xml_bytes - before.xml_bytes, bytes);
+        assert_eq!(after.directory_reads, before.directory_reads);
+        assert_eq!(project.cache_stats().parses, cache.parses);
+        assert_eq!(project.cache_stats().hits, cache.hits);
+    }
+}
+
+#[test]
+fn document_form_checked_variant_survives_eviction_and_requires_refresh() {
+    use crate::project::metadata_workspace::CacheLimits;
+
+    let stand = Stand::new();
+    let path = stand.source().join("Configuration.xml");
+    let original = fs::read_to_string(&path).unwrap().replace(
+        "</Properties>",
+        "<ScriptVariant xmlns='urn:ignored'>English</ScriptVariant><ScriptVariant>Russian</ScriptVariant></Properties>",
+    );
+    fs::write(&path, &original).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    for descriptors in [32, 0] {
+        project.set_cache_limits(CacheLimits {
+            descriptors,
+            ..CacheLimits::default()
+        });
+        let discovery = project.document_form_presets(&owner, false).unwrap();
+        assert_eq!(discovery.presets[0].1.default_name, "ФормаДокумента");
+        assert_eq!(discovery.presets[1].1.default_name, "ФормаСписка");
+    }
+    fs::write(&path, original.replace("Russian", "English")).unwrap();
+    assert!(project.document_form_presets(&owner, false).is_none());
+    project
+        .changed_paths(&[PathBuf::from("Configuration.xml")])
+        .unwrap();
+    let updated = project.document_form_presets(&owner, false).unwrap();
+    assert_eq!(updated.presets[0].1.default_name, "DocumentForm");
+    assert_eq!(updated.presets[1].1.default_name, "ListForm");
+}
+
+#[test]
+fn document_form_file_support_includes_inline_objects_only_when_advertising_creation() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    let child = "00000000-0000-4000-8000-000000000003";
+    stand.write("Ext/ParentConfigurations.bin", &format!(
+        "{{6,0,1,{child},0,{child},\"1.0\",\"Vendor\",\"Configuration\",1,0,0,{child},{child},0,0,0,1,0,0,0,1,0,1,0,1,1,1,1}}"
+    ));
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let direct = project
+        .document_form_wizard(&owner, DocumentFormPreset::Card, true)
+        .unwrap();
+    assert!(direct.supported);
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    assert!(discovery.presets.iter().all(|(_, item)| !item.supported));
+    stand.write("Ext/ParentConfigurations.bin", "{6,0,0,0,0,0}");
+    let unlocked = project.document_form_presets(&owner, true).unwrap();
+    assert!(unlocked.presets.iter().all(|(_, item)| item.supported));
+}
+
+#[test]
+fn document_form_requires_declared_identity_and_respects_script_text_nodes() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    stand.write(
+        "Documents/Hidden.xml",
+        &descriptor("Document", "Hidden", 200, "", ""),
+    );
+    let path = stand.source().join("Configuration.xml");
+    let original = fs::read_to_string(&path).unwrap();
+    let config = original.replace(
+        "</Properties>",
+        "<ScriptVariant>Rus<!-- split -->sian</ScriptVariant></Properties>",
+    );
+    fs::write(&path, &config).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let hidden = id(MetadataKind::Document, "Hidden", None);
+    assert!(project.document_form_presets(&hidden, true).is_none());
+    assert!(
+        project
+            .document_form_wizard(&hidden, DocumentFormPreset::Card, false)
+            .is_err()
+    );
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    assert_eq!(discovery.presets[0].1.default_name, "DocumentForm");
+    fs::write(&path, config.replace("<!-- split -->", "")).unwrap();
+    assert!(project.document_form_presets(&owner, true).is_none());
+    // The direct method can resolve live XML independently of the schema generation.
+    let direct = project
+        .document_form_wizard(&owner, DocumentFormPreset::Card, false)
+        .unwrap();
+    assert_eq!(direct.default_name, "ФормаДокумента");
+    assert!(!direct.supported);
+    stand.write(
+        "Documents/Origin.xml",
+        &descriptor("Document", "Hidden", 200, "", ""),
+    );
+    assert!(project.document_form_presets(&owner, true).is_none());
+    assert!(
+        project
+            .document_form_wizard(&owner, DocumentFormPreset::Card, true)
+            .is_err()
+    );
+}

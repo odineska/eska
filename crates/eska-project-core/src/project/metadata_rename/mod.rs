@@ -16,6 +16,9 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+/// Identifier length in the Designer metadata name validator.
+pub const MAX_NAME_UTF16_UNITS: usize = 80;
+
 /// A reference is changed only when its source context identifies its metadata binding.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

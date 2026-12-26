@@ -1,7 +1,10 @@
 //! JSON Schema describes semantic requests; live discovery supplies valid owners and properties.
 
 use eska_project_core::project::{
-    metadata_form_edit::FormGroupDirection, metadata_model::MetadataKind,
+    metadata_form_edit::FormGroupDirection,
+    metadata_model::{MetadataKind, ObjectId},
+    metadata_objects::DocumentFormDiscovery,
+    metadata_rename::MAX_NAME_UTF16_UNITS,
 };
 use serde_json::{Value, json};
 
@@ -35,6 +38,73 @@ pub(in crate::ide) fn request_schemas(minor: u32) -> Value {
         "create-module":envelope(object(json!({"operation":{"const":"create-module"},"owner":string,"role":{"type":"string"}}), &["operation","owner","role"])),
         "create":envelope(create),"copy":envelope(copy),"delete":envelope(delete),"form-edit":form_edit_schema(minor),
     })
+}
+
+/// Keep the generic create contract stable. A wizard request only exists for a
+/// concrete owner, and each preset has its own selection and default assignment.
+pub(super) fn document_form(
+    result: &mut Value,
+    owner: &ObjectId,
+    discovery: &DocumentFormDiscovery,
+) {
+    let mut presets = Vec::new();
+    let mut supported = Vec::new();
+    let mut branches = Vec::new();
+    for (preset, state) in &discovery.presets {
+        let mut row = json!(state);
+        row["preset"] = json!(preset);
+        presets.push(row);
+        if !state.supported {
+            continue;
+        }
+        supported.push(preset);
+        let keys: Vec<_> = state.fields.iter().map(|field| &field.key).collect();
+        // Serde treats an absent Option as None. Only replacing an existing
+        // assignment requires the member, and only makeDefault compares it.
+        let mut check = json!({"properties":{"expectedDefault":{"const":state.default_form}}});
+        if state.default_form.is_some() {
+            check["required"] = json!(["expectedDefault"]);
+        }
+        branches.push(json!({
+            "properties":{
+                "preset":{"const":preset},
+                "name":{"default":state.default_name},
+                "fields":{"items":{"enum":keys},"maxItems":keys.len()},
+                "expectedDefault":{"default":state.default_form}
+            },
+            "if":{"properties":{"makeDefault":{"const":true}}},
+            "then":check
+        }));
+    }
+    result["documentFormWizard"] = json!({
+        "owner":owner, "ownerSnapshot":discovery.owner_snapshot,
+        "configurationSnapshot":discovery.configuration_snapshot, "presets":presets
+    });
+    if supported.is_empty() {
+        return;
+    }
+    let mut request = object(
+        json!({
+            "operation":{"const":"create-document-form"},"owner":{"const":owner},
+            "name":{"type":"string","minLength":1,"maxLength":MAX_NAME_UTF16_UNITS},
+            "preset":{"enum":supported},
+            "fields":{"type":"array","minItems":1,"uniqueItems":true},
+            "makeDefault":{"type":"boolean"},"expectedDefault":{"type":["string","null"]}
+        }),
+        &[
+            "operation",
+            "owner",
+            "name",
+            "preset",
+            "fields",
+            "makeDefault",
+        ],
+    );
+    request["oneOf"] = Value::Array(branches);
+    result["requestSchemas"]["create-document-form"] = envelope(request);
+    if let Some(operations) = result["operations"].as_array_mut() {
+        operations.push(json!("create-document-form"));
+    }
 }
 
 fn envelope(request: Value) -> Value {
@@ -390,4 +460,62 @@ pub(in crate::ide) fn property_key() -> Value {
         json!({"namespace":{"type":["string","null"]},"name":{"type":"string","minLength":1}}),
         &["name"],
     )
+}
+
+#[test]
+fn document_form_schema_matches_serde_and_omits_unwritable_presets() {
+    use eska_project_core::project::metadata_objects::{
+        DocumentFormField, DocumentFormPreset, DocumentFormWizard, ObjectRequest,
+    };
+
+    let owner: ObjectId = serde_json::from_value(json!("document:Sale")).unwrap();
+    let state = |supported| DocumentFormWizard {
+        supported,
+        default_name: "NewForm".into(),
+        default_form: Some("Document.Sale.Form.Old".into()),
+        fields: vec![DocumentFormField {
+            key: "Number".into(),
+            caption: std::collections::BTreeMap::new(),
+            selected: true,
+        }],
+    };
+    let discovery = DocumentFormDiscovery {
+        owner_snapshot: String::new(),
+        configuration_snapshot: String::new(),
+        presets: vec![
+            (DocumentFormPreset::Card, state(true)),
+            (DocumentFormPreset::List, state(false)),
+        ],
+    };
+    let mut result = json!({"operations":["create"],"requestSchemas":{}});
+    document_form(&mut result, &owner, &discovery);
+    let contract = &result["requestSchemas"]["create-document-form"]["properties"]["request"];
+    let properties = &contract["properties"];
+    let input = json!(ObjectRequest::CreateDocumentForm {
+        owner,
+        name: "NewForm".into(),
+        preset: DocumentFormPreset::Card,
+        fields: vec!["Number".into()],
+        make_default: true,
+        expected_default: discovery.presets[0].1.default_form.clone(),
+    });
+    let keys = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(keys(properties), keys(&input));
+    assert_eq!(properties["operation"]["const"], input["operation"]);
+    assert_eq!(properties["preset"]["enum"], json!([input["preset"]]));
+    assert_eq!(contract["oneOf"].as_array().unwrap().len(), 1);
+    let condition = &contract["oneOf"][0];
+    assert_eq!(condition["if"]["properties"]["makeDefault"]["const"], true);
+    assert_eq!(condition["then"]["required"], json!(["expectedDefault"]));
+    assert_eq!(
+        condition["then"]["properties"]["expectedDefault"]["const"],
+        input["expectedDefault"]
+    );
 }
