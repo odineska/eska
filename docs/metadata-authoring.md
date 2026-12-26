@@ -1015,6 +1015,15 @@ printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
 так же проверьте `writable` и найдите `enum:Имя` в этом списке. Для просмотра
 и применения плана дочернего элемента используйте [`metadata add`](metadata-creation.md).
 
+Для [независимого месячного регистра XML 2.20](metadata-coverage.md#ссылка-на-документ-в-реквизите-периодического-регистра)
+с тремя выключенными флагами смотрите `references` даже при пустом
+`capabilities.primitiveTypes`.
+При `writable=true` передайте один найденный `document:Имя` в
+`metadata add attribute --type reference --reference 'document:Имя'`
+вместе с владельцем и именем поля. Для [участника ЭДО](metadata-coverage.md#участники-эдо-в-секундном-регистре)
+выберите один `defined-type:УчастникЭДО`. Передача двух отдельных
+`catalog:Имя` не создаёт ссылку на определяемый тип.
+
 Создание объекта верхнего уровня выполняется в два вызова.
 Вход для `metadata.create_preview` берётся
 из `result.requestSchemas.create` операции `metadata.object_schema` и

@@ -2924,6 +2924,18 @@ capability; новые методы для них возвращают `-32601`.
 `metadata/create` передайте `prepared` целиком. Изменение справочника,
 утрата объявления или несовпадение версий XML блокируют запись.
 
+В minor 133 и 134 для [независимого месячного регистра XML 2.20](metadata-coverage.md#ссылка-на-документ-в-реквизите-периодического-регистра)
+доступна ссылка на документ, если `MainFilterOnPeriod`, `EnableTotalsSliceFirst`
+и `EnableTotalsSliceLast` равны `false`. При `kind:"attribute"` и
+`writable:true` выбирайте документ из `references`,
+даже если `capabilities.primitiveTypes` пуст. Пример для `metadata/previewCreate` —
+`"types":[{"kind":"reference","object":"document:Заявка"}]`.
+В `metadata/create` передавайте весь `prepared` со снимком документа в
+`referenceSnapshots`. Для [участника ЭДО](metadata-coverage.md#участники-эдо-в-секундном-регистре)
+один `defined-type:УчастникЭДО` сохраняет `definedTypeSnapshot` и снимки
+обоих справочников. После создания первого поля обновите `generation`
+и снимок владельца. Контекст `xmlContext` доступен с minor 134.
+
 Для [реквизита по позиции регистратора](metadata-coverage.md#ссылка-на-пвх-в-реквизите-периодического-регистра)
 при `writable:true` в `references` могут присутствовать планы видов
 характеристик. В minor 133 и 134 передавайте найденный идентификатор

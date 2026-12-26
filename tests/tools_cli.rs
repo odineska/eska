@@ -695,3 +695,54 @@ fn assert_periodic_reference(references: &Value, mode: &str, period: &str, main:
         json!({"namespace":"http://v8.1c.ru/8.1/data/enterprise/current-config","name":name})
     );
 }
+
+#[test]
+fn tools_monthly_attribute_offers_only_the_document_with_all_three_flags_off() {
+    let dir = support::TestDir::new();
+    std::fs::write(dir.0.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
+    let source = dir.0.join("src");
+    for folder in ["Documents", "InformationRegisters"] {
+        std::fs::create_dir_all(source.join(folder)).unwrap();
+    }
+    let configuration = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects><InformationRegister>Codes</InformationRegister><Document>Sale</Document></ChildObjects></Configuration></MetaDataObject>";
+    std::fs::write(source.join("Configuration.xml"), configuration).unwrap();
+    let document = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Document uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Sale</Name></Properties><ChildObjects/></Document></MetaDataObject>";
+    let target = source.join("Documents/Sale.xml");
+    std::fs::write(&target, document).unwrap();
+    let owner = source.join("InformationRegisters/Codes.xml");
+    let input = json!({"owner":"information-register:Codes","kind":"attribute"});
+    for (main, first, last) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let xml = format!(
+            "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><InformationRegister uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Codes</Name><InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity><WriteMode>Independent</WriteMode><MainFilterOnPeriod>{main}</MainFilterOnPeriod><EnableTotalsSliceFirst>{first}</EnableTotalsSliceFirst><EnableTotalsSliceLast>{last}</EnableTotalsSliceLast></Properties><ChildObjects/></InformationRegister></MetaDataObject>"
+        );
+        std::fs::write(&owner, &xml).unwrap();
+        let schema = |lang: &str| {
+            call(
+                &dir.0,
+                &["call", "metadata.create_schema", "--lang", lang],
+                Some(&input),
+                true,
+            )
+        };
+        let en = schema("en");
+        assert_eq!(en, schema("ru"));
+        let result = &en["result"];
+        if main || first || last {
+            assert_eq!(result["references"], json!([]));
+        } else {
+            assert_eq!(result["writable"], true);
+            assert_eq!(result["capabilities"]["primitiveTypes"], json!([]));
+            let choices = result["references"].as_array().unwrap();
+            assert_eq!(choices.len(), 1);
+            assert_eq!(choices[0]["object"], "document:Sale");
+            assert_eq!(choices[0]["key"]["name"], "DocumentRef.Sale");
+        }
+        assert_eq!(std::fs::read_to_string(&owner).unwrap(), xml);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), document);
+    }
+}

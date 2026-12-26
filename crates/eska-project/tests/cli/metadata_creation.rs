@@ -8106,6 +8106,98 @@ fn periodic_attribute_xml(
 }
 
 #[test]
+fn periodic_attribute_month_offers_only_declared_documents_and_applies_one_reference() {
+    const ID: &str = "document:Sale";
+    let root = fixture();
+    declare_shared_reference_type(&root, "DocumentRef.Sale");
+    declare_properties_reference(&root, "Enum", "Enums");
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Month",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    let schema = json_output(&root, "ru", &schema_args, None, true);
+    assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+    let result = &schema["result"];
+    assert_eq!(result["writable"], true);
+    assert_eq!(result["capabilities"]["primitiveTypes"], json!([]));
+    assert_eq!(result["references"].as_array().unwrap().len(), 1);
+    assert_eq!(result["references"][0]["object"], ID);
+    assert_eq!(result["references"][0]["key"]["name"], "DocumentRef.Sale");
+
+    let args = direct_register_args("attribute", &["--type", "reference", "--reference", ID]);
+    let plan = json_output(&root, "ru", &args, None, true);
+    let target = fs::read_to_string(root.0.join("src/Documents/Sale.xml")).unwrap();
+    let prepared = &plan["result"]["prepared"];
+    assert_eq!(
+        prepared["request"]["types"],
+        json!([{"kind":"reference","object":ID}])
+    );
+    assert_eq!(
+        prepared["referenceSnapshots"],
+        json!({"document:Sale":eska_project_core::project::metadata_edit::snapshot(&target)})
+    );
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for types in [
+        json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
+        json!([{"kind":"reference","object":"catalog:Goods"}]),
+        json!([{"kind":"reference","object":"enum:Properties"}]),
+        json!([{"kind":"reference","object":ID},{"kind":"boolean"}]),
+        json!([{"kind":"reference","object":ID},{"kind":"reference","object":"catalog:Goods"}]),
+        json!([{"kind":"string","length":10,"fixed":false}]),
+    ] {
+        let mut input = json!({"schemaVersion":1,"request":prepared["request"]});
+        input["request"]["types"] = types;
+        json_output(&root, "en", &preview, Some(&input), false);
+    }
+    let main = before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true");
+    fs::write(&owner, &main).unwrap();
+    let schema = json_output(&root, "en", &schema_args, None, true);
+    let choices = schema["result"]["references"].as_array().unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0]["object"], "enum:Properties");
+    assert_eq!(choices[0]["key"]["name"], "EnumRef.Properties");
+    for invalid in [
+        main,
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace("Independent", "RecorderSubordinate"),
+        before.replace(">Month<", ">Second<"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+    fs::write(&owner, &before).unwrap();
+    apply_periodic_attribute(&root, &owner, &before, &plan, None);
+    let published = fs::read(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read(&owner).unwrap(), published);
+}
+
+#[test]
 fn periodic_attribute_catalog_references_require_the_seven_native_profiles() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
@@ -8196,23 +8288,35 @@ fn periodic_attribute_catalog_references_require_the_seven_native_profiles() {
 
 #[test]
 fn periodic_attribute_catalog_reference_guards_owner_root_target_and_saved_plan() {
+    check_periodic_reference_guards(
+        "RecorderSubordinate",
+        "Day",
+        "catalog:Goods",
+        "Catalog",
+        "Goods",
+    );
+}
+
+#[test]
+fn periodic_attribute_document_reference_guards_owner_root_target_and_saved_plan() {
+    check_periodic_reference_guards("Independent", "Month", "document:Sale", "Document", "Sale");
+}
+
+fn check_periodic_reference_guards(mode: &str, period: &str, id: &str, tag: &str, name: &str) {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
     let config = root.0.join("src/Configuration.xml");
-    let catalog = root.0.join("src/Catalogs/Goods.xml");
+    let descriptor = root.0.join(format!("src/{tag}s/{name}.xml"));
     let configuration = fs::read_to_string(&config).unwrap();
-    let target = fs::read_to_string(&catalog).unwrap();
+    let target = fs::read_to_string(&descriptor).unwrap();
     let before = periodic_attribute_xml(
         &fs::read_to_string(&owner).unwrap(),
-        "RecorderSubordinate",
-        "Day",
+        mode,
+        period,
         [false; 3],
     );
     fs::write(&owner, &before).unwrap();
-    let args = direct_register_args(
-        "attribute",
-        &["--type", "reference", "--reference", "catalog:Goods"],
-    );
+    let args = direct_register_args("attribute", &["--type", "reference", "--reference", id]);
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let plan = json_output(&root, "en", &args, None, true);
     let mut stripped = plan.clone();
@@ -8231,20 +8335,24 @@ fn periodic_attribute_catalog_reference_guards_owner_root_target_and_saved_plan(
         (config.clone(), configuration.replace("2.20", "2.22")),
         (
             config.clone(),
-            configuration.replace("<Catalog>Goods</Catalog>", ""),
+            configuration.replace(&format!("<{tag}>{name}</{tag}>"), ""),
         ),
         (
             config.clone(),
             configuration.replace("<InformationRegister>Codes</InformationRegister>", ""),
         ),
-        (catalog.clone(), target.replace("2.20", "2.22")),
+        (descriptor.clone(), target.replace("2.20", "2.22")),
         (
-            catalog.clone(),
-            target.replace("<Name>Goods</Name>", "<Name>Other</Name>"),
+            descriptor.clone(),
+            target.replace(&format!("<Name>{name}</Name>"), "<Name>Other</Name>"),
         ),
-        (catalog.clone(), format!("{target}<!-- stale -->")),
+        (descriptor.clone(), format!("{target}<!-- stale -->")),
     ];
-    for (path, xml) in [(&owner, &before), (&catalog, &target)] {
+    for (path, xml) in [
+        (&owner, &before),
+        (&descriptor, &target),
+        (&config, &configuration),
+    ] {
         for marker in [
             "<ObjectBelonging>Adopted</ObjectBelonging>",
             "<ExtendedConfigurationObject/>",
@@ -8271,6 +8379,7 @@ fn periodic_attribute_catalog_reference_guards_owner_root_target_and_saved_plan(
     }
     for (path, invalid) in mutations {
         let original = fs::read_to_string(&path).unwrap();
+        assert_ne!(original, invalid);
         fs::write(&path, &invalid).unwrap();
         // A changed target remains discoverable, but selection must validate its descriptor.
         if !invalid.ends_with("<!-- stale -->") {
@@ -8285,7 +8394,7 @@ fn periodic_attribute_catalog_reference_guards_owner_root_target_and_saved_plan(
     }
     json_output(&root, "ru", &apply, Some(&plan), true);
     assert_eq!(fs::read_to_string(&config).unwrap(), configuration);
-    assert_eq!(fs::read_to_string(&catalog).unwrap(), target);
+    assert_eq!(fs::read_to_string(&descriptor).unwrap(), target);
 }
 
 fn declare_properties_reference(root: &TestDir, tag: &str, folder: &str) -> std::path::PathBuf {
@@ -8426,6 +8535,10 @@ fn check_reference_target_snapshot(
     plan: &Value,
 ) {
     let prepared = &plan["result"]["prepared"];
+    assert_eq!(
+        prepared["request"]["types"],
+        json!([{"kind":"reference","object":id}])
+    );
     let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
     assert_eq!(snapshots.len(), 1);
     assert_eq!(
@@ -8640,6 +8753,7 @@ fn apply_periodic_attribute(
         assert!(field.contains(&format!("<v8:DateFractions>{token}</v8:DateFractions>")));
     } else if field_type["kind"] == "reference" {
         let token = match field_type["object"].as_str().unwrap() {
+            "document:Sale" => "DocumentRef.Sale",
             "enum:Properties" => "EnumRef.Properties",
             "chart-of-characteristic-types:Properties" => {
                 "ChartOfCharacteristicTypesRef.Properties"
@@ -9178,6 +9292,10 @@ fn periodic_attribute_enum_references_apply_only_exact_verified_profiles() {
         let plan = json_output(&root, "ru", &args, None, allowed);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
         if allowed {
+            assert_eq!(
+                plan["result"]["prepared"]["request"]["types"],
+                json!([{"kind":"reference","object":"enum:Properties"}])
+            );
             apply_periodic_attribute(&root, &owner, &before, &plan, None);
         }
     }

@@ -1550,6 +1550,94 @@ fn periodic_attribute_client(
 }
 
 #[test]
+fn periodic_document_attribute_requires_current_owner_and_selected_document() {
+    const ID: &str = "document:Sale";
+    for minor in [133, 134] {
+        let (stand, path, before) = periodic_field_fixture("Month", "Independent", None, false);
+        let src = stand.0.join("src");
+        let config = src.join("Configuration.xml");
+        let root = fs::read_to_string(&config).unwrap();
+        fs::create_dir(src.join("Documents")).unwrap();
+        for (name, uuid) in [
+            ("Sale", "55555555-5555-4555-8555-555555555555"),
+            ("Order", "66666666-6666-4666-8666-666666666666"),
+        ] {
+            fs::write(
+                src.join(format!("Documents/{name}.xml")),
+                descriptor("Document", uuid, name, "", ""),
+            )
+            .unwrap();
+        }
+        let target = src.join("Documents/Sale.xml");
+        let original = fs::read_to_string(&target).unwrap();
+        let locale = if minor == 133 { "ru" } else { "en" };
+        let (mut client, args) = periodic_attribute_client(&stand, locale, minor);
+        let empty = client.request("metadata/creationSchema", &args);
+        assert_eq!(empty["references"], json!([]));
+        assert_eq!(empty["writable"], false);
+        client.finish();
+
+        fs::write(
+            &config,
+            root.replace(
+                "</ChildObjects>",
+                "<Document>Sale</Document><Document>Order</Document></ChildObjects>",
+            ),
+        )
+        .unwrap();
+        let (mut client, mut args) = periodic_attribute_client(&stand, locale, minor);
+        let schema = client.request("metadata/creationSchema", &args);
+        assert_eq!(schema.get("xmlContext").is_some(), minor == 134);
+        assert_eq!(schema["writable"], true);
+        assert_eq!(schema["capabilities"]["primitiveTypes"], json!([]));
+        let refs = schema["references"].as_array().unwrap();
+        assert_eq!(refs.len(), 2);
+        for id in [ID, "document:Order"] {
+            assert!(refs.iter().any(|r| r["object"] == id));
+        }
+        let sale = json!({"kind":"reference","object":ID});
+        let order = json!({"kind":"reference","object":"document:Order"});
+        args["request"] = json!({
+            "owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute",
+            "name":"Basis","types":[sale,order]
+        });
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        args["request"]["types"] = json!([sale]);
+        let plan = client.request("metadata/previewCreate", &args);
+        assert_eq!(
+            plan["prepared"]["referenceSnapshots"],
+            json!({"document:Sale":eska_project_core::project::metadata_edit::snapshot(&original)})
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        let expected = reviewed_attribute_output(&before, &plan);
+        assert!(expected.contains("<v8:Type>cfg:DocumentRef.Sale</v8:Type>"));
+        args["prepared"] = plan["prepared"].clone();
+        args["prepared"]["request"]["types"] = json!([order]);
+        assert!(client.response("metadata/create", &args)["error"].is_object());
+        args["prepared"] = plan["prepared"].clone();
+        for (file, text) in [(&target, &original), (&path, &before)] {
+            let changed = format!("{text}<!-- stale -->");
+            fs::write(file, &changed).unwrap();
+            let response = client.response("metadata/create", &args);
+            assert_eq!(response["error"]["data"]["kind"], "property_conflict");
+            assert_eq!(fs::read_to_string(file).unwrap(), changed);
+            fs::write(file, text).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        let result = client.request("metadata/create", &args);
+        assert_eq!(result["objectId"], format!("{OWNER}/attribute:Basis"));
+        assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
+        assert_eq!(
+            result["snapshot"],
+            plan["prepared"]["expectedOutputSnapshot"]
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(fs::read_to_string(target).unwrap(), original);
+        client.finish();
+    }
+}
+
+#[test]
 fn periodic_attribute_dates_discover_exact_fractions_and_replay_reviewed_plan() {
     for (mode, period, flag, locale) in [
         ("Independent", "Day", None, "ru"),

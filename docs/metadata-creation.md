@@ -130,6 +130,23 @@ eska metadata add attribute \
 `DontCheck`. Если после просмотра плана справочник изменился, получите
 новый план и проверьте его перед записью.
 
+Для [реквизита независимого месячного регистра](metadata-coverage.md#ссылка-на-документ-в-реквизите-периодического-регистра)
+выберите в схеме `kind=attribute` и проверьте `writable=true`. Если
+`MainFilterOnPeriod`, `EnableTotalsSliceFirst` и `EnableTotalsSliceLast`
+равны `false`, в `references[].object` может быть доступен документ.
+
+```bash
+eska metadata add attribute \
+  --owner 'information-register:ИсторияСчетов' --name ДокументОснование \
+  --type reference --reference 'document:Заявка' \
+  --dry-run --no-input --format json
+```
+
+Проверьте один `cfg:DocumentRef.Заявка`, `DontIndex`, `DontCheck` и снимок
+`document:Заявка` в `prepared.referenceSnapshots`. Если документ изменился,
+получите новый план. Для двух полей [с одним определяемым типом](metadata-coverage.md#участники-эдо-в-секундном-регистре)
+запрашивайте отдельный план каждого поля по текущему снимку регистра.
+
 Чтобы хранить ссылку на элемент плана видов характеристик (ПВХ), выберите
 в `references[].object` значение `chart-of-characteristic-types:Имя`.
 Для [нового реквизита регистра](metadata-coverage.md#ссылка-на-пвх-в-реквизите-периодического-регистра)

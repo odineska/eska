@@ -1566,10 +1566,7 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         number(25, 0, false),
     ];
     const POSITION: &[NumberQualifiers] = &[number(15, 2, false), number(10, 4, true)];
-    let properties = one(item, MD, "Properties")?;
-    if has_borrowed_identity(properties) {
-        return None;
-    }
+    let properties = one(item, MD, "Properties").filter(|p| !has_borrowed_identity(*p))?;
     let value = |key| scalar(one(properties, MD, key)?);
     let flags = (
         value("WriteMode")?,
@@ -1604,6 +1601,10 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         }
         _ if !root_220 => return None,
         ("Independent", "Second", "true", "false", "false") => string,
+        ("Independent", "Month", "false", "false", "false") => PeriodicAttributeTypes {
+            direct_references: &[MetadataKind::Document],
+            ..PeriodicAttributeTypes::default()
+        },
         ("Independent", "Month", "true", "false", "false") => PeriodicAttributeTypes {
             boolean: true,
             direct_references: &[MetadataKind::Enum],
@@ -2149,6 +2150,18 @@ mod tests {
                                 (period, main),
                                 ("Second", false) | ("Day", _) | ("Month", true)
                             )
+                            && !first
+                            && !last,
+                        "{xml}, root_220={root_220}"
+                    );
+                    assert_eq!(
+                        profile.is_some_and(
+                            |p| p.supports_direct_field_reference(MetadataKind::Document)
+                        ),
+                        root_220
+                            && mode == "Independent"
+                            && period == "Month"
+                            && !main
                             && !first
                             && !last,
                         "{xml}, root_220={root_220}"
