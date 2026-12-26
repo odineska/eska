@@ -129,21 +129,27 @@ impl DefinedTypeProfile {
         )
     }
 
-    pub(super) const fn supports_direct_recorder_primitives(self) -> bool {
-        matches!(
+    // These profiles already include the root version and owner flag checks.
+    // Date is verified only for the recorder branch of this matrix.
+    pub(super) const fn supports_resource_primitive(self, value: &CreateType) -> bool {
+        let recorder = matches!(
             self,
             Self::RecorderResource220(_, true) | Self::SecondRecorderResource220(true)
-        )
-    }
-
-    pub(super) const fn supports_direct_periodic_primitives(self) -> bool {
-        matches!(
+        );
+        let independent_periodic = matches!(
             self,
-            Self::MonthIndependentResource220(_)
-                | Self::DayIndependentResource220(false, _)
-                | Self::SecondIndependentResource220(_)
+            Self::MonthIndependentResource220(true)
+                | Self::DayIndependentResource220(false, true)
+                | Self::SecondIndependentResource220(true)
                 | Self::DirectIndependentPeriodicResource220
-        )
+        );
+        match value {
+            CreateType::Boolean {}
+            | CreateType::Number { .. }
+            | CreateType::String { fixed: false, .. } => recorder || independent_periodic,
+            CreateType::Date { .. } => recorder,
+            _ => false,
+        }
     }
 
     const fn has_named_types(self) -> bool {
@@ -502,23 +508,12 @@ impl ProjectSession {
                 .is_some_and(|limit| request.types.len() <= limit)
                 && kinds.all(|kind| kind == Some(first))
         });
-        let direct_recorder_primitive = matches!(
+        let resource_primitive = matches!(
             request.types.as_slice(),
-            [CreateType::Boolean {} | CreateType::Number { .. } | CreateType::Date { .. }]
-        ) && profile
-            .is_some_and(DefinedTypeProfile::supports_direct_recorder_primitives)
-            && self.root_version_is("2.20");
-        let direct_periodic_primitive = matches!(
-            request.types.as_slice(),
-            [CreateType::Boolean {}
-                | CreateType::Number { .. }
-                | CreateType::String { fixed: false, .. }]
-        ) && profile
-            .is_some_and(DefinedTypeProfile::supports_direct_periodic_primitives)
-            && self.root_version_is("2.20");
+            [value] if profile.is_some_and(|profile| profile.supports_resource_primitive(value))
+        );
         if !(direct_reference
-            || direct_recorder_primitive
-            || direct_periodic_primitive
+            || resource_primitive
             || direct_primitive
                 && profile.is_some_and(DefinedTypeProfile::supports_direct_primitives))
         {

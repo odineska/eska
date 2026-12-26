@@ -75,9 +75,27 @@ eska metadata add attribute \
 ```
 
 Другие простые типы — `boolean` и `date`. Для даты доступны
-`--date-fractions date|time|date-time`, для строки — `--fixed-length`,
+`--date-fractions date|time|date-time`, для строки — `--fixed-length`
+при поддержке фиксированной длины владельцем,
 для числа — `--nonnegative`. Полный набор параметров показывает
 `eska metadata add --help`.
+
+Чтобы проверить доступность строки для ресурса регистра сведений
+и подготовить план, укажите владельца и вид элемента.
+
+```bash
+eska metadata create-schema --owner 'information-register:СостоянияЗаймов' --kind resource
+eska metadata add resource \
+  --owner 'information-register:СостоянияЗаймов' --name Пояснение \
+  --type string --length 100 --dry-run --no-input --format json
+```
+
+В XML 2.20 для [проверенных профилей регистров, подчинённых регистратору](metadata-coverage.md#прямой-строковый-ресурс-регистров-подчинённых-регистратору)
+можно создать ресурс с единственным типом `string` переменной длины
+от 0 до 1024. Значение `0` означает неограниченную длину.
+В схеме `stringFixedSupported` равен `false`, а в `allowedLength`
+доступен только вариант `Variable` (`value: false`).
+Мастер сразу предлагает ввести длину.
 
 `--no-input` запрещает вопросы даже в терминале. Если данных недостаточно,
 команда завершится ошибкой со списком необходимых параметров. Вызов с

@@ -313,7 +313,7 @@ fn fill_string(
     length: u32,
     fixed: bool,
 ) -> Result<(), Value> {
-    if !args.type_args.fixed_length {
+    if schema.capabilities.string_fixed_supported && !args.type_args.fixed_length {
         args.type_args.fixed_length = enum_choice(
             locale,
             "platform-property-core-AllowedLength",
