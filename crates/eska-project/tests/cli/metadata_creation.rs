@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 use super::{TestDir, command};
 
+#[path = "xml_context.rs"]
+mod xml_context;
+
 fn fixture() -> TestDir {
     let directory = TestDir::new();
     fs::write(

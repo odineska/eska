@@ -9,7 +9,8 @@ use std::{
     time::Duration,
 };
 
-use clap::{ArgAction, Args, Subcommand};
+use clap::{ArgAction, Args, Subcommand, ValueEnum};
+use eska_presentation::arguments::project::metadata::CreationKind;
 use eska_tool_runtime::{Component, QueryPolicy, capture_input, resolve};
 use serde_json::{Value, json};
 
@@ -36,6 +37,7 @@ enum ToolsCommand {
 #[derive(Clone, Copy)]
 enum Input {
     Text,
+    CreationKind,
     ProjectName,
     Limit,
     Object,
@@ -45,6 +47,9 @@ impl Input {
     fn schema(self) -> Value {
         match self {
             Self::Text => json!({"type":"string","minLength":1}),
+            Self::CreationKind => json!({"type":"string","enum":CreationKind::value_variants()
+                .iter().filter_map(ValueEnum::to_possible_value)
+                .map(|value| value.get_name().to_owned()).collect::<Vec<_>>()}),
             Self::ProjectName => {
                 json!({"type":"string","minLength":1,"maxLength":64,"pattern":r"^[\p{L}\p{N}_][\p{L}\p{N}_-]*$"})
             }
@@ -58,6 +63,9 @@ impl Input {
             Self::Text => value
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && !s.contains('\0')),
+            Self::CreationKind => value
+                .as_str()
+                .is_some_and(|s| CreationKind::from_str(s, false).is_ok()),
             Self::ProjectName => value.as_str().is_some_and(|s| {
                 let mut chars = s.chars();
                 chars
@@ -125,13 +133,30 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.object_schema",
-        description: "Discover allowed kinds and request schemas for a project or parent. Also works on a new scaffold.",
+        description: "Discover allowed kinds, request schemas and xmlContext for a project or parent. Also works on a new scaffold.",
         effect: "read",
         argv: &["metadata", "object-schema"],
         fields: &[
             text("project", "project", false),
             text("parent", "parent", false),
             text("kind", "kind", false),
+        ],
+        input_schema_from: None,
+    },
+    Tool {
+        name: "metadata.create_schema",
+        description: "Inspect child creation choices and xmlContext for an existing owner. Use metadata.object_schema for structural create requests.",
+        effect: "read",
+        argv: &["metadata", "create-schema"],
+        fields: &[
+            text("project", "project", false),
+            text("owner", "owner", true),
+            Field {
+                key: "kind",
+                flag: Some("kind"),
+                input: Input::CreationKind,
+                required: false,
+            },
         ],
         input_schema_from: None,
     },
@@ -192,7 +217,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.form_schema",
-        description: "Inspect a managed form to discover its IDs, snapshot, data bindings and supported edits.",
+        description: "Inspect a managed form to discover its IDs, snapshot, xmlContext, data bindings and supported edits.",
         effect: "read",
         argv: &["metadata", "form-schema"],
         fields: &[

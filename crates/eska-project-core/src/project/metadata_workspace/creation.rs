@@ -19,6 +19,21 @@ use crate::project::{
 };
 
 impl ProjectSession {
+    /// Return discovery facts from the same fresh session as the owner snapshot.
+    ///
+    /// # Errors
+    /// Rejects the same owners and descriptors as ordinary creation discovery.
+    pub fn creation_schema_with_context(
+        &self,
+        owner: &ObjectId,
+        kind: Option<CreationKind>,
+    ) -> Result<(CreationSchema, super::XmlContext), CreationError> {
+        let mut current = self.creation_current()?;
+        let schema = current.creation_schema_current(owner, true, kind)?;
+        let context = current.creation_xml_context(owner, &schema.snapshot);
+        Ok((schema, context))
+    }
+
     /// Inspect creation choices without allocating IDs, writing caches or trusting stale watcher state.
     ///
     /// # Errors

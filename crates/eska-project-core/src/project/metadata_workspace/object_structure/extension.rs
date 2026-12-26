@@ -1,5 +1,6 @@
 //! An extension can add own declarations without opening the adopted base descriptors to writes.
 
+use super::super::xml_context::DescriptorContext;
 use super::{ProjectSession, context::Context};
 use crate::project::{
     ProjectType,
@@ -64,22 +65,43 @@ impl ProjectSession {
         self.project().configuration().project_type() == ProjectType::Extension
     }
 
-    pub(super) fn extension_name_prefix(&mut self) -> Result<String, ObjectError> {
+    /// Discovery uses one live root for the prefix, allowed kinds and XML facts.
+    pub(super) fn extension_schema(
+        &mut self,
+        parent: Option<&ObjectId>,
+    ) -> Result<(Vec<MetadataKind>, Option<String>, DescriptorContext), ObjectError> {
+        let mut inputs = Inputs::default();
         let root = self.source.root().id().clone();
-        Ok(self
-            .extension_profile(&root, &mut Inputs::default())?
-            .prefix)
+        let context = self.object_context(&root, &mut inputs)?;
+        let document = xml::document(&context.input)?;
+        let platform = self
+            .project()
+            .configuration()
+            .build_settings()
+            .platform_version();
+        let profile = extension_profile(&document, &context, platform)?;
+        let kinds = self.extension_kinds(parent, &mut inputs, profile.kinds())?;
+        let facts = DescriptorContext::from_xml(document.root_element(), ProjectType::Extension);
+        Ok((kinds, parent.is_none().then_some(profile.prefix), facts))
     }
 
     /// Keep creation independent of copy/delete until their ownership semantics are covered.
-    pub(super) fn extension_creation_kinds(
+    fn extension_creation_kinds(
         &mut self,
         parent: Option<&ObjectId>,
         inputs: &mut Inputs,
     ) -> Result<Vec<MetadataKind>, ObjectError> {
         let root = self.source.root().id().clone();
         let profile = self.extension_profile(&root, inputs)?;
-        let kinds = profile.kinds();
+        self.extension_kinds(parent, inputs, profile.kinds())
+    }
+
+    fn extension_kinds(
+        &mut self,
+        parent: Option<&ObjectId>,
+        inputs: &mut Inputs,
+        kinds: Vec<MetadataKind>,
+    ) -> Result<Vec<MetadataKind>, ObjectError> {
         let Some(parent) = parent else {
             return Ok(kinds);
         };
@@ -117,7 +139,7 @@ impl ProjectSession {
             .configuration()
             .build_settings()
             .platform_version();
-        extension_profile(&context, platform)
+        extension_profile(&xml::document(&context.input)?, &context, platform)
     }
 
     fn extension_owns_descriptor(
@@ -838,10 +860,10 @@ fn owns_properties(properties: roxmltree::Node<'_, '_>) -> bool {
 }
 
 fn extension_profile(
+    document: &roxmltree::Document<'_>,
     configuration: &Context,
     platform: Option<&crate::project::build::PlatformVersion>,
 ) -> Result<ExtensionProfile, ObjectError> {
-    let document = xml::document(&configuration.input)?;
     let node = document
         .descendants()
         .find(|node| node.is_element() && node.range() == configuration.range)

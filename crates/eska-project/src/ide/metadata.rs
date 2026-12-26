@@ -864,7 +864,7 @@ fn metadata_request(
             super::renaming::apply(labels, session, state, project, method, args, events)
         }
         "metadata/creationSchema" | "metadata/previewCreate" => {
-            super::creation::query(labels, project, method, args)
+            super::creation::query(labels, project, method, args, minor)
         }
         "metadata/create" => super::creation::apply(session, state, project, args, events),
         "metadata/objectSchema"

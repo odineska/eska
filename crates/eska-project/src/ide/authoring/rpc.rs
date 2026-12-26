@@ -98,15 +98,15 @@ fn form_schema(
             .unwrap_or(false))
     };
     let include_types = enabled("includeTypes")?;
-    let schema = project
-        .form_edit_schema_with_controls(
+    let (schema, context) = project
+        .form_edit_schema_with_context(
             &form,
             enabled("includeUseAlways")?,
             enabled("includeChoiceLinks")?,
             enabled("includeChoiceLinkAdds")?,
         )
         .map_err(super::form_failure)?;
-    let mut result = super::form_schema(labels, &schema, minor);
+    let mut result = super::form_schema(labels, &schema, &context, minor);
     if include_types {
         let options = super::form_type_options(labels, project);
         if let Some(known) = args.get("ifTypeOptionsHash") {

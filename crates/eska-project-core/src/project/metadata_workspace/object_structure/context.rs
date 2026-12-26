@@ -230,7 +230,10 @@ impl ProjectSession {
             return Ok((false, false));
         }
         let document = xml::document(&context.input)?;
-        let root = document.root_element();
+        Ok(self.modern_root_flags(document.root_element()))
+    }
+
+    pub(super) fn modern_root_flags(&self, root: roxmltree::Node<'_, '_>) -> (bool, bool) {
         let version = root.attribute("version");
         let target = self
             .project()
@@ -240,7 +243,7 @@ impl ProjectSession {
         let at_least = |minimum| target.is_none_or(|v| v.series_components() >= minimum);
         let palette = matches!(version, Some("2.21" | "2.22")) && at_least([8, 5, 1]);
         let queue = version == Some("2.22") && at_least([8, 5, 4]) && queue_compatibility(root);
-        Ok((palette, queue))
+        (palette, queue)
     }
 
     pub(in crate::project::metadata_workspace) fn queue_writes_supported(

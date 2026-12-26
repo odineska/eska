@@ -16,7 +16,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use super::{ProjectSession, WorkspaceError};
+use super::{ProjectSession, WorkspaceError, xml_context::DescriptorContext};
 use crate::project::{
     configurator::ConfiguratorSchema,
     metadata_edit::EditError,
@@ -59,6 +59,18 @@ impl ProjectSession {
         &mut self,
         parent: Option<&ObjectId>,
     ) -> Result<ObjectSchema, ObjectError> {
+        self.object_schema_with_context(parent)
+            .map(|(schema, _)| schema)
+    }
+
+    /// Return the facts used by structural discovery at the current generation.
+    ///
+    /// # Errors
+    /// Returns the usual object schema errors.
+    pub fn object_schema_with_context(
+        &mut self,
+        parent: Option<&ObjectId>,
+    ) -> Result<(ObjectSchema, super::XmlContext), ObjectError> {
         let parent = self.canonical_parent(parent);
         let module_owner = parent
             .as_ref()
@@ -70,19 +82,20 @@ impl ProjectSession {
         } else {
             self.missing_module_roles(&module_owner)?
         };
-        let mut kinds = if extension {
-            self.extension_creation_kinds(parent.as_ref(), &mut Inputs::default())?
+        let (mut kinds, name_prefix, root) = if extension {
+            self.extension_schema(parent.as_ref())?
         } else if let Some(parent) = parent.as_ref() {
-            self.child_creation_kinds(parent)?
+            (
+                self.child_creation_kinds(parent)?,
+                None,
+                self.root_xml.clone(),
+            )
         } else {
-            self.root_creation_kinds()?
+            let (kinds, root) = self.root_creation_kinds()?;
+            (kinds, None, root)
         };
+        let context = self.object_xml_context(parent.as_ref(), root);
         let optional_properties = self.structural_optional_fields(parent.as_ref(), &mut kinds)?;
-        let name_prefix = if extension && parent.is_none() {
-            Some(self.extension_name_prefix()?)
-        } else {
-            None
-        };
         let operations = if extension {
             if kinds.is_empty() && module_roles.is_empty() {
                 Vec::new()
@@ -92,7 +105,7 @@ impl ProjectSession {
         } else {
             vec!["create", "copy", "delete"]
         };
-        Ok(ObjectSchema {
+        let schema = ObjectSchema {
             schema_version: 1,
             name_prefix,
             optional_properties,
@@ -151,7 +164,8 @@ impl ProjectSession {
             module_roles,
             operations,
             prepared_plans: true,
-        })
+        };
+        Ok((schema, context))
     }
 
     fn child_creation_kinds(
@@ -167,11 +181,15 @@ impl ProjectSession {
         Ok(ConfiguratorSchema::collections(kind).to_vec())
     }
 
-    fn root_creation_kinds(&mut self) -> Result<Vec<MetadataKind>, ObjectError> {
+    fn root_creation_kinds(
+        &mut self,
+    ) -> Result<(Vec<MetadataKind>, DescriptorContext), ObjectError> {
         let root = self.source.root().id().clone();
         let context = self.object_context(&root, &mut Inputs::default())?;
-        let (palette, queue) = self.modern_root_creation(&context)?;
-        Ok(MetadataKind::ALL
+        let document = crate::project::metadata_objects::xml::document(&context.input)?;
+        let root = document.root_element();
+        let (palette, queue) = self.modern_root_flags(root);
+        let kinds = MetadataKind::ALL
             .iter()
             .copied()
             .filter(|kind| {
@@ -179,7 +197,11 @@ impl ProjectSession {
                     && (*kind != MetadataKind::PaletteColor || palette)
                     && (*kind != MetadataKind::Queue || queue)
             })
-            .collect())
+            .collect();
+        Ok((
+            kinds,
+            DescriptorContext::from_xml(root, self.project().configuration().project_type()),
+        ))
     }
 
     fn structural_optional_fields(

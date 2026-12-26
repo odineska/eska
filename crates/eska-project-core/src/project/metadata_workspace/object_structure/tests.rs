@@ -2164,6 +2164,29 @@ fn extension_stand(version: &str) -> Stand {
 }
 
 #[test]
+fn xml_context_follows_extension_profile_before_watcher_refresh() {
+    let stand = extension_stand("Version8_3_10");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    assert_eq!(
+        project.object_schema(None).unwrap().kinds,
+        Vec::<MetadataKind>::new()
+    );
+    let path = "Configuration.xml";
+    let xml = fs::read_to_string(stand.source().join(path))
+        .unwrap()
+        .replace("Version8_3_10", "Version8_3_27")
+        .replace("2.20", "2.21");
+    stand.write(path, &xml);
+    let (schema, facts) = project.object_schema_with_context(None).unwrap();
+    assert!(schema.kinds.contains(&MetadataKind::Document));
+    assert!(!schema.kinds.contains(&MetadataKind::CommonModule));
+    let facts = serde_json::json!(facts);
+    assert_eq!(facts["compatibilityMode"], "Version8_3_27");
+    assert_eq!(facts["rootXmlVersion"], "2.21");
+}
+
+#[test]
 fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
     for (compatibility, expected) in [
         ("Version8_3_10", 0),
@@ -2173,7 +2196,8 @@ fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
         let stand = extension_stand(compatibility);
         let mut workspace = stand.workspace();
         let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
-        let schema = project.object_schema(None).unwrap();
+        let (schema, facts) = project.object_schema_with_context(None).unwrap();
+        assert_eq!(serde_json::json!(facts)["compatibilityMode"], compatibility);
         assert_eq!(schema.kinds.len(), expected, "{compatibility}");
         for kind in schema.kinds {
             let name = format!("F_{}", kind.designer_tag());
@@ -3617,6 +3641,77 @@ fn xdto_creation_couples_registration_descriptor_and_payload() {
 }
 
 #[test]
+fn xml_context_uses_the_index_without_reloading_evicted_descriptors() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let inline = id(MetadataKind::Attribute, "Self", Some(&owner));
+    project.reveal_declared_object(&inline).unwrap();
+    let before = project.source_io_stats();
+    let cache = project.cache_stats();
+    let indexed =
+        serde_json::json!(project.object_xml_context(Some(&inline), project.root_xml.clone()));
+    assert_eq!(indexed["targetXmlVersion"], "2.20");
+    assert_eq!(indexed["mixedXml"], false);
+    let stale = serde_json::json!(project.creation_xml_context(&owner, "different"));
+    assert_eq!(stale["targetXmlStatus"], "unavailable");
+    project.set_cache_limits(crate::project::metadata_workspace::CacheLimits {
+        descriptors: 0,
+        source_bytes: 0,
+    });
+    let evicted =
+        serde_json::json!(project.object_xml_context(Some(&inline), project.root_xml.clone()));
+    assert_eq!(evicted["rootXmlVersion"], "2.20");
+    assert_eq!(evicted["targetXmlStatus"], "unavailable");
+    assert_eq!(evicted["mixedXml"], serde_json::Value::Null);
+    let after = project.source_io_stats();
+    assert_eq!(after.xml_reads, before.xml_reads);
+    assert_eq!(after.xml_bytes, before.xml_bytes);
+    assert_eq!(after.directory_reads, before.directory_reads);
+    assert_eq!(after.path_checks, before.path_checks);
+    assert_eq!(project.cache_stats().parses, cache.parses);
+    assert_eq!(project.cache_stats().hits, cache.hits);
+}
+
+#[test]
+fn xml_context_follows_live_root_and_reopened_owner_and_form() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let root = "Configuration.xml";
+    let next = fs::read_to_string(stand.source().join(root))
+        .unwrap()
+        .replace("2.20", "2.22")
+        .replace(
+            "</Properties>",
+            "<CompatibilityMode>DontUse</CompatibilityMode></Properties>",
+        );
+    stand.write(root, &next);
+    let (schema, context) = project.object_schema_with_context(None).unwrap();
+    assert!(schema.kinds.contains(&MetadataKind::Queue));
+    let observed = serde_json::json!(context);
+    assert_eq!(observed["profileOrigin"], "fallbackMissing");
+    assert_eq!(observed["rootXmlVersion"], "2.22");
+    assert_eq!(observed["compatibilityMode"], "DontUse");
+    let (_, creation) = project.creation_schema_with_context(&owner, None).unwrap();
+    let (_, payload) = project
+        .form_edit_schema_with_context(&form, false, false, false)
+        .unwrap();
+    for value in [creation, payload] {
+        let value = serde_json::json!(value);
+        assert_eq!(value["rootXmlVersion"], "2.22");
+        assert_eq!(value["targetXmlVersion"], "2.20");
+        assert_eq!(value["mixedXml"], true);
+    }
+    project.changed_paths(&[PathBuf::from(root)]).unwrap();
+    let (_, parent) = project.object_schema_with_context(Some(&owner)).unwrap();
+    assert_eq!(serde_json::json!(parent)["rootXmlVersion"], "2.22");
+}
+
+#[test]
 fn palette_metadata_profiles_and_color_edit_preserve_descriptor_identity() {
     for (version, target, allowed) in [
         ("2.20", "8.5.4.2072", false),
@@ -3639,7 +3734,10 @@ fn palette_metadata_profiles_and_color_edit_preserve_descriptor_identity() {
         let scope = workspace.projects()[0].scope().clone();
         let project = workspace.project_mut(&scope).unwrap();
         let kind = MetadataKind::PaletteColor;
-        let schema = project.object_schema(None).unwrap();
+        let (schema, context) = project.object_schema_with_context(None).unwrap();
+        let context = serde_json::json!(context);
+        assert_eq!(context["rootXmlVersion"], version);
+        assert_eq!(context["configuredPlatformVersion"], target);
         assert_eq!(schema.kinds.contains(&kind), allowed, "{version}, {target}");
         let mut request = create_request(kind, "Акцент", None);
         let ObjectRequest::Create {
@@ -3764,10 +3862,12 @@ fn queue_creation_requires_222_compatible_configuration() {
         let mut workspace = stand.workspace();
         let scope = workspace.projects()[0].scope().clone();
         let project = workspace.project_mut(&scope).unwrap();
-        assert_eq!(
-            project.object_schema(None).unwrap().kinds.contains(&Queue),
-            allowed
-        );
+        let (schema, context) = project.object_schema_with_context(None).unwrap();
+        let context = serde_json::json!(context);
+        assert_eq!(context["rootXmlVersion"], version);
+        assert_eq!(context["configuredPlatformVersion"], platform);
+        assert_eq!(context["compatibilityMode"], compatibility);
+        assert_eq!(schema.kinds.contains(&Queue), allowed);
         let create = project.preview_object(&create_request(Queue, "Почта", None));
         assert_eq!(
             create.is_ok(),

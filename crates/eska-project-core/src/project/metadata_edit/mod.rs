@@ -296,18 +296,37 @@ pub(crate) enum EditingProfile {
     V851,
     V854,
 }
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ProfileOrigin {
+    #[default]
+    Unavailable,
+    Configured,
+    FallbackMissing,
+    FallbackUnknown,
+}
+
 impl EditingProfile {
     pub(crate) fn for_platform(version: Option<&crate::project::build::PlatformVersion>) -> Self {
+        Self::selection(version).0
+    }
+
+    pub(crate) fn selection(
+        version: Option<&crate::project::build::PlatformVersion>,
+    ) -> (Self, ProfileOrigin) {
         match version.map(crate::project::build::PlatformVersion::series_components) {
-            Some([8, 5, 1]) => Self::V851,
-            Some([8, 5, 4]) => Self::V854,
-            _ => Self::Base,
+            Some([8, 3, 27]) => (Self::Base, ProfileOrigin::Configured),
+            Some([8, 5, 1]) => (Self::V851, ProfileOrigin::Configured),
+            Some([8, 5, 4]) => (Self::V854, ProfileOrigin::Configured),
+            None => (Self::Base, ProfileOrigin::FallbackMissing),
+            Some(_) => (Self::Base, ProfileOrigin::FallbackUnknown),
         }
     }
     fn modern(self) -> bool {
         self != Self::Base
     }
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Base => "8.3.27",
             Self::V851 => "8.5.1",

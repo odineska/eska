@@ -12,7 +12,7 @@ use eska_presentation::{
 };
 use eska_project_core::project::{
     metadata_create::{CreateRequest, PreparedCreate, capabilities},
-    metadata_workspace::{MetadataWorkspace, ProjectSession},
+    metadata_workspace::{MetadataWorkspace, ProjectSession, XmlContext},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,9 +63,10 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
         available
             .kinds
             .push(eska_project_core::project::metadata_create::CreationKind::Dimension);
-        return Ok(
-            json!({"schemaVersion":1,"capabilities":shared::capabilities(&labels, &available)}),
-        );
+        return Ok(json!({
+            "schemaVersion":1,"capabilities":shared::capabilities(&labels, &available),
+            "xmlContext":XmlContext::default()
+        }));
     }
     let selected: Vec<_> = args.project.iter().cloned().collect();
     let mut workspace = MetadataWorkspace::open(directory, &selected, false)
@@ -84,14 +85,13 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
                     .as_deref()
                     .ok_or_else(|| arguments::required(&["owner"]))?,
             )?;
-            let result = if let Some(kind) = args.kind {
-                project.creation_schema_for_kind(&id, arguments::kind(kind))
-            } else {
-                project.creation_schema(&id)
-            };
-            result
-                .map(|schema| shared::schema(&labels, &schema))
-                .map_err(shared::failure)
+            shared::schema_for(
+                &labels,
+                project,
+                &id,
+                args.kind.map(arguments::kind),
+                crate::ide::API_MINOR,
+            )
         }
         MetadataCommand::Add(add_args) => add(project, add_args, args.project.as_deref(), locale),
         _ => Err(failure("invalid_request")),

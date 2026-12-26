@@ -13,7 +13,8 @@ use eska_presentation::{
 };
 use eska_project_core::project::{
     metadata_form_edit::{FormEditRequest, PreparedFormEdit},
-    metadata_workspace::{MetadataWorkspace, ProjectSession},
+    metadata_objects::{ObjectError, bootstrap},
+    metadata_workspace::{MetadataWorkspace, ProjectSession, XmlContext},
 };
 use serde_json::Value;
 
@@ -91,8 +92,7 @@ fn execute(
         let project = selected_project(directory, &selected)?;
         if project.configuration().project_type()
             == eska_project_core::project::ProjectType::Configuration
-            && eska_project_core::project::metadata_objects::bootstrap::empty_source(&project)
-                .map_err(shared::object_failure)?
+            && bootstrap::empty_source(&project).map_err(shared::object_failure)?
         {
             let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
             let kind = options
@@ -100,17 +100,13 @@ fn execute(
                 .as_deref()
                 .map(input::metadata_kind)
                 .transpose()?;
-            let mut result = shared::object_schema(
-                &labels,
-                &eska_project_core::project::metadata_objects::bootstrap::schema(),
-                API_MINOR,
-            );
+            let mut result = shared::object_schema(&labels, &bootstrap::schema(), API_MINOR);
+            result["xmlContext"] = serde_json::json!(XmlContext::scaffold(&project));
             if let Some(kind) = kind {
                 if kind != eska_project_core::project::metadata_model::MetadataKind::Configuration {
-                    return Err(shared::object_failure(
-                        eska_project_core::project::metadata_objects::ObjectError::Unsupported(
-                            kind,
-                        ),
+                    return Err(shared::schema_failure(
+                        ObjectError::Unsupported(kind),
+                        &result,
                     ));
                 }
                 result["selectedKind"] = serde_json::json!(kind);
@@ -151,9 +147,9 @@ fn execute(
             )
         }
         MetadataCommand::FormSchema(args) => project
-            .form_edit_schema_with_controls(&input::object_id(&args.form)?, true, true, true)
-            .map(|schema| {
-                let mut result = shared::form_schema(&labels, &schema, API_MINOR);
+            .form_edit_schema_with_context(&input::object_id(&args.form)?, true, true, true)
+            .map(|(schema, context)| {
+                let mut result = shared::form_schema(&labels, &schema, &context, API_MINOR);
                 result["typeOptions"] = shared::form_type_options(&labels, project);
                 result
             })

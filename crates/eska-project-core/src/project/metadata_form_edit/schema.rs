@@ -14,6 +14,7 @@ use crate::project::{
     metadata_edit::snapshot,
     metadata_model::{MetadataProperty, MetadataValue, ObjectId, PropertyKey},
     metadata_parser,
+    metadata_workspace::XmlVersion,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -100,13 +101,27 @@ pub fn inspect(
     input: &str,
     writable: bool,
 ) -> Result<FormEditSchema, FormEditError> {
+    inspect_with_version(form, path, input, writable).map(|(schema, _)| schema)
+}
+
+pub fn inspect_with_version(
+    form: &ObjectId,
+    path: PathBuf,
+    input: &str,
+    writable: bool,
+) -> Result<(FormEditSchema, XmlVersion), FormEditError> {
     document::validate(input)?;
+    let (draft, version) = {
+        let document = document::xml(input)?;
+        let version = XmlVersion::observed(document.root_element().attribute("version"));
+        (draft_schema(&document, writable), version)
+    };
     let FormDraftSchema {
         nodes,
         conditional_appearance,
         dynamic_list_appearance,
-    } = inspect_draft(input, writable)?;
-    Ok(FormEditSchema {
+    } = draft;
+    let schema = FormEditSchema {
         choice_links: Vec::new(),
         choice_link_adds: Vec::new(),
         additional_columns: true,
@@ -135,7 +150,8 @@ pub fn inspect(
                 catalog: definition_catalog(kind),
             })
             .collect(),
-    })
+    };
+    Ok((schema, version))
 }
 
 /// Inspect the result of a validated form-edit plan.
@@ -144,6 +160,10 @@ pub fn inspect(
 /// Returns a malformed XML error if its input is not parseable.
 pub fn inspect_draft(input: &str, writable: bool) -> Result<FormDraftSchema, FormEditError> {
     let document = document::xml(input)?;
+    Ok(draft_schema(&document, writable))
+}
+
+fn draft_schema(document: &roxmltree::Document<'_>, writable: bool) -> FormDraftSchema {
     let nodes = document
         .root_element()
         .descendants()
@@ -205,11 +225,11 @@ pub fn inspect_draft(input: &str, writable: bool) -> Result<FormDraftSchema, For
             })
         })
         .collect();
-    Ok(FormDraftSchema {
+    FormDraftSchema {
         nodes,
         conditional_appearance: appearance::inspect(document.root_element()),
         dynamic_list_appearance: appearance::inspect_lists(document.root_element()),
-    })
+    }
 }
 
 /// Both drag targets and the semantic move planner follow the same parent/child rules.

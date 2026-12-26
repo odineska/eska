@@ -31,6 +31,7 @@ mod standard_attributes;
 mod support;
 mod ws_reference;
 mod xdto;
+mod xml_context;
 pub use super::metadata_disk_cache::DiskCacheStats;
 pub use super::metadata_rename::transaction::RecoveryStatus as RenameRecovery;
 pub use activity::{
@@ -73,6 +74,8 @@ pub use ws_reference::{
     MAX_WSDL_BYTES, WsContract, WsPort, WsReference, WsReferenceError, WsReplacement,
 };
 pub use xdto::{XdtoElementEdit, XdtoProperty, XdtoType, XdtoTypeOperation, XdtoTypes};
+pub use xml_context::XmlContext;
+pub(crate) use xml_context::XmlVersion;
 
 use std::path::Path;
 

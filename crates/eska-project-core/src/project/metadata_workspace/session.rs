@@ -41,6 +41,7 @@ pub struct ProjectSession {
     pub(super) generation: u64,
     /// A root setting belongs to the session even when its descriptor leaves the bounded LRU.
     pub(super) standard_attribute_compatibility: String,
+    pub(super) root_xml: super::xml_context::DescriptorContext,
     /// Only expanded standard groups record their explicitly referenced metadata dependencies.
     pub(super) standard_attribute_dependencies: BTreeMap<ObjectId, BTreeSet<ObjectId>>,
     pub(super) support_rules: super::support::RuleCache,
@@ -69,6 +70,7 @@ impl ProjectSession {
             by_path: BTreeMap::new(),
             generation: 0,
             standard_attribute_compatibility: String::new(),
+            root_xml: super::xml_context::DescriptorContext::default(),
             standard_attribute_dependencies: BTreeMap::new(),
             support_cache: None,
             support_descriptors: super::support::SupportDescriptors::default(),
@@ -419,6 +421,12 @@ impl ProjectSession {
             self.nodes.insert(node.id.clone(), node);
         }
         self.retain_objects(&parsed)?;
+        if id == self.source.root().id() {
+            self.root_xml = super::xml_context::DescriptorContext::from_descriptor(
+                &parsed,
+                self.project().configuration().project_type(),
+            );
+        }
         self.standard_attribute_compatibility = compatibility;
         Ok(())
     }

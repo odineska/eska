@@ -340,3 +340,6 @@ mod external_html_template;
 
 #[path = "server/style_color.rs"]
 mod style_color;
+
+#[path = "server/xml_context.rs"]
+mod xml_context;

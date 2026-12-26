@@ -54,6 +54,21 @@ impl ProjectSession {
         choice_links: bool,
         choice_link_adds: bool,
     ) -> Result<FormEditSchema, FormEditError> {
+        self.form_edit_schema_with_context(form, use_always, choice_links, choice_link_adds)
+            .map(|(schema, _)| schema)
+    }
+
+    /// Include observations from the verified form payload and its current project.
+    ///
+    /// # Errors
+    /// Returns the usual form authoring inspection errors.
+    pub fn form_edit_schema_with_context(
+        &mut self,
+        form: &ObjectId,
+        use_always: bool,
+        choice_links: bool,
+        choice_link_adds: bool,
+    ) -> Result<(FormEditSchema, super::XmlContext), FormEditError> {
         let mut current = self.form_authoring_current()?;
         let (path, input) = current.form_authoring_source(form)?;
         // The isolated reader must resolve current ownership, paths and policy. Its
@@ -61,7 +76,9 @@ impl ProjectSession {
         current.swap_support_parses(self);
         let writable = current.form_authoring_writable(form, &path);
         current.swap_support_parses(self);
-        let mut schema = metadata_form_edit::inspect(form, path, &input, writable?)?;
+        let (mut schema, version) =
+            metadata_form_edit::inspect_with_version(form, path, &input, writable?)?;
+        let context = current.form_xml_context(form, version);
         if use_always
             && schema.writable
             && let Some(owner) = current.form_use_always_paths(form, &input)
@@ -83,7 +100,7 @@ impl ProjectSession {
                 .form_choice_link_adds(form, &input, None)
                 .map_or_default(|(choices, _)| choices);
         }
-        Ok(schema)
+        Ok((schema, context))
     }
 
     /// Export selected elements and the bindings to review before a cross-form paste.

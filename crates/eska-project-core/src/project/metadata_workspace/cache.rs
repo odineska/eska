@@ -53,6 +53,10 @@ pub(super) struct DescriptorCache {
 }
 
 impl DescriptorCache {
+    pub(super) fn peek(&self, path: &std::path::Path) -> Option<&ParsedDescriptor> {
+        self.entries.get(path).map(|entry| entry.parsed.as_ref())
+    }
+
     /// Reuse summaries from complete entries, but upgrade summary-only data for properties.
     fn get(&mut self, path: &PathBuf, mode: PropertiesMode) -> Option<Arc<ParsedDescriptor>> {
         let entry = self.entries.get_mut(path)?;

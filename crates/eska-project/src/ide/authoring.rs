@@ -7,7 +7,7 @@ use eska_project_core::project::{
     metadata_edit::snapshot_bytes,
     metadata_form_edit::{FormEditError, FormEditPlan, FormEditResult, FormEditSchema},
     metadata_objects::{ObjectError, ObjectPlan, ObjectRequest, ObjectResult, ObjectSchema},
-    metadata_workspace::{PropertyEditError, RoleRights},
+    metadata_workspace::{PropertyEditError, RoleRights, XmlContext},
 };
 use serde_json::{Value, json};
 
@@ -90,12 +90,17 @@ pub fn object_schema_for(
     minor: u32,
 ) -> Result<Value, Value> {
     use eska_project_core::project::metadata_objects::ObjectInitialChoices;
-    let schema = project.object_schema(parent).map_err(object_failure)?;
+    let (schema, context) = project
+        .object_schema_with_context(parent)
+        .map_err(object_failure)?;
     let mut result = object_schema(labels, &schema, minor);
+    if minor >= super::XML_CONTEXT_MINOR {
+        result["xmlContext"] = json!(context);
+    }
     if let Some(kind) = kind {
         let fields = project
             .object_initial_fields(parent, kind)
-            .map_err(object_failure)?;
+            .map_err(|error| schema_failure(error, &result))?;
         if let Some(variant) =
             eska_project_core::project::metadata_objects::object_creation_variant(kind)
         {
@@ -151,6 +156,17 @@ pub fn object_schema_for(
         }).collect::<Vec<_>>());
     }
     Ok(result)
+}
+
+pub fn schema_failure(error: ObjectError, schema: &Value) -> Value {
+    if !matches!(error, ObjectError::Unsupported(_)) {
+        return object_failure(error);
+    }
+    let mut failure = object_failure(error);
+    if let Some(context) = schema.get("xmlContext") {
+        failure["data"]["details"]["xmlContext"] = context.clone();
+    }
+    failure
 }
 
 pub fn object_plan(plan: &ObjectPlan) -> Value {
@@ -241,8 +257,16 @@ pub fn object_failure(error: ObjectError) -> Value {
     }
 }
 
-pub fn form_schema(labels: &Labels, schema: &FormEditSchema, minor: u32) -> Value {
+pub fn form_schema(
+    labels: &Labels,
+    schema: &FormEditSchema,
+    context: &XmlContext,
+    minor: u32,
+) -> Value {
     let mut result = json!(schema);
+    if minor >= super::XML_CONTEXT_MINOR {
+        result["xmlContext"] = json!(context);
+    }
     for (index, kind) in schema.element_kinds.iter().enumerate() {
         result["elementKinds"][index]["catalog"] = form_catalog(labels, &kind.catalog);
     }

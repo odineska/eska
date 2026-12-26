@@ -47,7 +47,25 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     let list_ru = call(root, &["list", "--lang", "ru"], None, true);
     assert_eq!(list, list_ru);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 13);
+    let creation = tools
+        .iter()
+        .find(|tool| tool["name"] == "metadata.create_schema")
+        .unwrap();
+    assert_eq!(creation["effect"], "read");
+    assert_eq!(creation["requiresAllowWrite"], false);
+    assert_eq!(creation["inputSchema"]["required"], json!(["owner"]));
+    assert_eq!(
+        creation["inputSchema"]["properties"]["kind"]["enum"],
+        json!(["attribute", "resource", "dimension", "table-part"])
+    );
+    let invalid = call(
+        root,
+        &["call", "metadata.create_schema"],
+        Some(&json!({"owner":"document:Sale","kind":"queue"})),
+        false,
+    );
+    assert_eq!(invalid["error"]["kind"], "invalid_field");
     assert!(
         tools
             .iter()
@@ -109,6 +127,14 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         true,
     );
     assert!(schema["result"]["requestSchemas"]["create"].is_object());
+    assert_eq!(
+        schema["result"]["xmlContext"]["rootXmlStatus"],
+        "unavailable"
+    );
+    assert_eq!(
+        schema["result"]["xmlContext"]["rootXmlVersion"],
+        Value::Null
+    );
     for (kind, name, path) in [
         ("Configuration", "Demo", source.join("Configuration.xml")),
         ("Catalog", "Клиенты", source.join("Catalogs/Клиенты.xml")),
@@ -164,6 +190,22 @@ fn edit_catalog_comment(root: &std::path::Path) {
     );
     let id = list["result"]["objects"][0]["id"]["objectId"].clone();
     assert_eq!(id, "catalog:Клиенты");
+    let creation = call(
+        root,
+        &["call", "metadata.create_schema"],
+        Some(&json!({"owner":id,"kind":"attribute"})),
+        true,
+    );
+    let parent = call(
+        root,
+        &["call", "metadata.object_schema"],
+        Some(&json!({"parent":id})),
+        true,
+    );
+    let context = &creation["result"]["xmlContext"];
+    assert_eq!(context["rootXmlVersion"], "2.20");
+    assert_eq!(context["targetXmlVersion"], "2.20");
+    assert_eq!(context, &parent["result"]["xmlContext"]);
     let inspect = call(
         root,
         &["call", "metadata.inspect"],
@@ -246,6 +288,8 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
         true,
     );
     let contract = &schema["result"]["requestSchemas"]["form-edit"];
+    assert_eq!(schema["result"]["xmlContext"]["targetKind"], "formPayload");
+    assert_eq!(schema["result"]["xmlContext"]["targetXmlVersion"], "2.20");
     assert_eq!(contract, object_contract);
     assert!(
         contract["$defs"]["formOperation"]["oneOf"]

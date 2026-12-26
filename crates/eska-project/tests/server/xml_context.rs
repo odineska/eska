@@ -1,0 +1,138 @@
+use super::{Client, Value, fs, json, support};
+
+fn fixture(build: Option<&str>, target_version: &str) -> support::TestDir {
+    let dir = support::TestDir::new();
+    let src = dir.0.join("src");
+    fs::create_dir_all(src.join("Documents/Sale/Forms/Card/Ext")).unwrap();
+    let build = build.map_or_default(|version| format!("[build]\nplatform_version='{version}'\n"));
+    let config = format!("[project]\ntype='configuration'\n{build}");
+    fs::write(dir.0.join("eska.toml"), config).unwrap();
+    for (path, tag, name, uuid, version, properties, children) in [
+        (
+            "Configuration.xml",
+            "Configuration",
+            "Demo",
+            "11111111-1111-4111-8111-111111111111",
+            "2.20",
+            "",
+            "<Document>Sale</Document>",
+        ),
+        (
+            "Documents/Sale.xml",
+            "Document",
+            "Sale",
+            "22222222-2222-4222-8222-222222222222",
+            target_version,
+            "",
+            "<Form>Card</Form>",
+        ),
+        (
+            "Documents/Sale/Forms/Card.xml",
+            "Form",
+            "Card",
+            "33333333-3333-4333-8333-333333333333",
+            "2.20",
+            "<FormType>Managed</FormType>",
+            "",
+        ),
+    ] {
+        fs::write(src.join(path), format!("<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='{version}'><{tag} uuid='{uuid}'><Properties><Name>{name}</Name>{properties}</Properties><ChildObjects>{children}</ChildObjects></{tag}></MetaDataObject>")).unwrap();
+    }
+    fs::write(
+        src.join("Documents/Sale/Forms/Card/Ext/Form.xml"),
+        "<Form xmlns='http://v8.1c.ru/8.3/xcf/logform' version='2.22'><ChildItems/></Form>",
+    )
+    .unwrap();
+    dir
+}
+
+fn connect(client: &mut Client, dir: &support::TestDir, minor: u32, writable: bool) -> Value {
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"xml-context-test","version":"1"},"allowPropertyEdits":writable}));
+    let opened = client.request("workspace/open", &json!({"start":{"value":dir.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &opened["projects"][0];
+    json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"]})
+}
+
+fn assert_context(value: &Value, minor: u32, target: &str, origin: &str) {
+    if minor == 133 {
+        assert!(value.get("xmlContext").is_none(), "{value}");
+    } else {
+        let context = &value["xmlContext"];
+        assert_eq!(context["rootXmlVersion"], "2.20", "{value}");
+        assert_eq!(context["targetXmlVersion"], target, "{value}");
+        assert_eq!(context["mixedXml"], target != "2.20", "{value}");
+        assert_eq!(context["profileOrigin"], origin, "{value}");
+    }
+}
+
+#[test]
+fn schema_xml_context_respects_minor_profile_origin_and_read_only_permissions() {
+    for (minor, writable, build, origin, target) in [
+        (133, true, Some("8.3.27.2342"), "configured", "2.20"),
+        (134, false, Some("8.3.27.2342"), "configured", "2.21"),
+        (134, true, None, "fallbackMissing", "2.20"),
+        (134, true, Some("8.9.1.1"), "fallbackUnknown", "2.21"),
+    ] {
+        let dir = fixture(build, target);
+        let mut client = Client::new(&dir.0, "en");
+        let context = connect(&mut client, &dir, minor, writable);
+        for (method, key, id, expected) in [
+            ("metadata/objectSchema", "parent", "document:Sale", target),
+            ("metadata/creationSchema", "owner", "document:Sale", target),
+            (
+                "metadata/formEditSchema",
+                "form",
+                "document:Sale/form:Card",
+                "2.22",
+            ),
+        ] {
+            let mut args = context.clone();
+            args[key] = json!(id);
+            let schema = client.request(method, &args);
+            assert_context(&schema, minor, expected, origin);
+            if !writable {
+                if method == "metadata/objectSchema" {
+                    assert_eq!(schema["operations"], json!([]));
+                } else {
+                    assert_eq!(schema["writable"], false);
+                }
+            }
+        }
+        if !writable {
+            for method in [
+                "metadata/applyObject",
+                "metadata/create",
+                "metadata/applyFormEdit",
+            ] {
+                assert_eq!(
+                    client.response(method, &context)["error"]["data"]["kind"],
+                    "property_read_only"
+                );
+            }
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn unsupported_queue_includes_xml_context_since_minor_134() {
+    let dir = fixture(Some("8.3.27.2342"), "2.20");
+    for minor in [133, 134] {
+        let mut client = Client::new(&dir.0, "en");
+        let mut args = connect(&mut client, &dir, minor, true);
+        args["kind"] = json!("Queue");
+        let response = client.response("metadata/objectSchema", &args);
+        let error = &response["error"]["data"];
+        assert_eq!(error["kind"], "object_unsupported");
+        if minor == 133 {
+            assert_eq!(error["details"], json!({"metadataKind":"Queue"}));
+        } else {
+            assert_eq!(error["details"]["xmlContext"]["rootXmlVersion"], "2.20");
+            assert_eq!(
+                error["details"]["xmlContext"]["targetXmlStatus"],
+                "unavailable"
+            );
+        }
+        client.finish();
+    }
+}

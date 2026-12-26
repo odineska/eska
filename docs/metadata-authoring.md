@@ -84,6 +84,91 @@ eska metadata inspect --object 'document:ВыдачаЗайма'
 привязку. Для обычной таблицы `requiredProperties` остаётся совместимой
 со старыми клиентами.
 
+## Контекст Designer XML
+
+В JSON-ответах `object-schema`, `create-schema` и `form-schema` поле
+`result.xmlContext` разделяет наблюдения из XML и настройки проекта.
+Например, так можно проверить владельца перед созданием реквизита:
+
+```sh
+eska metadata create-schema --owner 'document:Заявка' | jq '.result.xmlContext'
+```
+
+```json
+{
+  "sourceFormat": "designer-xml",
+  "rootXmlVersion": "2.20",
+  "rootXmlStatus": "known",
+  "targetKind": "objectDescriptor",
+  "targetXmlVersion": "2.22",
+  "targetXmlStatus": "known",
+  "mixedXml": true,
+  "configuredPlatformVersion": "8.5.4.2072",
+  "compatibilityMode": "Version8_3_27",
+  "compatibilityModeStatus": "observed",
+  "editingProfile": "8.5.4",
+  "profileOrigin": "configured"
+}
+```
+
+`rootXmlVersion` читается из атрибута `version` корневого дескриптора.
+Значение `targetXmlVersion` зависит от запроса.
+
+| Запрос | `targetKind` | Источник |
+| --- | --- | --- |
+| `object-schema` в корне конфигурации | `null` | У создаваемого объекта пока нет файла |
+| `object-schema --parent ID`, `create-schema --owner ID` | `objectDescriptor` | Физический дескриптор существующего владельца, в том числе для встроенного объекта |
+| `form-schema --form ID` | `formPayload` | Корневой элемент `Form` в `Ext/Form.xml` из снимка формы |
+
+Для формы отдельно выдаются `formDescriptorXml` (дескриптор самой формы)
+и, если у формы есть родитель, `formOwnerXml` (например, документ).
+Оба поля имеют вид `{"version":"2.20","status":"known"}`.
+`mixedXml:true` означает, что хотя бы две из показанных версий различаются.
+`false` требует совпадения всех применимых версий. Если сравнение невозможно
+или отдельная цель не выбрана, значение равно `null`. Проверка локальна,
+остальные файлы выгрузки не обходятся.
+
+`rootXmlStatus`, `targetXmlStatus` и вложенные `status` имеют общие значения.
+
+| Статус | Значение |
+| --- | --- |
+| `known` | Встречается в поддержанных сценариях Designer XML 2.20, 2.21 или 2.22 |
+| `unsupported` | Другая числовая версия вида `N.N`, исходное значение сохранено |
+| `missing` | В прочитанном XML нет атрибута `version` |
+| `malformed` | Значение не соответствует формату или превышает 32 байта |
+| `unavailable` | Надёжного наблюдения нет, например дескриптор вытеснен из кеша или не совпадает со снимком владельца |
+
+При последних трёх статусах версия равна `null`. Для объекта `Command`
+она недоступна, поскольку выбор между отдельным файлом и встроенным
+описанием потребовал бы дополнительной проверки путей. Нечитаемый обязательный
+файл и нарушение структуры XML по-прежнему приводят к ошибке команды.
+В пустом каркасе `object-schema` показывает настройки проекта, версии XML
+ещё недоступны. Статическая `create-schema` без `--owner` не открывает проект.
+В ней обе версии и профиль недоступны, `profileOrigin` равен `unavailable`.
+
+`configuredPlatformVersion` сохраняет серию или полную сборку из
+`build.platform_version`, при отсутствии настройки возвращается `null`.
+`compatibilityMode` берётся из единственного скалярного `CompatibilityMode`
+корня, в расширении — `ConfigurationExtensionCompatibilityMode`.
+При `compatibilityModeStatus: "observed"` сохраняется исходный токен,
+включая `DontUse`. Отсутствие поля даёт `missing`, отсутствие контекста,
+неоднозначное или нечитаемое значение даёт `unavailable`. В последних
+двух случаях `compatibilityMode` равен `null`.
+
+`editingProfile` обозначает каталог редактирования свойств.
+Для серий 8.3.27, 8.5.1 и 8.5.4 `profileOrigin` равен `configured`.
+Без настройки или при пустой строке (`fallbackMissing`) и при неизвестной серии
+(`fallbackUnknown`) используется базовый каталог 8.3.27. Некорректную
+настройку манифеста по-прежнему отклоняет загрузчик.
+
+Ни профиль, ни целевая платформа не доказывают совместимость XML.
+Для конкретной операции проверяйте `kinds`, `operations`, `writable`,
+варианты выбранной схемы и результат предпросмотра. Например, для
+`object-schema --kind queue` при недоступном виде ошибка
+`object_unsupported` сохраняет `details.metadataKind` и сообщает
+`error.details.xmlContext`, если схема владельца получена.
+Версии конверта `schema_version` и схемы `schemaVersion` остались равны 1.
+
 ## Создать цвет палитры
 
 В основной конфигурации с Designer XML 2.21 или 2.22:
@@ -780,6 +865,17 @@ eska tools list
 printf '%s\n' '{"kind":"catalog"}' | eska tools call metadata.object_schema
 printf '%s\n' '{"kind":"catalog","search":"Клиенты"}' | eska tools call metadata.list
 printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata.inspect
+```
+
+Три операции чтения возвращают [контекст XML](#контекст-designer-xml).
+У `metadata.object_schema` необязательно поле `parent`, а
+`metadata.form_schema` требует `formId`. Для выбора типа дочернего элемента
+вызовите `metadata.create_schema` с обязательным `owner` и необязательным
+`kind` (`attribute`, `dimension`, `resource` или `table-part`).
+
+```sh
+printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
+  eska tools call metadata.create_schema | jq '.result.xmlContext'
 ```
 
 Создание выполняется в два вызова. Вход для `metadata.create_preview` берётся

@@ -109,6 +109,23 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
     result
 }
 
+pub fn schema_for(
+    labels: &Labels,
+    project: &ProjectSession,
+    owner: &ObjectId,
+    kind: Option<CreationKind>,
+    minor: u32,
+) -> Result<Value, Value> {
+    let (value, context) = project
+        .creation_schema_with_context(owner, kind)
+        .map_err(failure)?;
+    let mut result = schema(labels, &value);
+    if minor >= super::XML_CONTEXT_MINOR {
+        result["xmlContext"] = json!(context);
+    }
+    Ok(result)
+}
+
 /// Preview exposes computed replacements; only its typed prepared input can be applied.
 pub fn plan(value: &CreationPlan) -> Value {
     json!({
@@ -179,16 +196,13 @@ pub(super) fn query(
     project: &mut ProjectSession,
     method: &str,
     args: &Value,
+    minor: u32,
 ) -> Result<Value, Value> {
     match method {
         "metadata/creationSchema" => {
             let owner: ObjectId = params::decode(&args["owner"])?;
-            let result = if let Some(kind) = args.get("kind") {
-                project.creation_schema_for_kind(&owner, params::decode(kind)?)
-            } else {
-                project.creation_schema(&owner)
-            };
-            result.map(|value| schema(labels, &value)).map_err(failure)
+            let kind = args.get("kind").map(params::decode).transpose()?;
+            schema_for(labels, project, &owner, kind, minor)
         }
         "metadata/previewCreate" => {
             let request: CreateRequest = params::decode(&args["request"])?;

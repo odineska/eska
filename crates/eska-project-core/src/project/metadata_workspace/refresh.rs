@@ -288,6 +288,7 @@ impl ProjectSession {
         self.fingerprints.remove(self.source.descriptor());
         self.by_path.clear();
         if let Err(error) = self.expand(&owner) {
+            self.root_xml = super::xml_context::DescriptorContext::default();
             self.nodes = old_nodes;
             self.objects = old_objects;
             self.expanded = old_expanded;
