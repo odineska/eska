@@ -63,10 +63,13 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
             .collect(),
     );
     result["dateFractions"] = json!(
-        [("date", "Date"), ("time", "Time"), ("dateTime", "DateTime"),]
-            .into_iter()
-            .map(|(value, token)| json!({"value":value,
-        "caption":enum_caption(labels,"DateFractions",token)}))
+        value
+            .date_fractions
+            .iter()
+            .map(|fraction| json!({
+                "value":fraction,
+                "caption":enum_caption(labels,"DateFractions",fraction.designer_token())
+            }))
             .collect::<Vec<_>>()
     );
     result["allowedLength"] = json!(

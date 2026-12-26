@@ -296,7 +296,7 @@ fn fill_type(args: &mut AddArgs, schema: &CreationSchema, locale: &Localizer) ->
             *non_negative,
         ),
         CreateType::Date { fractions } if args.type_args.date_fractions.is_none() => {
-            fill_date(args, locale, *fractions)
+            fill_date(args, locale, schema.capabilities.date_fractions, *fractions)
         }
         CreateType::Boolean { .. }
         | CreateType::Uuid {}
@@ -383,19 +383,19 @@ fn fill_number(
 fn fill_date(
     args: &mut AddArgs,
     locale: &Localizer,
+    allowed: &[DateFractions],
     fractions: DateFractions,
 ) -> Result<(), Value> {
-    let default = match fractions {
-        DateFractions::Date => "Date",
-        DateFractions::Time => "Time",
-        DateFractions::DateTime => "DateTime",
-    };
+    if allowed.len() == 1 {
+        return Ok(());
+    }
+    let values: Vec<_> = allowed.iter().map(|value| value.designer_token()).collect();
     let selected = enum_choice(
         locale,
         "platform-property-core-DateFractions",
         "DateFractions",
-        &["Date", "Time", "DateTime"],
-        default,
+        &values,
+        fractions.designer_token(),
     )?;
     args.type_args.date_fractions = Some(match selected.as_str() {
         "Date" => ArgumentDate::Date,

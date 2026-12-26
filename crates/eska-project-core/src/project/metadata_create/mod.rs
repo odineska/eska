@@ -53,6 +53,18 @@ pub enum DateFractions {
     DateTime,
 }
 
+impl DateFractions {
+    /// Designer XML and platform captions use the same spelling.
+    #[must_use]
+    pub const fn designer_token(self) -> &'static str {
+        match self {
+            Self::Date => "Date",
+            Self::Time => "Time",
+            Self::DateTime => "DateTime",
+        }
+    }
+}
+
 pub use wire_type::CreateType;
 
 mod wire_type {
@@ -245,6 +257,9 @@ pub struct CreationCapabilities {
     pub owner_kinds: Vec<MetadataKind>,
     pub kinds: Vec<CreationKind>,
     pub primitive_types: Vec<CreationTypeChoice>,
+    /// Qualifiers for the date choice. The wire format also includes localized captions.
+    #[serde(skip)]
+    pub date_fractions: &'static [DateFractions],
     /// Whether fixed-length strings are verified for this owner profile.
     pub string_fixed_supported: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]

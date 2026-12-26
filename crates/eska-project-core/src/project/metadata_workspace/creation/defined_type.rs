@@ -12,7 +12,8 @@ use crate::project::{
     ProjectType,
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
-        CreationReference, CreationTypeChoice, MD, SameFamilyReferenceCombination, XS,
+        CreationReference, CreationTypeChoice, DateFractions, MD, SameFamilyReferenceCombination,
+        XS,
     },
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -101,19 +102,21 @@ pub(super) enum DefinedTypeProfile {
     SecondIndependentDimension220(bool, bool),
     SecondIndependentResource220(bool),
     SecondRecorderResource220(bool),
-    SecondIndependentAttribute220(bool),
-    DirectPeriodicAttribute220(PeriodicAttributeTypes),
+    PeriodicAttribute220(PeriodicAttributeTypes),
     AttributeCatalogReference222,
     IndependentRegisterReference222,
     IndependentRegisterResource222,
     DayRecorderResource222,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PeriodicAttributeTypes {
-    VariableString,
-    Catalog,
-    VariableStringOrCatalog,
+// Permissions belong to the Attribute profile. A matching resource or dimension
+// profile does not qualify a register for any of these choices.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct PeriodicAttributeTypes {
+    variable_string: bool,
+    catalog: bool,
+    named_catalog_pair: bool,
+    dates: &'static [DateFractions],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,7 +141,14 @@ impl DefinedTypeProfile {
     }
 
     // Discovery and plan validation use the same owner and root version checks.
-    pub(super) const fn supports_register_primitive(self, value: &CreateType) -> bool {
+    pub(super) fn supports_register_primitive(self, value: &CreateType) -> bool {
+        if let Self::PeriodicAttribute220(types) = self {
+            return match value {
+                CreateType::String { fixed: false, .. } => types.variable_string,
+                CreateType::Date { fractions } => types.dates.contains(fractions),
+                _ => false,
+            };
+        }
         let full = self.has_full_primitive_set();
         let recorder = matches!(
             self,
@@ -152,21 +162,27 @@ impl DefinedTypeProfile {
                     | Self::SecondIndependentResource220(true)
                     | Self::DirectIndependentPeriodicResource220
             );
-        let periodic_attribute = matches!(
-            self,
-            Self::SecondIndependentAttribute220(true)
-                | Self::DirectPeriodicAttribute220(
-                    PeriodicAttributeTypes::VariableString
-                        | PeriodicAttributeTypes::VariableStringOrCatalog
-                )
-        );
         match value {
             CreateType::Boolean {} | CreateType::Number { .. } => full || resource,
-            CreateType::String { fixed, .. } => {
-                full || (!*fixed && (resource || periodic_attribute))
-            }
+            CreateType::String { fixed, .. } => full || (!*fixed && resource),
             CreateType::Date { .. } => full || recorder,
             _ => false,
+        }
+    }
+
+    pub(super) fn configure_attribute_dates(self, capabilities: &mut CreationCapabilities) {
+        if let Self::PeriodicAttribute220(types) = self
+            && let Some(first) = types.dates.first()
+        {
+            capabilities.date_fractions = types.dates;
+            // Keep the general DateTime default whenever the owner allows it.
+            for choice in &mut capabilities.primitive_types {
+                if let CreateType::Date { fractions } = &mut choice.default
+                    && !types.dates.contains(fractions)
+                {
+                    *fractions = *first;
+                }
+            }
         }
     }
 
@@ -174,7 +190,10 @@ impl DefinedTypeProfile {
         !matches!(
             self,
             Self::DirectRecorderDimension220
-                | Self::DirectPeriodicAttribute220(_)
+                | Self::PeriodicAttribute220(PeriodicAttributeTypes {
+                    named_catalog_pair: false,
+                    ..
+                })
                 | Self::DirectIndependentPeriodicResource220
                 | Self::DirectIndependentPeriodicDimension220
         )
@@ -272,9 +291,7 @@ impl DefinedTypeProfile {
             ],
             Self::RecorderDimension220(_, true)
             | Self::DirectRecorderDimension220
-            | Self::DirectPeriodicAttribute220(
-                PeriodicAttributeTypes::Catalog | PeriodicAttributeTypes::VariableStringOrCatalog,
-            )
+            | Self::PeriodicAttribute220(PeriodicAttributeTypes { catalog: true, .. })
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
             | Self::SecondIndependentDimension220(_, true)
@@ -317,8 +334,7 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentDimension220(..)
             | Self::SecondIndependentResource220(_)
             | Self::SecondRecorderResource220(_)
-            | Self::SecondIndependentAttribute220(_)
-            | Self::DirectPeriodicAttribute220(_)
+            | Self::PeriodicAttribute220(_)
             | Self::DirectRegisterAttribute220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
@@ -524,9 +540,15 @@ impl ProjectSession {
             [value] if profile.is_some_and(|profile| profile.supports_register_primitive(value))
         );
         if !direct_reference && !direct_primitive {
+            let reason = match (profile, request.types.as_slice()) {
+                (Some(DefinedTypeProfile::PeriodicAttribute220(_)), [CreateType::Date { .. }]) => {
+                    "unsupported_type"
+                }
+                _ => "unknown_reference",
+            };
             return Err(CreationError::Invalid {
                 field: "types",
-                reason: "unknown_reference",
+                reason,
             });
         }
         if profile == Some(DefinedTypeProfile::DirectRegisterDimension220)
@@ -1180,7 +1202,10 @@ fn reference_members<'a>(
             exact_reference_family_members(description, MetadataKind::Catalog, &[5])
         }
         DefinedTypeProfile::DirectRecorderDimension220
-        | DefinedTypeProfile::DirectPeriodicAttribute220(_)
+        | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
+            named_catalog_pair: false,
+            ..
+        })
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentResource220(..) => None,
@@ -1192,9 +1217,10 @@ fn reference_members<'a>(
             exact_reference_family_members(description, MetadataKind::Catalog, &[1])
         }
         DefinedTypeProfile::MonthIndependentDimension220(_)
-        | DefinedTypeProfile::SecondIndependentAttribute220(_) => {
-            exact_reference_family_members(description, MetadataKind::Catalog, &[2])
-        }
+        | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
+            named_catalog_pair: true,
+            ..
+        }) => exact_reference_family_members(description, MetadataKind::Catalog, &[2]),
         DefinedTypeProfile::RegisterAttribute220
         | DefinedTypeProfile::DirectRegisterAttribute220 => {
             register_attribute_reference_members(description)
@@ -1495,33 +1521,61 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         value("EnableTotalsSliceFirst")?,
         value("EnableTotalsSliceLast")?,
     );
-    // The two native matrices overlap only on four profiles. Neither implies the other.
+    let string = PeriodicAttributeTypes {
+        variable_string: true,
+        ..PeriodicAttributeTypes::default()
+    };
+    let string_and_catalog = PeriodicAttributeTypes {
+        catalog: true,
+        ..string
+    };
     let types = match flags {
         ("Independent", "Second", "false", "false", "false") => {
-            // Preserve the existing named pair of catalog references and its version checks.
-            return Some(DefinedTypeProfile::SecondIndependentAttribute220(root_220));
+            // The pre-existing named catalog pair has its own version checks.
+            PeriodicAttributeTypes {
+                named_catalog_pair: true,
+                variable_string: root_220,
+                dates: if root_220 {
+                    &[DateFractions::DateTime]
+                } else {
+                    &[]
+                },
+                ..PeriodicAttributeTypes::default()
+            }
         }
         _ if !root_220 => return None,
-        ("Independent", "Second" | "Month", "true", "false", "false")
-        | ("Independent", "Day", "false", "false", "false") => {
-            PeriodicAttributeTypes::VariableString
+        ("Independent", "Second", "true", "false", "false") => string,
+        ("Independent", "Month", "true", "false", "false")
+        | ("Independent", "Day", "false", "false", "false") => PeriodicAttributeTypes {
+            dates: &[DateFractions::Date],
+            ..string
+        },
+        ("Independent", "Quarter", "true", "false", "false") => PeriodicAttributeTypes {
+            dates: &[DateFractions::Date],
+            ..PeriodicAttributeTypes::default()
+        },
+        ("Independent", "Day", "true", "false", "false") => PeriodicAttributeTypes {
+            dates: &[DateFractions::DateTime],
+            ..string_and_catalog
+        },
+        ("RecorderSubordinate", "RecorderPosition", "false", "false", "false") => {
+            PeriodicAttributeTypes {
+                dates: &[DateFractions::Date, DateFractions::DateTime],
+                ..string_and_catalog
+            }
         }
-        ("Independent", "Day", "true", "false", "false")
-        | (
-            "RecorderSubordinate",
-            "Day" | "Month" | "RecorderPosition",
-            "false",
-            "false",
-            "false",
-        ) => PeriodicAttributeTypes::VariableStringOrCatalog,
+        ("RecorderSubordinate", "Day" | "Month", "false", "false", "false") => string_and_catalog,
         ("RecorderSubordinate", "Second", "false", "false", "false")
         | ("RecorderSubordinate", "RecorderPosition", "false", "true", "false")
         | ("RecorderSubordinate", "RecorderPosition", "false", "false", "true") => {
-            PeriodicAttributeTypes::Catalog
+            PeriodicAttributeTypes {
+                catalog: true,
+                ..PeriodicAttributeTypes::default()
+            }
         }
         _ => return None,
     };
-    Some(DefinedTypeProfile::DirectPeriodicAttribute220(types))
+    Some(DefinedTypeProfile::PeriodicAttribute220(types))
 }
 
 fn periodic_resource_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
@@ -1730,8 +1784,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::SecondIndependentDimension220(..)
         | DefinedTypeProfile::SecondIndependentResource220(_)
         | DefinedTypeProfile::SecondRecorderResource220(_)
-        | DefinedTypeProfile::SecondIndependentAttribute220(_)
-        | DefinedTypeProfile::DirectPeriodicAttribute220(_)
+        | DefinedTypeProfile::PeriodicAttribute220(_)
         | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
@@ -1908,6 +1961,35 @@ fn plain_children(node: Node<'_, '_>, count: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_attribute_dates_keep_named_and_direct_permissions_separate() {
+        let xml = format!(
+            r#"<InformationRegister xmlns="{MD}"><Properties>
+                <WriteMode>Independent</WriteMode>
+                <InformationRegisterPeriodicity>Second</InformationRegisterPeriodicity>
+                <MainFilterOnPeriod>false</MainFilterOnPeriod>
+                <EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>
+                <EnableTotalsSliceLast>false</EnableTotalsSliceLast>
+            </Properties></InformationRegister>"#
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        for root_220 in [false, true] {
+            let profile = periodic_attribute_profile(doc.root_element(), root_220).unwrap();
+            assert!(profile.has_named_types());
+            assert_eq!(profile.direct_reference_kinds(), []);
+            for fractions in [
+                DateFractions::Date,
+                DateFractions::Time,
+                DateFractions::DateTime,
+            ] {
+                assert_eq!(
+                    profile.supports_register_primitive(&CreateType::Date { fractions }),
+                    root_220 && fractions == DateFractions::DateTime
+                );
+            }
+        }
+    }
 
     #[test]
     fn discovery_batch_rejects_invalid_targets_and_keeps_valid_ones() {

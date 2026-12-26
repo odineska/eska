@@ -61,6 +61,11 @@ pub fn capabilities() -> CreationCapabilities {
         ],
         same_family_reference_combinations: Vec::new(),
         string_fixed_supported: true,
+        date_fractions: &[
+            DateFractions::Date,
+            DateFractions::Time,
+            DateFractions::DateTime,
+        ],
         primitive_types: vec![
             primitive(
                 "string",

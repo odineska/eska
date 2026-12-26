@@ -256,6 +256,9 @@ impl ProjectSession {
         if let Some(profile) = profile.filter(|profile| profile.has_full_primitive_set()) {
             profile.configure_direct_primitives(capabilities);
         } else {
+            if let Some(profile) = profile {
+                profile.configure_attribute_dates(capabilities);
+            }
             capabilities.primitive_types.retain(|choice| {
                 profile.is_some_and(|profile| profile.supports_register_primitive(&choice.default))
             });
