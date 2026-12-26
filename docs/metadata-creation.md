@@ -130,6 +130,25 @@ eska metadata add attribute \
 `DontCheck`. Если после просмотра плана справочник изменился, получите
 новый план и проверьте его перед записью.
 
+Чтобы хранить ссылку на элемент плана видов характеристик (ПВХ), выберите
+в `references[].object` значение `chart-of-characteristic-types:Имя`.
+Для [нового реквизита регистра](metadata-coverage.md#ссылка-на-пвх-в-реквизите-периодического-регистра)
+она доступна при `writable=true`, режиме `RecorderSubordinate`,
+периодичности `RecorderPosition` и выключенных `MainFilterOnPeriod`,
+`EnableTotalsSliceFirst`, `EnableTotalsSliceLast`.
+
+```bash
+eska metadata add attribute \
+  --owner 'information-register:ИсторияОценок' --name ВидОценки \
+  --type reference --reference 'chart-of-characteristic-types:ВидыОценок' \
+  --dry-run --no-input --format json
+```
+
+В плане проверьте единственный тип `cfg:ChartOfCharacteristicTypesRef.ВидыОценок`
+и снимок выбранного ПВХ в `prepared.referenceSnapshots`. Тип
+`cfg:Characteristic.ВидыОценок` описывает возможные значения характеристики
+и для этой операции недоступен.
+
 Для [проверенных сочетаний периода и отбора](metadata-coverage.md#дата-в-реквизите-периодического-регистра)
 можно создать реквизит типа «Дата». Проверьте `writable` и наличие
 `default.kind: "date"` в `capabilities.primitiveTypes` схемы реквизита.

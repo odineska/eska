@@ -1630,7 +1630,11 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
                 boolean: true,
                 dates: &[DateFractions::Date, DateFractions::DateTime],
                 numbers: POSITION,
-                ..string_and_catalog
+                direct_references: &[
+                    MetadataKind::Catalog,
+                    MetadataKind::ChartOfCharacteristicTypes,
+                ],
+                ..string
             }
         }
         ("RecorderSubordinate", "Day", "false", "false", "false") => PeriodicAttributeTypes {
@@ -2097,7 +2101,7 @@ mod tests {
     }
 
     #[test]
-    fn periodic_attribute_boolean_requires_the_exact_native_profile() {
+    fn periodic_attribute_boolean_and_chart_references_require_exact_profiles() {
         for (mode, period, main, allowed) in [
             ("Independent", "Day", false, true),
             ("Independent", "Day", true, true),
@@ -2106,6 +2110,7 @@ mod tests {
             ("Independent", "Second", false, true),
             ("Independent", "Second", true, false),
             ("Independent", "Quarter", true, false),
+            ("Independent", "RecorderPosition", false, false),
             ("RecorderSubordinate", "RecorderPosition", false, true),
             ("RecorderSubordinate", "RecorderPosition", true, false),
             ("RecorderSubordinate", "Day", false, true),
@@ -2129,6 +2134,18 @@ mod tests {
                     assert_eq!(
                         profile.is_some_and(|p| p.supports_register_primitive(&CreateType::Boolean {})),
                         root_220 && allowed && !first && !last,
+                        "{xml}, root_220={root_220}"
+                    );
+                    assert_eq!(
+                        profile.is_some_and(|p| p.supports_direct_field_reference(
+                            MetadataKind::ChartOfCharacteristicTypes
+                        )),
+                        root_220
+                            && mode == "RecorderSubordinate"
+                            && period == "RecorderPosition"
+                            && !main
+                            && !first
+                            && !last,
                         "{xml}, root_220={root_220}"
                     );
                 }

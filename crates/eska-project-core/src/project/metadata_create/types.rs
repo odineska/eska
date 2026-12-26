@@ -15,11 +15,19 @@ pub(super) struct ValidatedTypes {
 
 /// Only combinations verified by native Designer XML 2.20 round-trips are included.
 /// A named type enters the reference choices only after its profile and target are checked.
-fn native_fill_check_types(types: &[CreateType], references: &[MetadataKind]) -> bool {
+fn native_fill_check_types(
+    owner: MetadataKind,
+    types: &[CreateType],
+    references: &[MetadataKind],
+) -> bool {
     use MetadataKind::{Catalog, DefinedType, Document, Enum};
     match (types, references) {
         ([_], [] | [Catalog | Document | Enum | DefinedType])
         | ([_, _], [Catalog, Document | Enum] | [Document | Enum, Catalog]) => true,
+        // Only the verified register profile admits this direct reference.
+        ([_], [MetadataKind::ChartOfCharacteristicTypes]) => {
+            owner == MetadataKind::InformationRegister
+        }
         ([_, _], [Catalog | Enum]) => types
             .iter()
             .any(|value| matches!(value, CreateType::String { fixed: false, .. })),
@@ -28,6 +36,7 @@ fn native_fill_check_types(types: &[CreateType], references: &[MetadataKind]) ->
 }
 
 pub(super) fn validate(
+    owner: MetadataKind,
     request: &CreateRequest,
     references: &[CreationReference],
 ) -> Result<ValidatedTypes, CreationError> {
@@ -105,7 +114,7 @@ pub(super) fn validate(
     }
     Ok(ValidatedTypes {
         keys,
-        native_fill_check: native_fill_check_types(&request.types, &reference_kinds),
+        native_fill_check: native_fill_check_types(owner, &request.types, &reference_kinds),
     })
 }
 

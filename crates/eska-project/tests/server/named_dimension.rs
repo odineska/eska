@@ -1884,7 +1884,7 @@ fn assert_number_schema(schema: &serde_json::Value, tuples: &[(u32, u32, bool)],
     }
 }
 
-fn reviewed_number_output(before: &str, plan: &serde_json::Value) -> String {
+fn reviewed_attribute_output(before: &str, plan: &serde_json::Value) -> String {
     let mut expected = before.to_owned();
     let changes = plan["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1);
@@ -1963,7 +1963,7 @@ fn periodic_attribute_numbers_discover_exact_tuples_and_apply_reviewed_bytes() {
                 args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":name,"types":[number_type(digits, fraction, non_negative)]});
                 let plan = client.request("metadata/previewCreate", &args);
                 assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
-                let expected = reviewed_number_output(&before, &plan);
+                let expected = reviewed_attribute_output(&before, &plan);
                 reject_number_plan_tampering(&mut client, &mut args, &plan, &path, &before);
                 let applied = client.request("metadata/create", &args);
                 assert_eq!(applied["uuid"], plan["prepared"]["identity"]["uuid"]);
@@ -2055,4 +2055,104 @@ fn periodic_attribute_numbers_reject_unverified_qualifier_combinations() {
         assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
     }
     client.finish();
+}
+
+#[test]
+fn periodic_characteristic_reference_attribute_replays_exact_plan_on_minors_133_and_134() {
+    const TARGET: &str = "chart-of-characteristic-types:Kinds";
+    for minor in [133, 134] {
+        for flag in [None, Some("MainFilterOnPeriod")] {
+            let (stand, path, before) =
+                periodic_field_fixture("RecorderPosition", "RecorderSubordinate", flag, false);
+            let config = stand.0.join("src/Configuration.xml");
+            fs::write(
+                &config,
+                fs::read_to_string(&config).unwrap().replace(
+                    "<InformationRegister>Codes</InformationRegister>",
+                    "<InformationRegister>Codes</InformationRegister><ChartOfCharacteristicTypes>Kinds</ChartOfCharacteristicTypes>",
+                ),
+            )
+            .unwrap();
+            let target = stand.0.join("src/ChartsOfCharacteristicTypes/Kinds.xml");
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            let original = descriptor(
+                "ChartOfCharacteristicTypes",
+                "55555555-5555-4555-8555-555555555555",
+                "Kinds",
+                "",
+                "",
+            );
+            fs::write(&target, &original).unwrap();
+            let (mut client, mut args) =
+                periodic_attribute_client(&stand, if minor == 133 { "ru" } else { "en" }, minor);
+            let schema = client.request("metadata/creationSchema", &args);
+            assert_eq!(schema["kinds"], json!(["attribute"]));
+            assert_eq!(schema.get("xmlContext").is_some(), minor == 134);
+            let reference = schema["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["object"] == TARGET);
+            assert_eq!(reference.is_some(), flag.is_none());
+            if let Some(reference) = reference {
+                assert_eq!(
+                    reference["key"]["name"],
+                    "ChartOfCharacteristicTypesRef.Kinds"
+                );
+            }
+            let types = json!([{"kind":"reference","object":TARGET}]);
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Kind","types":types});
+            if flag.is_some() {
+                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+                assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+                client.finish();
+                continue;
+            }
+            assert_eq!(schema["writable"], true);
+            for composite in [
+                json!([{"kind":"reference","object":TARGET},{"kind":"reference","object":"catalog:Goods"}]),
+                json!([{"kind":"reference","object":TARGET},{"kind":"boolean"}]),
+            ] {
+                args["request"]["types"] = composite;
+                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+                assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+            }
+            args["request"]["types"] = types;
+            let plan = client.request("metadata/previewCreate", &args);
+            let snapshots = plan["prepared"]["referenceSnapshots"].as_object().unwrap();
+            assert_eq!(snapshots.len(), 1);
+            assert_eq!(
+                snapshots[TARGET],
+                eska_project_core::project::metadata_edit::snapshot(&original)
+            );
+            assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+            let expected = reviewed_attribute_output(&before, &plan);
+            assert!(
+                expected.contains("<v8:Type>cfg:ChartOfCharacteristicTypesRef.Kinds</v8:Type>")
+            );
+            assert!(expected.contains("<FillChecking>DontCheck</FillChecking>"));
+            assert!(expected.contains("<Indexing>DontIndex</Indexing>"));
+            assert_eq!(expected.matches("<v8:Type>").count(), 1);
+            assert!(!expected.contains("cfg:Characteristic.") && !expected.contains("TypeSet"));
+            args["prepared"] = plan["prepared"].clone();
+            fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+            assert!(client.response("metadata/create", &args)["error"].is_object());
+            assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+            fs::write(&target, &original).unwrap();
+            let result = client.request("metadata/create", &args);
+            assert_eq!(result["objectId"], format!("{OWNER}/attribute:Kind"));
+            assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
+            assert_eq!(
+                result["snapshot"],
+                plan["prepared"]["expectedOutputSnapshot"]
+            );
+            assert_eq!(
+                result["snapshot"],
+                eska_project_core::project::metadata_edit::snapshot(&expected)
+            );
+            assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+            assert_eq!(fs::read(&target).unwrap(), original.as_bytes());
+            client.finish();
+        }
+    }
 }

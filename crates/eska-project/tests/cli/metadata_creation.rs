@@ -8288,6 +8288,121 @@ fn periodic_attribute_catalog_reference_guards_owner_root_target_and_saved_plan(
     assert_eq!(fs::read_to_string(&catalog).unwrap(), target);
 }
 
+fn declare_properties_chart(root: &TestDir) -> std::path::PathBuf {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            "<ChartOfCharacteristicTypes>Properties</ChartOfCharacteristicTypes></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    fs::create_dir(source.join("ChartsOfCharacteristicTypes")).unwrap();
+    let chart = source.join("ChartsOfCharacteristicTypes/Properties.xml");
+    fs::write(
+        &chart,
+        descriptor("ChartOfCharacteristicTypes", "Properties", 10, "", ""),
+    )
+    .unwrap();
+    chart
+}
+
+#[test]
+fn periodic_attribute_characteristic_reference_requires_the_declared_own_chart() {
+    const ID: &str = "chart-of-characteristic-types:Properties";
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "RecorderSubordinate",
+        "RecorderPosition",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let undeclared = fs::read_to_string(&config).unwrap();
+    let chart = declare_properties_chart(&root);
+    let target = fs::read_to_string(&chart).unwrap();
+    let declaration = fs::read_to_string(&config).unwrap();
+    let args = direct_register_args("attribute", &["--type", "reference", "--reference", ID]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let plan = json_output(&root, "ru", &args, None, true);
+    let prepared = &plan["result"]["prepared"];
+    let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[ID],
+        eska_project_core::project::metadata_edit::snapshot(&target)
+    );
+    assert!(prepared.get("definedTypeSnapshot").is_none());
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"] = json!({});
+    json_output(&root, "en", &apply, Some(&stripped), false);
+    fs::remove_file(&chart).unwrap();
+    json_output(&root, "ru", &args, None, false);
+    json_output(&root, "en", &apply, Some(&plan), false);
+    fs::write(&chart, &target).unwrap();
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    for (path, invalid) in [
+        (&config, undeclared),
+        (&config, declaration.replace("2.20", "2.22")),
+        (
+            &config,
+            declaration.replace(
+                "</Properties>",
+                "<ExtendedConfigurationObject/></Properties>",
+            ),
+        ),
+        (&chart, target.replace("2.20", "2.22")),
+        (
+            &chart,
+            target.replace("ChartOfCharacteristicTypes", "Catalog"),
+        ),
+        (&chart, target.replace(">Properties<", ">Other<")),
+        (
+            &chart,
+            target.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+        ),
+        (&owner, before.replace("2.20", "2.22")),
+        (&owner, before.replace("RecorderPosition", "Day")),
+        (
+            &owner,
+            before.replace(
+                "EnableTotalsSliceFirst>false",
+                "EnableTotalsSliceFirst>true",
+            ),
+        ),
+        (
+            &owner,
+            before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        ),
+    ] {
+        let original = fs::read_to_string(path).unwrap();
+        assert_ne!(original, invalid);
+        fs::write(path, &invalid).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(path).unwrap(), invalid);
+        fs::write(path, original).unwrap();
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    for kind in ["resource", "dimension"] {
+        let other = direct_register_args(kind, &["--type", "reference", "--reference", ID]);
+        json_output(&root, "ru", &other, None, false);
+    }
+    apply_periodic_attribute(&root, &owner, &before, &plan, None);
+    let published = fs::read(&owner).unwrap();
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read(&owner).unwrap(), published);
+    assert_eq!(fs::read_to_string(chart).unwrap(), target);
+    assert_eq!(fs::read_to_string(config).unwrap(), declaration);
+}
+
 #[test]
 fn periodic_attribute_catalog_references_reject_named_and_compound_types() {
     let root = fixture();
@@ -8302,22 +8417,7 @@ fn periodic_attribute_catalog_references_reject_named_and_compound_types() {
     );
     fs::write(&owner, &before).unwrap();
     declare_reference_members(&root, 1);
-    let source = root.0.join("src");
-    let config = source.join("Configuration.xml");
-    fs::write(
-        &config,
-        fs::read_to_string(&config).unwrap().replace(
-            "</ChildObjects>",
-            "<ChartOfCharacteristicTypes>Properties</ChartOfCharacteristicTypes></ChildObjects>",
-        ),
-    )
-    .unwrap();
-    fs::create_dir(source.join("ChartsOfCharacteristicTypes")).unwrap();
-    fs::write(
-        source.join("ChartsOfCharacteristicTypes/Properties.xml"),
-        descriptor("ChartOfCharacteristicTypes", "Properties", 10, "", ""),
-    )
-    .unwrap();
+    declare_properties_chart(&root);
     for id in [
         "document:Sale",
         "enum:Status",
@@ -8445,7 +8545,7 @@ fn periodic_attribute_dates_expose_only_native_fractions_and_apply_exact_plans()
                     plan["result"]["prepared"]["request"]["types"],
                     json!([{"kind":"date","fractions":fraction}])
                 );
-                apply_periodic_scalar(&root, &owner, &before, &plan, Some(token));
+                apply_periodic_attribute(&root, &owner, &before, &plan, Some(token));
                 fs::write(&owner, &before).unwrap();
             } else {
                 assert_eq!(plan["error"]["kind"], "creation_invalid");
@@ -8454,7 +8554,7 @@ fn periodic_attribute_dates_expose_only_native_fractions_and_apply_exact_plans()
     }
 }
 
-fn apply_periodic_scalar(
+fn apply_periodic_attribute(
     root: &TestDir,
     owner: &std::path::Path,
     before: &str,
@@ -8462,7 +8562,10 @@ fn apply_periodic_scalar(
     date_fraction: Option<&str>,
 ) {
     let prepared = &plan["result"]["prepared"];
-    assert!(prepared.get("referenceSnapshots").is_none());
+    let field_type = &prepared["request"]["types"][0];
+    if field_type["kind"] != "reference" {
+        assert!(prepared.get("referenceSnapshots").is_none());
+    }
     assert!(prepared.get("definedTypeSnapshot").is_none());
     let replay = [
         "add",
@@ -8486,8 +8589,11 @@ fn apply_periodic_scalar(
     if let Some(token) = date_fraction {
         assert!(field.contains("<v8:Type>xs:dateTime</v8:Type>"));
         assert!(field.contains(&format!("<v8:DateFractions>{token}</v8:DateFractions>")));
-    } else if prepared["request"]["types"][0]["kind"] == "number" {
-        let number = &prepared["request"]["types"][0];
+    } else if field_type["kind"] == "reference" {
+        assert!(field.contains("<v8:Type>cfg:ChartOfCharacteristicTypesRef.Properties</v8:Type>"));
+        assert!(!field.contains("Qualifiers"));
+    } else if field_type["kind"] == "number" {
+        let number = field_type;
         let sign = if number["nonNegative"] == true {
             "Nonnegative"
         } else {
@@ -8752,7 +8858,7 @@ fn periodic_attribute_booleans_offer_only_verified_profiles_and_apply_exact_plan
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
         fs::write(&config, &configuration).unwrap();
-        apply_periodic_scalar(&root, &owner, &before, &plan, None);
+        apply_periodic_attribute(&root, &owner, &before, &plan, None);
     }
 }
 
@@ -8897,7 +9003,7 @@ fn periodic_attribute_numbers_offer_exact_qualifiers_and_apply_reviewed_bytes() 
                 plan["result"]["prepared"]["request"]["types"],
                 json!([{"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":nonnegative}])
             );
-            apply_periodic_scalar(&root, &owner, &before, &plan, None);
+            apply_periodic_attribute(&root, &owner, &before, &plan, None);
             fs::write(&owner, &before).unwrap();
         }
     }

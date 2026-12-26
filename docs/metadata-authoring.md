@@ -1002,7 +1002,9 @@ printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
 `capabilities.primitiveTypes[].default.kind`. Для прямого типа `number`
 у [периодического регистра](metadata-coverage.md#число-в-реквизите-периодического-регистра)
 возьмите `digits`, `fractionDigits` и `nonNegative` из одной записи
-`capabilities.numberQualifiers`. Для просмотра и применения
+`capabilities.numberQualifiers`. Для [ссылки на план видов характеристик](metadata-coverage.md#ссылка-на-пвх-в-реквизите-периодического-регистра)
+проверьте `writable` и возьмите `chart-of-characteristic-types:Имя` из
+`references[].object` результата `metadata.create_schema`. Для просмотра и применения
 плана дочернего элемента используйте [`metadata add`](metadata-creation.md).
 
 Создание объекта верхнего уровня выполняется в два вызова.

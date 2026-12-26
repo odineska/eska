@@ -60,7 +60,7 @@ pub fn plan(
         &object_id,
     )?;
     prepared.identity.validate(request.kind, &document)?;
-    let types = super::types::validate(request, references)?;
+    let types = super::types::validate(owner.metadata.kind(), request, references)?;
     let child = node
         .children()
         .find(|child| child.has_tag_name((MD, "ChildObjects")));
