@@ -1,13 +1,15 @@
 //! JSON Schema describes semantic requests; live discovery supplies valid owners and properties.
 
-use eska_project_core::project::metadata_model::MetadataKind;
+use eska_project_core::project::{
+    metadata_form_edit::FormGroupDirection, metadata_model::MetadataKind,
+};
 use serde_json::{Value, json};
 
 /// Clients can discover request shapes without reading help or guessing XML structure.
-pub fn request_schemas() -> Value {
+pub(in crate::ide) fn request_schemas(minor: u32) -> Value {
     let string = json!({"type":"string"});
     let optional_id = json!({"type":["string","null"]});
-    let values = json!({"type":"object","additionalProperties":{"type":"string"}});
+    let values = string_map();
     let references = json!({"type":"object","additionalProperties":{"type":"array","maxItems":100_000,"items":{"type":"string"}}});
     let types = json!({"type":"object","additionalProperties":{"type":"array","maxItems":64,"items":property_key()}});
     let create = object(
@@ -29,17 +31,9 @@ pub fn request_schemas() -> Value {
         }),
         &["operation", "object"],
     );
-    let form = object(
-        json!({
-            "form":string,"snapshot":string,"operations":{"type":"array","maxItems":1024,"items":{"$ref":"#/$defs/formOperation"}},
-        }),
-        &["form", "snapshot", "operations"],
-    );
-    let mut form_envelope = envelope(form);
-    form_envelope["$defs"] = form_definitions(true);
     json!({
         "create-module":envelope(object(json!({"operation":{"const":"create-module"},"owner":string,"role":{"type":"string"}}), &["operation","owner","role"])),
-        "create":envelope(create),"copy":envelope(copy),"delete":envelope(delete),"form-edit":form_envelope,
+        "create":envelope(create),"copy":envelope(copy),"delete":envelope(delete),"form-edit":form_edit_schema(minor),
     })
 }
 
@@ -57,6 +51,10 @@ fn object(properties: Value, required: &[&str]) -> Value {
     schema
 }
 
+fn string_map() -> Value {
+    json!({"type":"object","additionalProperties":{"type":"string"}})
+}
+
 fn operation(kind: &str, mut properties: Value, required: &[&str]) -> Value {
     properties["kind"] = json!({"const":kind});
     let mut fields = vec!["kind"];
@@ -64,7 +62,45 @@ fn operation(kind: &str, mut properties: Value, required: &[&str]) -> Value {
     object(properties, &fields)
 }
 
-pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
+/// The same minimum versions govern RPC admission and both discovery responses.
+pub(in crate::ide) fn form_operation_minor(kind: &str) -> u32 {
+    match kind {
+        "setConditionalAppearance" => 51,
+        "setListConditionalAppearance" => 52,
+        "renameAttribute" => 57,
+        "groupElements" | "ungroupElements" | "moveElements" | "copyElements" | "pasteElements" => {
+            58
+        }
+        "addTablePart" => 59,
+        "setUseAlways" => 127,
+        "setChoiceLinkSource" | "removeChoiceLink" => 129,
+        "addChoiceLink" => 130,
+        _ => 49,
+    }
+}
+
+fn form_edit_schema(minor: u32) -> Value {
+    let mut operations =
+        json!({"type":"array","maxItems":1024,"items":{"$ref":"#/$defs/formOperation"}});
+    // Choice link insertion and removal each require a standalone request.
+    let exclusive: Vec<_> = ["addChoiceLink", "removeChoiceLink"]
+        .into_iter()
+        .filter(|kind| minor >= form_operation_minor(kind))
+        .collect();
+    if !exclusive.is_empty() {
+        operations["if"] = json!({"contains":{"type":"object","required":["kind"],"properties":{"kind":{"enum":exclusive}}}});
+        operations["then"] = json!({"maxItems":1});
+    }
+    let form = object(
+        json!({"form":{"type":"string"},"snapshot":{"type":"string"},"operations":operations}),
+        &["form", "snapshot", "operations"],
+    );
+    let mut schema = envelope(form);
+    schema["$defs"] = form_definitions(minor);
+    schema
+}
+
+fn form_definitions(minor: u32) -> Value {
     let string = json!({"type":"string"});
     let key = property_key();
     let named = |kind| {
@@ -73,10 +109,14 @@ pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
             &["kind", "name"],
         )
     };
+    let root = object(json!({"kind":{"const":"root"}}), &["kind"]);
+    let element_target = object(
+        json!({"kind":{"const":"element"},"id":{"type":"integer","minimum":i64::MIN,"maximum":i64::MAX}}),
+        &["kind", "id"],
+    );
+    let attribute_target = named("attribute");
     let target = json!({"oneOf":[
-        object(json!({"kind":{"const":"root"}}), &["kind"]),
-        object(json!({"kind":{"const":"element"},"id":{"type":"integer"}}), &["kind","id"]),
-        named("attribute"),named("command"),named("parameter"),
+        root,{"$ref":"#/$defs/elementTarget"},{"$ref":"#/$defs/attributeTarget"},named("command"),named("parameter"),
     ]});
     let record = json!({"type":"array","items":{"$ref":"#/$defs/property"}});
     let value = json!({"oneOf":[
@@ -101,15 +141,64 @@ pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
         }),
         &["kind", "name"],
     );
+    let mut definitions = json!({
+        "target":target,"property":property,"value":value,"element":element,
+        "elementTarget":element_target,"attributeTarget":attribute_target,
+        "layoutParent":{"oneOf":[root,{"$ref":"#/$defs/elementTarget"}]},
+        "formOperation":{"oneOf":form_operations(minor, &record)},
+    });
+    if minor >= form_operation_minor("setConditionalAppearance") {
+        let (rule, condition, value) =
+            appearance_definitions(minor >= form_operation_minor("setListConditionalAppearance"));
+        definitions["appearanceRule"] = rule;
+        definitions["appearanceCondition"] = condition;
+        definitions["appearanceValue"] = value;
+    }
+    definitions
+}
+
+fn form_operations(minor: u32, record: &Value) -> Vec<Value> {
+    let string = json!({"type":"string"});
     let target_ref = json!({"$ref":"#/$defs/target"});
-    let before = json!({"type":["integer","null"]});
-    let (appearance_rule, appearance_condition, appearance_value) =
-        appearance_definitions(extended);
+    let element = json!({"$ref":"#/$defs/elementTarget"});
+    let rules = json!({"type":"array","maxItems":512,"items":{"$ref":"#/$defs/appearanceRule"}});
+    let choice_source = |kind| {
+        operation(
+            kind,
+            json!({"target":element,"parameter":string,"source":string}),
+            &["target", "parameter", "source"],
+        )
+    };
+    let mut definition = json!({
+        "section":{"enum":["attribute","command","parameter"]},
+        "parent":{"anyOf":[target_ref,{"type":"null"}]},"name":string,
+        "properties":record,
+    });
+    if minor >= 59 {
+        definition["table"] = json!({"type":["string","null"]});
+    }
     let mut operations = vec![
         operation(
             "setConditionalAppearance",
-            json!({"rules":{"type":"array","maxItems":512,"items":{"$ref":"#/$defs/appearanceRule"}}}),
+            json!({"rules":rules}),
             &["rules"],
+        ),
+        operation(
+            "setListConditionalAppearance",
+            json!({"attribute":string,"rules":rules}),
+            &["attribute", "rules"],
+        ),
+        choice_source("addChoiceLink"),
+        operation(
+            "removeChoiceLink",
+            json!({"target":element,"parameter":string}),
+            &["target", "parameter"],
+        ),
+        choice_source("setChoiceLinkSource"),
+        operation(
+            "setUseAlways",
+            json!({"path":string,"enabled":{"type":"boolean"}}),
+            &["path", "enabled"],
         ),
         operation(
             "setProperty",
@@ -118,7 +207,7 @@ pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
         ),
         operation(
             "removeProperty",
-            json!({"target":target_ref,"key":key}),
+            json!({"target":target_ref,"key":property_key()}),
             &["target", "key"],
         ),
         operation(
@@ -126,45 +215,94 @@ pub(in crate::ide) fn form_definitions(extended: bool) -> Value {
             json!({"target":target_ref,"event":string,"handler":{"type":["string","null"]}}),
             &["target", "event"],
         ),
+    ];
+    operations.extend(layout_operations());
+    operations.extend([
+        operation("addDefinition", definition, &["section", "name"]),
         operation(
-            "addElement",
-            json!({"parent":target_ref,"before":before,"element":{"$ref":"#/$defs/element"}}),
-            &["parent", "element"],
-        ),
-        operation(
-            "addTablePart",
-            json!({"table":target_ref,"part":{"enum":["ContextMenu","AutoCommandBar","ExtendedTooltip","SearchStringAddition","ViewStatusAddition","SearchControlAddition"]},"name":string}),
-            &["table", "part", "name"],
-        ),
-        operation(
-            "copyElement",
-            json!({"target":target_ref,"parent":target_ref,"before":before,"name":string}),
-            &["target", "parent", "name"],
-        ),
-        operation(
-            "moveElement",
-            json!({"target":target_ref,"parent":target_ref,"before":before}),
-            &["target", "parent"],
-        ),
-        operation(
-            "addDefinition",
-            json!({"section":{"enum":["attribute","command","parameter"]},"parent":{"anyOf":[target_ref,{"type":"null"}]},"table":{"type":["string","null"]},"name":string,"properties":record}),
-            &["section", "name"],
+            "renameAttribute",
+            json!({"target":{"$ref":"#/$defs/attributeTarget"},"name":string}),
+            &["target", "name"],
         ),
         operation(
             "remove",
             json!({"target":target_ref,"force":{"type":"boolean","default":false}}),
             &["target"],
         ),
-    ];
-    if extended {
-        operations.insert(1, operation(
-            "setListConditionalAppearance",
-            json!({"attribute":string,"rules":{"type":"array","maxItems":512,"items":{"$ref":"#/$defs/appearanceRule"}}}),
-            &["attribute", "rules"],
-        ));
-    }
-    json!({"target":target,"property":property,"value":value,"element":element,"formOperation":{"oneOf":operations},"appearanceRule":appearance_rule,"appearanceCondition":appearance_condition,"appearanceValue":appearance_value})
+    ]);
+    operations.retain(|item| {
+        item["properties"]["kind"]["const"]
+            .as_str()
+            .is_some_and(|kind| minor >= form_operation_minor(kind))
+    });
+    operations
+}
+
+fn layout_operations() -> [Value; 9] {
+    let string = json!({"type":"string"});
+    let element = json!({"$ref":"#/$defs/elementTarget"});
+    let parent = json!({"$ref":"#/$defs/layoutParent"});
+    let before = json!({"type":["integer","null"],"minimum":i64::MIN,"maximum":i64::MAX});
+    let targets = |minimum| {
+        json!({
+            "type":"array","minItems":minimum,"maxItems":1024,"uniqueItems":true,"items":element,
+        })
+    };
+    let transfer = |kind| {
+        operation(
+            kind,
+            json!({"targets":targets(1),"parent":parent,"before":before}),
+            &["targets", "parent"],
+        )
+    };
+    let mapping = string_map();
+    let bindings = object(
+        json!({"data":mapping,"commands":mapping,"handlers":mapping}),
+        &[],
+    );
+    [
+        operation(
+            "addElement",
+            json!({"parent":parent,"before":before,"element":{"$ref":"#/$defs/element"}}),
+            &["parent", "element"],
+        ),
+        operation(
+            "addTablePart",
+            json!({"table":element,"part":{"enum":["ContextMenu","AutoCommandBar","ExtendedTooltip","SearchStringAddition","ViewStatusAddition","SearchControlAddition"]},"name":string}),
+            &["table", "part", "name"],
+        ),
+        operation(
+            "copyElement",
+            json!({"target":element,"parent":parent,"before":before,"name":string}),
+            &["target", "parent", "name"],
+        ),
+        transfer("copyElements"),
+        operation(
+            "pasteElements",
+            json!({
+                "fragment":{"type":"string","minLength":1,"contentMediaType":"application/xml",
+                    "$comment":"metadata/formClipboard.result.xml"},
+                "bindings":bindings,"parent":parent,"before":before,
+            }),
+            &["fragment", "bindings", "parent"],
+        ),
+        operation(
+            "moveElement",
+            json!({"target":element,"parent":parent,"before":before}),
+            &["target", "parent"],
+        ),
+        transfer("moveElements"),
+        operation(
+            "groupElements",
+            json!({"targets":targets(2),"name":string,"group":{"enum":[FormGroupDirection::Horizontal,FormGroupDirection::Vertical]}}),
+            &["targets", "name", "group"],
+        ),
+        operation(
+            "ungroupElements",
+            json!({"targets":targets(1)}),
+            &["targets"],
+        ),
+    ]
 }
 
 fn appearance_definitions(extended: bool) -> (Value, Value, Value) {

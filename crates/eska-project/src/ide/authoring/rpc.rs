@@ -20,6 +20,7 @@ pub(in crate::ide) fn query(
     project: &mut ProjectSession,
     method: &str,
     args: &Value,
+    minor: u32,
 ) -> Result<Value, Value> {
     match method {
         "metadata/documentFormWizard" => {
@@ -37,7 +38,7 @@ pub(in crate::ide) fn query(
                 .transpose()?
                 .flatten();
             let kind = args.get("kind").map(params::decode).transpose()?.flatten();
-            super::object_schema_for(labels, project, parent.as_ref(), kind)
+            super::object_schema_for(labels, project, parent.as_ref(), kind, minor)
         }
         "metadata/previewObject" => {
             let request: ObjectRequest = params::decode(&args["request"])?;
@@ -46,7 +47,7 @@ pub(in crate::ide) fn query(
                 .map(|plan| super::object_plan(&plan))
                 .map_err(super::object_failure)
         }
-        "metadata/formEditSchema" => form_schema(labels, project, args),
+        "metadata/formEditSchema" => form_schema(labels, project, args, minor),
         "metadata/previewFormEdit" => {
             let request: FormEditRequest = params::decode(&args["request"])?;
             let include_draft = args
@@ -86,6 +87,7 @@ fn form_schema(
     labels: &Labels,
     project: &mut ProjectSession,
     args: &Value,
+    minor: u32,
 ) -> Result<Value, Value> {
     let form: ObjectId = params::decode(&args["form"])?;
     let enabled = |key| -> Result<bool, Value> {
@@ -104,7 +106,7 @@ fn form_schema(
             enabled("includeChoiceLinkAdds")?,
         )
         .map_err(super::form_failure)?;
-    let mut result = super::form_schema(labels, &schema);
+    let mut result = super::form_schema(labels, &schema, minor);
     if include_types {
         let options = super::form_type_options(labels, project);
         if let Some(known) = args.get("ifTypeOptionsHash") {

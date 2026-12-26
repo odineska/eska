@@ -299,6 +299,21 @@ fn choice_add_stand_for(kind: &'static str, clear: bool) -> ChoiceAddStand {
     }
 }
 
+fn check_choice_link_contract(basic: &serde_json::Value, minor: u32) {
+    let contract = &basic["requestSchemas"]["form-edit"];
+    let variants = contract["$defs"]["formOperation"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let advertised = |kind: &str| {
+        variants
+            .iter()
+            .any(|op| op["properties"]["kind"]["const"] == kind)
+    };
+    assert!(advertised("removeChoiceLink"));
+    assert!(advertised("setChoiceLinkSource"));
+    assert_eq!(advertised("addChoiceLink"), minor >= 130);
+}
+
 fn check_add_form_choice_link(mut fixture: ChoiceAddStand, xml_version: &str) {
     let clear = fixture.policy == "Clear";
     if xml_version == "2.22" {
@@ -320,6 +335,7 @@ fn check_add_form_choice_link(mut fixture: ChoiceAddStand, xml_version: &str) {
         let (mut client, mut args) = choice_add_client(&stand, &form_id, minor);
         let basic = client.request("metadata/formEditSchema", &args);
         assert!(basic.get("choiceLinkAdds").is_none());
+        check_choice_link_contract(&basic, minor);
         let mut edit = args.clone();
         edit["request"] = json!({"form":form_id,"snapshot":basic["snapshot"],"operations":[{"kind":"addChoiceLink","target":{"kind":"element","id":3},"parameter":"Отбор.Group","source":"Object.Another"}]});
         args["includeChoiceLinkAdds"] = json!(true);

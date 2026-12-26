@@ -507,6 +507,15 @@ eska metadata form-edit --plan form-plan.json --no-input --format json
 и событий общие с просмотрщиком; они не копируются для каждого узла.
 В `request.snapshot` подставляется снимок именно этой формы.
 
+В `result.requestSchemas["form-edit"]` команды `form-schema` или `object-schema`
+находится JSON Schema для всего файла `--input`. В `eska tools` передайте
+JSON-объект из файла в поле `request` вызова `metadata.form_preview`. В RPC
+`metadata/previewFormEdit` передаётся только внутренний `request`. Оба метода
+обнаружения RPC учитывают согласованную версию API. Наличие операции в схеме
+описывает формат запроса. Для записи проверьте `writable`, возможности клиента
+и результат предпросмотра на текущем снимке. В RPC применение плана требует
+`allowPropertyEdits:true` при инициализации.
+
 Пример добавления вложенных элементов:
 
 ```json
@@ -530,13 +539,35 @@ eska metadata form-edit --plan form-plan.json --no-input --format json
 Для рабочего поля также создайте реквизит формы и задайте `DataPath`.
 Поддержаны `addElement`, `copyElement`, `moveElement`, `remove`, `setProperty`,
 `removeProperty`, `setEvent` и `addDefinition` для реквизитов, команд и параметров.
+
+Для `{"kind":"setUseAlways","path":"Объект.Клиент","enabled":false}` возьмите
+точное имя пути из `useAlwaysPaths` или `listUseAlwaysPaths`. В RPC эти данные
+запрашиваются через `includeUseAlways` с API 1.127.
+
+Для `setChoiceLinkSource` возьмите `target`, `parameter` и один из `sources`
+из записи `choiceLinks`. Выбранное значение передайте в `source`.
+`removeChoiceLink` принимает только `target` и `parameter` записи с
+`removable:true`. Для `addChoiceLink` возьмите `target` и `parameter` из записи
+`choiceLinkAdds`, а для `source` выберите одно из её значений `sources`.
+Для добавления и удаления связи отправляйте по одной операции в запросе.
+В RPC для этих каталогов нужны `includeChoiceLinks` с API 1.129 и
+`includeChoiceLinkAdds` с API 1.130.
+
 Для работы с несколькими элементами доступны `groupElements`, `ungroupElements`,
-`moveElements` и `copyElements`. В `targets` указываются идентификаторы элементов.
-Для группировки выберите смежных соседей, задайте `name` новой группы и
+`moveElements` и `copyElements`. В `targets` передайте от 1 до 1024 разных
+целей вида `{"kind":"element","id":3}`. Для группировки выберите как минимум
+двух смежных соседей, задайте `name` новой группы и
 `group` со значением `Horizontal` или `Vertical`. Для переноса и копирования
 укажите `parent` и при необходимости `before`. Перенос сохраняет порядок
-выделения из исходного дерева. Формат вставки между формами и соответствий
-привязок описан в [протоколе IDE](ide-protocol.md#api-158-составные-операции-над-элементами-формы).
+выделения из исходного дерева.
+
+`pasteElements` требует `parent`, готовую XML-строку `fragment` и объект
+`bindings`. Поле `before` необязательно. Источник фрагмента — поле `xml`
+ответа [RPC metadata/formClipboard](ide-protocol.md#api-158-составные-операции-над-элементами-формы)
+с API 1.58. В CLI и Tools отдельной команды экспорта нет. Укажите в `bindings`
+все требуемые соответствия `data`, `commands` и `handlers`. Пустые словари
+можно опустить. При отсутствии привязок передайте `"bindings":{}`.
+
 Колонка табличного реквизита адресуется как `{"kind":"attribute","name":"Rows.Amount"}`.
 `{"kind":"renameAttribute","target":{"kind":"attribute","name":"Rows"},"name":"Entries"}`
 переименовывает собственный реквизит верхнего уровня и обновляет начало явных

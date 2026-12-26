@@ -152,7 +152,7 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
     edit_catalog_comment(&root);
-    create_and_edit_document_form(&root);
+    create_and_edit_document_form(&root, &schema["result"]["requestSchemas"]["form-edit"]);
 }
 
 fn edit_catalog_comment(root: &std::path::Path) {
@@ -216,7 +216,7 @@ fn edit_catalog_comment(root: &std::path::Path) {
     );
 }
 
-fn create_and_edit_document_form(root: &std::path::Path) {
+fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value) {
     for (kind, name, parent) in [
         ("Document", "Заявка", None),
         ("Form", "Карточка", Some("document:Заявка")),
@@ -244,6 +244,15 @@ fn create_and_edit_document_form(root: &std::path::Path) {
         &["call", "metadata.form_schema"],
         Some(&json!({"formId":form})),
         true,
+    );
+    let contract = &schema["result"]["requestSchemas"]["form-edit"];
+    assert_eq!(contract, object_contract);
+    assert!(
+        contract["$defs"]["formOperation"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["properties"]["kind"]["const"] == "setUseAlways")
     );
     let change = json!({"request":{"schemaVersion":1,"request":{
         "form":form,"snapshot":schema["result"]["snapshot"],

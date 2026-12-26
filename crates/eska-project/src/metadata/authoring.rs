@@ -18,7 +18,7 @@ use eska_project_core::project::{
 use serde_json::Value;
 
 use super::failure;
-use crate::ide::{authoring as shared, dto, editing};
+use crate::ide::{API_MINOR, authoring as shared, dto, editing};
 
 pub(super) const fn handles(command: &MetadataCommand) -> bool {
     matches!(
@@ -103,6 +103,7 @@ fn execute(
             let mut result = shared::object_schema(
                 &labels,
                 &eska_project_core::project::metadata_objects::bootstrap::schema(),
+                API_MINOR,
             );
             if let Some(kind) = kind {
                 if kind != eska_project_core::project::metadata_model::MetadataKind::Configuration {
@@ -132,7 +133,7 @@ fn execute(
         MetadataCommand::ObjectSchema(args) => {
             let parent = args.parent.as_deref().map(input::object_id).transpose()?;
             let kind = args.kind.as_deref().map(input::metadata_kind).transpose()?;
-            shared::object_schema_for(&labels, project, parent.as_ref(), kind)
+            shared::object_schema_for(&labels, project, parent.as_ref(), kind, API_MINOR)
         }
         MetadataCommand::List(args) => {
             let parent = args.parent.as_deref().map(input::object_id).transpose()?;
@@ -152,7 +153,7 @@ fn execute(
         MetadataCommand::FormSchema(args) => project
             .form_edit_schema_with_controls(&input::object_id(&args.form)?, true, true, true)
             .map(|schema| {
-                let mut result = shared::form_schema(&labels, &schema);
+                let mut result = shared::form_schema(&labels, &schema, API_MINOR);
                 result["typeOptions"] = shared::form_type_options(&labels, project);
                 result
             })

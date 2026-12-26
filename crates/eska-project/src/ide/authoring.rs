@@ -20,12 +20,11 @@ use super::{
 mod contracts;
 mod discovery;
 mod rpc;
-pub(super) use contracts::form_definitions;
-pub use contracts::request_schemas;
+pub(super) use contracts::{form_operation_minor, request_schemas};
 pub use discovery::{ListOptions, list};
 pub(super) use rpc::{apply, query};
 
-pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
+pub fn object_schema(labels: &Labels, schema: &ObjectSchema, minor: u32) -> Value {
     let mut result = json!(schema);
     result["kindOptions"] = json!(
         schema
@@ -46,7 +45,7 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema) -> Value {
             }))
             .collect::<Vec<_>>()
     );
-    result["requestSchemas"] = request_schemas();
+    result["requestSchemas"] = request_schemas(minor);
     result["propertyCaptions"] = Value::Object(
         schema
             .required_properties
@@ -88,10 +87,11 @@ pub fn object_schema_for(
     project: &mut eska_project_core::project::metadata_workspace::ProjectSession,
     parent: Option<&eska_project_core::project::metadata_model::ObjectId>,
     kind: Option<eska_project_core::project::metadata_model::MetadataKind>,
+    minor: u32,
 ) -> Result<Value, Value> {
     use eska_project_core::project::metadata_objects::ObjectInitialChoices;
     let schema = project.object_schema(parent).map_err(object_failure)?;
-    let mut result = object_schema(labels, &schema);
+    let mut result = object_schema(labels, &schema, minor);
     if let Some(kind) = kind {
         let fields = project
             .object_initial_fields(parent, kind)
@@ -241,7 +241,7 @@ pub fn object_failure(error: ObjectError) -> Value {
     }
 }
 
-pub fn form_schema(labels: &Labels, schema: &FormEditSchema) -> Value {
+pub fn form_schema(labels: &Labels, schema: &FormEditSchema, minor: u32) -> Value {
     let mut result = json!(schema);
     for (index, kind) in schema.element_kinds.iter().enumerate() {
         result["elementKinds"][index]["catalog"] = form_catalog(labels, &kind.catalog);
@@ -292,7 +292,7 @@ pub fn form_schema(labels: &Labels, schema: &FormEditSchema) -> Value {
     result["choiceCaptions"] = json!(choice_captions);
     result["schemaVersion"] = json!(1);
     result["path"] = dto::path(&schema.path);
-    result["requestSchemas"] = request_schemas();
+    result["requestSchemas"] = request_schemas(minor);
     result
 }
 

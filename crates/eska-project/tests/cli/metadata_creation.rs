@@ -3534,6 +3534,24 @@ fn form_use_always_updates_one_direct_windows_854_document_field() {
     check_use_always_direct_document("2.22");
 }
 
+fn use_always_operation(schema: &Value) -> Value {
+    let examples: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/form-operations.json")).unwrap();
+    let operation = examples
+        .into_iter()
+        .find(|op| op["kind"] == "setUseAlways")
+        .unwrap();
+    let branch = schema["requestSchemas"]["form-edit"]["$defs"]["formOperation"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["properties"]["kind"]["const"] == operation["kind"])
+        .unwrap();
+    assert_eq!(branch["properties"]["path"]["type"], "string");
+    assert_eq!(branch["properties"]["enabled"]["type"], "boolean");
+    operation
+}
+
 fn check_use_always_direct_document(version: &str) {
     let root = fixture();
     let (desc, path, owner, original) = use_always_versioned_fixture(&root, "Document", version);
@@ -3566,7 +3584,7 @@ fn check_use_always_direct_document(version: &str) {
             success,
         )
     };
-    let mut request = json!({"form":form,"snapshot":schema["snapshot"],"operations":[{"kind":"setUseAlways","path":"Object.One","enabled":false}]});
+    let mut request = json!({"form":form,"snapshot":schema["snapshot"],"operations":[use_always_operation(&schema)]});
     let plan = apply(&request, true, true);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     for field in [

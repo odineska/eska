@@ -1,6 +1,7 @@
 //! Generation-checked metadata queries and explicit refresh commit boundaries.
 
 use super::{
+    authoring::form_operation_minor,
     dto,
     envelope::{domain, error},
     errors, params,
@@ -16,6 +17,9 @@ use eska_project_core::project::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[cfg(test)]
+mod form_contract;
 
 /// Source mutations share write permission and late-cancellation policy across the transport.
 pub(super) fn writes(method: &str) -> bool {
@@ -179,8 +183,8 @@ impl Server {
         } else {
             metadata_request(
                 &self.labels,
-                method,
-                args,
+                self.client_minor,
+                (method, args),
                 &session.id,
                 state,
                 project,
@@ -455,13 +459,13 @@ fn required_minor(method: &str, args: &Value) -> u32 {
 }
 
 fn check_form_control_versions(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
-    for (since, flag, operation) in [
-        (127, "includeUseAlways", "setUseAlways"),
-        (129, "includeChoiceLinks", "setChoiceLinkSource"),
-        (129, "includeChoiceLinks", "removeChoiceLink"),
-        (130, "includeChoiceLinkAdds", "addChoiceLink"),
+    for (flag, operation) in [
+        ("includeUseAlways", "setUseAlways"),
+        ("includeChoiceLinks", "setChoiceLinkSource"),
+        ("includeChoiceLinks", "removeChoiceLink"),
+        ("includeChoiceLinkAdds", "addChoiceLink"),
     ] {
-        if minor < since
+        if minor < form_operation_minor(operation)
             && (method == "metadata/formEditSchema" && args.get(flag).is_some()
                 || matches!(
                     method,
@@ -560,22 +564,15 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         };
         if operations.as_array().is_some_and(|items| {
             items.iter().any(|item| match item["kind"].as_str() {
-                Some(
-                    "groupElements" | "ungroupElements" | "moveElements" | "copyElements"
-                    | "pasteElements",
-                ) => minor < 58,
-                Some("addTablePart") => true,
+                Some(kind) if minor < form_operation_minor(kind) => true,
                 Some("addDefinition") => item.get("table").is_some(),
-                Some("renameAttribute") => minor < 57,
-                Some("setListConditionalAppearance") => minor < 52,
                 Some("setConditionalAppearance") => {
-                    minor < 51
-                        || minor < 52
-                            && item["rules"].as_array().is_some_and(|rules| {
-                                rules
-                                    .iter()
-                                    .any(|rule| extended_conditions(&rule["conditions"]))
-                            })
+                    minor < 52
+                        && item["rules"].as_array().is_some_and(|rules| {
+                            rules
+                                .iter()
+                                .any(|rule| extended_conditions(&rule["conditions"]))
+                        })
                 }
                 _ => false,
             })
@@ -658,45 +655,6 @@ fn table_parts_and_nested_columns_are_negotiated_for_preview_and_apply() {
     let mut current = schema.clone();
     constrain_schema(&mut current, "metadata/formEditSchema", 59, true);
     assert_eq!(current, schema);
-}
-
-fn constrain_form_operations(result: &mut Value, minor: u32) {
-    let Some(definitions) = result
-        .get_mut("requestSchemas")
-        .and_then(|value| value["form-edit"]["$defs"].as_object_mut())
-    else {
-        return;
-    };
-    if minor < 52
-        && let Value::Object(legacy) = super::authoring::form_definitions(false)
-    {
-        *definitions = legacy;
-    }
-    if let Some(items) = definitions
-        .get_mut("formOperation")
-        .and_then(|value| value["oneOf"].as_array_mut())
-    {
-        items.retain(|item| item["properties"]["kind"]["const"] != "addTablePart");
-        if let Some(definition) = items
-            .iter_mut()
-            .find(|item| item["properties"]["kind"]["const"] == "addDefinition")
-            .and_then(|item| item["properties"].as_object_mut())
-        {
-            definition.remove("table");
-        }
-    }
-    if minor >= 51 {
-        return;
-    }
-    if let Some(items) = definitions
-        .get_mut("formOperation")
-        .and_then(|value| value["oneOf"].as_array_mut())
-    {
-        items.retain(|item| item["properties"]["kind"]["const"] != "setConditionalAppearance");
-    }
-    for key in ["appearanceRule", "appearanceCondition", "appearanceValue"] {
-        definitions.remove(key);
-    }
 }
 
 fn constrain_form_appearance(result: &mut Value, minor: u32) {
@@ -788,9 +746,6 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     if minor < 52 && method == "metadata/formEditSchema" {
         constrain_form_appearance(result, minor);
     }
-    if minor < 59 && matches!(method, "metadata/formEditSchema" | "metadata/objectSchema") {
-        constrain_form_operations(result, minor);
-    }
     if method == "metadata/objectSchema"
         && (minor < 50 || !writable)
         && let Some(result) = result.as_object_mut()
@@ -843,8 +798,8 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
 /// Recovery refresh skips stale-generation checks only for the exact root node.
 fn metadata_request(
     labels: &dto::Labels,
-    method: &str,
-    args: &Value,
+    minor: u32,
+    (method, args): (&str, &Value),
     session: &str,
     state: &mut ProjectState,
     project: &mut ProjectSession,
@@ -918,7 +873,9 @@ fn metadata_request(
         | "metadata/formEditSchema"
         | "metadata/formEditHistory"
         | "metadata/formClipboard"
-        | "metadata/previewFormEdit" => super::authoring::query(labels, project, method, args),
+        | "metadata/previewFormEdit" => {
+            super::authoring::query(labels, project, method, args, minor)
+        }
         "metadata/applyObject" | "metadata/applyFormEdit" | "metadata/replayFormEdit" => {
             super::authoring::apply(session, state, project, method, args, events)
         }
