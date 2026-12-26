@@ -34,9 +34,10 @@ use template_payload::{
     ExternalTemplateKind, InitialTemplate, NestedTemplateKind, OwnedTemplateResource,
 };
 
-// Generic creation and copying cannot express the verified resource qualifiers.
+// These fields require the typed register planner for both creation and copying.
 fn generic_child(owner: MetadataKind, kind: MetadataKind) -> bool {
-    !(owner == MetadataKind::AccumulationRegister && kind == MetadataKind::Resource)
+    !(owner == MetadataKind::AccumulationRegister
+        && matches!(kind, MetadataKind::Resource | MetadataKind::Dimension))
 }
 
 impl ProjectSession {

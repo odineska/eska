@@ -161,7 +161,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.create_schema",
-        description: "Inspect child creation choices and xmlContext. For an information register or accumulation register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. Use metadata add for fields and metadata.object_schema for structural create requests.",
+        description: "Inspect child creation choices and xmlContext. For an information register or accumulation register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. When requestSchemas.add is present, use metadata.add_preview for the accumulation dimension. Use metadata.object_schema for structural create requests.",
         effect: "read",
         argv: &["metadata", "create-schema"],
         fields: &[
@@ -289,6 +289,24 @@ const TOOLS: &[Tool] = &[
         discovery_from: None,
     },
     Tool {
+        name: workflow::ADD.preview,
+        description: "Preview a new accumulation register dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one of the catalog IDs of that dimension. Stop if the schema is missing.",
+        effect: "preview",
+        argv: &["metadata", "add", "--input=-", "--dry-run", "--no-input"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.create_schema:result.requestSchemas.add"),
+        discovery_from: None,
+    },
+    Tool {
+        name: workflow::ADD.apply,
+        description: "Add an accumulation register dimension in the same project using the full, unmodified metadata.add_preview response. Requires --allow-write and caller approval.",
+        effect: "write",
+        argv: &["metadata", "add", "--plan=-", "--no-input"],
+        fields: &[text("project", "project", false), body("plan")],
+        input_schema_from: None,
+        discovery_from: None,
+    },
+    Tool {
         name: workflow::CREATE.preview,
         description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema. A new scaffold needs Configuration first. For create-module use the same parent ID as owner and a role from moduleRoles, even if operations omits create-module. For create-document-form use only the returned schema, preset field keys and exact defaultForm as expectedDefault. Stop if the backend omits the schema.",
         effect: "preview",
@@ -403,6 +421,24 @@ impl Tool {
     // Select only fixed commands. The component parses the typed request and rechecks
     // the role and both snapshots under its write guard.
     fn backend_argv(&self, input: &Value) -> Result<&'static [&'static str], Value> {
+        if self.name == workflow::ADD.preview || self.name == workflow::ADD.apply {
+            let (field, request) = if self.name == workflow::ADD.preview {
+                ("request", &input["request"]["request"])
+            } else {
+                ("plan", &input["plan"]["result"]["prepared"]["request"])
+            };
+            // Route only this operation. All profile and reference checks belong to add.
+            if request["kind"] != "dimension"
+                || !request["owner"].as_str().is_some_and(|owner| {
+                    owner.starts_with("accumulation-register:") && !owner.contains('/')
+                })
+            {
+                return Err(error(
+                    "creation_input_invalid",
+                    json!({"field":field,"reason":"invalid_request"}),
+                ));
+            }
+        }
         if self.name == workflow::CREATE.preview
             && input["request"]["request"]["operation"] == "create-module"
         {

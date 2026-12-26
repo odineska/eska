@@ -56,6 +56,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
 | Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
 | Изменить форму | `metadata.form_schema` | `metadata.form_preview` | `metadata.form_apply` |
+| Добавить [измерение регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` | `metadata.add_preview` | `metadata.add_apply` |
 | Узнать варианты для `metadata add` | `metadata.create_schema` | — | — |
 | Создать каркас конфигурации | — | — | `project.new` |
 
@@ -81,22 +82,22 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 3. Передайте запрос в поле `request` соответствующего предпросмотра. Проверьте
    результат и согласуйте изменения с пользователем. Для каждого вызова с
    `effect: "write"` нужен `--allow-write`. Без флага Tools вернёт
-   `write_flag_required`. Для создания объекта, модуля и правки формы
+   `write_flag_required`. Для добавления измерения, создания объекта, модуля и правки формы
    положите **весь неизменённый ответ** предпросмотра в `plan`. Для свойства
    повторите исходный `request` с прежними снимками. У `project.new` нет отдельного
    предпросмотра, заранее согласуйте имя и каталог нового проекта.
 4. Не повторяйте запись автоматически. Если `error.details.writeOutcomeUnknown`
    равно `true`, остановитесь и проверьте файлы, даже если код ошибки знаком.
    При потере ответа или неизвестном исходе следуйте `outcomes.fallback`.
-   При `object_committed_refresh_required`, `form_committed_refresh_required`
+   При `creation_committed_refresh_required`, `object_committed_refresh_required`, `form_committed_refresh_required`
    или `property_committed_refresh_required` запись состоялась. Перечитайте
    проект без повторного apply. При конфликте получите свежие снимки
    и согласуйте новый предпросмотр.
 
 `metadata.create_schema` требует `owner` и описывает дочерние элементы.
-Предпросмотр и запись через `metadata add`, а также `copy` и
-`delete` доступны в обычном CLI. Отдельных инструментов Tools для
-этих действий в проверенном каталоге нет. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
+Для нового измерения регистра накопления проверьте наличие
+`result.requestSchemas.add`. Для остальных дочерних элементов используйте
+`metadata add` в CLI. Команды `copy` и `delete` также доступны через CLI. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
 
 ### Обычные команды
 
@@ -651,7 +652,7 @@ Usage: eska metadata create-schema [OPTIONS]
 
 Options:
       --all-kinds              Показать виды полей и ограничения типов для регистра сведений или регистра накопления («Остатки» или «Обороты»). Без этого флага и --kind возвращается только ресурс
-      --kind <KIND>            Один вид элемента для --owner. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
+      --kind <KIND>            Один вид элемента для --owner. Для измерения регистра накопления «Остатки» выберите dimension и одну ссылку на справочник из схемы. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть, регистр сведений или накопления)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
@@ -2492,7 +2493,7 @@ Usage: eska-project metadata create-schema [OPTIONS]
 
 Options:
       --all-kinds              Показать виды полей и ограничения типов для регистра сведений или регистра накопления («Остатки» или «Обороты»). Без этого флага и --kind возвращается только ресурс
-      --kind <KIND>            Один вид элемента для --owner. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
+      --kind <KIND>            Один вид элемента для --owner. Для измерения регистра накопления «Остатки» выберите dimension и одну ссылку на справочник из схемы. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть, регистр сведений или накопления)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]

@@ -60,6 +60,7 @@ pub(in crate::metadata) fn error(error: &Value, locale: &Localizer) {
         return;
     }
     let key = match code {
+        "creation_plan_required" => "metadata-create-plan-required",
         "creation_cancelled" => "metadata-create-cancelled",
         "creation_terminal_required" => "metadata-create-terminal-required",
         "creation_no_owners" => "metadata-create-no-owners",

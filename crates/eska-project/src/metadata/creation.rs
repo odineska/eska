@@ -110,13 +110,24 @@ fn add(
     locale: &Localizer,
 ) -> Result<Value, Value> {
     if let Some(path) = &args.plan {
-        let prepared = read_plan(path)?;
-        if args.dry_run {
-            // Replaying a saved plan must retain its allocated IDs even in another preview.
-            return project
+        let (prepared, reviewed) = read_plan(path)?;
+        let dimension = prepared.project_snapshot.is_some()
+            || reviewed["objectId"].as_str().is_some_and(|id| {
+                id.starts_with("accumulation-register:") && id.contains("/dimension:")
+            });
+        if dimension || args.dry_run {
+            // Match the reviewed path and diff as well as the prepared dimension.
+            // Publication repeats semantic validation under the write guard.
+            let rebuilt = project
                 .preview_prepared_create(&prepared)
                 .map(|plan| shared::plan(&plan))
-                .map_err(shared::failure);
+                .map_err(shared::failure)?;
+            if dimension && rebuilt != reviewed {
+                return Err(input_error("plan", "invalid_result"));
+            }
+            if args.dry_run {
+                return Ok(rebuilt);
+            }
         }
         return project
             .apply_create(&prepared)
@@ -156,7 +167,8 @@ fn add(
         // Preview still validates selected definitions without enumerating all targets.
         let schema = if matches!(
             (args.kind, args.type_args.value_type.as_deref()),
-            (_, Some("uuid" | "value-storage"))
+            (Some(CreationKind::Dimension), Some("reference"))
+                | (_, Some("uuid" | "value-storage"))
                 | (
                     Some(CreationKind::Attribute),
                     Some("string" | "date" | "boolean" | "number")
@@ -183,6 +195,9 @@ fn add(
     if args.dry_run {
         return Ok(shared::plan(&plan));
     }
+    if !interactive && plan.prepared.project_snapshot.is_some() {
+        return Err(failure("creation_plan_required"));
+    }
     if interactive && !prompt::confirm(locale)? {
         return Err(failure("creation_cancelled"));
     }
@@ -193,8 +208,8 @@ fn add(
 }
 
 /// Read only the typed prepared member; display-only diff/path fields are never executed.
-fn read_plan(path: &Path) -> Result<PreparedCreate, Value> {
-    let value = read_json(path)?;
+fn read_plan(path: &Path) -> Result<(PreparedCreate, Value), Value> {
+    let mut value = read_json(path)?;
     let outer = value
         .as_object()
         .ok_or_else(|| input_error("plan", "invalid_envelope"))?;
@@ -237,7 +252,7 @@ fn read_plan(path: &Path) -> Result<PreparedCreate, Value> {
     {
         return Err(input_error("plan", "invalid_result"));
     }
-    Ok(prepared)
+    Ok((prepared, value["result"].take()))
 }
 
 fn input_error(field: &str, reason: &str) -> Value {

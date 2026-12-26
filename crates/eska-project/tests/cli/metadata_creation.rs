@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 use super::{TestDir, command};
 
+#[path = "accumulation_dimension.rs"]
+mod accumulation_dimension;
+
 #[path = "accumulation_resource.rs"]
 mod accumulation_resource;
 

@@ -533,10 +533,14 @@ impl EditingDocument<'_> {
         step: &FieldStep,
         fields: &mut Vec<EditableField>,
     ) {
-        // Changing a live resource type (including a single qualifier) needs a migration.
-        if class == "AccumulationRegisterResource"
-            && matches!(node.tag_name().name(), "Type" | "Indexing" | "FillChecking")
-        {
+        // Changing a live register field type or its storage flags needs a migration.
+        if matches!(
+            class,
+            "AccumulationRegisterResource" | "AccumulationRegisterDimension"
+        ) && matches!(
+            node.tag_name().name(),
+            "Type" | "Indexing" | "FillChecking" | "DenyIncompleteValues" | "UseInTotals"
+        ) {
             return;
         }
         if self.own_style_scalars && node.has_tag_name((schema::MD, "Value")) {

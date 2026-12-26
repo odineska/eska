@@ -56,7 +56,7 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     let list_ru = call(root, &["list", "--lang", "ru"], None, true);
     assert_eq!(list, list_ru);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 16);
     for (name, schema, effect) in [
         ("metadata.property_types", "types", "read"),
         ("metadata.property_choices", "choices", "read"),
@@ -1042,4 +1042,80 @@ fn check_accumulation_resource(register_type: &str, owner_lock: &str) {
         assert!(rejected["error"]["kind"].is_string());
         assert_eq!(std::fs::read_to_string(&owner).unwrap(), before);
     }
+}
+
+#[path = "fixtures/accumulation-dimension/mod.rs"]
+mod dimension_sample;
+
+#[test]
+fn tools_accumulation_dimension_uses_only_the_typed_reviewed_plan() {
+    use dimension_sample::{OWNER, TARGET, assert_files, populate, request};
+    let dir = support::TestDir::new();
+    let root = &dir.0;
+    populate(root);
+    let list = call(root, &["list"], None, true);
+    let discover = |input: Value| {
+        call(
+            root,
+            &["call", "metadata.create_schema"],
+            Some(&input),
+            true,
+        )
+    };
+    let single = discover(json!({"owner":OWNER,"kind":"dimension"}));
+    let all = discover(json!({"owner":OWNER,"allKinds":true}));
+    assert_eq!(
+        all["result"]["availableKinds"],
+        json!(["resource", "dimension"])
+    );
+    assert_eq!(
+        all["result"]["referencesById"][TARGET],
+        single["result"]["references"][0]
+    );
+    assert_eq!(
+        single["result"]["requestSchemas"],
+        all["result"]["requestSchemas"]
+    );
+    let name = "metadata.add_preview";
+    let args = json!({"request":request(&single["result"]["snapshot"])});
+    let preview = call(root, &["call", name], Some(&args), true);
+    dimension_sample::invalid_namespaces(root, &preview["result"], |forged| {
+        let single = discover(json!({"owner":OWNER,"kind":"dimension"}));
+        let all = discover(json!({"owner":OWNER,"allKinds":true}));
+        dimension_sample::assert_blocked(&single["result"], &all["result"]);
+        let current = json!({"request":request(&single["result"]["snapshot"])});
+        let error = call(root, &["call", name], Some(&current), false);
+        assert!(matches!(
+            error["error"]["kind"].as_str(),
+            Some("property_read_only" | "creation_invalid")
+        ));
+        let apply = ["call", "metadata.add_apply", "--allow-write"];
+        call(root, &apply, Some(&json!({"plan":preview})), false);
+        let rebound = json!({"plan":{"schema_version":1,"result":forged}});
+        assert_eq!(call(root, &apply, Some(&rebound), false), error);
+    });
+    let mut wrong = args.clone();
+    wrong["request"]["request"]["kind"] = json!("resource");
+    call(root, &["call", name], Some(&wrong), false);
+    call(
+        root,
+        &["call", "metadata.create_preview"],
+        Some(&args),
+        false,
+    );
+    let mut forged = preview.clone();
+    forged["result"]["changes"][0]["replacement"] = json!("unreviewed");
+    call(
+        root,
+        &["call", "metadata.add_apply", "--allow-write"],
+        Some(&json!({"plan":forged})),
+        false,
+    );
+    assert_files(root, None);
+    let applied = workflow::apply_reviewed(root, &list, name, &args, &preview);
+    assert_eq!(
+        applied["result"]["uuid"],
+        preview["result"]["prepared"]["identity"]["uuid"]
+    );
+    assert_files(root, applied["result"]["uuid"].as_str());
 }

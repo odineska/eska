@@ -7,3 +7,6 @@
 # Нативные образцы RLS сохраняем без преобразования переводов строк.
 /crates/eska-project/tests/fixtures/role-restrictions-2.20/*.xml -text whitespace=cr-at-eol
 /crates/eska-project/tests/fixtures/role-restrictions-2.22/*.xml -text whitespace=cr-at-eol
+
+# Native accumulation register controls include a BOM and CRLF.
+/tests/fixtures/accumulation-dimension/*.xml -text whitespace=cr-at-eol

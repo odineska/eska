@@ -163,7 +163,10 @@ pub struct PreparedCreate {
     pub defined_type_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_type_target_snapshot: Option<String>,
-    /// Direct references and members of composite named types, keyed by exact logical identities.
+    /// A reviewed accumulation dimension may only be applied in the same source tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_snapshot: Option<String>,
+    /// Direct references, composite members and reviewed profile dependencies by logical ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reference_snapshots: BTreeMap<ObjectId, String>,
 }

@@ -2,7 +2,7 @@ use super::call;
 use serde_json::{Value, json};
 use std::path::Path;
 
-const PAIRS: [(&str, &str, &str, &str); 3] = [
+const PAIRS: [(&str, &str, &str, &str); 4] = [
     (
         "metadata.create_preview",
         "metadata.create_apply",
@@ -20,6 +20,12 @@ const PAIRS: [(&str, &str, &str, &str); 3] = [
         "metadata.property_apply",
         "metadata.inspect",
         "/result/editing/requestSchemas/change",
+    ),
+    (
+        "metadata.add_preview",
+        "metadata.add_apply",
+        "metadata.create_schema",
+        "/result/requestSchemas/add",
     ),
 ];
 
@@ -116,7 +122,7 @@ fn workflow_discovery_is_locale_independent_and_limited_to_existing_pairs() {
             assert_eq!(limits["backendCancellationGraceSeconds"], 2);
             assert_eq!(
                 limits["backendInputBytes"],
-                if writes && !property {
+                if writes && !property && name != "metadata.add_apply" {
                     64 * 1024 * 1024
                 } else {
                     1024 * 1024
@@ -169,7 +175,7 @@ fn snapshot_dependencies_keep_their_direction_and_conditional_context() {
     let list = discovery("en");
     for (preview, apply, _, _) in PAIRS {
         let expected = match preview {
-            "metadata.form_preview" => json!([
+            "metadata.add_preview" | "metadata.form_preview" => json!([
                 {"from":"/result/snapshot","to":"/request/snapshot"}
             ]),
             "metadata.property_preview" => json!([
@@ -195,6 +201,7 @@ fn outcome_rules_preserve_unknown_before_family_specific_commit_and_fallback() {
         "object_committed_refresh_required",
         "form_committed_refresh_required",
         "property_committed_refresh_required",
+        "creation_committed_refresh_required",
     ];
     for ((preview, apply, _, _), committed) in PAIRS.into_iter().zip(committed_errors) {
         let descriptor = tool(&list, apply);
@@ -271,13 +278,18 @@ pub fn apply_reviewed(
             "discardPlan"
         );
         let prepared = &mut bad[field]["result"]["prepared"];
-        prepared.as_object_mut().unwrap().remove("sourceSnapshot");
+        let snapshot = if preview == "metadata.add_preview" {
+            "expectedOutputSnapshot"
+        } else {
+            "sourceSnapshot"
+        };
+        prepared.as_object_mut().unwrap().remove(snapshot);
         let missing = call(root, &command, Some(&bad), false);
         assert_eq!(
             missing["error"]["details"]["reason"],
             "invalid_prepared_request"
         );
-        bad[field]["result"]["prepared"]["sourceSnapshot"] = json!("stale");
+        bad[field]["result"]["prepared"][snapshot] = json!("stale");
     } else {
         let wrong = call(root, &command, Some(&json!({field:reply})), false);
         assert_eq!(wrong["error"]["kind"], "invalid_request");

@@ -294,6 +294,44 @@ eska metadata add resource --owner 'accumulation-register:Продажи' \
 Оба свойства исключены из параметров создания. Добавление такого ресурса
 через общие команды создания и копирования дочерних объектов закрыто.
 
+## Измерение регистра накопления
+
+Для [проверенного профиля «Остатки»](metadata-coverage.md#измерение-регистра-накопления)
+выберите `dimension` и один справочник из `references[].object`. В общей схеме
+проверьте `availableKinds` и возьмите ID из `referenceIds` набора измерения.
+По умолчанию команда по-прежнему показывает только ресурс.
+
+```sh
+eska metadata create-schema --owner 'accumulation-register:F_AccumBalance' --kind dimension
+eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
+  --name SliceKey --type reference --reference 'catalog:F_Slices' \
+  --dry-run --format json --no-input > dimension-plan.json
+```
+
+Проверьте единственную вставку после последнего измерения, имя поля,
+тип и UUID. Для записи в том же проекте выполните
+`eska metadata add --plan dimension-plan.json --no-input --format json`.
+Неинтерактивная запись этого измерения требует плана. В мастере требуется
+подтверждение. Изменение состава измерений влияет на группировку итогов.
+Команда меняет XML, загрузку и проверку данных в базе выполняют отдельно.
+
+Для автоматизации используйте [Tools](tools-preview-apply.md).
+`metadata.create_schema` с `kind: "dimension"` или `allKinds: true` возвращает
+`result.requestSchemas.add` при доступной операции. Передайте объект по этой
+схеме в поле `request` инструмента `metadata.add_preview`. Внутри конверта
+`schemaVersion: 1` укажите `request.owner`, `request.snapshot`, `request.kind`,
+`request.name` и `request.types`. Для примера выше массив типов равен
+`[{"kind":"reference","object":"catalog:F_Slices"}]`. После согласования
+передайте весь ответ preview в `plan` инструмента
+`metadata.add_apply --allow-write`.
+
+В `prepared.referenceSnapshots` закреплены XML корня, выбранного документа
+и справочника по их ID. Снимок владельца находится в `prepared.request.snapshot`,
+а `prepared.projectSnapshot` привязывает план к каталогу исходников.
+После правки любого из этих файлов или переноса проекта получите новый план.
+При применении CLI также сверяет весь результат с заново построенным
+предпросмотром, включая отображаемые путь, диапазон и текст.
+
 ## Виды полей регистра за один запрос
 
 Для регистра сведений или накопления основной конфигурации можно получить все варианты сразу.

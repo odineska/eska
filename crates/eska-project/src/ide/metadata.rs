@@ -695,7 +695,19 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
     }
 }
 
-fn constrain_creation_types(result: &mut Value, minor: u32) {
+fn constrain_creation_schema(result: &mut Value, minor: u32, writable: bool) {
+    if !writable && let Some(fields) = result.as_object_mut() {
+        fields.remove("requestSchemas");
+    }
+    if !writable && result.get("availableKinds").is_some() {
+        result["availableKinds"] = json!([]);
+        if let Some(options) = result["kindOptions"].as_array_mut() {
+            for option in options {
+                option["writable"] = json!(false);
+            }
+        }
+    }
+
     if minor < 133
         && let Some(choices) = result
             .get_mut("capabilities")
@@ -746,15 +758,7 @@ fn constrain_form_nodes(result: &mut Value, method: &str, minor: u32, writable: 
 
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
     if method == "metadata/creationSchema" {
-        constrain_creation_types(result, minor);
-        if !writable && result.get("availableKinds").is_some() {
-            result["availableKinds"] = json!([]);
-            if let Some(options) = result["kindOptions"].as_array_mut() {
-                for option in options {
-                    option["writable"] = json!(false);
-                }
-            }
-        }
+        constrain_creation_schema(result, minor, writable);
     }
     if method == "metadata/formEditSchema"
         && !writable

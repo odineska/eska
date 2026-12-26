@@ -1,7 +1,7 @@
 # Как применять изменения через ESKA Tools
 
 Вызовите [`eska tools list`](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
-В `result.tools[]` у каждого из шести инструментов ниже есть `workflow`,
+В `result.tools[]` у каждого из восьми инструментов ниже есть `workflow`,
 `outputSchema`, `errorSchema`, `limits` и `outcomes`. Это дополнительные поля
 каталога. Формат вызова, `inputSchema`, `inputSchemaFrom`, версия конверта
 `schema_version: 1` и ответы `tools call` сохранены.
@@ -21,10 +21,11 @@
 | `metadata.create_preview` | `metadata.object_schema` → `/result/requestSchemas/create` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.create_preview` для `create-document-form` | `metadata.object_schema` → `/result/requestSchemas/create-document-form` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.create_preview` для `create-module` | `metadata.object_schema` → `/result/requestSchemas/create-module` | `metadata.create_apply` | `plan` со всем ответом preview |
+| `metadata.add_preview` для [измерения регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.form_preview` | `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
 | `metadata.property_preview` | `metadata.inspect` → `/result/editing/requestSchemas/change` | `metadata.property_apply` | `request` из исходных аргументов preview |
 
-1. Возьмите источник схемы из `workflow.previewInput.schemaFrom`. Для создания
+1. Возьмите источник схемы из `workflow.previewInput.schemaFrom`. Для `metadata.create_preview`
    выберите запись в `workflow.previewInput.schemaFromByOperation` по значению
    `operation`. Она указывает на ту же схему, что и `inputSchemaFromByOperation`
    у preview. Вызовите указанный `tool` и найдите схему по `pointer` в
@@ -45,7 +46,7 @@
 2. Соберите значение поля `previewInput.field` по найденной схеме.
    В `previewInput.snapshots[]` путь `from` отсчитывается от полного ответа
    источника, `to` — от значения поля `request`. Для создания список пуст.
-   Для формы скопируйте `/result/snapshot` в `/request/snapshot`. Для свойства
+   Для формы и измерения скопируйте `/result/snapshot` в `/request/snapshot`. Для свойства
    нужен `/snapshot`. Условие `requiredWhenField` вычисляется относительно
    выбранного элемента массива по `previewInput.fieldsFrom`
    (`/result/editing/fields`). При `true` сохраните также
@@ -63,7 +64,11 @@
    Согласие получает вызывающая сторона (`approval: "callerRequired"`).
    CLI не проверяет историю вызовов preview или факт согласования.
 
-Для создания и формы в `plan` входят и `schema_version`, и `result`.
+Для измерения передайте весь ответ, включая `prepared.projectSnapshot`,
+`prepared.request.snapshot`, `prepared.referenceSnapshots`, UUID и
+`expectedOutputSnapshot`. Изменённый текст вставки также отклоняется.
+
+Для создания объекта и формы в `plan` входят и `schema_version`, и `result`.
 Сохраните `prepared` вместе с `sourceSnapshot`, `expectedOutputSnapshot`,
 исходным запросом и выделенными для создания идентификаторами.
 Backend заново строит план из `prepared` и проверяет снимки. Отображаемые
@@ -94,9 +99,9 @@ Backend заново строит план из `prepared` и проверяет
 | Сигнал после apply | Исход и действие |
 | --- | --- |
 | `error.details.writeOutcomeUnknown: true`, в том числе при потере ответа компонента | `unknown` → `inspectState`. Остановитесь и сверьте исходники с просмотренным изменением. Этот признак имеет приоритет над кодом. |
-| `object_committed_refresh_required` для создания, `form_committed_refresh_required` для формы, `property_committed_refresh_required` для свойства | `committed` → `refreshState`. Запись состоялась, обновление состояния не удалось. Перечитайте проект. Не отправляйте apply снова. |
-| `property_conflict` в любом из трёх семейств или `property_context_required` у свойства | `rejected` → `refreshAndReview`. Получите актуальные данные и снимки. Новый preview требует нового рассмотрения. |
-| `object_input_invalid` с `details.field: "plan"` | `rejected` → `discardPlan`. Чужое семейство может дать `invalid_result`, отсутствие снимка в `prepared` — `invalid_prepared_request`. Не исправляйте план вручную. |
+| `creation_committed_refresh_required` для измерения, `object_committed_refresh_required` для создания, `form_committed_refresh_required` для формы, `property_committed_refresh_required` для свойства | `committed` → `refreshState`. Запись состоялась, обновление состояния не удалось. Перечитайте проект. Не отправляйте apply снова. |
+| `property_conflict` в любом семействе или `property_context_required` у свойства | `rejected` → `refreshAndReview`. Получите актуальные данные и снимки. Новый preview требует нового рассмотрения. |
+| `object_input_invalid` или `creation_input_invalid` с `details.field: "plan"` | `rejected` → `discardPlan`. Чужое семейство может дать `invalid_result`, отсутствие снимка в `prepared` — `invalid_prepared_request`. Не исправляйте план вручную. |
 | `invalid_request`, в том числе при передаче ответа preview вместо запроса свойства | `rejected` → `checkInput`. Проверьте схему, уровень вложенности и источник запроса. |
 | `object_invalid`, `form_invalid` или `property_invalid` в соответствующем семействе | `rejected` → `checkInput`. Проверьте данные операции и подробности ошибки. |
 | `component_missing`, `component_invalid`, `component_incompatible` при выборе компонента | `rejected` → `checkComponent`. Проверьте установку и совместимость `eska-project`. |
@@ -117,7 +122,7 @@ Backend заново строит план из `prepared` и проверяет
 `limits.stdinBytes` и общий `result.inputLimitBytes` ограничивают весь вход
 Tools 8 МиБ. Компонент получает отдельно сериализованное значение
 `limits.backendInputField`. Его предел `backendInputBytes` составляет 1 МиБ
-для `request` и 64 МиБ для `plan`. Через Tools план вместе с внешними
+для `request` и плана `metadata.add_apply`, 64 МиБ для остальных планов. Через Tools план вместе с внешними
 аргументами всё равно должен поместиться в 8 МиБ. Даже успешно полученный
 preview может не поместиться в следующий вызов.
 

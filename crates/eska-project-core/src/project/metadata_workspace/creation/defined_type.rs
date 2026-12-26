@@ -1,5 +1,7 @@
 //! Named-type creation for supported own attribute profiles backed by verified type members.
 
+mod accumulation;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -85,6 +87,7 @@ impl DefinedChoice {
 pub(super) enum DefinedTypeProfile {
     Attribute220,
     AccumulationResource220,
+    AccumulationDimension220,
     RegisterResource220,
     DirectRegisterResource220,
     RecorderResource220(RecorderPeriod, bool),
@@ -253,6 +256,7 @@ impl DefinedTypeProfile {
         !matches!(
             self,
             Self::AccumulationResource220
+                | Self::AccumulationDimension220
                 | Self::DirectRecorderDimension220
                 | Self::PeriodicAttribute220(PeriodicAttributeTypes {
                     named_catalog_pair: false,
@@ -354,7 +358,8 @@ impl DefinedTypeProfile {
                 MetadataKind::ExchangePlan,
             ],
             Self::PeriodicAttribute220(types) => types.direct_references,
-            Self::RecorderDimension220(_, true)
+            Self::AccumulationDimension220
+            | Self::RecorderDimension220(_, true)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
@@ -383,6 +388,7 @@ impl DefinedTypeProfile {
         match self {
             Self::Attribute220
             | Self::AccumulationResource220
+            | Self::AccumulationDimension220
             | Self::RegisterResource220
             | Self::DirectRegisterResource220
             | Self::RecorderResource220(..)
@@ -486,54 +492,6 @@ fn register_profile(
 }
 
 impl ProjectSession {
-    /// Keep the root and one live, posting-enabled recorder as publication dependencies.
-    /// Walk declared documents only until the first match; unrelated XML needs no DOM.
-    pub(super) fn accumulation_sources(&self, name: &str) -> Option<Vec<TargetSnapshot>> {
-        let path = self.source.descriptor();
-        let input = self.source.read_xml(path).ok()??;
-        let document = reference_descriptor(&input, path, self.source.root().id()).ok()?;
-        let root = document.root_element();
-        let config = one(root, MD, "Configuration")?;
-        let properties = one(config, MD, "Properties")?;
-        if root.attribute("version") != Some("2.20")
-            || has_borrowed_identity(properties)
-            || one(properties, MD, "DataLockControlMode").and_then(scalar) != Some("Managed")
-            || one(properties, MD, "CompatibilityMode").and_then(scalar) != Some("Version8_3_27")
-        {
-            return None;
-        }
-        let children = one(config, MD, "ChildObjects")?;
-        if children
-            .children()
-            .filter(|node| {
-                node.has_tag_name((MD, "AccumulationRegister")) && scalar(*node) == Some(name)
-            })
-            .count()
-            != 1
-        {
-            return None;
-        }
-        let target = format!("AccumulationRegister.{name}");
-        let recorder = children
-            .children()
-            .filter(|node| node.has_tag_name((MD, "Document")))
-            .filter_map(scalar)
-            .find_map(|name| {
-                let source = self.read_reference_target(MetadataKind::Document, name)?;
-                if !source.input.contains(&target) {
-                    return None;
-                }
-                let doc = reference_descriptor(&source.input, &source.path, &source.id).ok()?;
-                let properties = one(one(doc.root_element(), MD, "Document")?, MD, "Properties")?;
-                (!has_borrowed_identity(properties)
-                    && super::super::object_structure::document_records_register(
-                        &doc, name, &target,
-                    ))
-                .then(|| (source.path, snapshot(&source.input)))
-            })?;
-        Some(vec![(path.to_owned(), snapshot(&input)), recorder])
-    }
-
     pub(super) fn root_version_is(&self, version: &str) -> bool {
         self.matches_root(version, false)
     }
@@ -593,10 +551,8 @@ impl ProjectSession {
         }
         let item = one(root, MD, tag)?;
         match (root.attribute("version")?, descriptor.kind, column_owner) {
-            ("2.20", MetadataKind::AccumulationRegister, None)
-                if kind == CreationKind::Resource && accumulation_owner(item, &descriptor.name) =>
-            {
-                Some(DefinedTypeProfile::AccumulationResource220)
+            ("2.20", MetadataKind::AccumulationRegister, None) => {
+                accumulation::profile(item, &descriptor.name, kind)
             }
             (version, MetadataKind::InformationRegister, None) => {
                 register_profile(version, item, kind, |own| self.matches_root(version, own))
@@ -971,6 +927,9 @@ fn checked_target(
     let properties = one(item, MD, "Properties")?;
     if scalar(one(properties, MD, "Name")?)? != name || has_borrowed_identity(properties) {
         return None;
+    }
+    if profile == DefinedTypeProfile::AccumulationDimension220 {
+        accumulation::catalog(item, properties, name)?;
     }
     Some(())
 }
@@ -1414,6 +1373,7 @@ fn reference_members<'a>(
             exact_reference_family_members(description, MetadataKind::Catalog, &[5])
         }
         DefinedTypeProfile::AccumulationResource220
+        | DefinedTypeProfile::AccumulationDimension220
         | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
             named_catalog_pair: false,
@@ -2060,6 +2020,7 @@ fn has_exact_xs_members(description: Node<'_, '_>, expected: &[&str]) -> bool {
 fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile) -> bool {
     match profile {
         DefinedTypeProfile::AccumulationResource220
+        | DefinedTypeProfile::AccumulationDimension220
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::IndependentRegisterResource222

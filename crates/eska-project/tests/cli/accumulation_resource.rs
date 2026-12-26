@@ -63,7 +63,9 @@ fn check_creation(register_type: &str, owner_lock: &str) {
         )
     );
     assert_eq!(all["result"]["availableKinds"], json!(["resource"]));
-    assert_eq!(all["result"]["kindOptions"].as_array().unwrap().len(), 1);
+    assert_eq!(all["result"]["kindOptions"].as_array().unwrap().len(), 2);
+    assert_eq!(all["result"]["kindOptions"][1]["value"], "dimension");
+    assert_eq!(all["result"]["kindOptions"][1]["writable"], false);
     let types = &all["result"]["typeSets"][0]["capabilities"];
     assert_eq!(types["allowedLength"], json!([]));
     assert_eq!(types["dateFractions"], json!([]));

@@ -11,6 +11,7 @@ use super::{LIMIT, POLICY};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
+    Add,
     Create,
     Form,
     Property,
@@ -22,6 +23,11 @@ pub(super) struct Pair {
     family: Family,
 }
 
+pub(super) const ADD: Pair = Pair {
+    preview: "metadata.add_preview",
+    apply: "metadata.add_apply",
+    family: Family::Add,
+};
 pub(super) const CREATE: Pair = Pair {
     preview: "metadata.create_preview",
     apply: "metadata.create_apply",
@@ -40,7 +46,7 @@ pub(super) const PROPERTY: Pair = Pair {
 };
 
 pub(super) fn describe(name: &str, descriptor: &mut Value) {
-    let Some(pair) = [CREATE, FORM, PROPERTY]
+    let Some(pair) = [CREATE, FORM, PROPERTY, ADD]
         .into_iter()
         .find(|pair| name == pair.preview || name == pair.apply)
     else {
@@ -65,7 +71,7 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
     descriptor["limits"] = json!({
         "stdinBytes":LIMIT,
         "backendInputField":if plan {"plan"} else {"request"},
-        "backendInputBytes":if plan {AUTHORING_PLAN_LIMIT_BYTES} else {REQUEST_LIMIT_BYTES},
+        "backendInputBytes":if plan && pair.family != Family::Add {AUTHORING_PLAN_LIMIT_BYTES} else {REQUEST_LIMIT_BYTES},
         "backendOutputBytesPerStream":POLICY.output_limit,
         "backendTimeoutSeconds":POLICY.timeout.as_secs(),
         "backendCancellationGraceSeconds":POLICY.cancellation_grace.as_secs()
@@ -78,6 +84,11 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
 impl Family {
     fn preview_input(self) -> Value {
         let (tool, pointer, snapshots) = match self {
+            Self::Add => (
+                "metadata.create_schema",
+                "/result/requestSchemas/add",
+                json!([{"from":"/result/snapshot","to":"/request/snapshot"}]),
+            ),
             Self::Create => (
                 "metadata.object_schema",
                 "/result/requestSchemas/create",
@@ -122,6 +133,7 @@ impl Family {
 
     const fn committed_error(self) -> &'static str {
         match self {
+            Self::Add => "creation_committed_refresh_required",
             Self::Create => "object_committed_refresh_required",
             Self::Form => "form_committed_refresh_required",
             Self::Property => "property_committed_refresh_required",
@@ -130,6 +142,7 @@ impl Family {
 
     const fn invalid_error(self) -> &'static str {
         match self {
+            Self::Add => "creation_invalid",
             Self::Create => "object_invalid",
             Self::Form => "form_invalid",
             Self::Property => "property_invalid",
@@ -140,6 +153,11 @@ impl Family {
 /// Ordered matches use exact values at JSON pointers into the full response. The fallback also
 /// covers a lost response: neither an exit status nor the absence of a flag proves a rollback.
 fn outcomes(family: Family, apply: bool) -> Value {
+    let input_error = if family == Family::Add {
+        "creation_input_invalid"
+    } else {
+        "object_input_invalid"
+    };
     let rejected = if apply { "rejected" } else { "notWritten" };
     let fallback = if apply {
         json!({"writeOutcome":"unknown","nextAction":"inspectState"})
@@ -166,7 +184,7 @@ fn outcomes(family: Family, apply: bool) -> Value {
         }));
         if family != Family::Property {
             errors.push(json!({
-                "when":{"/error/kind":"object_input_invalid","/error/details/field":"plan"},
+                "when":{"/error/kind":input_error,"/error/details/field":"plan"},
                 "writeOutcome":"rejected","nextAction":"discardPlan"
             }));
         }
@@ -190,11 +208,20 @@ fn outcomes(family: Family, apply: bool) -> Value {
             "when":{"/error/kind":kind},"writeOutcome":rejected,"nextAction":action
         }));
     }
+    if family == Family::Add {
+        for kind in [
+            "creation_collision",
+            "creation_invalid_name",
+            "creation_unsupported_owner",
+        ] {
+            errors.push(json!({"when":{"/error/kind":kind},"writeOutcome":rejected,"nextAction":"checkInput"}));
+        }
+    }
     if family == Family::Property {
         errors.push(json!({"when":{"/error/kind":"property_context_required"},
             "writeOutcome":rejected,"nextAction":"refreshAndReview"}));
     } else {
-        errors.push(json!({"when":{"/error/kind":"object_input_invalid"},
+        errors.push(json!({"when":{"/error/kind":input_error},
             "writeOutcome":rejected,"nextAction":"checkInput"}));
     }
     let success = if apply {

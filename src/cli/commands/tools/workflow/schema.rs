@@ -21,6 +21,21 @@ fn record(properties: Value) -> Value {
 
 pub(super) fn success(family: Family, apply: bool) -> Value {
     let mut result = match (family, apply) {
+        (Family::Add, false) => record(json!({
+            "schemaVersion":{"const":1},"valid":{"const":true},"changed":{"const":true},
+            "objectId":{"type":"string"},"source":path(),"snapshot":{"type":"string"},"changes":changes(),
+            "prepared":record(json!({
+                "request":record(json!({"owner":{"type":"string"},"kind":{"const":"dimension"},
+                    "snapshot":{"type":"string"},"name":{"type":"string"},"types":{"type":"array","minItems":1,"maxItems":1}})),
+                "identity":record(json!({"uuid":{"type":"string"}})),
+                "expectedOutputSnapshot":{"type":"string"},"projectSnapshot":{"type":"string"},
+                "referenceSnapshots":{"type":"object","additionalProperties":{"type":"string"}}
+            }))
+        })),
+        (Family::Add, true) => record(json!({
+            "schemaVersion":{"const":1},"changed":{"const":true},"objectId":{"type":"string"},
+            "uuid":{"type":"string"},"snapshot":{"type":"string"}
+        })),
         (Family::Create, false) => create_plan(),
         (Family::Form, false) => form_plan(),
         (Family::Property, false) => property_preview(),

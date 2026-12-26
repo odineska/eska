@@ -411,7 +411,7 @@ fn structural_mutations_share_reserved_names_and_attribute_table_namespace() {
 }
 
 #[test]
-fn accumulation_resource_blocks_generic_creation_and_copy_but_keeps_name_guards() {
+fn accumulation_fields_block_generic_creation_and_copy_but_keep_name_guards() {
     use crate::project::{metadata_rename::NameError, metadata_workspace::RenameError};
     let stand = Stand::new();
     stand.write(
@@ -429,49 +429,54 @@ fn accumulation_resource_blocks_generic_creation_and_copy_but_keeps_name_guards(
         "Sales",
         2,
         "<RegisterType>Turnovers</RegisterType>",
-        r#"<Resource uuid="00000000-0000-4000-8000-000000000003"><Properties><Name>Amount</Name></Properties></Resource>"#,
+        r#"<Resource uuid="00000000-0000-4000-8000-000000000003"><Properties><Name>Amount</Name></Properties></Resource><Dimension uuid="00000000-0000-4000-8000-000000000004"><Properties><Name>ProbeKey</Name></Properties></Dimension>"#,
     );
     let path = "AccumulationRegisters/Sales.xml";
     stand.write(path, &register);
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
-    let source = id(MetadataKind::Resource, "Amount", Some(&owner));
-    assert!(
-        !project
-            .object_schema(Some(&owner))
-            .unwrap()
-            .kinds
-            .contains(&MetadataKind::Resource)
-    );
-    for request in [
-        create_request(MetadataKind::Resource, "Other", Some(owner.clone())),
-        copy_request(source.clone(), "Other"),
+    for (kind, name, reserved) in [
+        (MetadataKind::Resource, "Amount", "Регистратор"),
+        (MetadataKind::Dimension, "ProbeKey", "Period"),
     ] {
+        let source = id(kind, name, Some(&owner));
+        assert!(
+            !project
+                .object_schema(Some(&owner))
+                .unwrap()
+                .kinds
+                .contains(&kind)
+        );
+        for request in [
+            create_request(kind, "Other", Some(owner.clone())),
+            copy_request(source.clone(), "Other"),
+        ] {
+            assert!(matches!(
+                project.preview_object(&request),
+                Err(ObjectError::Unsupported(rejected)) if rejected == kind
+            ));
+            let forged = PreparedObject {
+                request,
+                source_snapshot: String::new(),
+                identities: BTreeMap::new(),
+                expected_output_snapshot: String::new(),
+            };
+            assert!(project.apply_object(&forged).is_err());
+        }
         assert!(matches!(
-            project.preview_object(&request),
-            Err(ObjectError::Unsupported(MetadataKind::Resource))
+            project.preview_rename(&source, reserved),
+            Err(RenameError::Name(NameError::ReservedProperty))
         ));
-        let forged = PreparedObject {
-            request,
-            source_snapshot: String::new(),
-            identities: BTreeMap::new(),
-            expected_output_snapshot: String::new(),
-        };
-        assert!(project.apply_object(&forged).is_err());
+        assert!(matches!(
+            project.preview_object(&create_request(
+                MetadataKind::Attribute,
+                &name.to_lowercase(),
+                Some(owner.clone())
+            )),
+            Err(ObjectError::Collision(_))
+        ));
     }
-    assert!(matches!(
-        project.preview_rename(&source, "Регистратор"),
-        Err(RenameError::Name(NameError::ReservedProperty))
-    ));
-    assert!(matches!(
-        project.preview_object(&create_request(
-            MetadataKind::Attribute,
-            "amount",
-            Some(owner)
-        )),
-        Err(ObjectError::Collision(_))
-    ));
     assert_eq!(
         fs::read_to_string(stand.source().join(path)).unwrap(),
         register
@@ -487,7 +492,7 @@ fn owner_fields_reserve_disabled_standard_fields() {
     for (owner_kind, field_kind, name) in [
         (
             MetadataKind::AccumulationRegister,
-            MetadataKind::Dimension,
+            MetadataKind::Attribute,
             "Period",
         ),
         (

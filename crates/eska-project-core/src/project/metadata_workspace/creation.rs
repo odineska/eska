@@ -1,7 +1,10 @@
 //! Child creation resolves fresh declarations, permissions and references through the shared session.
 
 mod defined_type;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -18,9 +21,11 @@ use crate::project::{
     source_lock::SourceLease,
 };
 
+type ProfileSources = BTreeMap<ObjectId, (PathBuf, String)>;
+
 struct CreationDiscovery {
     schema: CreationSchema,
-    profile_sources: Vec<(PathBuf, String)>,
+    profile_sources: ProfileSources,
 }
 
 impl ProjectSession {
@@ -59,23 +64,13 @@ impl ProjectSession {
             return Err(CreationError::UnsupportedOwner(object.kind));
         }
         if object.kind == MetadataKind::AccumulationRegister {
-            // This owner has exactly one field kind. Use the same live checks as single discovery.
-            let schema = current.creation_schema_current(owner, true, None)?;
+            let (schema, _) = current.accumulation_schema(
+                &object,
+                metadata_create::kinds_for_owner(object.kind),
+                true,
+            )?;
             let context = current.creation_xml_context(owner, &schema.snapshot);
-            return Ok((
-                RegisterCreationSchema {
-                    owner: schema.owner,
-                    snapshot: schema.snapshot,
-                    languages: schema.languages,
-                    fields: vec![RegisterFieldSchema {
-                        kind: CreationKind::Resource,
-                        writable: schema.writable,
-                        capabilities: schema.capabilities,
-                        references: schema.references,
-                    }],
-                },
-                context,
-            ));
+            return Ok((schema, context));
         }
         let configuration = current.load(&root, PropertiesMode::All)?;
         let (location, input) = current.editing_source(owner)?;
@@ -281,6 +276,26 @@ impl ProjectSession {
         {
             return Err(CreationError::UnsupportedOwner(object.kind));
         }
+        if accumulation {
+            let (mut schema, profile_sources) =
+                self.accumulation_schema(&object, &kinds, include_defined_types)?;
+            let field = schema
+                .fields
+                .pop()
+                .ok_or(CreationError::UnsupportedOwner(object.kind))?;
+            return Ok(CreationDiscovery {
+                schema: CreationSchema {
+                    owner: schema.owner,
+                    snapshot: schema.snapshot,
+                    writable: field.writable,
+                    capabilities: field.capabilities,
+                    kinds,
+                    references: field.references,
+                    languages: schema.languages,
+                },
+                profile_sources,
+            });
+        }
         if object.kind == MetadataKind::TabularSection {
             let parent = object.parent.as_ref().ok_or(EditError::UnsupportedValue)?;
             let parent = self.reveal_declared_object(parent)?;
@@ -292,7 +307,7 @@ impl ProjectSession {
         }
         let (location, input) = self.editing_source(owner)?;
         let kind = selected.unwrap_or(CreationKind::Attribute);
-        let mut profile = if register_field
+        let profile = if register_field
             || include_defined_types
             || requested_kind == Some(CreationKind::Attribute)
         {
@@ -300,21 +315,9 @@ impl ProjectSession {
         } else {
             None
         };
-        let mut profile_sources = Vec::new();
-        if accumulation {
-            if profile.is_some()
-                && let Some(sources) = self.accumulation_sources(&object.name)
-            {
-                profile_sources = sources;
-            } else {
-                profile = None;
-            }
-            self.verify_source(&self.source.root().id().clone())?;
-            self.verify_source(owner)?;
-        }
         let writable =
             self.creation_access(owner, &location.path, !register_field || profile.is_some())?;
-        let (mut capabilities, references, writable) = if register_field {
+        let (capabilities, references, writable) = if register_field {
             // The legacy selector always resolves to a single register field.
             let field = self
                 .register_fields(&[(kind, profile)], writable, include_defined_types)
@@ -339,12 +342,6 @@ impl ProjectSession {
             }
             (capabilities, references, writable)
         };
-        if accumulation {
-            capabilities.owner_kinds = vec![object.kind];
-            capabilities.kinds.clone_from(&kinds);
-            capabilities.date_fractions = &[];
-            capabilities.string_fixed_supported = false;
-        }
         let schema = CreationSchema {
             owner: owner.clone(),
             snapshot: snapshot(&input),
@@ -356,7 +353,7 @@ impl ProjectSession {
         };
         Ok(CreationDiscovery {
             schema,
-            profile_sources,
+            profile_sources: BTreeMap::new(),
         })
     }
 
@@ -553,6 +550,7 @@ impl ProjectSession {
             request: request.clone(),
             identity,
             expected_output_snapshot: String::new(),
+            project_snapshot: None,
             defined_type_snapshot: definition.as_ref().map(|choice| choice.snapshot.clone()),
             defined_type_target_snapshot: definition
                 .as_ref()
@@ -569,15 +567,26 @@ impl ProjectSession {
             own_configuration,
         )?;
         prepared.expected_output_snapshot = snapshot(edit.output());
-        let reference_sources = if !profile_sources.is_empty() {
-            profile_sources
-        } else if let Some(choice) = definition {
+        let mut reference_sources = if let Some(choice) = definition {
             let mut sources = vec![(choice.path, choice.snapshot)];
             sources.extend(choice.targets.into_values());
             sources
         } else {
             current.direct_creation_sources(&input, &schema.references, &mut prepared)?
         };
+        if request.kind == CreationKind::Dimension && !profile_sources.is_empty() {
+            let source =
+                std::fs::canonicalize(current.project().source()).map_err(EditError::Io)?;
+            prepared.project_snapshot = Some(crate::project::metadata_edit::snapshot_bytes(
+                source.as_os_str().as_encoded_bytes(),
+            ));
+            for (id, (_, hash)) in &profile_sources {
+                prepared
+                    .reference_snapshots
+                    .insert(id.clone(), hash.clone());
+            }
+        }
+        reference_sources.extend(profile_sources.into_values());
         Ok(CreationPlan {
             prepared,
             object_id,
@@ -612,12 +621,33 @@ impl ProjectSession {
             let CreateType::Reference { object } = value else {
                 continue;
             };
+            let profile = if register_field {
+                self.defined_type_profile(&request.owner, owner_input, request.kind)
+            } else {
+                None
+            };
+            let unknown_reference = || CreationError::Invalid {
+                field: "types",
+                reason: "unknown_reference",
+            };
+            // Explicit dimension requests skip enumeration. Both an absent
+            // descriptor and a different identity invalidate the chosen reference.
+            let target_error = |error| match error {
+                WorkspaceError::Load(
+                    LoadError::MissingDescriptor(_) | LoadError::ObjectNotFound(_),
+                ) if profile
+                    == Some(defined_type::DefinedTypeProfile::AccumulationDimension220) =>
+                {
+                    unknown_reference()
+                }
+                other => CreationError::from(other),
+            };
             let (location, input) = metadata_parser::descriptor_source(&self.source, object)
-                .map_err(WorkspaceError::Load)?;
-            let document = reference_descriptor(&input, &location.path, object)?;
-            if register_field {
-                let profile = self.defined_type_profile(&request.owner, owner_input, request.kind);
-                if !references
+                .map_err(|error| target_error(WorkspaceError::Load(error)))?;
+            let document =
+                reference_descriptor(&input, &location.path, object).map_err(target_error)?;
+            if register_field
+                && !references
                     .iter()
                     .find(|reference| &reference.object == object)
                     .is_some_and(|reference| {
@@ -627,12 +657,8 @@ impl ProjectSession {
                             profile,
                         )
                     })
-                {
-                    return Err(CreationError::Invalid {
-                        field: "types",
-                        reason: "unknown_reference",
-                    });
-                }
+            {
+                return Err(unknown_reference());
             }
             let hash = snapshot(&input);
             prepared

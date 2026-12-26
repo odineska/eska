@@ -215,7 +215,7 @@ pub(super) fn declaration(
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
     if let Some(xsi) = xsi {
-        accumulation_resource(&mut xml, &names.md, &xsi)?;
+        accumulation_field(&mut xml, &names.md, &xsi, prepared.request.kind)?;
     } else if prepared.request.kind == CreationKind::Dimension {
         for (name, value) in [
             ("Master", "false"),
@@ -245,8 +245,13 @@ pub(super) fn declaration(
     Ok(xml.value)
 }
 
-// The native control used the complete resource declaration, including nil bounds.
-fn accumulation_resource(xml: &mut Xml<'_, '_>, md: &str, xsi: &str) -> Result<(), EditError> {
+// Both native declarations share the same choice controls and nil bounds.
+fn accumulation_field(
+    xml: &mut Xml<'_, '_>,
+    md: &str,
+    xsi: &str,
+    kind: CreationKind,
+) -> Result<(), EditError> {
     for (key, value) in [
         ("PasswordMode", "false"),
         ("Format", ""),
@@ -272,9 +277,16 @@ fn accumulation_resource(xml: &mut Xml<'_, '_>, md: &str, xsi: &str) -> Result<(
         ("ChoiceForm", ""),
         ("LinkByType", ""),
         ("ChoiceHistoryOnInput", "Auto"),
-        ("FullTextSearch", "Use"),
     ] {
         xml.scalar(&format!("{md}{key}"), value)?;
+    }
+    if kind == CreationKind::Dimension {
+        xml.scalar(&format!("{md}DenyIncompleteValues"), "false")?;
+        xml.scalar(&format!("{md}Indexing"), "DontIndex")?;
+    }
+    xml.scalar(&format!("{md}FullTextSearch"), "Use")?;
+    if kind == CreationKind::Dimension {
+        xml.scalar(&format!("{md}UseInTotals"), "true")?;
     }
     Ok(())
 }
