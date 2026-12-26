@@ -1153,7 +1153,17 @@ fn check_periodic_string_field(
     } else {
         &[]
     };
-    assert_string_choices(&schema["capabilities"], kind, write_mode, allowed, dates);
+    let boolean = kind == "attribute"
+        && !mixed
+        && PERIODIC_BOOLEAN_ATTRIBUTES.contains(&(write_mode, period, enabled_flag));
+    assert_string_choices(
+        &schema["capabilities"],
+        kind,
+        write_mode,
+        allowed,
+        dates,
+        boolean,
+    );
     if kind == "attribute" {
         let catalog_allowed =
             !mixed && PERIODIC_CATALOG_ATTRIBUTES.contains(&(write_mode, period, enabled_flag));
@@ -1174,7 +1184,7 @@ fn check_periodic_string_field(
     }
     args["request"] =
         json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Text"});
-    for types in rejected_string_field_types(kind == "attribute" && allowed, dates) {
+    for types in rejected_string_field_types(kind == "attribute" && allowed, dates, boolean) {
         args["request"]["types"] = types;
         assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
@@ -1221,7 +1231,11 @@ fn check_periodic_string_field(
     client.finish();
 }
 
-fn rejected_string_field_types(attribute: bool, date_fractions: &[&str]) -> Vec<serde_json::Value> {
+fn rejected_string_field_types(
+    attribute: bool,
+    date_fractions: &[&str],
+    boolean: bool,
+) -> Vec<serde_json::Value> {
     let mut rejected = vec![
         json!([{"kind":"string","length":20,"fixed":true}]),
         json!([{"kind":"string","length":1025,"fixed":false}]),
@@ -1230,12 +1244,14 @@ fn rejected_string_field_types(attribute: bool, date_fractions: &[&str]) -> Vec<
     ];
     if attribute {
         rejected.extend([
-            json!([{"kind":"boolean"}]),
             json!([{"kind":"number","digits":10,"fractionDigits":0}]),
             json!([{"kind":"uuid"}]),
             json!([{"kind":"valueStorage"}]),
             json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
         ]);
+    }
+    if attribute && !boolean {
+        rejected.push(json!([{"kind":"boolean"}]));
     }
     if attribute && !date_fractions.contains(&"dateTime") {
         rejected.push(json!([{"kind":"date","fractions":"dateTime"}]));
@@ -1249,16 +1265,21 @@ fn assert_string_choices(
     write_mode: &str,
     allowed: bool,
     dates: &[&str],
+    boolean: bool,
 ) {
     let choices = caps["primitiveTypes"].as_array().unwrap();
     let has_type = |kind: &str| choices.iter().any(|c| c["default"]["kind"] == kind);
     assert_eq!(has_type("string"), allowed);
     if field_kind == "attribute" {
         assert_eq!(has_type("date"), !dates.is_empty());
+        assert_eq!(has_type("boolean"), boolean);
     }
     if allowed {
         if field_kind == "attribute" {
-            assert_eq!(choices.len(), 1 + usize::from(!dates.is_empty()));
+            assert_eq!(
+                choices.len(),
+                1 + usize::from(!dates.is_empty()) + usize::from(boolean)
+            );
         } else {
             assert!(has_type("boolean") && has_type("number"));
             assert_eq!(has_type("date"), write_mode == "RecorderSubordinate");
@@ -1481,13 +1502,17 @@ fn date_values(capabilities: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
-fn periodic_date_client(stand: &support::TestDir, locale: &str) -> (Client, serde_json::Value) {
+fn periodic_attribute_client(
+    stand: &support::TestDir,
+    locale: &str,
+    minor: u32,
+) -> (Client, serde_json::Value) {
     let mut client = Client::new(&stand.0, locale);
     client.request(
         "initialize",
         &json!({
-            "apiVersion":{"major":1,"minor":133},
-            "client":{"name":"periodic-attribute-date","version":"1"},
+            "apiVersion":{"major":1,"minor":minor},
+            "client":{"name":"periodic-attribute","version":"1"},
             "allowPropertyEdits":true
         }),
     );
@@ -1514,7 +1539,7 @@ fn periodic_attribute_dates_discover_exact_fractions_and_replay_reviewed_plan() 
         ("RecorderSubordinate", "RecorderPosition", None, "ru"),
     ] {
         let (stand, path, mut before) = periodic_field_fixture(period, mode, flag, false);
-        let (mut client, mut args) = periodic_date_client(&stand, locale);
+        let (mut client, mut args) = periodic_attribute_client(&stand, locale, 133);
         let schema = client.request("metadata/creationSchema", &args);
         let fractions = periodic_attribute_date_fractions(mode, period, flag);
         let caps = &schema["capabilities"];
@@ -1643,7 +1668,7 @@ fn periodic_attribute_date_rpc_rejects_unverified_profiles() {
             before = before.replace("2.20", "2.22");
             fs::write(&path, &before).unwrap();
         }
-        let (mut client, mut args) = periodic_date_client(&stand, "en");
+        let (mut client, mut args) = periodic_attribute_client(&stand, "en", 133);
         let schema = client.request("metadata/creationSchema", &args);
         assert!(
             !schema["capabilities"]["primitiveTypes"]
@@ -1662,5 +1687,135 @@ fn periodic_attribute_date_rpc_rejects_unverified_profiles() {
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
         }
         client.finish();
+    }
+}
+
+const PERIODIC_BOOLEAN_ATTRIBUTES: &[(&str, &str, Option<&str>)] = &[
+    ("Independent", "Day", None),
+    ("Independent", "Day", Some("MainFilterOnPeriod")),
+    ("Independent", "Month", Some("MainFilterOnPeriod")),
+    ("Independent", "Second", None),
+    ("RecorderSubordinate", "Day", None),
+    ("RecorderSubordinate", "RecorderPosition", None),
+];
+
+#[test]
+fn periodic_attribute_booleans_negotiate_context_and_apply_only_reviewed_plans() {
+    for minor in [133, 134] {
+        for &(mode, period, flag) in PERIODIC_BOOLEAN_ATTRIBUTES {
+            let (stand, path, before) = periodic_field_fixture(period, mode, flag, false);
+            let locale = if minor == 133 { "ru" } else { "en" };
+            let (mut client, mut args) = periodic_attribute_client(&stand, locale, minor);
+            let schema = client.request("metadata/creationSchema", &args);
+            assert_boolean_choice(&schema, true);
+            assert_eq!(schema["writable"], true);
+            if minor == 133 {
+                assert!(schema.get("xmlContext").is_none());
+            } else {
+                let context = &schema["xmlContext"];
+                assert_eq!(context["rootXmlVersion"], "2.20");
+                assert_eq!(context["targetXmlVersion"], "2.20");
+                assert_eq!(context["mixedXml"], false);
+                assert_eq!(context["profileOrigin"], "fallbackMissing");
+            }
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Confirmed","types":[{"kind":"boolean"}]});
+            let plan = client.request("metadata/previewCreate", &args);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            for (field, value) in [
+                (
+                    "types",
+                    json!([{"kind":"boolean"},{"kind":"string","length":20}]),
+                ),
+                ("name", json!("ChangedAfterReview")),
+            ] {
+                args["prepared"] = plan["prepared"].clone();
+                args["prepared"]["request"][field] = value;
+                assert!(client.response("metadata/create", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            }
+            args["prepared"] = plan["prepared"].clone();
+            let root = stand.0.join("src/Configuration.xml");
+            for source in [&path, &root] {
+                let original = fs::read_to_string(source).unwrap();
+                let stale = if source == &root {
+                    original.replace("2.20", "2.22")
+                } else {
+                    format!("{original}<!-- stale -->")
+                };
+                fs::write(source, &stale).unwrap();
+                assert!(client.response("metadata/create", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(source).unwrap(), stale);
+                if source != &path {
+                    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+                }
+                fs::write(source, original).unwrap();
+            }
+            let result = client.request("metadata/create", &args);
+            assert_eq!(result["objectId"], format!("{OWNER}/attribute:Confirmed"));
+            assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
+            assert_eq!(
+                result["snapshot"],
+                plan["prepared"]["expectedOutputSnapshot"]
+            );
+            let after = fs::read_to_string(&path).unwrap();
+            let field = after
+                .split_once("<Name>Confirmed</Name>")
+                .unwrap()
+                .1
+                .split_once("</Attribute>")
+                .unwrap()
+                .0;
+            assert!(field.contains("<v8:Type>xs:boolean</v8:Type>"));
+            assert_eq!(field.matches("<v8:Type>").count(), 1);
+            assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+            assert!(field.contains("<FillChecking>DontCheck</FillChecking>"));
+            for unexpected in ["Qualifiers", "TypeSet", "TypeId"] {
+                assert!(!field.contains(unexpected));
+            }
+            client.finish();
+        }
+    }
+}
+
+fn assert_boolean_choice(schema: &serde_json::Value, allowed: bool) {
+    let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
+    assert_eq!(
+        choices
+            .iter()
+            .any(|choice| choice["default"] == json!({"kind":"boolean"})),
+        allowed
+    );
+}
+
+#[test]
+fn periodic_attribute_booleans_reject_unverified_profiles() {
+    for minor in [133, 134] {
+        for (mode, period, flag) in [
+            ("Independent", "Month", None),
+            ("Independent", "Quarter", Some("MainFilterOnPeriod")),
+            ("Independent", "Second", Some("MainFilterOnPeriod")),
+            ("RecorderSubordinate", "Month", None),
+            ("RecorderSubordinate", "Second", None),
+            ("RecorderSubordinate", "Day", Some("MainFilterOnPeriod")),
+            (
+                "RecorderSubordinate",
+                "RecorderPosition",
+                Some("EnableTotalsSliceFirst"),
+            ),
+            (
+                "RecorderSubordinate",
+                "RecorderPosition",
+                Some("EnableTotalsSliceLast"),
+            ),
+        ] {
+            let (stand, path, before) = periodic_field_fixture(period, mode, flag, false);
+            let (mut client, mut args) = periodic_attribute_client(&stand, "en", minor);
+            let schema = client.request("metadata/creationSchema", &args);
+            assert_boolean_choice(&schema, false);
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Confirmed","types":[{"kind":"boolean"}]});
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(path).unwrap(), before);
+            client.finish();
+        }
     }
 }

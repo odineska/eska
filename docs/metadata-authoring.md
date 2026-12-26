@@ -927,7 +927,14 @@ printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
   eska tools call metadata.create_schema | jq '.result.xmlContext'
 ```
 
-Создание выполняется в два вызова. Вход для `metadata.create_preview` берётся
+Для нового реквизита регистра укажите `owner` вида
+`information-register:ИсторияЦен` и `kind: "attribute"`. Например, тип
+«Булево» можно выбрать при `writable: true` и наличии `boolean` в
+`capabilities.primitiveTypes[].default.kind`. Для просмотра и применения
+плана дочернего элемента используйте [`metadata add`](metadata-creation.md).
+
+Создание объекта верхнего уровня выполняется в два вызова.
+Вход для `metadata.create_preview` берётся
 из `result.requestSchemas.create` операции `metadata.object_schema` и
 передаётся внутри поля `request`. Изменения в `result.files` нужно проверить
 до записи. Передайте весь ответ предпросмотра в поле `plan`, без подмены или

@@ -149,6 +149,24 @@ eska metadata add attribute \
 Новый реквизит получает `DontIndex` и `DontCheck`. Время без даты,
 составной тип и смена типа существующего реквизита здесь недоступны.
 
+Для [шести профилей периодического регистра](metadata-coverage.md#булево-в-реквизите-периодического-регистра)
+в основной конфигурации XML 2.20 доступен тип «Булево». В схеме
+`--kind attribute` проверьте `writable: true` и значение `boolean`
+в `capabilities.primitiveTypes[].default.kind`. В JSON Tools ту же
+схему возвращает `metadata.create_schema` с `kind: "attribute"`.
+
+```bash
+eska metadata add attribute \
+  --owner 'information-register:ИсторияЦен' --name Подтверждено \
+  --type boolean --dry-run --no-input --format json > plan.json
+# После проверки изменений в result.changes
+eska metadata add --plan plan.json --no-input --format json
+```
+
+Новый реквизит получает один тип `xs:boolean` без квалификаторов,
+`FillChecking=DontCheck` и `Indexing=DontIndex`. Если владелец изменился
+или профиль перестал подходить, получите и проверьте новый план.
+
 `--no-input` запрещает вопросы даже в терминале. Если данных недостаточно,
 команда завершится ошибкой со списком необходимых параметров. Вызов с
 полным набором параметров выполняет создание без интерактивного мастера.

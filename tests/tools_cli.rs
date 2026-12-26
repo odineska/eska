@@ -361,3 +361,68 @@ fn check_opaque_form_property(root: &std::path::Path, path: &std::path::Path, fo
     assert_eq!(reply["error"]["details"]["reason"], row["reason"]);
     assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
 }
+
+#[test]
+fn tools_periodic_attribute_boolean_discovery_matches_verified_profiles() {
+    let dir = support::TestDir::new();
+    std::fs::write(dir.0.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
+    let source = dir.0.join("src");
+    std::fs::create_dir_all(source.join("InformationRegisters")).unwrap();
+    let configuration = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects><InformationRegister>Codes</InformationRegister></ChildObjects></Configuration></MetaDataObject>";
+    std::fs::write(source.join("Configuration.xml"), configuration).unwrap();
+    let owner = source.join("InformationRegisters/Codes.xml");
+    for (mode, period, main, supported) in [
+        ("Independent", "Day", false, true),
+        ("Independent", "Day", true, true),
+        ("Independent", "Month", true, true),
+        ("Independent", "Second", false, true),
+        ("RecorderSubordinate", "Day", false, true),
+        ("RecorderSubordinate", "RecorderPosition", false, true),
+        ("Independent", "Month", false, false),
+        ("Independent", "Quarter", true, false),
+        ("Independent", "Year", true, false),
+        ("Independent", "Second", true, false),
+        ("RecorderSubordinate", "Day", true, false),
+        ("RecorderSubordinate", "Month", false, false),
+    ] {
+        let xml = format!(
+            "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><InformationRegister uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Codes</Name><InformationRegisterPeriodicity>{period}</InformationRegisterPeriodicity><WriteMode>{mode}</WriteMode><MainFilterOnPeriod>{main}</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast></Properties><ChildObjects/></InformationRegister></MetaDataObject>"
+        );
+        std::fs::write(&owner, &xml).unwrap();
+        let input = json!({"owner":"information-register:Codes","kind":"attribute"});
+        let schema = call(
+            &dir.0,
+            &["call", "metadata.create_schema", "--lang", "en"],
+            Some(&input),
+            true,
+        );
+        assert_eq!(
+            schema,
+            call(
+                &dir.0,
+                &["call", "metadata.create_schema", "--lang", "ru"],
+                Some(&input),
+                true
+            )
+        );
+        let choices = schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap();
+        let boolean = choices
+            .iter()
+            .find(|choice| choice["default"]["kind"] == "boolean");
+        assert_eq!(boolean.is_some(), supported, "{mode} {period} main={main}");
+        if let Some(boolean) = boolean {
+            assert_eq!(schema["result"]["writable"], true);
+            assert_eq!(boolean["default"], json!({"kind":"boolean"}));
+            for locale in ["ru-RU", "en-US"] {
+                assert_ne!(boolean["caption"][locale].as_str().unwrap(), "");
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&owner).unwrap(), xml);
+        assert_eq!(
+            std::fs::read_to_string(source.join("Configuration.xml")).unwrap(),
+            configuration
+        );
+    }
+}

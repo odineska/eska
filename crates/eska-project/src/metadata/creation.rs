@@ -149,11 +149,12 @@ fn add(
                 .as_deref()
                 .ok_or_else(|| arguments::required(&["owner"]))?,
         )?;
-        // An attribute's date default can differ from the register's resource default.
+        // A register's attribute and resource can have different choices and defaults.
         // Preview still validates selected definitions without enumerating all targets.
         let schema = if matches!(
             (args.kind, args.type_args.value_type.as_deref()),
-            (_, Some("uuid" | "value-storage")) | (Some(CreationKind::Attribute), Some("date"))
+            (_, Some("uuid" | "value-storage"))
+                | (Some(CreationKind::Attribute), Some("date" | "boolean"))
         ) {
             let kind = args
                 .kind
