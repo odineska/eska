@@ -28,11 +28,14 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
             .map(|kind| { json!({"value":kind,"caption":kind_caption(labels, *kind)}) })
             .collect::<Vec<_>>()
     );
-    result["fieldCaptions"] = field_captions(labels);
+    result["fieldCaptions"] = field_captions(
+        labels,
+        value.owner_kinds == [MetadataKind::AccumulationRegister],
+    );
     result
 }
 
-fn field_captions(labels: &Labels) -> Value {
+fn field_captions(labels: &Labels, number_only: bool) -> Value {
     let properties = [
         ("name", "md", "Name"),
         ("synonym", "md", "Synonym"),
@@ -48,6 +51,7 @@ fn field_captions(labels: &Labels) -> Value {
     Value::Object(
         properties
             .into_iter()
+            .filter(|(key, _, _)| !number_only || !matches!(*key, "length" | "fixed" | "fractions"))
             .map(|(key, namespace, property)| {
                 (
                     key.to_owned(),
@@ -60,6 +64,13 @@ fn field_captions(labels: &Labels) -> Value {
 
 fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     let mut result = json!(value);
+    let accumulation = value.owner_kinds == [MetadataKind::AccumulationRegister];
+    if accumulation && let Some(limits) = result["limits"].as_object_mut() {
+        limits.retain(|key, _| {
+            !key.starts_with("string")
+                && (!key.starts_with("number") || !value.number_qualifiers.is_empty())
+        });
+    }
     if let Some(combinations) = result
         .get_mut("sameFamilyReferenceCombinations")
         .and_then(Value::as_array_mut)
@@ -84,7 +95,7 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
     result["allowedLength"] = json!(
         [(false, "Variable"), (true, "Fixed"),]
             .into_iter()
-            .filter(|(fixed, _)| !fixed || value.string_fixed_supported)
+            .filter(|(fixed, _)| !accumulation && (!fixed || value.string_fixed_supported))
             .map(|(value, token)| json!({"value":value,
         "caption":enum_caption(labels,"AllowedLength",token)}))
             .collect::<Vec<_>>()
@@ -93,7 +104,7 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
         [(false, "Any"), (true, "Nonnegative"),]
             .into_iter()
             .filter(|(sign, _)| {
-                value.number_qualifiers.is_empty()
+                (!accumulation && value.number_qualifiers.is_empty())
                     || value
                         .number_qualifiers
                         .iter()
@@ -157,6 +168,9 @@ pub fn register_schema(
     let mut sets = Vec::new();
     let mut options = Vec::new();
     let mut available = Vec::new();
+    let number_only = schema.fields.first().is_some_and(|field| {
+        field.capabilities.owner_kinds == [MetadataKind::AccumulationRegister]
+    });
     for field in schema.fields {
         let mut ids = Vec::with_capacity(field.references.len());
         for reference in field.references {
@@ -192,7 +206,7 @@ pub fn register_schema(
     }
     let mut result = json!({
         "schemaVersion":1, "owner":schema.owner, "snapshot":schema.snapshot,
-        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels),
+        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels, number_only),
         "defaultKind":RegisterCreationSchema::DEFAULT_KIND, "kindRequired":true,
         "writable":!available.is_empty(), "availableKinds":available,
         "kindOptions":options,

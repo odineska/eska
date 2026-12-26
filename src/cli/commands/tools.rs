@@ -161,7 +161,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.create_schema",
-        description: "Inspect child creation choices and xmlContext. For an information register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. Use metadata add for fields and metadata.object_schema for structural create requests.",
+        description: "Inspect child creation choices and xmlContext. For an information register or accumulation register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. Use metadata add for fields and metadata.object_schema for structural create requests.",
         effect: "read",
         argv: &["metadata", "create-schema"],
         fields: &[
@@ -343,7 +343,7 @@ impl Tool {
             });
             descriptor["inputSchema"]["then"] = json!({
                 "not":{"required":["kind"]},
-                "properties":{"owner":{"pattern":"^information-register:[^/]+$"}}
+                "properties":{"owner":{"pattern":"^(information-register|accumulation-register):[^/]+$"}}
             });
         }
         descriptor
@@ -468,12 +468,16 @@ fn validate_register_request(input: &Value) -> Result<(), Value> {
     }
     if !input["owner"]
         .as_str()
-        .and_then(|id| id.strip_prefix("information-register:"))
-        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        .and_then(|id| id.split_once(':'))
+        .is_some_and(|(kind, name)| {
+            matches!(kind, "information-register" | "accumulation-register")
+                && !name.is_empty()
+                && !name.contains('/')
+        })
     {
         return Err(error(
             "invalid_field",
-            json!({"field":"owner","expected":"information-register"}),
+            json!({"field":"owner","expected":"information-register or accumulation-register"}),
         ));
     }
     Ok(())

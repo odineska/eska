@@ -37,6 +37,8 @@ mod language;
 #[path = "server/forms.rs"]
 mod forms;
 
+#[path = "server/accumulation_resource.rs"]
+mod accumulation_resource;
 #[path = "server/binary_template_import.rs"]
 mod binary_template_import;
 #[path = "server/choice_link_rows.rs"]

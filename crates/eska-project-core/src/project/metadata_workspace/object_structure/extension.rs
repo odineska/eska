@@ -123,7 +123,10 @@ impl ProjectSession {
             crate::project::configurator::ConfiguratorSchema::collections(object.kind)
                 .iter()
                 .copied()
-                .filter(|kind| *kind != MetadataKind::PredefinedItem)
+                .filter(|kind| {
+                    *kind != MetadataKind::PredefinedItem
+                        && super::generic_child(object.kind, *kind)
+                })
                 .collect(),
         )
     }
@@ -797,7 +800,11 @@ fn module_register_chart(
         .map(|(_, name)| (chart, name.to_owned())))
 }
 
-fn document_records_register(doc: &roxmltree::Document<'_>, name: &str, target: &str) -> bool {
+pub(in crate::project::metadata_workspace) fn document_records_register(
+    doc: &roxmltree::Document<'_>,
+    name: &str,
+    target: &str,
+) -> bool {
     const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
     let root = doc.root_element();
     if !root.has_tag_name((xml::MD, "MetaDataObject")) || root.attribute("version") != Some("2.20")

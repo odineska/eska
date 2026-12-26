@@ -18,6 +18,11 @@ use crate::project::{
     source_lock::SourceLease,
 };
 
+struct CreationDiscovery {
+    schema: CreationSchema,
+    profile_sources: Vec<(PathBuf, String)>,
+}
+
 impl ProjectSession {
     /// Return discovery facts from the same fresh session as the owner snapshot.
     ///
@@ -44,14 +49,35 @@ impl ProjectSession {
     ) -> Result<(RegisterCreationSchema, super::XmlContext), CreationError> {
         let mut current = self.creation_current()?;
         let root = current.source.root().id().clone();
-        let configuration = current.load(&root, PropertiesMode::All)?;
         let object = current.reveal_declared_object(owner)?;
-        if object.kind != MetadataKind::InformationRegister
-            || object.parent.is_some()
+        if !matches!(
+            object.kind,
+            MetadataKind::InformationRegister | MetadataKind::AccumulationRegister
+        ) || object.parent.is_some()
             || current.project().configuration().project_type() != ProjectType::Configuration
         {
             return Err(CreationError::UnsupportedOwner(object.kind));
         }
+        if object.kind == MetadataKind::AccumulationRegister {
+            // This owner has exactly one field kind. Use the same live checks as single discovery.
+            let schema = current.creation_schema_current(owner, true, None)?;
+            let context = current.creation_xml_context(owner, &schema.snapshot);
+            return Ok((
+                RegisterCreationSchema {
+                    owner: schema.owner,
+                    snapshot: schema.snapshot,
+                    languages: schema.languages,
+                    fields: vec![RegisterFieldSchema {
+                        kind: CreationKind::Resource,
+                        writable: schema.writable,
+                        capabilities: schema.capabilities,
+                        references: schema.references,
+                    }],
+                },
+                context,
+            ));
+        }
+        let configuration = current.load(&root, PropertiesMode::All)?;
         let (location, input) = current.editing_source(owner)?;
         let snapshot = snapshot(&input);
         if current
@@ -178,8 +204,18 @@ impl ProjectSession {
             .chain(plan.reference_sources.iter().map(|(path, _)| path))
             .map(|path| self.project().source().join(path))
             .collect();
-        let _lease =
-            SourceLease::acquire(self.project().root(), &paths).map_err(creation_lock_error)?;
+        // A configuration-wide profile depends on both root and recorder.
+        // Hold a single batch lease while rechecking their reviewed bytes.
+        let _lease = if plan
+            .reference_sources
+            .iter()
+            .any(|(path, _)| path == self.source.descriptor())
+        {
+            SourceLease::acquire_batch(self.project().root(), &paths)
+        } else {
+            SourceLease::acquire(self.project().root(), &paths)
+        }
+        .map_err(creation_lock_error)?;
         for (path, expected) in &plan.reference_sources {
             let current = self.source.read_xml(path).map_err(WorkspaceError::Source)?;
             if current.as_deref().map(snapshot).as_ref() != Some(expected) {
@@ -220,8 +256,19 @@ impl ProjectSession {
         include_defined_types: bool,
         requested_kind: Option<CreationKind>,
     ) -> Result<CreationSchema, CreationError> {
+        self.creation_discovery(owner, include_defined_types, requested_kind)
+            .map(|discovery| discovery.schema)
+    }
+
+    fn creation_discovery(
+        &mut self,
+        owner: &ObjectId,
+        include_defined_types: bool,
+        requested_kind: Option<CreationKind>,
+    ) -> Result<CreationDiscovery, CreationError> {
         let object = self.reveal_declared_object(owner)?;
-        let register_field = object.kind == MetadataKind::InformationRegister;
+        let accumulation = object.kind == MetadataKind::AccumulationRegister;
+        let register_field = accumulation || object.kind == MetadataKind::InformationRegister;
         let selected = requested_kind
             .or_else(|| register_field.then_some(RegisterCreationSchema::DEFAULT_KIND));
         let kinds: Vec<_> = metadata_create::kinds_for_owner(object.kind)
@@ -245,7 +292,7 @@ impl ProjectSession {
         }
         let (location, input) = self.editing_source(owner)?;
         let kind = selected.unwrap_or(CreationKind::Attribute);
-        let profile = if register_field
+        let mut profile = if register_field
             || include_defined_types
             || requested_kind == Some(CreationKind::Attribute)
         {
@@ -253,9 +300,21 @@ impl ProjectSession {
         } else {
             None
         };
+        let mut profile_sources = Vec::new();
+        if accumulation {
+            if profile.is_some()
+                && let Some(sources) = self.accumulation_sources(&object.name)
+            {
+                profile_sources = sources;
+            } else {
+                profile = None;
+            }
+            self.verify_source(&self.source.root().id().clone())?;
+            self.verify_source(owner)?;
+        }
         let writable =
             self.creation_access(owner, &location.path, !register_field || profile.is_some())?;
-        let (capabilities, references, writable) = if register_field {
+        let (mut capabilities, references, writable) = if register_field {
             // The legacy selector always resolves to a single register field.
             let field = self
                 .register_fields(&[(kind, profile)], writable, include_defined_types)
@@ -280,7 +339,13 @@ impl ProjectSession {
             }
             (capabilities, references, writable)
         };
-        Ok(CreationSchema {
+        if accumulation {
+            capabilities.owner_kinds = vec![object.kind];
+            capabilities.kinds.clone_from(&kinds);
+            capabilities.date_fractions = &[];
+            capabilities.string_fixed_supported = false;
+        }
+        let schema = CreationSchema {
             owner: owner.clone(),
             snapshot: snapshot(&input),
             writable,
@@ -288,6 +353,10 @@ impl ProjectSession {
             kinds,
             references,
             languages: self.creation_languages()?,
+        };
+        Ok(CreationDiscovery {
+            schema,
+            profile_sources,
         })
     }
 
@@ -375,7 +444,7 @@ impl ProjectSession {
             profile.configure_direct_primitives(capabilities);
         } else {
             if let Some(profile) = profile {
-                profile.configure_attribute_qualifiers(capabilities);
+                profile.configure_register_qualifiers(capabilities);
             }
             capabilities.primitive_types.retain(|choice| {
                 profile.is_some_and(|profile| profile.supports_register_primitive(&choice.default))
@@ -449,8 +518,10 @@ impl ProjectSession {
         identity: CreationIdentity,
     ) -> Result<CreationPlan, CreationError> {
         let mut current = self.creation_current()?;
-        let mut schema =
-            current.creation_schema_current(&request.owner, false, Some(request.kind))?;
+        let CreationDiscovery {
+            mut schema,
+            profile_sources,
+        } = current.creation_discovery(&request.owner, false, Some(request.kind))?;
         if !schema.writable {
             return Err(EditError::ReadOnly.into());
         }
@@ -498,7 +569,9 @@ impl ProjectSession {
             own_configuration,
         )?;
         prepared.expected_output_snapshot = snapshot(edit.output());
-        let reference_sources = if let Some(choice) = definition {
+        let reference_sources = if !profile_sources.is_empty() {
+            profile_sources
+        } else if let Some(choice) = definition {
             let mut sources = vec![(choice.path, choice.snapshot)];
             sources.extend(choice.targets.into_values());
             sources

@@ -136,12 +136,14 @@ pub fn validate_dimension_scope(
 pub fn rules(id: &ObjectId) -> impl Iterator<Item = Rule> {
     let owner = schema::object_class(id);
     let event_subscription = owner == "EventSubscription";
+    let accumulation_resource = owner == "AccumulationRegisterResource";
     let scoped = scoped_domain(id);
     catalog::fields(&owner)
         .iter()
         .filter(|field| field.namespace == schema::MD && field.property)
         .filter_map(move |field| {
             let domain = match field.model_type {
+                "TypeDescription" if accumulation_resource && field.name == "Type" => return None,
                 "TypeDescription" if event_subscription && field.name == "Source" => {
                     TypeDomain::EventSource
                 }

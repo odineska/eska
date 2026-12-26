@@ -11,7 +11,7 @@ pub const CORE: &str = "http://v8.1c.ru/8.1/data/core";
 pub const XS: &str = "http://www.w3.org/2001/XMLSchema";
 pub(super) const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
 
-/// Only kinds whose minimal Designer declarations are accepted by the native platform are exposed.
+/// Potential owners. Only the live descriptor schema grants a particular operation.
 #[must_use]
 pub const fn supported_owner_kinds() -> &'static [MetadataKind] {
     &[
@@ -21,6 +21,7 @@ pub const fn supported_owner_kinds() -> &'static [MetadataKind] {
         MetadataKind::Report,
         MetadataKind::TabularSection,
         MetadataKind::InformationRegister,
+        MetadataKind::AccumulationRegister,
     ]
 }
 
@@ -33,6 +34,7 @@ pub const fn kinds_for_owner(kind: MetadataKind) -> &'static [CreationKind] {
         | MetadataKind::DataProcessor
         | MetadataKind::Report => &[CreationKind::Attribute, CreationKind::TablePart],
         MetadataKind::TabularSection => &[CreationKind::Attribute],
+        MetadataKind::AccumulationRegister => &[CreationKind::Resource],
         MetadataKind::InformationRegister => &[
             CreationKind::Resource,
             CreationKind::Dimension,

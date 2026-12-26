@@ -8,12 +8,15 @@ use std::{
 
 static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
 
-/// All consumers use the same immutable executable and a separate Cargo target directory.
+/// Honor an explicit absolute workspace target for the nested fixture build as well.
 pub fn executable(repository: &Path) -> PathBuf {
     FIXTURE
         .get_or_init(|| {
             let manifest = repository.join("tests/fixtures/ibcmd/Cargo.toml");
-            let target = repository.join("target/test-fixtures/ibcmd");
+            let target = std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| repository.join("target/test-fixtures/ibcmd"));
             let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
                 .args([
                     "build",

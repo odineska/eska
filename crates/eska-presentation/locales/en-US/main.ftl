@@ -1071,11 +1071,11 @@ metadata-rename-apply-about = Apply a rename using result.requestSchemas.rename-
 metadata-rename-recovery-about = Inspect or recover an interrupted rename
 
 metadata-add-about = Add an attribute, resource, dimension or tabular section allowed by the owner schema
-metadata-create-schema-about = Show add capabilities or the schema for --owner. Use --all-kinds for all information register fields
+metadata-create-schema-about = Show add capabilities or the schema for --owner. Use --all-kinds for all register fields
 metadata-create-kind-help = Element to create: attribute, resource, dimension, or tabular section
-metadata-create-all-kinds-help = Show all field kinds of an information register and their separate type constraints. Omitting both this flag and --kind returns only the resource
+metadata-create-all-kinds-help = Show field kinds and type constraints for an information register or accumulation register. Omitting both this flag and --kind returns only the resource
 metadata-create-schema-kind-help = One element kind for --owner. Cannot be combined with --all-kinds
-metadata-create-owner-help = Owner ID from metadata list (catalog, document, data processor, report, tabular section or information register)
+metadata-create-owner-help = Owner ID from metadata list (catalog, document, data processor, report, tabular section, information register or accumulation register)
 metadata-create-name-help = Name for the new object or child element
 metadata-create-type-help = Field type from create-schema (string, number, boolean, date, reference, uuid or value-storage). Use --input for a composite type
 metadata-create-reference-help = Existing metadata object ID for the reference type

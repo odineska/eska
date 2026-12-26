@@ -533,6 +533,12 @@ impl EditingDocument<'_> {
         step: &FieldStep,
         fields: &mut Vec<EditableField>,
     ) {
+        // Changing a live resource type (including a single qualifier) needs a migration.
+        if class == "AccumulationRegisterResource"
+            && matches!(node.tag_name().name(), "Type" | "Indexing" | "FillChecking")
+        {
+            return;
+        }
         if self.own_style_scalars && node.has_tag_name((schema::MD, "Value")) {
             let style_field = schema::style_rgb_schema(node)
                 .map(|schema| (schema, node.text().unwrap_or_default()))

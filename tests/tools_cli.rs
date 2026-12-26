@@ -761,7 +761,7 @@ fn register_discovery_public_schema_rejects_conflicts_before_backend_resolution(
     assert_eq!(schema["then"]["not"], json!({"required":["kind"]}));
     assert_eq!(
         schema["then"]["properties"]["owner"]["pattern"],
-        "^information-register:[^/]+$"
+        "^(information-register|accumulation-register):[^/]+$"
     );
     for (request, field) in [
         (json!({"allKinds":true}), "owner"),
@@ -979,4 +979,61 @@ fn document_form_wizard_routes_contextual_schemas_to_the_existing_reviewed_plan(
     let stale = call(root, &apply, Some(&plans[1]), false);
     assert_eq!(stale["error"]["kind"], "property_conflict");
     assert_eq!(property_sample::files(root), after);
+}
+
+#[path = "fixtures/accumulation-resource/mod.rs"]
+mod accumulation_sample;
+
+#[test]
+fn tools_accumulation_resource_discovery_does_not_authorize_generic_object_creation() {
+    let dir = support::TestDir::new();
+    let root = &dir.0;
+    accumulation_sample::populate(root);
+    let owner = root.join(accumulation_sample::TARGET);
+    let before = std::fs::read_to_string(&owner).unwrap();
+    let query = json!({"owner":accumulation_sample::OWNER,"allKinds":true});
+    let all = call(
+        root,
+        &["call", "metadata.create_schema", "--lang", "en"],
+        Some(&query),
+        true,
+    );
+    assert_eq!(
+        all,
+        call(
+            root,
+            &["call", "metadata.create_schema", "--lang", "ru"],
+            Some(&query),
+            true
+        )
+    );
+    assert_eq!(all["result"]["availableKinds"], json!(["resource"]));
+    assert_eq!(all["result"]["referencesById"], json!({}));
+    let explicit = call(
+        root,
+        &["call", "metadata.create_schema"],
+        Some(&json!({"owner":accumulation_sample::OWNER,"kind":"resource"})),
+        true,
+    );
+    assert_eq!(explicit["result"]["snapshot"], all["result"]["snapshot"]);
+    assert_eq!(
+        explicit["result"]["capabilities"]["numberQualifiers"],
+        json!([{"digits":15,"fractionDigits":2,"nonNegative":false}])
+    );
+    let request = accumulation_sample::request(&all["result"]["snapshot"]);
+    for input in [
+        json!({"request":request}),
+        json!({"request":{"schemaVersion":1,"request":{
+            "operation":"create","kind":"Resource","name":"NewAmount",
+            "parent":accumulation_sample::OWNER}}}),
+    ] {
+        let rejected = call(
+            root,
+            &["call", "metadata.create_preview"],
+            Some(&input),
+            false,
+        );
+        assert!(rejected["error"]["kind"].is_string());
+        assert_eq!(std::fs::read_to_string(&owner).unwrap(), before);
+    }
 }

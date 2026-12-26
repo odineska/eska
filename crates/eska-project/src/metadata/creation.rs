@@ -226,8 +226,18 @@ fn read_plan(path: &Path) -> Result<PreparedCreate, Value> {
     {
         return Err(input_error("plan", "invalid_result"));
     }
-    serde_json::from_value(value["result"]["prepared"].clone())
-        .map_err(|_| input_error("plan", "invalid_prepared_request"))
+    let prepared: PreparedCreate = serde_json::from_value(value["result"]["prepared"].clone())
+        .map_err(|_| input_error("plan", "invalid_prepared_request"))?;
+    if prepared
+        .request
+        .owner
+        .as_str()
+        .starts_with("accumulation-register:")
+        && value["result"]["snapshot"] != prepared.request.snapshot
+    {
+        return Err(input_error("plan", "invalid_result"));
+    }
+    Ok(prepared)
 }
 
 fn input_error(field: &str, reason: &str) -> Value {

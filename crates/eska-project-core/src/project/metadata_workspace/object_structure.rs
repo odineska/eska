@@ -28,10 +28,16 @@ use crate::project::{
     metadata_rename::transaction::Guard,
     source_lock::SourceLease,
 };
+pub(super) use extension::document_records_register;
 pub use template_payload::HtmlCreationLanguage;
 use template_payload::{
     ExternalTemplateKind, InitialTemplate, NestedTemplateKind, OwnedTemplateResource,
 };
+
+// Generic creation and copying cannot express the verified resource qualifiers.
+fn generic_child(owner: MetadataKind, kind: MetadataKind) -> bool {
+    !(owner == MetadataKind::AccumulationRegister && kind == MetadataKind::Resource)
+}
 
 impl ProjectSession {
     pub(super) fn can_preview_module_creation(&mut self, owner: &ObjectId) -> bool {
@@ -178,7 +184,11 @@ impl ProjectSession {
         {
             return Ok(Vec::new());
         }
-        Ok(ConfiguratorSchema::collections(kind).to_vec())
+        Ok(ConfiguratorSchema::collections(kind)
+            .iter()
+            .copied()
+            .filter(|child| generic_child(kind, *child))
+            .collect())
     }
 
     fn root_creation_kinds(

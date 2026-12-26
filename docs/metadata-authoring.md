@@ -1090,7 +1090,7 @@ printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata
 вызовите `metadata.create_schema` с обязательным `owner` и необязательным
 `kind` (`attribute`, `dimension`, `resource` или `table-part`).
 
-Для [всех видов полей одного регистра сведений](metadata-creation.md#виды-полей-регистра-за-один-запрос)
+Для [всех видов полей регистра сведений или накопления](metadata-creation.md#виды-полей-регистра-за-один-запрос)
 передайте `allKinds: true` без `kind`. Это операция чтения. Она не требует
 `--allow-write`. Пример выводит только доступные для создания виды и их типы.
 

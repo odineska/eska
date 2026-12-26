@@ -294,6 +294,7 @@ impl ProjectSession {
             }
         } else {
             ConfiguratorSchema::collections(context.kind).contains(&kind)
+                && super::generic_child(context.kind, kind)
                 && (context.kind != MetadataKind::Queue
                     || self.queue_child_creation(&context, inputs)?)
         };

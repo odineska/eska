@@ -84,6 +84,7 @@ impl DefinedChoice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DefinedTypeProfile {
     Attribute220,
+    AccumulationResource220,
     RegisterResource220,
     DirectRegisterResource220,
     RecorderResource220(RecorderPeriod, bool),
@@ -139,6 +140,14 @@ pub(super) enum RecorderPeriod {
 }
 
 impl DefinedTypeProfile {
+    const fn number_choices(self) -> &'static [NumberQualifiers] {
+        match self {
+            Self::AccumulationResource220 => const { &[number(15, 2, false)] },
+            Self::PeriodicAttribute220(types) => types.numbers,
+            _ => &[],
+        }
+    }
+
     // Native direct scalars are verified for these own nonperiodical field profiles.
     pub(super) const fn has_full_primitive_set(self) -> bool {
         matches!(
@@ -153,6 +162,12 @@ impl DefinedTypeProfile {
 
     // Discovery and plan validation use the same owner and root version checks.
     pub(super) fn supports_register_primitive(self, value: &CreateType) -> bool {
+        if self == Self::AccumulationResource220 {
+            return self
+                .number_choices()
+                .iter()
+                .any(|&q| CreateType::from(q) == *value);
+        }
         if let Self::PeriodicAttribute220(types) = self {
             return match value {
                 CreateType::String {
@@ -192,7 +207,23 @@ impl DefinedTypeProfile {
         }
     }
 
-    pub(super) fn configure_attribute_qualifiers(self, capabilities: &mut CreationCapabilities) {
+    pub(super) fn configure_register_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        let numbers = self.number_choices();
+        if let Some(&default) = numbers.first() {
+            capabilities.number_qualifiers.extend_from_slice(numbers);
+            let limits = &mut capabilities.limits;
+            limits.number_digits_min = default.digits;
+            limits.number_digits_max = default.digits;
+            for q in numbers {
+                limits.number_digits_min = limits.number_digits_min.min(q.digits);
+                limits.number_digits_max = limits.number_digits_max.max(q.digits);
+            }
+            for choice in &mut capabilities.primitive_types {
+                if matches!(choice.default, CreateType::Number { .. }) {
+                    choice.default = default.into();
+                }
+            }
+        }
         let Self::PeriodicAttribute220(types) = self else {
             return;
         };
@@ -216,29 +247,13 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        if let Some(&default) = types.numbers.first() {
-            capabilities
-                .number_qualifiers
-                .extend_from_slice(types.numbers);
-            let limits = &mut capabilities.limits;
-            limits.number_digits_min = default.digits;
-            limits.number_digits_max = default.digits;
-            for q in types.numbers {
-                limits.number_digits_min = limits.number_digits_min.min(q.digits);
-                limits.number_digits_max = limits.number_digits_max.max(q.digits);
-            }
-            for choice in &mut capabilities.primitive_types {
-                if matches!(choice.default, CreateType::Number { .. }) {
-                    choice.default = default.into();
-                }
-            }
-        }
     }
 
     const fn has_named_types(self) -> bool {
         !matches!(
             self,
-            Self::DirectRecorderDimension220
+            Self::AccumulationResource220
+                | Self::DirectRecorderDimension220
                 | Self::PeriodicAttribute220(PeriodicAttributeTypes {
                     named_catalog_pair: false,
                     ..
@@ -367,6 +382,7 @@ impl DefinedTypeProfile {
     const fn xml_version(self) -> &'static str {
         match self {
             Self::Attribute220
+            | Self::AccumulationResource220
             | Self::RegisterResource220
             | Self::DirectRegisterResource220
             | Self::RecorderResource220(..)
@@ -470,6 +486,54 @@ fn register_profile(
 }
 
 impl ProjectSession {
+    /// Keep the root and one live, posting-enabled recorder as publication dependencies.
+    /// Walk declared documents only until the first match; unrelated XML needs no DOM.
+    pub(super) fn accumulation_sources(&self, name: &str) -> Option<Vec<TargetSnapshot>> {
+        let path = self.source.descriptor();
+        let input = self.source.read_xml(path).ok()??;
+        let document = reference_descriptor(&input, path, self.source.root().id()).ok()?;
+        let root = document.root_element();
+        let config = one(root, MD, "Configuration")?;
+        let properties = one(config, MD, "Properties")?;
+        if root.attribute("version") != Some("2.20")
+            || has_borrowed_identity(properties)
+            || one(properties, MD, "DataLockControlMode").and_then(scalar) != Some("Managed")
+            || one(properties, MD, "CompatibilityMode").and_then(scalar) != Some("Version8_3_27")
+        {
+            return None;
+        }
+        let children = one(config, MD, "ChildObjects")?;
+        if children
+            .children()
+            .filter(|node| {
+                node.has_tag_name((MD, "AccumulationRegister")) && scalar(*node) == Some(name)
+            })
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let target = format!("AccumulationRegister.{name}");
+        let recorder = children
+            .children()
+            .filter(|node| node.has_tag_name((MD, "Document")))
+            .filter_map(scalar)
+            .find_map(|name| {
+                let source = self.read_reference_target(MetadataKind::Document, name)?;
+                if !source.input.contains(&target) {
+                    return None;
+                }
+                let doc = reference_descriptor(&source.input, &source.path, &source.id).ok()?;
+                let properties = one(one(doc.root_element(), MD, "Document")?, MD, "Properties")?;
+                (!has_borrowed_identity(properties)
+                    && super::super::object_structure::document_records_register(
+                        &doc, name, &target,
+                    ))
+                .then(|| (source.path, snapshot(&source.input)))
+            })?;
+        Some(vec![(path.to_owned(), snapshot(&input)), recorder])
+    }
+
     pub(super) fn root_version_is(&self, version: &str) -> bool {
         self.matches_root(version, false)
     }
@@ -506,7 +570,10 @@ impl ProjectSession {
         let object = self.objects.get(owner)?;
         let (descriptor, column_owner) = match (object.kind, &object.parent) {
             (
-                MetadataKind::Catalog | MetadataKind::Document | MetadataKind::InformationRegister,
+                MetadataKind::Catalog
+                | MetadataKind::Document
+                | MetadataKind::InformationRegister
+                | MetadataKind::AccumulationRegister,
                 None,
             ) => (object, None),
             (MetadataKind::TabularSection, Some(parent)) => {
@@ -526,6 +593,11 @@ impl ProjectSession {
         }
         let item = one(root, MD, tag)?;
         match (root.attribute("version")?, descriptor.kind, column_owner) {
+            ("2.20", MetadataKind::AccumulationRegister, None)
+                if kind == CreationKind::Resource && accumulation_owner(item, &descriptor.name) =>
+            {
+                Some(DefinedTypeProfile::AccumulationResource220)
+            }
             (version, MetadataKind::InformationRegister, None) => {
                 register_profile(version, item, kind, |own| self.matches_root(version, own))
             }
@@ -629,10 +701,11 @@ impl ProjectSession {
         );
         if !direct_reference && !direct_primitive {
             let reason = match (profile, request.types.as_slice()) {
-                (
-                    Some(DefinedTypeProfile::PeriodicAttribute220(types)),
-                    [CreateType::Number { .. }],
-                ) if !types.numbers.is_empty() => "number_qualifiers",
+                (Some(profile), [CreateType::Number { .. }])
+                    if !profile.number_choices().is_empty() =>
+                {
+                    "number_qualifiers"
+                }
                 (
                     Some(DefinedTypeProfile::PeriodicAttribute220(types)),
                     [CreateType::String { fixed, .. }],
@@ -643,7 +716,8 @@ impl ProjectSession {
                         "string_length"
                     }
                 }
-                (
+                (Some(DefinedTypeProfile::AccumulationResource220), _)
+                | (
                     Some(DefinedTypeProfile::PeriodicAttribute220(_)),
                     [
                         CreateType::Date { .. }
@@ -1339,7 +1413,8 @@ fn reference_members<'a>(
         DefinedTypeProfile::MonthIndependentResource220(_) => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[5])
         }
-        DefinedTypeProfile::DirectRecorderDimension220
+        DefinedTypeProfile::AccumulationResource220
+        | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
             named_catalog_pair: false,
             ..
@@ -1600,6 +1675,19 @@ fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str
         _ => return None,
     };
     Some((kind, name))
+}
+
+fn accumulation_owner(item: Node<'_, '_>, name: &str) -> bool {
+    let Some(properties) = one(item, MD, "Properties") else {
+        return false;
+    };
+    let value = |key| one(properties, MD, key).and_then(scalar);
+    !has_borrowed_identity(properties)
+        && value("Name") == Some(name)
+        && value("RegisterType") == Some("Turnovers")
+        && value("DataLockControlMode") == Some("Managed")
+        && value("EnableTotalsSplitting") == Some("true")
+        && value("FullTextSearch") == Some("DontUse")
 }
 
 fn independent_register(item: Node<'_, '_>) -> bool {
@@ -1967,7 +2055,8 @@ fn has_exact_xs_members(description: Node<'_, '_>, expected: &[&str]) -> bool {
 
 fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile) -> bool {
     match profile {
-        DefinedTypeProfile::AttributeCatalogReference222
+        DefinedTypeProfile::AccumulationResource220
+        | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::IndependentRegisterResource222
         | DefinedTypeProfile::DayRecorderResource222
@@ -2152,6 +2241,75 @@ fn plain_children(node: Node<'_, '_>, count: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accumulation_resource_requires_unique_native_owner_properties() {
+        let owner = format!(
+            r#"<AccumulationRegister xmlns="{MD}"><Properties><Name>Sales</Name>
+            <RegisterType>Turnovers</RegisterType><DataLockControlMode>Managed</DataLockControlMode>
+            <EnableTotalsSplitting>true</EnableTotalsSplitting><FullTextSearch>DontUse</FullTextSearch>
+            </Properties></AccumulationRegister>"#
+        );
+        let supports = |xml: &str| {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            accumulation_owner(doc.root_element(), "Sales")
+        };
+        assert!(supports(&owner));
+        for (name, expected, unsupported) in [
+            ("RegisterType", "Turnovers", "Balance"),
+            ("DataLockControlMode", "Managed", "Automatic"),
+            ("EnableTotalsSplitting", "true", "false"),
+            ("FullTextSearch", "DontUse", "Use"),
+        ] {
+            let field = format!("<{name}>{expected}</{name}>");
+            for change in [
+                String::new(),
+                field.repeat(2),
+                field.replace(expected, unsupported),
+                format!("<{name} xmlns='urn:other'>{expected}</{name}>"),
+                format!("<{name}>{expected}<Extra/></{name}>"),
+            ] {
+                assert!(
+                    !supports(&owner.replace(&field, &change)),
+                    "{name}: {change}"
+                );
+            }
+        }
+        for marker in [
+            "<ObjectBelonging>Adopted</ObjectBelonging>",
+            "<ExtendedConfigurationObject/>",
+        ] {
+            assert!(!supports(
+                &owner.replace("</Properties>", &format!("{marker}</Properties>"))
+            ));
+        }
+    }
+
+    #[test]
+    fn accumulation_resource_number_matrix_is_closed() {
+        let profile = DefinedTypeProfile::AccumulationResource220;
+        assert!(!profile.has_named_types());
+        assert_eq!(profile.direct_reference_kinds(), []);
+        let mut caps = crate::project::metadata_create::capabilities();
+        ProjectSession::configure_register_creation_types(&mut caps, Some(profile));
+        assert_eq!(caps.primitive_types.len(), 1);
+        assert_eq!(
+            caps.primitive_types[0].default,
+            CreateType::from(number(15, 2, false))
+        );
+        assert_eq!(caps.number_qualifiers, [number(15, 2, false)]);
+        for digits in 0..=38 {
+            for fraction in 0..=digits {
+                for sign in [false, true] {
+                    let value = CreateType::from(number(digits, fraction, sign));
+                    assert_eq!(
+                        profile.supports_register_primitive(&value),
+                        (digits, fraction, sign) == (15, 2, false)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn last_slice_attribute_requires_the_exact_variable_string() {

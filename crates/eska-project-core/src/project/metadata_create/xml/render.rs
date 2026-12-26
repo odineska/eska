@@ -172,7 +172,16 @@ pub(super) fn declaration(
     missing_group: bool,
     fill_check_default: bool,
 ) -> Result<String, CreationError> {
-    let names = Names::new(namespace_context, prepared);
+    let mut names = Names::new(namespace_context, prepared);
+    let accumulation = owner.has_tag_name((MD, "AccumulationRegister"));
+    let xsi = accumulation.then(|| {
+        bind(
+            namespace_context,
+            "http://www.w3.org/2001/XMLSchema-instance",
+            "xsi",
+            &mut names.declarations,
+        )
+    });
     let mut xml = Xml {
         value: String::new(),
         depth: 0,
@@ -205,7 +214,9 @@ pub(super) fn declaration(
     if fill_check_default {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
-    if prepared.request.kind == CreationKind::Dimension {
+    if let Some(xsi) = xsi {
+        accumulation_resource(&mut xml, &names.md, &xsi)?;
+    } else if prepared.request.kind == CreationKind::Dimension {
         for (name, value) in [
             ("Master", "false"),
             ("MainFilter", "true"),
@@ -215,9 +226,11 @@ pub(super) fn declaration(
         ] {
             xml.scalar(&format!("{}{name}", names.md), value)?;
         }
-    } else if prepared.request.kind == CreationKind::Resource
-        || (prepared.request.kind == CreationKind::Attribute
-            && owner.has_tag_name((MD, "InformationRegister")))
+    } else if owner.has_tag_name((MD, "InformationRegister"))
+        && matches!(
+            prepared.request.kind,
+            CreationKind::Resource | CreationKind::Attribute
+        )
     {
         xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
     }
@@ -230,6 +243,40 @@ pub(super) fn declaration(
         xml.close(&group);
     }
     Ok(xml.value)
+}
+
+// The native control used the complete resource declaration, including nil bounds.
+fn accumulation_resource(xml: &mut Xml<'_, '_>, md: &str, xsi: &str) -> Result<(), EditError> {
+    for (key, value) in [
+        ("PasswordMode", "false"),
+        ("Format", ""),
+        ("EditFormat", ""),
+        ("ToolTip", ""),
+        ("MarkNegatives", "false"),
+        ("Mask", ""),
+        ("MultiLine", "false"),
+        ("ExtendedEdit", "false"),
+    ] {
+        xml.scalar(&format!("{md}{key}"), value)?;
+    }
+    for key in ["MinValue", "MaxValue"] {
+        xml.line(&format!(r#"<{md}{key} {xsi}nil="true"/>"#));
+    }
+    for (key, value) in [
+        ("FillChecking", "DontCheck"),
+        ("ChoiceFoldersAndItems", "Items"),
+        ("ChoiceParameterLinks", ""),
+        ("ChoiceParameters", ""),
+        ("QuickChoice", "Auto"),
+        ("CreateOnInput", "Auto"),
+        ("ChoiceForm", ""),
+        ("LinkByType", ""),
+        ("ChoiceHistoryOnInput", "Auto"),
+        ("FullTextSearch", "Use"),
+    ] {
+        xml.scalar(&format!("{md}{key}"), value)?;
+    }
+    Ok(())
 }
 
 fn internal_info(
