@@ -127,6 +127,21 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         true,
     );
     assert!(schema["result"]["requestSchemas"]["create"].is_object());
+    assert!(schema["result"].get("allowedProperties").is_none());
+    let configuration_schema = call(
+        &root,
+        &["call", "metadata.object_schema"],
+        Some(&json!({"kind":"configuration"})),
+        true,
+    );
+    assert_eq!(
+        configuration_schema["result"]["allowedProperties"],
+        json!({})
+    );
+    assert_eq!(
+        configuration_schema["result"]["propertyScope"]["coverage"],
+        "complete"
+    );
     assert_eq!(
         schema["result"]["xmlContext"]["rootXmlStatus"],
         "unavailable"
@@ -177,8 +192,68 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
+    discover_common_module_properties(&root);
     edit_catalog_comment(&root);
     create_and_edit_document_form(&root, &schema["result"]["requestSchemas"]["form-edit"]);
+}
+
+fn discover_common_module_properties(root: &std::path::Path) {
+    let schema = call(
+        root,
+        &["call", "metadata.object_schema"],
+        Some(&json!({"kind":"common-module"})),
+        true,
+    );
+    let result = &schema["result"];
+    assert_eq!(result["allowedKinds"], result["kinds"]);
+    assert_eq!(
+        result["allowedProperties"]["Server"],
+        json!({"input":"propertyValues","kind":"boolean","values":["true","false","1","0"],"default":"true","required":false})
+    );
+    assert_eq!(
+        result["propertyScope"],
+        json!({"operation":"create","template":null,"coverage":"partial"})
+    );
+    assert_eq!(result["allowedProperties"]["ServerCall"]["kind"], "boolean");
+    assert_eq!(
+        result["allowedProperties"]["ServerCall"].get("default"),
+        Some(&Value::Null)
+    );
+    let source = root.join("src");
+    let configuration = source.join("Configuration.xml");
+    let before = std::fs::read(&configuration).unwrap();
+    let mut request = json!({"request":{"schemaVersion":1,"request":{
+        "operation":"create","kind":"CommonModule","name":"DiscoveryProbe",
+        "propertyValues":{
+            "Server":result["allowedProperties"]["Server"]["default"],
+            "ServerCall":result["allowedProperties"]["ServerCall"]["values"][0]
+        }
+    }}});
+    let preview = call(
+        root,
+        &["call", "metadata.create_preview"],
+        Some(&request),
+        true,
+    );
+    assert_eq!(preview["result"]["valid"], true);
+    for (key, reason) in [
+        ("Invented", "unsupported_property"),
+        ("Name", "structural_property"),
+        ("uuid", "structural_property"),
+    ] {
+        request["request"]["request"]["propertyValues"] = json!({key:"true"});
+        let rejected = call(
+            root,
+            &["call", "metadata.create_preview"],
+            Some(&request),
+            false,
+        );
+        assert_eq!(rejected["error"]["kind"], "object_invalid");
+        assert_eq!(rejected["error"]["details"]["field"], "propertyValues");
+        assert_eq!(rejected["error"]["details"]["reason"], reason);
+    }
+    assert_eq!(std::fs::read(configuration).unwrap(), before);
+    assert!(!source.join("CommonModules").exists());
 }
 
 fn edit_catalog_comment(root: &std::path::Path) {

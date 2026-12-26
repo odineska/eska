@@ -164,6 +164,10 @@ pub struct XmlContext {
 }
 
 impl XmlContext {
+    pub(super) fn root_version(&self) -> Option<&str> {
+        self.root.root_xml_version.as_deref()
+    }
+
     /// A scaffold has manifest settings but no XML to observe yet.
     #[must_use]
     pub fn scaffold(project: &Project) -> Self {

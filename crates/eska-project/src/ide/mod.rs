@@ -27,6 +27,7 @@ mod source_labels;
 
 pub(crate) const API_MINOR: u32 = 134;
 const XML_CONTEXT_MINOR: u32 = 134;
+const OBJECT_PROPERTIES_MINOR: u32 = 134;
 
 /// Run a persistent framed protocol session without human output on stdout.
 pub fn run() -> std::process::ExitCode {

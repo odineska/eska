@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 
 use eska_project_core::project::{
     forms::{AuthoringProperty, PlatformPropertyValue},
-    metadata_edit::snapshot_bytes,
+    metadata_edit::{ScalarSchema, snapshot_bytes},
     metadata_form_edit::{FormEditError, FormEditPlan, FormEditResult, FormEditSchema},
-    metadata_objects::{ObjectError, ObjectPlan, ObjectRequest, ObjectResult, ObjectSchema},
+    metadata_objects::{
+        ObjectCreationProperty, ObjectError, ObjectPlan, ObjectRequest, ObjectResult, ObjectSchema,
+    },
     metadata_workspace::{PropertyEditError, RoleRights, XmlContext},
 };
 use serde_json::{Value, json};
@@ -26,6 +28,10 @@ pub(super) use rpc::{apply, query};
 
 pub fn object_schema(labels: &Labels, schema: &ObjectSchema, minor: u32) -> Value {
     let mut result = json!(schema);
+    if minor >= super::OBJECT_PROPERTIES_MINOR {
+        // The reusable create schema describes syntax, independently of this owner.
+        result["allowedKinds"] = json!(schema.kinds);
+    }
     result["kindOptions"] = json!(
         schema
             .kinds
@@ -82,6 +88,46 @@ pub fn object_schema(labels: &Labels, schema: &ObjectSchema, minor: u32) -> Valu
     result
 }
 
+pub fn creation_properties(
+    result: &mut Value,
+    labels: &Labels,
+    properties: Option<BTreeMap<String, ObjectCreationProperty>>,
+    bootstrap: bool,
+) {
+    let coverage = if bootstrap {
+        "complete"
+    } else if properties.is_some() {
+        "partial"
+    } else {
+        "unknown"
+    };
+    result["propertyScope"] = json!({"operation":"create","template":null,"coverage":coverage});
+    let mut allowed = serde_json::Map::new();
+    for (key, property) in properties.unwrap_or_default() {
+        let mut field = match &property.schema {
+            ScalarSchema::Types { domain, .. } => {
+                json!({"input":"propertyTypes","kind":"types","domain":domain})
+            }
+            ScalarSchema::References { domain, .. } => {
+                json!({"input":"propertyReferences","kind":"references","domain":domain})
+            }
+            scalar => {
+                let mut field = json!(scalar);
+                field["input"] = json!("propertyValues");
+                if matches!(scalar, ScalarSchema::Boolean) {
+                    field["values"] = json!(ScalarSchema::BOOLEAN_VALUES);
+                }
+                field
+            }
+        };
+        field["required"] = json!(property.required);
+        field["default"] = json!(property.default);
+        result["propertyCaptions"][&key] = labels.caption(&format!("platform-property-md-{key}"));
+        allowed.insert(key, field);
+    }
+    result["allowedProperties"] = Value::Object(allowed);
+}
+
 pub fn object_schema_for(
     labels: &Labels,
     project: &mut eska_project_core::project::metadata_workspace::ProjectSession,
@@ -98,9 +144,20 @@ pub fn object_schema_for(
         result["xmlContext"] = json!(context);
     }
     if let Some(kind) = kind {
-        let fields = project
-            .object_initial_fields(parent, kind)
-            .map_err(|error| schema_failure(error, &result))?;
+        let fields = if minor >= super::OBJECT_PROPERTIES_MINOR {
+            project.object_initial_fields_for_schema(&schema, kind)
+        } else {
+            project.object_initial_fields(parent, kind)
+        }
+        .map_err(|error| schema_failure(error, &result))?;
+        if minor >= super::OBJECT_PROPERTIES_MINOR {
+            creation_properties(
+                &mut result,
+                labels,
+                project.object_creation_properties(&schema, &context, kind),
+                false,
+            );
+        }
         if let Some(variant) =
             eska_project_core::project::metadata_objects::object_creation_variant(kind)
         {

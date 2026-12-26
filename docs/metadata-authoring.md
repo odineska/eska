@@ -50,7 +50,7 @@ eska metadata inspect --object 'document:ВыдачаЗайма'
 
 `object-schema` содержит:
 
-- `operations`, `kinds` и `kindOptions`: разрешённые операции и виды в этом контексте;
+- `operations`, `allowedKinds` (те же значения, что в `kinds`) и `kindOptions` описывают операции и виды для текущего проекта и родителя;
 - `requiredProperties`, `referenceProperties`, `typeProperties` и `propertyCaptions`:
   обязательные поля, свойства со списками ссылок и типов, подписи из общих словарей платформы;
 - `uniqueProperties`: свойства, которые копия должна изменить при совпадении
@@ -83,6 +83,73 @@ eska metadata inspect --object 'document:ВыдачаЗайма'
 меняет набор обязательных полей, `creationVariant` описывает выбор и его
 привязку. Для обычной таблицы `requiredProperties` остаётся совместимой
 со старыми клиентами.
+
+## Свойства нового объекта
+
+Сначала проверьте `operations` и выберите вид из `allowedKinds`.
+Перечисление `requestSchemas.create.properties.request.properties.kind.enum`
+описывает общий синтаксис. Например, в нём есть `Queue` и для XML 2.20,
+где создать очередь нельзя. Для CLI и Tools используйте `kindOptions[].key`,
+для `request.kind` и параметра `kind` в RPC — соответствующее `value`.
+
+```sh
+eska metadata object-schema --kind common-module --format json |
+  jq '.result | {selectedKind, propertyScope, server: .allowedProperties.Server}'
+```
+
+```json
+{
+  "selectedKind": "CommonModule",
+  "propertyScope": {"operation": "create", "template": null, "coverage": "partial"},
+  "server": {
+    "input": "propertyValues", "kind": "boolean", "required": false,
+    "default": "true", "values": ["true", "false", "1", "0"]
+  }
+}
+```
+
+После выбора вида `allowedProperties` индексируется точным именем свойства.
+Поле `input` указывает ключ внутри `request`. В `propertyValues` передавайте
+строки, в том числе для чисел и логических значений. В `propertyReferences`
+передавайте массивы ссылок, в `propertyTypes` — массивы ключей типов
+с полями `namespace` и `name`. Для тех же входов в CLI есть `--set`,
+`--reference` и `--type`. Например, этот запрос проверит создание без записи.
+
+```sh
+printf '%s\n' '{"request":{"schemaVersion":1,"request":{"operation":"create","kind":"CommonModule","name":"Helpers","propertyValues":{"Server":"true","ServerCall":"true","ReturnValuesReuse":"DuringRequest"}}}}' |
+  eska tools call metadata.create_preview
+```
+
+`kind` описывает тип значения. У `boolean` и `enum` допустимые строки
+перечислены в `values`, регистр значим. У `integer` и `unsignedInteger`
+границы `min` и `max` включены, для беззнаковых 64-битных значений
+обе границы передаются строками. `domain` уточняет область значений.
+Варианты ссылок и типов для части полей доступны в `initialFields`.
+`required` означает, что свойство должно быть заполнено при создании.
+`default` показывает буквальное значение из шаблона Core. Значение `null`
+означает, что фиксированное значение не установлено или зависит от имени.
+Например, для общего модуля `Global` по умолчанию равен `"false"`,
+а для `ServerCall` начальное значение неизвестно.
+
+Область `propertyScope` ограничена созданием без объекта-образца
+(`template` пропущен или равен `null`). Для копирования правила могут отличаться.
+
+| `coverage` | Что известно |
+| --- | --- |
+| `partial` | Для объекта верхнего уровня подтверждены перечисленные прямые свойства в исходном шаблоне и поля, которые writer может добавить при создании. |
+| `unknown` | Для этого контекста нет проверенного описания, в том числе для вложенных объектов. Сохраняются прежние `initialFields`, `requiredProperties`, `optionalProperties` и `creationVariant`, когда они применимы. |
+| `complete` | В пустом каркасе при создании `Configuration` переопределения запрещены, `allowedProperties` пуст. |
+
+При неполном покрытии пропущенные ключи нельзя считать разрешёнными.
+Структурные `Name` и `uuid` через `propertyValues` запрещены, имя передаётся
+в `request.name`. Предпросмотр всего запроса проверяет известные Core
+ограничения, ссылки, непустые обязательные значения, уникальность и права.
+Список описывает допустимые поля и формы отдельных значений в ESKA,
+а не подтверждённую совместимость произвольных сочетаний в 1С. Например,
+`Server` не подразумевает `ServerCall` или `Privileged`; указывайте их
+отдельно только при необходимости. Нативные взаимосвязи свойств требуют
+проверки в целевой платформе.
+Без выбранного вида `allowedProperties` и `propertyScope` отсутствуют.
 
 ## Контекст Designer XML
 
@@ -917,7 +984,9 @@ printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata
 ```
 
 Три операции чтения возвращают [контекст XML](#контекст-designer-xml).
-У `metadata.object_schema` необязательно поле `parent`, а
+У `metadata.object_schema` необязательны поля `parent` и `kind`.
+Например, `{"kind":"common-module"}` возвращает
+[свойства нового объекта](#свойства-нового-объекта).
 `metadata.form_schema` требует `formId`. Для выбора типа дочернего элемента
 вызовите `metadata.create_schema` с обязательным `owner` и необязательным
 `kind` (`attribute`, `dimension`, `resource` или `table-part`).

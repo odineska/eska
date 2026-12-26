@@ -157,6 +157,18 @@ impl ProjectSession {
     }
 }
 
+pub(super) const fn inherits_owner_version(kind: MetadataKind) -> bool {
+    matches!(
+        kind,
+        MetadataKind::ExternalDataTable
+            | MetadataKind::XDTOPackage
+            | MetadataKind::WSReference
+            | MetadataKind::CommonPicture
+            | MetadataKind::PaletteColor
+            | MetadataKind::Queue
+    )
+}
+
 fn object_descriptor(
     kind: MetadataKind,
     name: &str,
@@ -173,18 +185,9 @@ fn object_descriptor(
     };
     let template_type = payload.map(TemplatePayload::kind);
     let external = matches!(payload, Some(TemplatePayload::External(..)));
-    let owner_document = (template_type.is_some()
-        || matches!(
-            kind,
-            MetadataKind::ExternalDataTable
-                | MetadataKind::XDTOPackage
-                | MetadataKind::WSReference
-                | MetadataKind::CommonPicture
-                | MetadataKind::PaletteColor
-                | MetadataKind::Queue
-        ))
-    .then(|| xml::document(&owner.input))
-    .transpose()?;
+    let owner_document = (template_type.is_some() || inherits_owner_version(kind))
+        .then(|| xml::document(&owner.input))
+        .transpose()?;
     let owner_version = owner_document
         .as_ref()
         .and_then(|document| document.root_element().attribute("version"));

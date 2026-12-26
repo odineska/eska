@@ -184,6 +184,90 @@ fn structural_names_reject_standard_fields_and_cross_kind_collisions_without_wri
 }
 
 #[test]
+fn object_schema_exposes_only_supported_creation_inputs_in_both_locales() {
+    let root = fixture();
+    let args = ["object-schema", "--kind", "common-module"];
+    let response = call(&root, "en-US", &args, None, true);
+    assert_eq!(response, call(&root, "ru-RU", &args, None, true));
+    let schema = &response["result"];
+    assert_eq!(schema["selectedKind"], "CommonModule");
+    assert_eq!(schema["xmlContext"]["rootXmlVersion"], "2.20");
+    assert_eq!(schema["allowedKinds"], schema["kinds"]);
+    let allowed = schema["allowedKinds"].as_array().unwrap();
+    let syntax = &schema["requestSchemas"]["create"]["properties"]["request"]["properties"];
+    assert!(allowed.contains(&json!("CommonModule")));
+    assert!(!allowed.contains(&json!("Queue")));
+    assert!(
+        syntax["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Queue"))
+    );
+    assert_eq!(
+        syntax["propertyValues"]["additionalProperties"],
+        json!({"type":"string"})
+    );
+    assert_eq!(schema["initialFields"], json!([]));
+    assert_eq!(
+        schema["propertyCaptions"]["Server"],
+        json!({"ru-RU":"Сервер","en-US":"Server"})
+    );
+    let fields = &schema["allowedProperties"];
+    assert_eq!(
+        fields["Server"],
+        json!({
+            "input":"propertyValues","kind":"boolean","values":["true","false","1","0"],
+            "default":"true","required":false
+        })
+    );
+    assert_eq!(fields["Global"]["default"], "false");
+    assert_eq!(fields["ServerCall"]["kind"], "boolean");
+    assert_eq!(fields["ServerCall"].get("default"), Some(&Value::Null));
+    assert_eq!(
+        fields["ReturnValuesReuse"]["values"],
+        json!(["DontUse", "DuringRequest", "DuringSession"])
+    );
+    for key in [
+        "Invented",
+        "Name",
+        "uuid",
+        "Uuid",
+        "ObjectBelonging",
+        "Synonym",
+    ] {
+        assert!(fields.get(key).is_none(), "{key}");
+    }
+    let values = json!({
+        "Server":fields["Server"]["default"],
+        "ServerCall":fields["ServerCall"]["values"][0],
+        "ReturnValuesReuse":fields["ReturnValuesReuse"]["values"][1],
+    });
+    let mut request = json!({"schemaVersion":1,"request":{
+        "operation":"create","kind":schema["selectedKind"],"name":"Helpers","propertyValues":values
+    }});
+    let preview = ["create", "--input=-", "--dry-run", "--no-input"];
+    let plan = call(&root, "ru-RU", &preview, Some(&request), true);
+    assert_eq!(
+        plan["result"]["prepared"]["request"]["propertyValues"],
+        values
+    );
+    for (key, reason) in [
+        ("Invented", "unsupported_property"),
+        ("Name", "structural_property"),
+        ("uuid", "structural_property"),
+    ] {
+        request["request"]["propertyValues"] = json!({key:"true"});
+        let error = call(&root, "en-US", &preview, Some(&request), false);
+        assert_eq!(error["error"]["kind"], "object_invalid");
+        assert_eq!(
+            error["error"]["details"],
+            json!({"field":"propertyValues","reason":reason})
+        );
+    }
+    assert!(!root.0.join("src/CommonModules").exists());
+}
+
+#[test]
 fn authoring_discovery_create_copy_and_delete_are_composable_in_both_locales() {
     for locale in ["ru-RU", "en-US"] {
         let root = fixture();
@@ -244,6 +328,10 @@ fn authoring_discovery_create_copy_and_delete_are_composable_in_both_locales() {
             true,
         );
         assert_eq!(created["result"]["objectId"], "common-module:Helpers");
+        let xml = fs::read_to_string(root.0.join("src/CommonModules/Helpers.xml")).unwrap();
+        assert!(xml.contains("<Server>true</Server>"));
+        assert!(!xml.contains("<ServerCall>"));
+        assert!(!xml.contains("<Privileged>"));
         let payload = root.0.join("src/CommonModules/Helpers/Ext/Module.bsl");
         fs::create_dir_all(payload.parent().unwrap()).unwrap();
         fs::write(
@@ -499,6 +587,16 @@ fn authoring_initial_selectors_use_existing_metadata_and_localized_catalogs() {
             .iter()
             .find(|field| field["property"] == property)
             .unwrap();
+        let input = &schema["result"]["allowedProperties"][property];
+        assert_eq!(input["required"], true);
+        assert_eq!(
+            input["input"],
+            if field["multiple"] == true {
+                "propertyReferences"
+            } else {
+                "propertyValues"
+            }
+        );
         assert!(
             field["options"]
                 .as_array()
@@ -508,8 +606,12 @@ fn authoring_initial_selectors_use_existing_metadata_and_localized_catalogs() {
             "{field}"
         );
     }
+    assert_event_subscription_fields(&root);
+}
+
+fn assert_event_subscription_fields(root: &TestDir) {
     let schema = call(
-        &root,
+        root,
         "en-US",
         &["object-schema", "--kind", "event-subscription"],
         None,
@@ -521,6 +623,11 @@ fn authoring_initial_selectors_use_existing_metadata_and_localized_catalogs() {
         .iter()
         .find(|field| field["property"] == "Source")
         .unwrap();
+    let properties = &schema["result"]["allowedProperties"];
+    assert_eq!(properties["Source"]["input"], "propertyTypes");
+    assert_eq!(properties["Source"]["required"], true);
+    assert_eq!(properties["Event"]["input"], "propertyValues");
+    assert_eq!(properties["Handler"]["required"], true);
     assert_eq!(source["kind"], "types");
     assert_eq!(source["multiple"], true);
     assert!(
@@ -847,6 +954,17 @@ fn module_authoring_discovers_roles_and_creates_each_only_once_in_both_locales()
         );
         let data = &schema["result"];
         assert_eq!(data["moduleRoles"], json!(["object", "manager"]));
+        assert!(data.get("allowedProperties").is_none());
+        let args = [
+            "object-schema",
+            "--parent",
+            "document:Order",
+            "--kind",
+            "attribute",
+        ];
+        let nested = call(&root, locale, &args, None, true);
+        assert_eq!(nested["result"]["propertyScope"]["coverage"], "unknown");
+        assert_eq!(nested["result"]["allowedProperties"], json!({}));
         assert!(data["requestSchemas"]["create-module"].is_object());
         let before = fs::read(root.0.join("src/Documents/Order.xml")).unwrap();
         for (role, file) in [

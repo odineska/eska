@@ -111,6 +111,7 @@ fn execute(
                 }
                 result["selectedKind"] = serde_json::json!(kind);
                 result["initialFields"] = serde_json::json!([]);
+                shared::creation_properties(&mut result, &labels, None, true);
             }
             return Ok(result);
         }

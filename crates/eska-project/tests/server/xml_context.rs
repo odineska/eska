@@ -115,6 +115,87 @@ fn schema_xml_context_respects_minor_profile_origin_and_read_only_permissions() 
 }
 
 #[test]
+fn object_property_discovery_is_additive_and_matches_preview_validation() {
+    use eska_project_core::project::metadata_model::MetadataKind;
+
+    let dir = fixture(Some("8.3.27.2342"), "2.20");
+    for (minor, writable, locale) in [
+        (133, true, "en"),
+        (133, false, "ru"),
+        (134, true, "ru"),
+        (134, false, "en"),
+    ] {
+        let mut client = Client::new(&dir.0, locale);
+        let context = connect(&mut client, &dir, minor, writable);
+        let mut args = context.clone();
+        args["kind"] = json!("CommonModule");
+        let schema = client.request("metadata/objectSchema", &args);
+        assert_eq!(schema.get("xmlContext").is_some(), minor >= 134);
+        if minor >= 134 {
+            assert_eq!(schema["xmlContext"]["rootXmlVersion"], "2.20");
+            assert!(schema["xmlContext"]["targetXmlVersion"].is_null());
+        }
+        assert_eq!(
+            schema["requestSchemas"]["create"]["properties"]["request"]["properties"]["kind"]["enum"],
+            json!(MetadataKind::ALL)
+        );
+        if minor < 134 {
+            assert!(schema["propertyCaptions"].get("Server").is_none());
+            for field in ["allowedKinds", "allowedProperties", "propertyScope"] {
+                assert!(schema.get(field).is_none(), "{schema}");
+            }
+        } else {
+            assert_eq!(schema["allowedKinds"], schema["kinds"]);
+            assert_eq!(
+                schema["allowedProperties"]["Server"],
+                json!({
+                    "input":"propertyValues", "kind":"boolean",
+                    "values":["true","false","1","0"],
+                    "default":"true", "required":false,
+                })
+            );
+            assert_eq!(
+                schema["propertyScope"],
+                json!({"operation":"create","template":null,"coverage":"partial"})
+            );
+        }
+        if writable {
+            let mut preview_args = context;
+            preview_args["request"] = json!({
+                "operation":"create", "kind":"CommonModule", "name":"Discovery",
+                "propertyValues":{"Server":"true"},
+            });
+            let preview = client.request("metadata/previewObject", &preview_args);
+            assert_eq!(preview["objectId"], "common-module:Discovery");
+            assert_eq!(
+                preview["prepared"]["request"]["propertyValues"]["Server"],
+                "true"
+            );
+            for (property, reason) in [
+                ("Invented", "unsupported_property"),
+                ("Name", "structural_property"),
+                ("uuid", "structural_property"),
+            ] {
+                preview_args["request"]["propertyValues"] = json!({property:"true"});
+                let response = client.response("metadata/previewObject", &preview_args);
+                let error = &response["error"]["data"];
+                assert_eq!(error["kind"], "object_invalid", "{response}");
+                assert_eq!(
+                    error["details"],
+                    json!({"field":"propertyValues","reason":reason}),
+                    "{response}"
+                );
+            }
+        } else {
+            assert_eq!(schema["operations"], json!([]));
+            assert!(schema["requestSchemas"].get("create-module").is_none());
+        }
+        client.finish();
+        assert!(!dir.0.join("src/CommonModules/Discovery.xml").exists());
+    }
+}
+
+#[test]
 fn form_property_contract_matches_schema_draft_and_replayed_request() {
     const XML: &str = include_str!("../fixtures/form-properties.xml");
     let dir = fixture(None, "2.20");

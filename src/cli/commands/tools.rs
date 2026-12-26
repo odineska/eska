@@ -133,7 +133,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.object_schema",
-        description: "Discover allowed kinds, request schemas and xmlContext for a project or parent. Also works on a new scaffold.",
+        description: "Discover allowedKinds for this project or parent, including a new scaffold. The create schema enum is syntax only. Pass a kindOptions.key to get allowedProperties and propertyScope for creation without a template, plus xmlContext.",
         effect: "read",
         argv: &["metadata", "object-schema"],
         fields: &[

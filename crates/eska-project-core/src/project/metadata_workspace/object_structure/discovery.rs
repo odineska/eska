@@ -6,7 +6,9 @@ use crate::project::{
         ScalarSchema, TextDomain, initial_field, reference_lists, references, type_sets,
     },
     metadata_model::{MetadataKind, ObjectId},
-    metadata_objects::{ObjectError, ObjectInitialChoices, ObjectInitialField, templates},
+    metadata_objects::{
+        ObjectError, ObjectInitialChoices, ObjectInitialField, ObjectSchema, templates,
+    },
     metadata_workspace::PropertyEditError,
 };
 
@@ -21,6 +23,27 @@ impl ProjectSession {
         kind: MetadataKind,
     ) -> Result<Vec<ObjectInitialField>, ObjectError> {
         let schema = self.object_schema(parent)?;
+        self.initial_fields(parent, kind, &schema)
+    }
+
+    /// Reuse the owner and kind checks from this request's live discovery.
+    ///
+    /// # Errors
+    /// Rejects unsupported kinds or unreadable reference declarations.
+    pub fn object_initial_fields_for_schema(
+        &mut self,
+        schema: &ObjectSchema,
+        kind: MetadataKind,
+    ) -> Result<Vec<ObjectInitialField>, ObjectError> {
+        self.initial_fields(schema.parent.as_ref(), kind, schema)
+    }
+
+    fn initial_fields(
+        &mut self,
+        parent: Option<&ObjectId>,
+        kind: MetadataKind,
+        schema: &ObjectSchema,
+    ) -> Result<Vec<ObjectInitialField>, ObjectError> {
         if !schema.kinds.contains(&kind) {
             return Err(ObjectError::Unsupported(kind));
         }

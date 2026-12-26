@@ -90,6 +90,9 @@ pub enum ScalarSchema {
 }
 
 impl ScalarSchema {
+    /// Lexical forms accepted by the scalar writer, including in object creation requests.
+    pub const BOOLEAN_VALUES: &[&str] = &["true", "false", "1", "0"];
+
     /// Validate a submitted scalar independently of the UI controls.
     pub(super) fn validate(&self, value: &str) -> Result<(), EditError> {
         if value.len() > 1_048_576 {
@@ -115,7 +118,7 @@ impl ScalarSchema {
             Self::Text {
                 domain: Some(TextDomain::StyleFontHeight),
             } => super::style_font_height::canonical(value).is_some(),
-            Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
+            Self::Boolean => Self::BOOLEAN_VALUES.contains(&value),
             Self::Integer { min, max } => value
                 .parse::<i64>()
                 .is_ok_and(|number| (*min..=*max).contains(&number)),

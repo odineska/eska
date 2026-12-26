@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    metadata_edit::EditError,
+    metadata_edit::{EditError, ScalarSchema},
     metadata_model::{MetadataKind, ModuleRole, ObjectId, PropertyKey},
     metadata_rename::NameError,
     metadata_workspace::{RefreshReport, WorkspaceError},
@@ -155,6 +155,14 @@ pub struct ObjectSchema {
     pub reference_properties: BTreeMap<String, Vec<String>>,
     pub type_properties: BTreeMap<String, Vec<String>>,
     pub unique_properties: BTreeMap<String, Vec<String>>,
+}
+
+/// A direct override for a fresh descriptor. A missing default is unknown or name-dependent.
+#[derive(Debug)]
+pub struct ObjectCreationProperty {
+    pub schema: ScalarSchema,
+    pub required: bool,
+    pub default: Option<String>,
 }
 
 /// One creation-only discriminator and the required input for each alternative.

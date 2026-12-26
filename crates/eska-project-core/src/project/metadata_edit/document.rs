@@ -87,6 +87,41 @@ pub struct EditingDocument<'a> {
 }
 
 impl EditingDocument<'_> {
+    /// Creation inserts one missing scalar before inspecting it. Resolve each candidate
+    /// against the original template so it cannot enable a sibling's conditional writer.
+    pub(crate) fn insertable_scalars(
+        &self,
+        properties: Node<'_, '_>,
+    ) -> Vec<(&'static str, ScalarSchema)> {
+        let class = schema::object_class(self.id);
+        let Some(end) = self.input[properties.range()].rfind("</") else {
+            return Vec::new();
+        };
+        let at = properties.range().start + end;
+        super::catalog::fields(&class)
+            .iter()
+            .filter(|field| {
+                field.property
+                    && field.namespace == schema::MD
+                    && !schema::protected(field.name)
+                    && !properties
+                        .children()
+                        .any(|node| node.has_tag_name((schema::MD, field.name)))
+            })
+            .filter_map(|field| {
+                let mut input = self.input.to_owned();
+                input.insert_str(at, &format!("<{}/>", field.name));
+                let doc = roxmltree::Document::parse(&input).ok()?;
+                let node = doc
+                    .descendants()
+                    .find(|node| node.is_element() && node.range().start == at)?;
+                let model = schema::field_type(&class, node, true, self.profile)?;
+                let scalar = schema::scalar(node, Some(model), self.profile)?;
+                Some((field.name, scalar))
+            })
+            .collect()
+    }
+
     /// Inspect known existing leaves without inventing missing XML fields or collection items.
     pub fn inspect(&self) -> Result<PropertyEditing, EditError> {
         let parsed = self.parsed(self.input)?;

@@ -525,6 +525,126 @@ fn subconto_flags_and_commands_keep_separate_namespaces() {
 }
 
 #[test]
+fn fresh_module_properties_agree_with_the_structural_writer() {
+    use crate::project::metadata_edit::ScalarSchema;
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let (schema, context) = project.object_schema_with_context(None).unwrap();
+    let kind = MetadataKind::CommonModule;
+    let before = project.source_io_stats();
+    assert!(
+        project
+            .object_initial_fields_for_schema(&schema, kind)
+            .unwrap()
+            .is_empty()
+    );
+    let properties = project
+        .object_creation_properties(&schema, &context, kind)
+        .unwrap();
+    let after = project.source_io_stats();
+    assert_eq!(after.xml_reads, before.xml_reads);
+    assert_eq!(after.xml_bytes, before.xml_bytes);
+    assert_eq!(after.directory_reads, before.directory_reads);
+    assert_eq!(after.path_checks, before.path_checks);
+    let request = create_request(kind, "Helpers", None);
+    let preview = project.preview_object(&request).unwrap();
+    let xml = preview
+        .files
+        .iter()
+        .find(|file| file.path == Path::new("CommonModules/Helpers.xml"))
+        .and_then(|file| file.after.as_deref())
+        .unwrap();
+    let doc = xml::document(std::str::from_utf8(xml).unwrap()).unwrap();
+    for (key, property) in &properties {
+        assert!(!property.required);
+        let default = doc
+            .descendants()
+            .find(|node| node.has_tag_name((xml::MD, key.as_str())))
+            .map(|node| node.text().unwrap_or_default());
+        assert_eq!(property.default.as_deref(), default, "{key}");
+        let values: Vec<&str> = match &property.schema {
+            ScalarSchema::Boolean => ScalarSchema::BOOLEAN_VALUES.to_vec(),
+            ScalarSchema::Enum { values, .. } => values.iter().map(String::as_str).collect(),
+            ScalarSchema::Text { .. } => vec!["A&B"],
+            other => panic!("unexpected module property {key}: {other:?}"),
+        };
+        for value in values {
+            let plan = project.preview_object(&property_values(request.clone(), &[(key, value)]));
+            assert!(plan.is_ok(), "{key}={value}: {:?}", plan.err());
+        }
+    }
+    assert_eq!(properties["Server"].default.as_deref(), Some("true"));
+    assert_eq!(properties["Global"].default.as_deref(), Some("false"));
+    assert!(properties["ServerCall"].default.is_none());
+    assert!(properties["Privileged"].default.is_none());
+    for (key, value) in [("Server", "True"), ("ReturnValuesReuse", "Guess")] {
+        assert!(
+            project
+                .preview_object(&property_values(request.clone(), &[(key, value)]))
+                .is_err()
+        );
+    }
+    assert!(!stand.source().join("CommonModules").exists());
+}
+
+#[test]
+fn creation_properties_retain_numeric_limits_and_skip_inactive_writers() {
+    use crate::project::metadata_edit::ScalarSchema;
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let (schema, context) = project.object_schema_with_context(None).unwrap();
+    let catalog = project
+        .object_creation_properties(&schema, &context, MetadataKind::Catalog)
+        .unwrap();
+    assert!(matches!(
+        catalog["DescriptionLength"].schema,
+        ScalarSchema::Integer { min: 0, max: 150 }
+    ));
+    for key in [
+        "HierarchyType",
+        "LimitLevelCount",
+        "LevelCount",
+        "CodeLength",
+    ] {
+        assert!(!catalog.contains_key(key), "{key}");
+    }
+    let http = project
+        .object_creation_properties(&schema, &context, MetadataKind::HTTPService)
+        .unwrap();
+    assert!(matches!(
+        http["SessionMaxAge"].schema,
+        ScalarSchema::UnsignedInteger {
+            min: 0,
+            max: u64::MAX
+        }
+    ));
+    assert!(http["RootURL"].default.is_none());
+    for (kind, key, valid, invalid) in [
+        (MetadataKind::Catalog, "DescriptionLength", "150", "151"),
+        (
+            MetadataKind::HTTPService,
+            "SessionMaxAge",
+            "18446744073709551615",
+            "18446744073709551616",
+        ),
+    ] {
+        let request = create_request(kind, "Example", None);
+        project
+            .preview_object(&property_values(request.clone(), &[(key, valid)]))
+            .unwrap();
+        assert!(
+            project
+                .preview_object(&property_values(request, &[(key, invalid)]))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn blank_form_and_catalog_use_native_identity_slots_and_shared_schema() {
     let stand = Stand::new();
     let mut workspace = stand.workspace();
@@ -3863,6 +3983,12 @@ fn queue_creation_requires_222_compatible_configuration() {
         let scope = workspace.projects()[0].scope().clone();
         let project = workspace.project_mut(&scope).unwrap();
         let (schema, context) = project.object_schema_with_context(None).unwrap();
+        let fields = project.object_creation_properties(&schema, &context, Queue);
+        assert_eq!(fields.is_some(), allowed);
+        if let Some(fields) = fields {
+            assert_eq!(fields["Transactioned"].default.as_deref(), Some("true"));
+            assert!(!fields.contains_key("ProcessingPortionSize"));
+        }
         let context = serde_json::json!(context);
         assert_eq!(context["rootXmlVersion"], version);
         assert_eq!(context["configuredPlatformVersion"], platform);
