@@ -2887,6 +2887,17 @@ capability; новые методы для них возвращают `-32601`.
 словари платформы. `capabilities` схемы содержит `primitiveTypes` с явными
 `default`, `limits`, `fieldCaptions` и варианты квалификаторов.
 
+Для создания реквизита регистра сведений нужны minor от `132` и
+`definedRegisterAttributeCreation:true`. В `metadata/creationSchema`
+передайте `owner` вида `information-register:Имя` и `kind:"attribute"`.
+Без `kind` сервер возвращает схему ресурса. У
+[поддерживаемых периодических регистров](metadata-coverage.md#прямой-строковый-реквизит-периодического-регистра-сведений)
+в `capabilities.primitiveTypes` доступна только строка,
+`stringFixedSupported` равен `false`, в `allowedLength` один вариант
+с `value:false`. Для прямой строки передайте в `request` одно значение,
+например `"types":[{"kind":"string","length":100,"fixed":false}]`.
+Доступные определяемые типы по-прежнему задаёт `references`.
+
 У поддерживаемых объектов дерево может возвращать подсказку `creationKinds`.
 Она помогает показать действие, но не разрешает запись: актуальные правила
 владения, поддержки и блокировки проверяются в `creationSchema` и при apply.

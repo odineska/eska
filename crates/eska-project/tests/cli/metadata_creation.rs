@@ -2367,9 +2367,13 @@ const DIRECT_RESOURCE_SCHEMA: &[&str] = &[
 ];
 
 fn direct_resource_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    direct_register_args("resource", args)
+}
+
+fn direct_register_args<'a>(kind: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     let mut full = vec![
         "add",
-        "resource",
+        kind,
         "--owner",
         "information-register:Codes",
         "--name",
@@ -5607,6 +5611,16 @@ fn second_independent_resources_and_attributes_do_not_inherit_dimension_rules() 
             (second.clone(), "resource", composite(6, 45)),
             (second.clone(), "attribute", single.clone()),
             (second.clone(), "attribute", mixed.clone()),
+            (
+                second.replace(">Second<", ">Day<"),
+                "attribute",
+                cat2.clone(),
+            ),
+            (
+                second.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
+                "attribute",
+                cat2.clone(),
+            ),
             (second.clone(), "dimension", mixed),
             (
                 second.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
@@ -7769,8 +7783,6 @@ fn independent_periodic_variable_strings_are_scoped_and_bounded() {
 fn recorder_string_resources_require_one_variable_string_and_a_current_profile() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
-    let config = root.0.join("src/Configuration.xml");
-    let configuration = fs::read_to_string(&config).unwrap();
     let base = fs::read_to_string(&owner)
         .unwrap()
         .replace("Independent", "RecorderSubordinate")
@@ -7782,7 +7794,6 @@ fn recorder_string_resources_require_one_variable_string_and_a_current_profile()
                 "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>"
             ),
         );
-    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     for period in [
         "Nonperiodical",
         "Day",
@@ -7791,56 +7802,7 @@ fn recorder_string_resources_require_one_variable_string_and_a_current_profile()
         "Second",
     ] {
         let before = base.replace(">Nonperiodical<", &format!(">{period}<"));
-        fs::write(&owner, &before).unwrap();
-        let schema = json_output(&root, "ru", DIRECT_RESOURCE_SCHEMA, None, true);
-        assert_eq!(
-            schema,
-            json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true)
-        );
-        let caps = &schema["result"]["capabilities"];
-        assert_eq!(caps["stringFixedSupported"], false);
-        assert_eq!(caps["limits"]["stringLengthMin"], 0);
-        assert_eq!(caps["limits"]["stringLengthMax"], 1024);
-        for length in [0, 1, 1024] {
-            let text = length.to_string();
-            let args = direct_resource_args(&["--type", "string", "--length", &text]);
-            let plan = json_output(&root, "ru", &args, None, true);
-            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
-            let prepared = &plan["result"]["prepared"];
-            assert!(prepared.get("referenceSnapshots").is_none());
-            assert!(prepared.get("definedTypeSnapshot").is_none());
-            assert_eq!(
-                prepared["request"]["types"],
-                json!([{"kind":"string","length":length,"fixed":false}])
-            );
-            if length == 1 {
-                reject_unverified_string_requests(&root, &prepared["request"]);
-                fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
-                json_output(&root, "en", &args, None, false);
-                json_output(&root, "ru", &apply, Some(&plan), false);
-                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
-                fs::write(&config, &configuration).unwrap();
-            }
-            json_output(&root, "en", &apply, Some(&plan), true);
-            let after = fs::read_to_string(&owner).unwrap();
-            let field = after
-                .split_once("<Name>NewValue</Name>")
-                .unwrap()
-                .1
-                .split_once("</Resource>")
-                .unwrap()
-                .0;
-            assert!(field.contains("<v8:Type>xs:string</v8:Type>"));
-            assert!(field.contains(&format!("<v8:Length>{length}</v8:Length>")));
-            assert!(field.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
-            assert!(field.contains("<Indexing>DontIndex</Indexing>"));
-            assert!(!field.contains("TypeSet"));
-            assert!(after.contains(DIRECT_RESOURCE_DIMENSION));
-            fs::write(&owner, &before).unwrap();
-        }
-        let too_long = direct_resource_args(&["--type", "string", "--length", "1025"]);
-        json_output(&root, "en", &too_long, None, false);
-        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        check_variable_string_plan(&root, &owner, &before, "resource");
     }
     let args = direct_resource_args(&["--type", "string"]);
     for invalid in [
@@ -7874,4 +7836,152 @@ fn reject_unverified_string_requests(root: &TestDir, request: &Value) {
     json_output(root, "en", &preview, Some(&input), false);
     input["request"]["types"] = json!([{"kind":"string","length":1},{"kind":"boolean"}]);
     json_output(root, "ru", &preview, Some(&input), false);
+}
+
+#[test]
+fn periodic_attribute_strings_require_exact_profiles_and_current_root() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let day = fs::read_to_string(&owner)
+        .unwrap()
+        .replace(">Nonperiodical<", ">Day<")
+        .replace(
+            "</WriteMode>",
+            concat!(
+                "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod>",
+                "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>",
+                "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>"
+            ),
+        );
+    let recorder = day.replace("Independent", "RecorderSubordinate");
+    for before in [&day, &recorder] {
+        check_variable_string_plan(&root, &owner, before, "attribute");
+        for types in [
+            &["--type", "string", "--length", "10", "--fixed-length"][..],
+            &["--type", "boolean"],
+            &["--type", "reference", "--reference", "catalog:Goods"],
+        ] {
+            let args = direct_register_args("attribute", types);
+            json_output(&root, "en", &args, None, false);
+            assert_eq!(&fs::read_to_string(&owner).unwrap(), before);
+        }
+    }
+
+    let mut invalid_profiles = vec![
+        day.replace(">Day<", ">Month<"),
+        day.replace(">Day<", ">Year<"),
+        day.replace(">Day<", ">Quarter<"),
+        day.replace(">Day<", ">RecorderPosition<"),
+        recorder.replace(">Day<", ">Second<"),
+        recorder.replace(">Day<", ">Nonperiodical<"),
+        recorder.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        day.replace("Independent", "Unknown"),
+        day.replace("<WriteMode>Independent</WriteMode>", ""),
+        day.replace("2.20", "2.22"),
+        day.replacen(
+            "</Properties>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            1,
+        ),
+        day.replacen(
+            "</Properties>",
+            "<ExtendedConfigurationObject/></Properties>",
+            1,
+        ),
+    ];
+    for flag in [
+        "MainFilterOnPeriod",
+        "EnableTotalsSliceFirst",
+        "EnableTotalsSliceLast",
+    ] {
+        let element = format!("<{flag}>false</{flag}>");
+        invalid_profiles.push(day.replace(&element, ""));
+        invalid_profiles.push(day.replace(&element, &element.repeat(2)));
+        invalid_profiles.push(day.replace(&element, &format!("<{flag}>invalid</{flag}>")));
+        if flag != "MainFilterOnPeriod" {
+            invalid_profiles.push(day.replace(&element, &format!("<{flag}>true</{flag}>")));
+        }
+    }
+    let args = direct_register_args("attribute", &["--type", "string"]);
+    for invalid in invalid_profiles {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+}
+
+fn check_variable_string_plan(root: &TestDir, owner: &std::path::Path, before: &str, kind: &str) {
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    fs::write(owner, before).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        kind,
+    ];
+    let schema = json_output(root, "ru", &schema_args, None, true);
+    assert_eq!(schema, json_output(root, "en", &schema_args, None, true));
+    let caps = &schema["result"]["capabilities"];
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(caps["stringFixedSupported"], false);
+    assert_eq!(caps["allowedLength"].as_array().unwrap().len(), 1);
+    assert_eq!(caps["allowedLength"][0]["value"], false);
+    if kind == "attribute" {
+        let choices = caps["primitiveTypes"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(
+            choices[0]["default"],
+            json!({"kind":"string","length":0,"fixed":false})
+        );
+        assert_eq!(schema["result"]["references"], json!([]));
+    }
+    assert_eq!(caps["limits"]["stringLengthMin"], 0);
+    assert_eq!(caps["limits"]["stringLengthMax"], 1024);
+    for length in [0, 1, 1024] {
+        let text = length.to_string();
+        let args = direct_register_args(kind, &["--type", "string", "--length", &text]);
+        let plan = json_output(root, "ru", &args, None, true);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+        let prepared = &plan["result"]["prepared"];
+        assert!(prepared.get("referenceSnapshots").is_none());
+        assert!(prepared.get("definedTypeSnapshot").is_none());
+        assert_eq!(
+            prepared["request"]["types"],
+            json!([{"kind":"string","length":length,"fixed":false}])
+        );
+        if length == 1 {
+            reject_unverified_string_requests(root, &prepared["request"]);
+            fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
+            json_output(root, "en", &args, None, false);
+            json_output(root, "ru", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(owner).unwrap(), before);
+            fs::write(&config, &configuration).unwrap();
+        }
+        json_output(root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(owner).unwrap();
+        let field = after
+            .split_once("<Name>NewValue</Name>")
+            .unwrap()
+            .1
+            .split_once(if kind == "attribute" {
+                "</Attribute>"
+            } else {
+                "</Resource>"
+            })
+            .unwrap()
+            .0;
+        assert!(field.contains("<v8:Type>xs:string</v8:Type>"));
+        assert!(field.contains(&format!("<v8:Length>{length}</v8:Length>")));
+        assert!(field.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
+        assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+        assert!(!field.contains("TypeSet"));
+        assert!(after.contains(DIRECT_RESOURCE_DIMENSION));
+        fs::write(owner, before).unwrap();
+    }
+    let too_long = direct_register_args(kind, &["--type", "string", "--length", "1025"]);
+    json_output(root, "en", &too_long, None, false);
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
 }

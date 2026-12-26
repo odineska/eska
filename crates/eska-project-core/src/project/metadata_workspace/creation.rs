@@ -253,11 +253,11 @@ impl ProjectSession {
         capabilities: &mut CreationCapabilities,
         profile: Option<defined_type::DefinedTypeProfile>,
     ) -> bool {
-        if let Some(profile) = profile.filter(|profile| profile.supports_direct_primitives()) {
+        if let Some(profile) = profile.filter(|profile| profile.has_full_primitive_set()) {
             profile.configure_direct_primitives(capabilities);
         } else {
             capabilities.primitive_types.retain(|choice| {
-                profile.is_some_and(|profile| profile.supports_resource_primitive(&choice.default))
+                profile.is_some_and(|profile| profile.supports_register_primitive(&choice.default))
             });
             if capabilities.primitive_types.is_empty() {
                 return false;

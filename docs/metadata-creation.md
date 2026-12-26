@@ -97,6 +97,22 @@ eska metadata add resource \
 доступен только вариант `Variable` (`value: false`).
 Мастер сразу предлагает ввести длину.
 
+Для реквизита периодического регистра укажите `attribute` в обеих командах.
+Без `--kind` схема регистра по-прежнему описывает ресурсы.
+
+```bash
+eska metadata create-schema --owner 'information-register:ИсторияЦен' --kind attribute --format json
+eska metadata add attribute \
+  --owner 'information-register:ИсторияЦен' --name Основание \
+  --type string --length 100 --dry-run --no-input --format json
+```
+
+У [проверенных периодических регистров XML 2.20](metadata-coverage.md#прямой-строковый-реквизит-периодического-регистра-сведений)
+доступна одиночная переменная строка длиной 0–1024 без индексирования.
+Для записи проверьте `writable` и значение `string` в
+`capabilities.primitiveTypes[].default.kind`. Параметр `--fixed-length` для этих
+реквизитов недоступен. Определяемые типы перечислены отдельно в `references`.
+
 `--no-input` запрещает вопросы даже в терминале. Если данных недостаточно,
 команда завершится ошибкой со списком необходимых параметров. Вызов с
 полным набором параметров выполняет создание без интерактивного мастера.

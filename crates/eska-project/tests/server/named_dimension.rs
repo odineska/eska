@@ -1038,7 +1038,7 @@ fn independent_periodic_string_rpc_offers_variable_only_and_rejects_fixed() {
         ("Day", true, "resource", false),
         ("Second", false, "dimension", false),
     ] {
-        check_periodic_string_resource(period, "Independent", mixed, kind, None, allowed);
+        check_periodic_string_field(period, "Independent", mixed, kind, None, allowed, 133);
     }
 }
 
@@ -1051,13 +1051,14 @@ fn recorder_string_rpc_is_variable_bounded_and_rejects_unverified_profiles() {
         "RecorderPosition",
         "Second",
     ] {
-        check_periodic_string_resource(
+        check_periodic_string_field(
             period,
             "RecorderSubordinate",
             false,
             "resource",
             None,
             true,
+            133,
         );
     }
     for (mixed, kind, flag) in [
@@ -1068,17 +1069,77 @@ fn recorder_string_rpc_is_variable_bounded_and_rejects_unverified_profiles() {
         (false, "resource", Some("EnableTotalsSliceFirst")),
         (false, "resource", Some("EnableTotalsSliceLast")),
     ] {
-        check_periodic_string_resource("Second", "RecorderSubordinate", mixed, kind, flag, false);
+        check_periodic_string_field(
+            "Second",
+            "RecorderSubordinate",
+            mixed,
+            kind,
+            flag,
+            false,
+            133,
+        );
     }
 }
 
-fn check_periodic_string_resource(
+#[test]
+fn periodic_attribute_strings_require_verified_flags_and_variable_length() {
+    for (mode, period, main, minor) in [
+        ("Independent", "Second", false, 132),
+        ("Independent", "Second", true, 133),
+        ("Independent", "Day", false, 133),
+        ("Independent", "Day", true, 133),
+        ("Independent", "Month", true, 133),
+        ("RecorderSubordinate", "Day", false, 133),
+        ("RecorderSubordinate", "Month", false, 133),
+        ("RecorderSubordinate", "RecorderPosition", false, 133),
+    ] {
+        check_periodic_string_field(
+            period,
+            mode,
+            false,
+            "attribute",
+            main.then_some("MainFilterOnPeriod"),
+            true,
+            minor,
+        );
+    }
+    for (period, mode, mixed, flag) in [
+        ("Month", "Independent", false, None),
+        ("Second", "Independent", true, None),
+        ("Day", "RecorderSubordinate", true, None),
+        (
+            "Day",
+            "RecorderSubordinate",
+            false,
+            Some("MainFilterOnPeriod"),
+        ),
+        ("Day", "Independent", false, Some("EnableTotalsSliceFirst")),
+        ("Day", "Independent", false, Some("EnableTotalsSliceLast")),
+        (
+            "Month",
+            "RecorderSubordinate",
+            false,
+            Some("EnableTotalsSliceFirst"),
+        ),
+        (
+            "RecorderPosition",
+            "RecorderSubordinate",
+            false,
+            Some("EnableTotalsSliceLast"),
+        ),
+    ] {
+        check_periodic_string_field(period, mode, mixed, "attribute", flag, false, 133);
+    }
+}
+
+fn check_periodic_string_field(
     period: &str,
     write_mode: &str,
     mixed: bool,
     kind: &str,
     enabled_flag: Option<&str>,
     allowed: bool,
+    minor: u32,
 ) {
     let stand = named_dimension_fixture();
     let path = stand.0.join("src/InformationRegisters/Codes.xml");
@@ -1107,12 +1168,16 @@ fn check_periodic_string_resource(
         .unwrap();
     }
     let mut client = Client::new(&stand.0, "ru");
-    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-string","version":"1"},"allowPropertyEdits":true}));
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"periodic-string","version":"1"},"allowPropertyEdits":true}));
     let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
     let project = &session["projects"][0];
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
     let schema = client.request("metadata/creationSchema", &args);
-    assert_string_choices(&schema["capabilities"], write_mode, allowed);
+    assert_string_choices(&schema["capabilities"], kind, write_mode, allowed);
+    if kind == "attribute" {
+        assert_eq!(schema["references"], json!([]));
+        assert_eq!(schema["kinds"], json!(["attribute"]));
+    }
     if allowed {
         let unrelated = client.request("metadata/creationSchema",&json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":"catalog:Goods","kind":"attribute"}));
         let other_modes = unrelated["capabilities"]["allowedLength"]
@@ -1121,14 +1186,9 @@ fn check_periodic_string_resource(
         assert_eq!(other_modes.len(), 2);
         assert!(other_modes.iter().any(|m| m["value"] == true));
     }
-    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Text","types":[{"kind":"string","length":20,"fixed":true}]});
-    assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
-    assert_eq!(fs::read_to_string(&path).unwrap(), before);
-    for types in [
-        json!([{"kind":"string","length":1025,"fixed":false}]),
-        json!([{"kind":"string","length":20,"fixed":false},{"kind":"boolean"}]),
-        json!([{"kind":"string","length":20,"fixed":false},{"kind":"reference","object":"catalog:Goods"}]),
-    ] {
+    args["request"] =
+        json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Text"});
+    for types in rejected_string_field_types(kind == "attribute" && allowed) {
         args["request"]["types"] = types;
         assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
@@ -1156,7 +1216,11 @@ fn check_periodic_string_resource(
                 .split_once(&format!("<Name>Text{length}</Name>"))
                 .unwrap()
                 .1
-                .split_once("</Resource>")
+                .split_once(if kind == "attribute" {
+                    "</Attribute>"
+                } else {
+                    "</Resource>"
+                })
                 .unwrap()
                 .0;
             assert!(field.contains("<v8:Type>xs:string</v8:Type>"));
@@ -1171,13 +1235,43 @@ fn check_periodic_string_resource(
     client.finish();
 }
 
-fn assert_string_choices(caps: &serde_json::Value, write_mode: &str, allowed: bool) {
+fn rejected_string_field_types(attribute: bool) -> Vec<serde_json::Value> {
+    let mut rejected = vec![
+        json!([{"kind":"string","length":20,"fixed":true}]),
+        json!([{"kind":"string","length":1025,"fixed":false}]),
+        json!([{"kind":"string","length":20,"fixed":false},{"kind":"boolean"}]),
+        json!([{"kind":"string","length":20,"fixed":false},{"kind":"reference","object":"catalog:Goods"}]),
+    ];
+    if attribute {
+        rejected.extend([
+            json!([{"kind":"boolean"}]),
+            json!([{"kind":"number","digits":10,"fractionDigits":0}]),
+            json!([{"kind":"date","fractions":"dateTime"}]),
+            json!([{"kind":"uuid"}]),
+            json!([{"kind":"valueStorage"}]),
+            json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
+        ]);
+    }
+    rejected
+}
+
+fn assert_string_choices(
+    caps: &serde_json::Value,
+    field_kind: &str,
+    write_mode: &str,
+    allowed: bool,
+) {
     let choices = caps["primitiveTypes"].as_array().unwrap();
     let has_type = |kind: &str| choices.iter().any(|c| c["default"]["kind"] == kind);
     assert_eq!(has_type("string"), allowed);
     if allowed {
-        assert!(has_type("boolean") && has_type("number"));
-        assert_eq!(has_type("date"), write_mode == "RecorderSubordinate");
+        if field_kind == "attribute" {
+            assert_eq!(choices.len(), 1);
+        } else {
+            assert!(has_type("boolean") && has_type("number"));
+            assert_eq!(has_type("date"), write_mode == "RecorderSubordinate");
+        }
+        assert_eq!(caps["stringFixedSupported"], false);
         assert_eq!(caps["limits"]["stringLengthMin"], 0);
         assert_eq!(caps["limits"]["stringLengthMax"], 1024);
         let modes = caps["allowedLength"].as_array().unwrap();
