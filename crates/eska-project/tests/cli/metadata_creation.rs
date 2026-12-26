@@ -4069,6 +4069,79 @@ fn descriptor_item(name: &str) -> String {
 }
 
 #[test]
+fn form_property_contract_rejects_opaque_edits_and_preserves_their_bytes() {
+    const XML: &str = include_str!("../fixtures/form-properties.xml");
+    let root = fixture();
+    let (_, path, _, _) = use_always_fixture_for_kind(&root, "Document");
+    fs::write(&path, XML).unwrap();
+    let form = "document:Sale/form:Card";
+    let args = ["form-schema", "--form", form, "--format", "json"];
+    let schema = json_output(&root, "en", &args, None, true);
+    assert_eq!(schema, json_output(&root, "ru", &args, None, true));
+    let schema = &schema["result"];
+    let table = &schema["nodes"][1];
+    assert_eq!(table["kind"], "Table");
+    let fields = table["properties"].as_array().unwrap();
+    assert_eq!(fields.len(), 6);
+    let request = |operation: Value| {
+        json!({"schemaVersion":1,"request":{
+            "form":form,"snapshot":schema["snapshot"],"operations":[operation]
+        }})
+    };
+    let args = [
+        "form-edit",
+        "--input",
+        "-",
+        "--no-input",
+        "--dry-run",
+        "--format",
+        "json",
+    ];
+    for field in &fields[..5] {
+        assert_eq!(field["writable"], false);
+        assert_eq!(field["reason"], "unverified_property");
+        let key = &field["property"]["key"];
+        for op in [
+            json!({"kind":"setProperty","target":table["target"],
+                "property":{"key":key,"qualifiers":field["property"]["qualifiers"],"value":{"Text":"arbitrary"}}}),
+            json!({"kind":"removeProperty","target":table["target"],"key":key}),
+        ] {
+            let input = request(op);
+            for locale in ["ru", "en"] {
+                let result = output(&root, locale, &args, Some(&input));
+                assert_eq!(result.status.code(), Some(1));
+                assert_eq!(result.stderr, [] as [u8; 0]);
+                let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+                assert_eq!(
+                    error,
+                    json!({"schema_version":1,"error":{"kind":"form_invalid",
+                    "details":{"field":"property","reason":"unverified_property"}}})
+                );
+            }
+        }
+    }
+    assert_eq!(fields[5]["writable"], true);
+    assert!(fields[5].get("reason").is_none());
+    let mut visible = fields[5]["property"].clone();
+    visible["value"]["Text"] = json!("false");
+    let input = request(json!({"kind":"setProperty","target":table["target"],"property":visible}));
+    let plan = json_output(&root, "ru", &args, Some(&input), true);
+    assert_eq!(plan["result"]["changed"], true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), XML);
+    json_output(
+        &root,
+        "en",
+        &["form-edit", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        true,
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        XML.replace("<Visible>true", "<Visible>false")
+    );
+}
+
+#[test]
 fn form_use_always_defaults_on_first_binding_only() {
     for (kind, form, version) in [
         ("Document", "document:Sale/form:Card", "2.20"),

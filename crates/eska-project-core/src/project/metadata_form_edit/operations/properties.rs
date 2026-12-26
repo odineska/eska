@@ -13,18 +13,15 @@ pub(super) fn set(
     node: Node<'_, '_>,
     property: &MetadataProperty,
 ) -> Result<Vec<Replacement>, FormEditError> {
-    unique_property(node, &property.key)?;
-    let definition = schema::validate_property(node, property)?;
-    if definition.is_some() {
-        validate_command_dependencies(node, property)?;
-    }
+    let current = unique_property(node, &property.key)?;
+    let definition = schema::property_definition(node, &property.key, current.is_some())?
+        .ok_or(invalid("property", "unknown_property"))?;
+    schema::validate_value(&definition, &property.value)?;
+    validate_command_dependencies(node, property)?;
     if schema::defines_data_type(node) {
         validate_type(property, node)?;
     }
-    if definition
-        .as_ref()
-        .is_some_and(|definition| definition.source == AuthoringSource::Qualifier)
-    {
+    if definition.source == AuthoringSource::Qualifier {
         let MetadataValue::Text(text) = &property.value else {
             return Err(invalid("property", "invalid_qualifier"));
         };
@@ -33,9 +30,7 @@ pub(super) fn set(
         }
         return qualifier(input, node, &property.key.name, text);
     }
-    let current = schema::find_property(node, &property.key);
-    let reference = definition
-        .and_then(|definition| render::reference_namespace(property, definition.editor, current));
+    let reference = render::reference_namespace(property, definition.editor, current);
     let render_property = || render::property_with_reference(property, node, reference);
     if let Some(current) = current {
         let namespace_ready = reference
@@ -184,15 +179,11 @@ pub(super) fn remove(
     node: Node<'_, '_>,
     key: &PropertyKey,
 ) -> Result<Vec<Replacement>, FormEditError> {
-    unique_property(node, key)?;
-    if schema::structural_property(node, key) {
-        return Err(invalid("property", "structural_property"));
-    }
-    if key.namespace.as_deref() == Some(FORM_NAMESPACE)
-        && schema::catalog(node).iter().any(|definition| {
-            definition.name == key.name && definition.source == AuthoringSource::Qualifier
-        })
-    {
+    let current = unique_property(node, key)?;
+    let Some(definition) = schema::property_definition(node, key, current.is_some())? else {
+        return Ok(Vec::new());
+    };
+    if definition.source == AuthoringSource::Qualifier {
         return Ok(node
             .attribute_node(key.name.as_str())
             .map(|attribute| Replacement {
@@ -202,7 +193,7 @@ pub(super) fn remove(
             .into_iter()
             .collect());
     }
-    Ok(schema::find_property(node, key)
+    Ok(current
         .map(|node| Replacement {
             range: node.range(),
             text: String::new(),
@@ -211,21 +202,20 @@ pub(super) fn remove(
         .collect())
 }
 
-fn unique_property(node: Node<'_, '_>, key: &PropertyKey) -> Result<(), FormEditError> {
-    if node
-        .children()
-        .filter(|child| {
-            child.is_element()
-                && child.tag_name().namespace() == key.namespace.as_deref()
-                && child.tag_name().name() == key.name
-        })
-        .take(2)
-        .count()
-        > 1
-    {
+fn unique_property<'a, 'input>(
+    node: Node<'a, 'input>,
+    key: &PropertyKey,
+) -> Result<Option<Node<'a, 'input>>, FormEditError> {
+    let mut matches = node.children().filter(|child| {
+        child.is_element()
+            && child.tag_name().namespace() == key.namespace.as_deref()
+            && child.tag_name().name() == key.name
+    });
+    let current = matches.next();
+    if matches.next().is_some() {
         return Err(invalid("property", "duplicate_property"));
     }
-    Ok(())
+    Ok(current)
 }
 
 pub(super) fn event(

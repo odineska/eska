@@ -327,5 +327,37 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
         Some(&json!({"plan":preview})),
         true,
     );
-    assert!(std::fs::read_to_string(path).unwrap().contains("Основное"));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("Основное"));
+    check_opaque_form_property(root, &path, form);
+}
+
+fn check_opaque_form_property(root: &std::path::Path, path: &std::path::Path, form: &str) {
+    let xml = include_str!("../crates/eska-project/tests/fixtures/form-properties.xml");
+    std::fs::write(path, xml).unwrap();
+    let schema = call(
+        root,
+        &["call", "metadata.form_schema"],
+        Some(&json!({"formId":form})),
+        true,
+    );
+    let schema = &schema["result"];
+    let table = &schema["nodes"][1];
+    let row = &table["properties"][0];
+    assert_eq!(row["property"]["key"]["name"], "RowFilter");
+    assert_eq!(row["writable"], false);
+    assert_eq!(row["reason"], "unverified_property");
+    let removal = json!({"request":{"schemaVersion":1,"request":{
+        "form":form,"snapshot":schema["snapshot"],"operations":[{
+            "kind":"removeProperty","target":table["target"],"key":row["property"]["key"]
+        }]
+    }}});
+    let reply = call(
+        root,
+        &["call", "metadata.form_preview"],
+        Some(&removal),
+        false,
+    );
+    assert_eq!(reply["error"]["kind"], "form_invalid");
+    assert_eq!(reply["error"]["details"]["reason"], row["reason"]);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
 }

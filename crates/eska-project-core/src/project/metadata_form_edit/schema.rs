@@ -1,6 +1,6 @@
 //! Discovery and validation use the inspector's property and event catalog.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use roxmltree::Node;
 use serde::Serialize;
@@ -21,7 +21,10 @@ use crate::project::{
 #[serde(rename_all = "camelCase")]
 pub struct FormEditProperty {
     pub property: MetadataProperty,
+    /// A candidate for semantic editing. Only the planner checks a particular request.
     pub writable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -164,31 +167,18 @@ pub fn inspect_draft(input: &str, writable: bool) -> Result<FormDraftSchema, For
 }
 
 fn draft_schema(document: &roxmltree::Document<'_>, writable: bool) -> FormDraftSchema {
+    // Resolve the palette once per kind, even for tables with many identical columns.
+    let mut catalogs = HashMap::new();
     let nodes = document
         .root_element()
         .descendants()
         .filter_map(|node| {
             let target = document::target_of(node)?;
-            let properties = node
-                .children()
-                .filter(Node::is_element)
-                .filter(|child| {
-                    (child.tag_name().namespace() != Some(FORM_NAMESPACE)
-                        || !structural(child.tag_name().name())
-                        || child.tag_name().name() == "Events")
-                        && !document::is_element(*child)
-                })
-                .map(|node| {
-                    let property = metadata_parser::values::property(node, &mut Vec::new());
-                    let writable = writable
-                        && node.tag_name().name() != "Events"
-                        && (!node.has_tag_name((FORM_NAMESPACE, "Type"))
-                            || !node.parent().is_some_and(defines_data_type)
-                            || super::types::validate(node).is_ok())
-                        && supported_value(&property.value);
-                    FormEditProperty { property, writable }
-                })
-                .collect();
+            let tag = node.tag_name();
+            let fields = catalogs
+                .entry((tag.namespace(), tag.name(), document::is_element(node)))
+                .or_insert_with(|| catalog(node));
+            let properties = existing_properties(node, fields, writable);
             Some(FormEditNode {
                 rename_attribute: writable && operations::can_rename_attribute(node),
                 ungroup: writable && operations::can_ungroup(node),
@@ -232,6 +222,53 @@ fn draft_schema(document: &roxmltree::Document<'_>, writable: bool) -> FormDraft
     }
 }
 
+fn existing_properties(
+    owner: Node<'_, '_>,
+    fields: &[AuthoringProperty],
+    writable: bool,
+) -> Vec<FormEditProperty> {
+    let mut properties: Vec<FormEditProperty> = Vec::new();
+    let mut seen = HashMap::new();
+    for node in owner.children().filter(Node::is_element) {
+        let tag = node.tag_name();
+        if document::is_element(node)
+            || tag.namespace() == Some(FORM_NAMESPACE)
+                && structural(tag.name())
+                && tag.name() != "Events"
+        {
+            continue;
+        }
+        let property = metadata_parser::values::property(node, &mut Vec::new());
+        let reason =
+            if let Some(index) = seen.insert((tag.namespace(), tag.name()), properties.len()) {
+                properties[index].writable = false;
+                properties[index].reason = Some("duplicate_property");
+                Some("duplicate_property")
+            } else if structural_property(owner, &property.key) {
+                Some("structural_property")
+            } else if !fields
+                .iter()
+                .any(|field| matches_property(field, &property.key, true))
+            {
+                Some("unverified_property")
+            } else if !supported_value(&property.value)
+                || node.has_tag_name((FORM_NAMESPACE, "Type"))
+                    && defines_data_type(owner)
+                    && super::types::validate(node).is_err()
+            {
+                Some("unsupported_value")
+            } else {
+                None
+            };
+        properties.push(FormEditProperty {
+            property,
+            writable: writable && reason.is_none(),
+            reason,
+        });
+    }
+    properties
+}
+
 /// Both drag targets and the semantic move planner follow the same parent/child rules.
 #[must_use]
 pub fn child_kinds(kind: ElementKind) -> Vec<ElementKind> {
@@ -245,10 +282,11 @@ pub fn child_kinds(kind: ElementKind) -> Vec<ElementKind> {
 }
 
 pub(super) fn catalog(node: Node<'_, '_>) -> Vec<AuthoringProperty> {
-    document::element(node).map_or_else(
-        || definition_catalog(node.tag_name().name()),
-        authoring_properties,
-    )
+    if document::is_element(node) {
+        document::element(node).map_or_else(Vec::new, authoring_properties)
+    } else {
+        definition_catalog(node.tag_name().name())
+    }
 }
 
 pub(super) fn defines_data_type(node: Node<'_, '_>) -> bool {
@@ -318,46 +356,39 @@ pub(super) fn structural(name: &str) -> bool {
     )
 }
 
-pub(super) fn validate_property(
+fn matches_property(field: &AuthoringProperty, key: &PropertyKey, existing_child: bool) -> bool {
+    // A qualifier edits an attribute. It cannot authorize a same-named XML child.
+    key.namespace.as_deref() == Some(FORM_NAMESPACE)
+        && field.name == key.name
+        && (field.source == AuthoringSource::Property
+            || !existing_child && field.source == AuthoringSource::Qualifier)
+}
+
+/// Only an absent, undeclared key yields `None`. Resetting it remains a no-op.
+pub(super) fn property_definition(
     node: Node<'_, '_>,
-    property: &MetadataProperty,
+    key: &PropertyKey,
+    existing_child: bool,
 ) -> Result<Option<AuthoringProperty>, FormEditError> {
-    if structural_property(node, &property.key) {
+    if structural_property(node, key) {
         return Err(invalid("property", "structural_property"));
     }
-    if property.key.namespace.as_deref() != Some(FORM_NAMESPACE) {
-        let existing =
-            find_property(node, &property.key).ok_or(invalid("property", "unknown_property"))?;
-        if existing
-            .children()
-            .any(|child| child.is_comment() || child.is_pi())
-        {
-            return Err(invalid("property", "unsupported_value"));
-        }
-        return Ok(None);
-    }
-    let definition = catalog(node).into_iter().find(|definition| {
-        definition.name == property.key.name
-            && matches!(
-                definition.source,
-                AuthoringSource::Property | AuthoringSource::Qualifier
-            )
-    });
-    if let Some(definition) = &definition {
-        validate_value(definition, &property.value)?;
-    } else if find_property(node, &property.key).is_none() {
-        return Err(invalid("property", "unknown_property"));
+    let definition = catalog(node)
+        .into_iter()
+        .find(|field| matches_property(field, key, existing_child));
+    if definition.is_none() && existing_child {
+        return Err(invalid("property", "unverified_property"));
     }
     Ok(definition)
 }
 
 /// Element subtrees have identities and incoming references; only structural operations may remove them.
-pub(super) fn structural_property(node: Node<'_, '_>, key: &PropertyKey) -> bool {
+fn structural_property(node: Node<'_, '_>, key: &PropertyKey) -> bool {
     key.namespace.as_deref() == Some(FORM_NAMESPACE)
         && (structural(&key.name)
-            || document::element(node).is_some()
+            || key.name != "Type"
                 && ElementKind::from_xml_name(&key.name).is_some()
-                && key.name != "Type")
+                && document::element(node).is_some())
 }
 
 pub(super) fn validate_value(
@@ -403,17 +434,6 @@ pub(super) fn validate_value(
         }
         _ => Ok(()),
     }
-}
-
-pub(super) fn find_property<'a, 'input>(
-    node: Node<'a, 'input>,
-    key: &PropertyKey,
-) -> Option<Node<'a, 'input>> {
-    node.children().find(|node| {
-        node.is_element()
-            && node.tag_name().namespace() == key.namespace.as_deref()
-            && node.tag_name().name() == key.name
-    })
 }
 
 fn supported_value(value: &MetadataValue) -> bool {

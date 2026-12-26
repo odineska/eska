@@ -1009,6 +1009,132 @@ fn move_preserves_namespace_bindings_and_refuses_cycles_and_invalid_page_nesting
 }
 
 #[test]
+fn opaque_properties_survive_edits_but_do_not_authorize_set_or_reset() {
+    let input = source(concat!(
+        "<ChildItems><Table name='Rows' id='1'>",
+        "<RowFilter/><Period><c:Bound>1</c:Bound></Period><TopLevelParent/>",
+        "<Unknown flag='1'>opaque &amp; data</Unknown><c:Visible>true</c:Visible>",
+        "<Bare xmlns=''/><OnChange>NotAnEvent</OnChange>",
+        "<DisplayImportance>NotAnAttribute</DisplayImportance><Visible>true</Visible>",
+        "</Table></ChildItems>",
+        "<Attributes><Attribute name='Rows' id='1'><Type/><Visible>true</Visible></Attribute></Attributes>"
+    ));
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    let mut blocked = 0;
+    for node in &schema.nodes {
+        for field in &node.properties {
+            let key = &field.property.key;
+            if (node.kind == "Table" && *key == render::key(FORM_NAMESPACE, "Visible"))
+                || (node.kind == "Attribute" && key.name == "Type")
+            {
+                assert!(field.writable);
+                assert_eq!(field.reason, None);
+                continue;
+            }
+            blocked += 1;
+            assert!(!field.writable, "{key:?}");
+            assert_eq!(field.reason, Some("unverified_property"), "{key:?}");
+            for operation in [
+                FormOperation::SetProperty {
+                    target: node.target.clone(),
+                    property: MetadataProperty {
+                        key: key.clone(),
+                        qualifiers: field.property.qualifiers.clone(),
+                        value: MetadataValue::Text("arbitrary".into()),
+                    },
+                },
+                FormOperation::RemoveProperty {
+                    target: node.target.clone(),
+                    key: key.clone(),
+                },
+            ] {
+                assert!(
+                    matches!(
+                        plan(&input, &request(&input, vec![operation])),
+                        Err(FormEditError::Invalid {
+                            field: "property",
+                            reason: "unverified_property"
+                        })
+                    ),
+                    "{key:?}"
+                );
+            }
+        }
+    }
+    // Eight table properties, Attribute.Visible and the fixture's foreign root property.
+    assert_eq!(blocked, 10);
+    let (edit, _) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::SetProperty {
+                target: FormTarget::Element { id: 1 },
+                property: property("Visible", "false"),
+            }],
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        edit.output(),
+        input.replacen("<Visible>true", "<Visible>false", 1)
+    );
+    let draft = super::inspect_draft(edit.output(), false).unwrap();
+    assert!(
+        draft
+            .nodes
+            .iter()
+            .flat_map(|node| &node.properties)
+            .all(|field| !field.writable)
+    );
+}
+
+#[test]
+fn property_source_and_identity_control_authoring() {
+    let input = source(concat!(
+        "<ChildItems><Table name='Rows' id='1' DisplayImportance='Auto'>",
+        "<Visible>true</Visible><Visible>false</Visible><Events/>",
+        "<AutoMaxRowsCount>true</AutoMaxRowsCount></Table></ChildItems>"
+    ));
+    let draft = super::inspect_draft(&input, true).unwrap();
+    let fields = &draft.nodes[1].properties;
+    for field in &fields[..2] {
+        assert!(!field.writable);
+        assert_eq!(field.reason, Some("duplicate_property"));
+    }
+    assert_eq!(fields[2].reason, Some("structural_property"));
+    assert!(fields[3].writable);
+    let set = |name, value| FormOperation::SetProperty {
+        target: FormTarget::Element { id: 1 },
+        property: property(name, value),
+    };
+    for (operation, expected) in [
+        (set("Visible", "false"), "duplicate_property"),
+        (set("Events", "text"), "structural_property"),
+        (set("Absent", "x"), "unknown_property"),
+        (set("AutoMaxRowsCount", "notBoolean"), "invalid_boolean"),
+    ] {
+        assert!(matches!(
+            plan(&input, &request(&input, vec![operation])),
+            Err(FormEditError::Invalid { reason, .. }) if reason == expected
+        ));
+    }
+    let (edit, _) = plan(
+        &input,
+        &request(&input, vec![set("DisplayImportance", "High")]),
+    )
+    .unwrap();
+    assert_eq!(edit.output(), input.replace("'Auto'", "'High'"));
+    let reset = |name| FormOperation::RemoveProperty {
+        target: FormTarget::Element { id: 1 },
+        key: render::key(FORM_NAMESPACE, name),
+    };
+    let (edit, _) = plan(&input, &request(&input, vec![reset("DisplayImportance")])).unwrap();
+    assert!(!edit.output().contains("DisplayImportance"));
+    let (same, _) = plan(&input, &request(&input, vec![reset("Absent")])).unwrap();
+    assert!(same.is_empty());
+}
+
+#[test]
 fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
     let input = source(
         "<ChildItems><InputField name='Value' id='1'><Visible>true</Visible><Events><Event name='OnChange'>OldHandler</Event></Events></InputField></ChildItems>",
@@ -1513,9 +1639,15 @@ fn type_descriptions_share_numeric_validation_and_resolve_namespaces_by_identity
     );
 }
 
+// Exercise the XML codec independently of which top-level properties have a semantic editor.
+fn render_in_form(property: &MetadataProperty) -> String {
+    let input = source("");
+    let xml = document::xml(&input).unwrap();
+    source(&render::property(property, xml.root_element()).unwrap())
+}
+
 #[test]
 fn structured_attributes_escape_both_quotes_and_preserve_whitespace() {
-    let input = source("<c:Custom><c:Child value='before'/></c:Custom>");
     let value = "double\" single' & < >\t\n\r";
     let property = MetadataProperty {
         key: render::key("urn:custom", "Custom"),
@@ -1532,18 +1664,8 @@ fn structured_attributes_escape_both_quotes_and_preserve_whitespace() {
             value: MetadataValue::Text(String::new()),
         }]),
     };
-    let (edit, _) = plan(
-        &input,
-        &request(
-            &input,
-            vec![FormOperation::SetProperty {
-                target: FormTarget::Root {},
-                property,
-            }],
-        ),
-    )
-    .unwrap();
-    let xml = document::xml(edit.output()).unwrap();
+    let rendered = render_in_form(&property);
+    let xml = document::xml(&rendered).unwrap();
     let child = xml
         .descendants()
         .find(|node| node.has_tag_name(("urn:custom", "Child")))
@@ -1553,7 +1675,6 @@ fn structured_attributes_escape_both_quotes_and_preserve_whitespace() {
 
 #[test]
 fn structured_values_inherit_the_rendered_namespace_scope() {
-    let input = source("<c:Custom/>");
     let property = MetadataProperty {
         key: render::key("urn:custom", "Custom"),
         qualifiers: Vec::new(),
@@ -1577,18 +1698,8 @@ fn structured_values_inherit_the_rendered_namespace_scope() {
             ]),
         }]),
     };
-    let (edit, _) = plan(
-        &input,
-        &request(
-            &input,
-            vec![FormOperation::SetProperty {
-                target: FormTarget::Root {},
-                property,
-            }],
-        ),
-    )
-    .unwrap();
-    let xml = document::xml(edit.output()).unwrap();
+    let rendered = render_in_form(&property);
+    let xml = document::xml(&rendered).unwrap();
     for (name, namespace) in [
         ("Custom", Some("urn:custom")),
         ("Bare", None),

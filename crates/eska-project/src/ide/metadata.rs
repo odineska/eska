@@ -700,6 +700,44 @@ fn constrain_creation_types(result: &mut Value, minor: u32) {
     }
 }
 
+fn constrain_form_nodes(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    const PROPERTY_REASON_MINOR: u32 = 134;
+    if minor >= PROPERTY_REASON_MINOR && writable {
+        return;
+    }
+    let nodes = match method {
+        "metadata/previewFormEdit" => result
+            .get_mut("draft")
+            .and_then(|draft| draft.get_mut("nodes")),
+        "metadata/formEditSchema" => result.get_mut("nodes"),
+        _ => None,
+    };
+    let Some(nodes) = nodes.and_then(Value::as_array_mut) else {
+        return;
+    };
+    for node in nodes.iter_mut().filter_map(Value::as_object_mut) {
+        if minor < 59 || !writable {
+            node.remove("tableParts");
+            node.remove("tablePart");
+        }
+        if minor < 58 || !writable {
+            node.remove("ungroup");
+        }
+        if let Some(fields) = node.get_mut("properties").and_then(Value::as_array_mut) {
+            for field in fields {
+                if !writable {
+                    field["writable"] = json!(false);
+                }
+                if minor < PROPERTY_REASON_MINOR
+                    && let Some(row) = field.as_object_mut()
+                {
+                    row.remove("reason");
+                }
+            }
+        }
+    }
+}
+
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
     if method == "metadata/creationSchema" {
         constrain_creation_types(result, minor);
@@ -714,24 +752,7 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     if method == "metadata/documentFormWizard" && !writable {
         result["supported"] = json!(false);
     }
-    if minor < 59 || !writable {
-        let nodes = match method {
-            "metadata/previewFormEdit" => result
-                .get_mut("draft")
-                .and_then(|draft| draft.get_mut("nodes")),
-            "metadata/formEditSchema" => result.get_mut("nodes"),
-            _ => None,
-        };
-        if let Some(nodes) = nodes.and_then(Value::as_array_mut) {
-            for node in nodes.iter_mut().filter_map(Value::as_object_mut) {
-                node.remove("tableParts");
-                node.remove("tablePart");
-                if minor < 58 || !writable {
-                    node.remove("ungroup");
-                }
-            }
-        }
-    }
+    constrain_form_nodes(result, method, minor, writable);
     if method == "metadata/formEditSchema"
         && (minor < 59 || !writable)
         && let Some(fields) = result.as_object_mut()

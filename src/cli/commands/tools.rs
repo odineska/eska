@@ -217,7 +217,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.form_schema",
-        description: "Inspect a managed form to discover its IDs, snapshot, xmlContext, data bindings and supported edits.",
+        description: "Inspect a managed form for IDs, snapshot, xmlContext, bindings and property catalogs. Preserve unverified_property fields. Check writable and the target's catalog, then preview the exact operation. Do not infer enum choices from an empty values list.",
         effect: "read",
         argv: &["metadata", "form-schema"],
         fields: &[

@@ -1,0 +1,19 @@
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:ext="urn:vendor"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">
+    <ChildItems>
+        <Table name="Rows" id="1">
+            <RowFilter xsi:nil="true"/>
+            <Period>
+                <v8:variant xsi:type="v8:StandardPeriodVariant">Custom</v8:variant>
+                <v8:startDate>0001-01-01T00:00:00</v8:startDate>
+                <v8:endDate>0001-01-01T00:00:00</v8:endDate>
+            </Period>
+            <TopLevelParent xsi:nil="true"/>
+            <Unknown flag="1"><!--keep--><![CDATA[a < b]]></Unknown>
+            <ext:Visible>opaque &amp; data</ext:Visible>
+            <Visible>true</Visible>
+        </Table>
+    </ChildItems>
+    <Attributes/>
+</Form>

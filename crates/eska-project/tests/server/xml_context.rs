@@ -115,6 +115,82 @@ fn schema_xml_context_respects_minor_profile_origin_and_read_only_permissions() 
 }
 
 #[test]
+fn form_property_contract_matches_schema_draft_and_replayed_request() {
+    const XML: &str = include_str!("../fixtures/form-properties.xml");
+    let dir = fixture(None, "2.20");
+    let path = dir.0.join("src/Documents/Sale/Forms/Card/Ext/Form.xml");
+    fs::write(&path, XML).unwrap();
+    let form = "document:Sale/form:Card";
+    for (minor, writable, locale) in [
+        (59, true, "en"),
+        (116, true, "ru"),
+        (133, true, "ru"),
+        (134, false, "en"),
+        (134, true, "ru"),
+    ] {
+        let mut client = Client::new(&dir.0, locale);
+        let context = connect(&mut client, &dir, minor, writable);
+        let mut args = context.clone();
+        args["form"] = json!(form);
+        let schema = client.request("metadata/formEditSchema", &args);
+        assert_eq!(schema["writable"], writable);
+        assert_eq!(schema.get("xmlContext").is_some(), minor >= 134);
+        let table = &schema["nodes"][1];
+        let fields = &table["properties"];
+        let mut visible = fields[5]["property"].clone();
+        visible["value"]["Text"] = json!("false");
+        let mut edit = context.clone();
+        edit["includeDraft"] = json!(true);
+        edit["request"] = json!({"form":form,"snapshot":schema["snapshot"],"operations":[
+            {"kind":"setProperty","target":table["target"],"property":visible}
+        ]});
+        let preview = client.request("metadata/previewFormEdit", &edit);
+        let draft = &preview["draft"]["nodes"][1]["properties"];
+        assert_eq!(draft[5]["property"]["value"]["Text"], "false");
+        for rows in [fields, draft] {
+            assert_eq!(rows[5]["writable"], writable);
+            assert!(rows[5].get("reason").is_none());
+            for field in &rows.as_array().unwrap()[..5] {
+                assert_eq!(field["writable"], false);
+                if minor < 134 {
+                    assert!(field.get("reason").is_none());
+                } else {
+                    assert_eq!(field["reason"], "unverified_property");
+                }
+            }
+        }
+        for op in [
+            json!({"kind":"removeProperty","target":table["target"],"key":fields[0]["property"]["key"]}),
+            json!({"kind":"setProperty","target":table["target"],"property":{
+                "key":fields[4]["property"]["key"],"qualifiers":[],"value":{"Text":"false"}
+            }}),
+        ] {
+            edit["request"]["operations"][0] = op;
+            let response = client.response("metadata/previewFormEdit", &edit);
+            let error = &response["error"]["data"];
+            assert_eq!(error["kind"], "form_invalid");
+            assert_eq!(
+                error["details"],
+                json!({"field":"property","reason":"unverified_property"})
+            );
+            let mut apply = context.clone();
+            apply["prepared"] = preview["prepared"].clone();
+            apply["prepared"]["request"] = edit["request"].clone();
+            let response = client.response("metadata/applyFormEdit", &apply);
+            let error = &response["error"]["data"];
+            if writable {
+                assert_eq!(error["kind"], "form_invalid");
+                assert_eq!(error["details"]["reason"], "unverified_property");
+            } else {
+                assert_eq!(error["kind"], "property_read_only");
+            }
+        }
+        client.finish();
+        assert_eq!(fs::read_to_string(&path).unwrap(), XML);
+    }
+}
+
+#[test]
 fn unsupported_queue_includes_xml_context_since_minor_134() {
     let dir = fixture(Some("8.3.27.2342"), "2.20");
     for minor in [133, 134] {
