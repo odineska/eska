@@ -203,7 +203,7 @@ fn type_caption(value: &CreateType, locale: &Localizer) -> String {
         ),
         CreateType::Date { fractions } => format!(
             "{caption} ({})",
-            enum_caption(locale, "DateFractions", date_token(*fractions))
+            enum_caption(locale, "DateFractions", fractions.designer_token())
         ),
         CreateType::Boolean { .. }
         | CreateType::Uuid {}
@@ -216,14 +216,6 @@ fn enum_caption(locale: &Localizer, domain: &str, value: &str) -> String {
     locale
         .enum_caption(domain, value)
         .unwrap_or_else(|| value.into())
-}
-
-const fn date_token(value: DateFractions) -> &'static str {
-    match value {
-        DateFractions::Date => "Date",
-        DateFractions::Time => "Time",
-        DateFractions::DateTime => "DateTime",
-    }
 }
 
 pub(super) fn equivalent(request: &CreateRequest, selected: Option<&str>, locale: &Localizer) {

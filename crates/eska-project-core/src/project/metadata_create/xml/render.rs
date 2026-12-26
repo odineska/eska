@@ -6,7 +6,7 @@ use roxmltree::Node;
 
 use crate::project::{
     metadata_create::{
-        CreateType, CreationError, CreationKind, DateFractions, GeneratedIdentity, PreparedCreate,
+        CreateType, CreationError, CreationKind, GeneratedIdentity, PreparedCreate,
         schema::{CORE, MD, XR, XS},
     },
     metadata_edit::{
@@ -376,16 +376,11 @@ fn value_types(
                     )?;
                 }
                 (2, CreateType::Date { fractions }) => {
-                    let value = match fractions {
-                        DateFractions::Date => "Date",
-                        DateFractions::Time => "Time",
-                        DateFractions::DateTime => "DateTime",
-                    };
                     qualifier(
                         xml,
                         names,
                         "DateQualifiers",
-                        &[("DateFractions", value.to_owned())],
+                        &[("DateFractions", fractions.designer_token().to_owned())],
                     )?;
                 }
                 _ => (),

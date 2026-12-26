@@ -7,7 +7,9 @@ pub(super) mod prompt;
 use std::{io::IsTerminal, path::Path, process::ExitCode};
 
 use eska_presentation::{
-    arguments::project::metadata::{AddArgs, MetadataArgs, MetadataCommand, OutputFormat},
+    arguments::project::metadata::{
+        AddArgs, CreationKind, MetadataArgs, MetadataCommand, OutputFormat,
+    },
     localization::Localizer,
 };
 use eska_project_core::project::{
@@ -147,11 +149,11 @@ fn add(
                 .as_deref()
                 .ok_or_else(|| arguments::required(&["owner"]))?,
         )?;
-        // The type was supplied explicitly. Enumerating every definition here
-        // is redundant; preview checks the selected definition and its targets.
+        // An attribute's date default can differ from the register's resource default.
+        // Preview still validates selected definitions without enumerating all targets.
         let schema = if matches!(
-            args.type_args.value_type.as_deref(),
-            Some("uuid" | "value-storage")
+            (args.kind, args.type_args.value_type.as_deref()),
+            (_, Some("uuid" | "value-storage")) | (Some(CreationKind::Attribute), Some("date"))
         ) {
             let kind = args
                 .kind

@@ -239,7 +239,7 @@ impl ProjectSession {
             capabilities.kinds.clone_from(&kinds);
         }
         if register_field
-            && !self.configure_register_creation_types(&mut capabilities, defined_profile)
+            && !Self::configure_register_creation_types(&mut capabilities, defined_profile)
         {
             writable &= !include_defined_types || !references.is_empty();
         }
@@ -265,40 +265,23 @@ impl ProjectSession {
 
     /// Returns whether the exact register profile has direct type choices.
     fn configure_register_creation_types(
-        &self,
         capabilities: &mut CreationCapabilities,
         profile: Option<defined_type::DefinedTypeProfile>,
     ) -> bool {
-        if let Some(profile) = profile.filter(|profile| profile.supports_direct_primitives()) {
+        if let Some(profile) = profile.filter(|profile| profile.has_full_primitive_set()) {
             profile.configure_direct_primitives(capabilities);
-        } else if profile
-            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_recorder_primitives)
-            && self.root_version_is("2.20")
-        {
+        } else {
+            if let Some(profile) = profile {
+                profile.configure_attribute_dates(capabilities);
+            }
             capabilities.primitive_types.retain(|choice| {
-                matches!(
-                    choice.default,
-                    CreateType::Boolean {} | CreateType::Number { .. } | CreateType::Date { .. }
-                )
+                profile.is_some_and(|profile| profile.supports_register_primitive(&choice.default))
             });
-            capabilities.limits.number_digits_min = 1;
-        } else if profile
-            .is_some_and(defined_type::DefinedTypeProfile::supports_direct_periodic_primitives)
-            && self.root_version_is("2.20")
-        {
-            capabilities.primitive_types.retain(|choice| {
-                matches!(
-                    choice.default,
-                    CreateType::Boolean {}
-                        | CreateType::Number { .. }
-                        | CreateType::String { fixed: false, .. }
-                )
-            });
+            if capabilities.primitive_types.is_empty() {
+                return false;
+            }
             capabilities.limits.number_digits_min = 1;
             capabilities.string_fixed_supported = false;
-        } else {
-            capabilities.primitive_types.clear();
-            return false;
         }
         true
     }

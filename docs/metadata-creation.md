@@ -75,9 +75,79 @@ eska metadata add attribute \
 ```
 
 Другие простые типы — `boolean` и `date`. Для даты доступны
-`--date-fractions date|time|date-time`, для строки — `--fixed-length`,
+`--date-fractions date|time|date-time`, для строки — `--fixed-length`
+при поддержке фиксированной длины владельцем,
 для числа — `--nonnegative`. Полный набор параметров показывает
 `eska metadata add --help`.
+
+Чтобы проверить доступность строки для ресурса регистра сведений
+и подготовить план, укажите владельца и вид элемента.
+
+```bash
+eska metadata create-schema --owner 'information-register:СостоянияЗаймов' --kind resource
+eska metadata add resource \
+  --owner 'information-register:СостоянияЗаймов' --name Пояснение \
+  --type string --length 100 --dry-run --no-input --format json
+```
+
+В XML 2.20 для [проверенных профилей регистров, подчинённых регистратору](metadata-coverage.md#прямой-строковый-ресурс-регистров-подчинённых-регистратору)
+можно создать ресурс с единственным типом `string` переменной длины
+от 0 до 1024. Значение `0` означает неограниченную длину.
+В схеме `stringFixedSupported` равен `false`, а в `allowedLength`
+доступен только вариант `Variable` (`value: false`).
+Мастер сразу предлагает ввести длину.
+
+Для реквизита периодического регистра укажите `attribute` в обеих командах.
+Без `--kind` схема регистра по-прежнему описывает ресурсы.
+
+```bash
+eska metadata create-schema --owner 'information-register:ИсторияЦен' --kind attribute --format json
+eska metadata add attribute \
+  --owner 'information-register:ИсторияЦен' --name Основание \
+  --type string --length 100 --dry-run --no-input --format json
+```
+
+У [проверенных периодических регистров XML 2.20](metadata-coverage.md#прямой-строковый-реквизит-периодического-регистра-сведений)
+доступна одиночная переменная строка длиной 0–1024 без индексирования.
+Для записи проверьте `writable` и значение `string` в
+`capabilities.primitiveTypes[].default.kind`. Параметр `--fixed-length` для этих
+реквизитов недоступен.
+
+Для [семи сочетаний режима и флагов регистра](metadata-coverage.md#ссылка-на-справочник-в-реквизите-периодического-регистра)
+можно добавить реквизит с одной прямой ссылкой на справочник. Проверьте
+`writable` и найдите нужный `catalog:Имя` в `references[].object`. В этом же
+списке отдельно обозначены определяемые типы (`defined-type:Имя`).
+
+```bash
+eska metadata add attribute \
+  --owner 'information-register:ИсторияЦен' --name Ответственный \
+  --type reference --reference 'catalog:Сотрудники' \
+  --dry-run --no-input --format json
+```
+
+Корень, регистр и выбранный справочник должны принадлежать одной основной
+конфигурации Designer XML 2.20. Новый реквизит получает `DontIndex` и
+`DontCheck`. Если после просмотра плана справочник изменился, получите
+новый план и проверьте его перед записью.
+
+Для [проверенных сочетаний периода и отбора](metadata-coverage.md#дата-в-реквизите-периодического-регистра)
+можно создать реквизит типа «Дата». Проверьте `writable` и наличие
+`default.kind: "date"` в `capabilities.primitiveTypes` схемы реквизита.
+В `capabilities.dateFractions[].value` значение `date` означает дату,
+а `dateTime` — дату и время. В командной строке им соответствуют
+`--date-fractions date` и `--date-fractions date-time`.
+
+```bash
+eska metadata add attribute \
+  --owner 'information-register:ИсторияЦен' --name ДействуетДо \
+  --type date --date-fractions date --dry-run --no-input --format json
+```
+
+Без `--date-fractions` команда берёт `default.fractions` из схемы.
+Если разрешены оба варианта, по умолчанию сохраняются дата и время.
+Мастер предлагает выбрать состав даты только при наличии выбора.
+Новый реквизит получает `DontIndex` и `DontCheck`. Время без даты,
+составной тип и смена типа существующего реквизита здесь недоступны.
 
 `--no-input` запрещает вопросы даже в терминале. Если данных недостаточно,
 команда завершится ошибкой со списком необходимых параметров. Вызов с

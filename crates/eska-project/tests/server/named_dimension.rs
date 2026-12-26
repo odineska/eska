@@ -487,7 +487,7 @@ fn recorder_numbers_keep_named_reference_and_discover_date() {
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
     let schema = client.request("metadata/creationSchema", &args);
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 3);
+    assert_eq!(choices.len(), 4);
     assert!(
         choices
             .iter()
@@ -507,7 +507,7 @@ fn recorder_numbers_keep_named_reference_and_discover_date() {
     );
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Numeric","types":[{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}]});
     args["request"] = request.clone();
-    args["request"]["types"] = json!([{"kind":"string","length":10}]);
+    args["request"]["types"] = json!([{"kind":"string","length":10,"fixed":true}]);
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
@@ -542,7 +542,7 @@ fn recorder_dates_discover_all_fractions_and_apply_exact_preview() {
         3
     );
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 3);
+    assert_eq!(choices.len(), 4);
     assert!(
         choices
             .iter()
@@ -562,7 +562,7 @@ fn recorder_dates_discover_all_fractions_and_apply_exact_preview() {
     );
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Appointment","types":[{"kind":"date","fractions":"time"}]});
     args["request"] = request.clone();
-    args["request"]["types"] = json!([{"kind":"string","length":10}]);
+    args["request"]["types"] = json!([{"kind":"string","length":10,"fixed":true}]);
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
@@ -823,7 +823,7 @@ fn recorder_catalog_resources_keep_named_choices_and_reject_mixed_roots() {
                     .as_array()
                     .unwrap()
                     .len(),
-                if mixed { 0 } else { 3 }
+                if mixed { 0 } else { 4 }
             );
             args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"resource","name":"Buyer","types":[{"kind":"reference","object":"catalog:Goods"}]});
             if mixed {
@@ -919,7 +919,11 @@ fn check_periodic_enum_resources(
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            if write_mode == "RecorderSubordinate" {
+                4
+            } else {
+                3
+            }
         );
     }
     args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"State","types":[{"kind":"reference","object":"enum:Status"}]});
@@ -1034,56 +1038,626 @@ fn independent_periodic_string_rpc_offers_variable_only_and_rejects_fixed() {
         ("Day", true, "resource", false),
         ("Second", false, "dimension", false),
     ] {
-        let stand = named_dimension_fixture();
-        let path = stand.0.join("src/InformationRegisters/Codes.xml");
-        let before=fs::read_to_string(&path).unwrap().replace("Nonperiodical",period).replace("</WriteMode>","</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
-        fs::write(&path, &before).unwrap();
-        if mixed {
-            let config = stand.0.join("src/Configuration.xml");
-            fs::write(
-                &config,
-                fs::read_to_string(&config).unwrap().replace("2.20", "2.22"),
-            )
-            .unwrap();
-        }
-        let mut client = Client::new(&stand.0, "ru");
-        client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-string","version":"1"},"allowPropertyEdits":true}));
-        let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
-        let project = &session["projects"][0];
-        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
-        let schema = client.request("metadata/creationSchema", &args);
-        let caps = &schema["capabilities"];
-        let choices = caps["primitiveTypes"].as_array().unwrap();
-        assert_eq!(
-            choices.iter().any(|c| c["default"]["kind"] == "string"),
-            allowed
+        check_periodic_string_field(period, "Independent", mixed, kind, None, allowed, 133);
+    }
+}
+
+#[test]
+fn recorder_string_rpc_is_variable_bounded_and_rejects_unverified_profiles() {
+    for period in [
+        "Nonperiodical",
+        "Day",
+        "Month",
+        "RecorderPosition",
+        "Second",
+    ] {
+        check_periodic_string_field(
+            period,
+            "RecorderSubordinate",
+            false,
+            "resource",
+            None,
+            true,
+            133,
         );
-        if allowed {
-            let modes = caps["allowedLength"].as_array().unwrap();
-            assert_eq!(modes.len(), 1);
-            assert_eq!(modes[0]["value"], false);
-            let unrelated = client.request("metadata/creationSchema",&json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":"catalog:Goods","kind":"attribute"}));
-            let other_modes = unrelated["capabilities"]["allowedLength"]
-                .as_array()
-                .unwrap();
-            assert_eq!(other_modes.len(), 2);
-            assert!(other_modes.iter().any(|m| m["value"] == true));
+    }
+    for (mixed, kind, flag) in [
+        (true, "resource", None),
+        (false, "dimension", None),
+        (false, "attribute", None),
+        (false, "resource", Some("MainFilterOnPeriod")),
+        (false, "resource", Some("EnableTotalsSliceFirst")),
+        (false, "resource", Some("EnableTotalsSliceLast")),
+    ] {
+        check_periodic_string_field(
+            "Second",
+            "RecorderSubordinate",
+            mixed,
+            kind,
+            flag,
+            false,
+            133,
+        );
+    }
+}
+
+#[test]
+fn periodic_attribute_strings_require_verified_flags_and_variable_length() {
+    for (mode, period, main, minor) in [
+        ("Independent", "Second", false, 132),
+        ("Independent", "Second", true, 133),
+        ("Independent", "Day", false, 133),
+        ("Independent", "Day", true, 133),
+        ("Independent", "Month", true, 133),
+        ("RecorderSubordinate", "Day", false, 133),
+        ("RecorderSubordinate", "Month", false, 133),
+        ("RecorderSubordinate", "RecorderPosition", false, 133),
+    ] {
+        check_periodic_string_field(
+            period,
+            mode,
+            false,
+            "attribute",
+            main.then_some("MainFilterOnPeriod"),
+            true,
+            minor,
+        );
+    }
+    for (period, mode, mixed, flag) in [
+        ("Month", "Independent", false, None),
+        ("Second", "Independent", true, None),
+        ("Day", "RecorderSubordinate", true, None),
+        (
+            "Day",
+            "RecorderSubordinate",
+            false,
+            Some("MainFilterOnPeriod"),
+        ),
+        ("Day", "Independent", false, Some("EnableTotalsSliceFirst")),
+        ("Day", "Independent", false, Some("EnableTotalsSliceLast")),
+        (
+            "Month",
+            "RecorderSubordinate",
+            false,
+            Some("EnableTotalsSliceFirst"),
+        ),
+        (
+            "RecorderPosition",
+            "RecorderSubordinate",
+            false,
+            Some("EnableTotalsSliceLast"),
+        ),
+    ] {
+        check_periodic_string_field(period, mode, mixed, "attribute", flag, false, 133);
+    }
+}
+
+fn check_periodic_string_field(
+    period: &str,
+    write_mode: &str,
+    mixed: bool,
+    kind: &str,
+    enabled_flag: Option<&str>,
+    allowed: bool,
+    minor: u32,
+) {
+    let (stand, path, mut before) = periodic_field_fixture(period, write_mode, enabled_flag, mixed);
+    let mut client = Client::new(&stand.0, "ru");
+    client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"periodic-string","version":"1"},"allowPropertyEdits":true}));
+    let session=client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":kind});
+    let schema = client.request("metadata/creationSchema", &args);
+    let dates = if kind == "attribute" && !mixed {
+        periodic_attribute_date_fractions(write_mode, period, enabled_flag)
+    } else {
+        &[]
+    };
+    assert_string_choices(&schema["capabilities"], kind, write_mode, allowed, dates);
+    if kind == "attribute" {
+        let catalog_allowed =
+            !mixed && PERIODIC_CATALOG_ATTRIBUTES.contains(&(write_mode, period, enabled_flag));
+        let references = schema["references"].as_array().unwrap();
+        assert_eq!(references.len(), usize::from(catalog_allowed));
+        if catalog_allowed {
+            assert_eq!(references[0]["object"], "catalog:Goods");
         }
-        args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Text","types":[{"kind":"string","length":20,"fixed":true}]});
+        assert_eq!(schema["kinds"], json!(["attribute"]));
+    }
+    if allowed {
+        let unrelated = client.request("metadata/creationSchema",&json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":"catalog:Goods","kind":"attribute"}));
+        let other_modes = unrelated["capabilities"]["allowedLength"]
+            .as_array()
+            .unwrap();
+        assert_eq!(other_modes.len(), 2);
+        assert!(other_modes.iter().any(|m| m["value"] == true));
+    }
+    args["request"] =
+        json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Text"});
+    for types in rejected_string_field_types(kind == "attribute" && allowed, dates) {
+        args["request"]["types"] = types;
         assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
-        args["request"]["types"] = json!([{"kind":"string","length":0,"fixed":false}]);
+    }
+    for length in [0, 1, 1024] {
+        args["request"]["name"] = json!(format!("Text{length}"));
+        args["request"]["types"] = json!([{"kind":"string","length":length,"fixed":false}]);
         if allowed {
             let plan = client.request("metadata/previewCreate", &args);
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
             args["prepared"] = plan["prepared"].clone();
-            client.request("metadata/create", &args);
-            let after = fs::read_to_string(&path).unwrap();
-            assert!(
-                after.contains("<v8:Length>0</v8:Length>")
-                    && after.contains("<v8:AllowedLength>Variable</v8:AllowedLength>")
-            );
+            if write_mode == "RecorderSubordinate" && period == "RecorderPosition" && length == 0 {
+                let stale = format!("{before}<!-- stale -->");
+                fs::write(&path, &stale).unwrap();
+                assert!(client.response("metadata/create", &args)["error"].is_object());
+                assert_eq!(fs::read_to_string(&path).unwrap(), stale);
+                fs::write(&path, &before).unwrap();
+            }
+            let applied = client.request("metadata/create", &args);
+            args["generation"] = applied["generation"].clone();
+            let next = client.request("metadata/creationSchema", &args);
+            args["request"]["snapshot"] = next["snapshot"].clone();
+            before = fs::read_to_string(&path).unwrap();
+            let field = before
+                .split_once(&format!("<Name>Text{length}</Name>"))
+                .unwrap()
+                .1
+                .split_once(if kind == "attribute" {
+                    "</Attribute>"
+                } else {
+                    "</Resource>"
+                })
+                .unwrap()
+                .0;
+            assert!(field.contains("<v8:Type>xs:string</v8:Type>"));
+            assert!(field.contains(&format!("<v8:Length>{length}</v8:Length>")));
+            assert!(field.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
+            assert!(field.contains("<Indexing>DontIndex</Indexing>"));
         } else {
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+    }
+    client.finish();
+}
+
+fn rejected_string_field_types(attribute: bool, date_fractions: &[&str]) -> Vec<serde_json::Value> {
+    let mut rejected = vec![
+        json!([{"kind":"string","length":20,"fixed":true}]),
+        json!([{"kind":"string","length":1025,"fixed":false}]),
+        json!([{"kind":"string","length":20,"fixed":false},{"kind":"boolean"}]),
+        json!([{"kind":"string","length":20,"fixed":false},{"kind":"reference","object":"catalog:Goods"}]),
+    ];
+    if attribute {
+        rejected.extend([
+            json!([{"kind":"boolean"}]),
+            json!([{"kind":"number","digits":10,"fractionDigits":0}]),
+            json!([{"kind":"uuid"}]),
+            json!([{"kind":"valueStorage"}]),
+            json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
+        ]);
+    }
+    if attribute && !date_fractions.contains(&"dateTime") {
+        rejected.push(json!([{"kind":"date","fractions":"dateTime"}]));
+    }
+    rejected
+}
+
+fn assert_string_choices(
+    caps: &serde_json::Value,
+    field_kind: &str,
+    write_mode: &str,
+    allowed: bool,
+    dates: &[&str],
+) {
+    let choices = caps["primitiveTypes"].as_array().unwrap();
+    let has_type = |kind: &str| choices.iter().any(|c| c["default"]["kind"] == kind);
+    assert_eq!(has_type("string"), allowed);
+    if field_kind == "attribute" {
+        assert_eq!(has_type("date"), !dates.is_empty());
+    }
+    if allowed {
+        if field_kind == "attribute" {
+            assert_eq!(choices.len(), 1 + usize::from(!dates.is_empty()));
+        } else {
+            assert!(has_type("boolean") && has_type("number"));
+            assert_eq!(has_type("date"), write_mode == "RecorderSubordinate");
+        }
+        assert_eq!(caps["stringFixedSupported"], false);
+        assert_eq!(caps["limits"]["stringLengthMin"], 0);
+        assert_eq!(caps["limits"]["stringLengthMax"], 1024);
+        let modes = caps["allowedLength"].as_array().unwrap();
+        assert_eq!(modes.len(), 1);
+        assert_eq!(modes[0]["value"], false);
+    }
+}
+
+fn periodic_field_fixture(
+    period: &str,
+    write_mode: &str,
+    enabled_flag: Option<&str>,
+    mixed: bool,
+) -> (support::TestDir, std::path::PathBuf, String) {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let mut before = fs::read_to_string(&path)
+        .unwrap()
+        .replace("Nonperiodical", period)
+        .replace("Independent", write_mode)
+        .replace(
+            "</WriteMode>",
+            concat!(
+                "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod>",
+                "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>",
+                "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>"
+            ),
+        );
+    if let Some(flag) = enabled_flag {
+        before = before.replace(&format!("{flag}>false"), &format!("{flag}>true"));
+    }
+    fs::write(&path, &before).unwrap();
+    if mixed {
+        let config = stand.0.join("src/Configuration.xml");
+        fs::write(
+            &config,
+            fs::read_to_string(&config).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    (stand, path, before)
+}
+
+const PERIODIC_CATALOG_ATTRIBUTES: &[(&str, &str, Option<&str>)] = &[
+    ("Independent", "Day", Some("MainFilterOnPeriod")),
+    ("RecorderSubordinate", "Day", None),
+    ("RecorderSubordinate", "Month", None),
+    ("RecorderSubordinate", "Second", None),
+    ("RecorderSubordinate", "RecorderPosition", None),
+    (
+        "RecorderSubordinate",
+        "RecorderPosition",
+        Some("EnableTotalsSliceFirst"),
+    ),
+    (
+        "RecorderSubordinate",
+        "RecorderPosition",
+        Some("EnableTotalsSliceLast"),
+    ),
+];
+
+#[test]
+fn periodic_catalog_attribute_rpc_is_limited_to_verified_profiles() {
+    for &(mode, period, flag) in PERIODIC_CATALOG_ATTRIBUTES {
+        check_periodic_catalog_attribute(mode, period, flag, false, true);
+    }
+    for (mode, period, flag, mixed) in [
+        ("Independent", "Day", None, false),
+        ("Independent", "Month", Some("MainFilterOnPeriod"), false),
+        (
+            "RecorderSubordinate",
+            "Second",
+            Some("EnableTotalsSliceFirst"),
+            false,
+        ),
+        ("RecorderSubordinate", "Day", None, true),
+    ] {
+        check_periodic_catalog_attribute(mode, period, flag, mixed, false);
+    }
+}
+
+fn check_periodic_catalog_attribute(
+    mode: &str,
+    period: &str,
+    enabled_flag: Option<&str>,
+    mixed: bool,
+    allowed: bool,
+) {
+    let (stand, path, before) = periodic_field_fixture(period, mode, enabled_flag, mixed);
+    // A valid descriptor without a root declaration must not become a candidate.
+    fs::write(
+        stand.0.join("src/Catalogs/Orphan.xml"),
+        descriptor(
+            "Catalog",
+            "55555555-5555-4555-8555-555555555555",
+            "Orphan",
+            "",
+            "",
+        ),
+    )
+    .unwrap();
+    let mut client = Client::new(&stand.0, "en");
+    client.request("initialize", &json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"periodic-catalog-attribute","version":"1"},"allowPropertyEdits":true}));
+    let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+    let project = &session["projects"][0];
+    let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"attribute"});
+    let schema = client.request("metadata/creationSchema", &args);
+    let references = schema["references"].as_array().unwrap();
+    assert_eq!(
+        references.len(),
+        usize::from(allowed),
+        "{mode}/{period}/{enabled_flag:?}/{mixed}"
+    );
+    let catalog = json!([{"kind":"reference","object":"catalog:Goods"}]);
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Buyer","types":catalog});
+    if allowed {
+        assert_eq!(schema["writable"], true);
+        assert_eq!(references[0]["object"], "catalog:Goods");
+        assert!(
+            schema["capabilities"]
+                .get("sameFamilyReferenceCombinations")
+                .is_none()
+        );
+        let mut rejected = vec![
+            json!([{"kind":"reference","object":"catalog:Orphan"}]),
+            json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
+            json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"string","length":20}]),
+        ];
+        if period == "Second" || enabled_flag.is_some_and(|flag| flag.starts_with("EnableTotals")) {
+            assert_eq!(schema["capabilities"]["primitiveTypes"], json!([]));
+            rejected.push(json!([{"kind":"string","length":20,"fixed":false}]));
+        }
+        for types in rejected {
+            args["request"]["types"] = types;
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        args["request"]["types"] = catalog;
+        apply_periodic_catalog_attribute(&mut client, &mut args, &stand, &path, &before);
+    } else {
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+    client.finish();
+}
+
+fn apply_periodic_catalog_attribute(
+    client: &mut Client,
+    args: &mut serde_json::Value,
+    stand: &support::TestDir,
+    path: &std::path::Path,
+    before: &str,
+) {
+    let target = stand.0.join("src/Catalogs/Goods.xml");
+    let original = fs::read_to_string(&target).unwrap();
+    // Discovery does not validate the descriptor, but preview and apply do.
+    fs::write(&target, original.replace("2.20", "2.22")).unwrap();
+    assert!(client.response("metadata/previewCreate", args)["error"].is_object());
+    fs::write(&target, &original).unwrap();
+    let plan = client.request("metadata/previewCreate", args);
+    let snapshots = plan["prepared"]["referenceSnapshots"].as_object().unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert!(snapshots["catalog:Goods"].is_string());
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    args["prepared"] = plan["prepared"].clone();
+    fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+    assert!(client.response("metadata/create", args)["error"].is_object());
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    fs::write(&target, &original).unwrap();
+    let result = client.request("metadata/create", args);
+    assert_eq!(result["objectId"], format!("{OWNER}/attribute:Buyer"));
+    assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
+    assert_eq!(
+        result["snapshot"],
+        plan["prepared"]["expectedOutputSnapshot"]
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    let after = fs::read_to_string(path).unwrap();
+    let field = after
+        .split_once("<Name>Buyer</Name>")
+        .unwrap()
+        .1
+        .split_once("</Attribute>")
+        .unwrap()
+        .0;
+    assert!(field.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>"));
+    assert_eq!(field.matches("<v8:Type>").count(), 1);
+    assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+    assert!(field.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(!field.contains("TypeSet") && !field.contains("TypeId"));
+}
+
+fn periodic_attribute_date_fractions(
+    mode: &str,
+    period: &str,
+    flag: Option<&str>,
+) -> &'static [&'static str] {
+    match (mode, period, flag) {
+        ("Independent", "Day", None)
+        | ("Independent", "Month" | "Quarter", Some("MainFilterOnPeriod")) => &["date"],
+        ("Independent", "Day", Some("MainFilterOnPeriod")) | ("Independent", "Second", None) => {
+            &["dateTime"]
+        }
+        ("RecorderSubordinate", "RecorderPosition", None) => &["date", "dateTime"],
+        _ => &[],
+    }
+}
+
+fn date_values(capabilities: &serde_json::Value) -> Vec<&str> {
+    capabilities["dateFractions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["value"].as_str().unwrap())
+        .collect()
+}
+
+fn periodic_date_client(stand: &support::TestDir, locale: &str) -> (Client, serde_json::Value) {
+    let mut client = Client::new(&stand.0, locale);
+    client.request(
+        "initialize",
+        &json!({
+            "apiVersion":{"major":1,"minor":133},
+            "client":{"name":"periodic-attribute-date","version":"1"},
+            "allowPropertyEdits":true
+        }),
+    );
+    let session = client.request(
+        "workspace/open",
+        &json!({
+            "start":{"value":stand.0,"encoding":"utf-8"},
+            "selection":{"kind":"current"},"diskCache":false
+        }),
+    );
+    let project = &session["projects"][0];
+    let args = json!({
+        "sessionId":session["sessionId"],"projectId":project["projectId"],
+        "generation":project["generation"],"owner":OWNER,"kind":"attribute"
+    });
+    (client, args)
+}
+
+#[test]
+fn periodic_attribute_dates_discover_exact_fractions_and_replay_reviewed_plan() {
+    for (mode, period, flag, locale) in [
+        ("Independent", "Day", None, "ru"),
+        ("Independent", "Day", Some("MainFilterOnPeriod"), "en"),
+        ("RecorderSubordinate", "RecorderPosition", None, "ru"),
+    ] {
+        let (stand, path, mut before) = periodic_field_fixture(period, mode, flag, false);
+        let (mut client, mut args) = periodic_date_client(&stand, locale);
+        let schema = client.request("metadata/creationSchema", &args);
+        let fractions = periodic_attribute_date_fractions(mode, period, flag);
+        let caps = &schema["capabilities"];
+        assert_eq!(date_values(caps), fractions);
+        let choices = caps["primitiveTypes"].as_array().unwrap();
+        let date = choices
+            .iter()
+            .find(|choice| choice["default"]["kind"] == "date")
+            .unwrap();
+        let default = if fractions.contains(&"dateTime") {
+            "dateTime"
+        } else {
+            "date"
+        };
+        assert_eq!(date["default"], json!({"kind":"date","fractions":default}));
+        assert!(
+            choices
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "string")
+        );
+        assert_eq!(caps["stringFixedSupported"], false);
+        args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Appointment"});
+        for types in [
+            json!([{"kind":"date","fractions":"time"}]),
+            json!([{"kind":"date","fractions":default},{"kind":"string","length":20}]),
+            json!([{"kind":"uuid"}]),
+        ] {
+            args["request"]["types"] = types;
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        for forbidden in ["date", "dateTime"]
+            .into_iter()
+            .filter(|value| !fractions.contains(value))
+        {
+            args["request"]["types"] = json!([{"kind":"date","fractions":forbidden}]);
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        }
+        for fraction in fractions {
+            args["request"]["name"] = json!(format!("Appointment{fraction}"));
+            args["request"]["types"] = json!([{"kind":"date","fractions":fraction}]);
+            let plan = client.request("metadata/previewCreate", &args);
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            args["prepared"] = plan["prepared"].clone();
+            args["prepared"]["request"]["types"] = json!([{"kind":"date","fractions":"time"}]);
+            assert!(client.response("metadata/create", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            args["prepared"] = plan["prepared"].clone();
+            let stale = format!("{before}<!-- stale -->");
+            fs::write(&path, &stale).unwrap();
+            assert!(client.response("metadata/create", &args)["error"].is_object());
+            assert_eq!(fs::read_to_string(&path).unwrap(), stale);
+            fs::write(&path, &before).unwrap();
+            let result = client.request("metadata/create", &args);
+            assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
+            assert_eq!(
+                result["snapshot"],
+                plan["prepared"]["expectedOutputSnapshot"]
+            );
+            before = fs::read_to_string(&path).unwrap();
+            let marker = format!("<Name>Appointment{fraction}</Name>");
+            let field = before
+                .split_once(&marker)
+                .unwrap()
+                .1
+                .split_once("</Attribute>")
+                .unwrap()
+                .0;
+            assert!(field.contains("<v8:Type>xs:dateTime</v8:Type>"));
+            assert_eq!(field.matches("<v8:Type>").count(), 1);
+            let token = if *fraction == "date" {
+                "Date"
+            } else {
+                "DateTime"
+            };
+            assert!(field.contains(&format!("<v8:DateFractions>{token}</v8:DateFractions>")));
+            assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+            assert!(field.contains("<FillChecking>DontCheck</FillChecking>"));
+            args["generation"] = result["generation"].clone();
+            let next = client.request("metadata/creationSchema", &args);
+            args["request"]["snapshot"] = next["snapshot"].clone();
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn periodic_attribute_date_rpc_rejects_unverified_profiles() {
+    for (mode, period, flag, mixed, owner_version) in [
+        ("Independent", "Month", None, false, false),
+        (
+            "Independent",
+            "Second",
+            Some("MainFilterOnPeriod"),
+            false,
+            false,
+        ),
+        ("RecorderSubordinate", "Day", None, false, false),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            Some("MainFilterOnPeriod"),
+            false,
+            false,
+        ),
+        (
+            "Independent",
+            "Day",
+            Some("EnableTotalsSliceFirst"),
+            false,
+            false,
+        ),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            Some("EnableTotalsSliceLast"),
+            false,
+            false,
+        ),
+        ("Independent", "Day", None, true, false),
+        ("Independent", "Day", None, false, true),
+    ] {
+        let (stand, path, mut before) = periodic_field_fixture(period, mode, flag, mixed);
+        if owner_version {
+            before = before.replace("2.20", "2.22");
+            fs::write(&path, &before).unwrap();
+        }
+        let (mut client, mut args) = periodic_date_client(&stand, "en");
+        let schema = client.request("metadata/creationSchema", &args);
+        assert!(
+            !schema["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "date")
+        );
+        assert_eq!(
+            date_values(&schema["capabilities"]),
+            ["date", "time", "dateTime"]
+        );
+        for fraction in ["date", "time", "dateTime"] {
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Appointment","types":[{"kind":"date","fractions":fraction}]});
             assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
             assert_eq!(fs::read_to_string(&path).unwrap(), before);
         }
