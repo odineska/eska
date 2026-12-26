@@ -167,6 +167,30 @@ eska metadata add --plan plan.json --no-input --format json
 `FillChecking=DontCheck` и `Indexing=DontIndex`. Если владелец изменился
 или профиль перестал подходить, получите и проверьте новый план.
 
+Для [числового реквизита периодического регистра](metadata-coverage.md#число-в-реквизите-периодического-регистра)
+проверьте `writable: true` и найдите `number` в
+`capabilities.primitiveTypes[].default.kind`. Выберите целиком одну запись из
+`capabilities.numberQualifiers`. Например, для независимого месячного
+регистра с отбором по периоду и выключенными итогами подходит число
+длиной 5 с двумя знаками после запятой и без отрицательных значений.
+
+```bash
+eska metadata create-schema --owner 'information-register:Нормативы' \
+  --kind attribute --format json
+eska metadata add attribute \
+  --owner 'information-register:Нормативы' --name Процент \
+  --type number --digits 5 --fraction-digits 2 --nonnegative \
+  --dry-run --no-input --format json > plan.json
+# Проверьте result.changes и result.prepared перед записью
+eska metadata add --plan plan.json --no-input --format json
+```
+
+Без уточнений `--type number` берёт первую тройку из схемы реквизита.
+Интерактивный мастер предлагает совместимые с заданными параметрами
+варианты. Если остался один, мастер использует его сразу. При передаче
+JSON задайте все три поля явно. Пропуск `nonNegative` в JSON означает
+`false`, поэтому для месячного регистра нужно передать `true`.
+
 `--no-input` запрещает вопросы даже в терминале. Если данных недостаточно,
 команда завершится ошибкой со списком необходимых параметров. Вызов с
 полным набором параметров выполняет создание без интерактивного мастера.

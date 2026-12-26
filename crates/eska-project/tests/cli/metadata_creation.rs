@@ -8486,6 +8486,21 @@ fn apply_periodic_scalar(
     if let Some(token) = date_fraction {
         assert!(field.contains("<v8:Type>xs:dateTime</v8:Type>"));
         assert!(field.contains(&format!("<v8:DateFractions>{token}</v8:DateFractions>")));
+    } else if prepared["request"]["types"][0]["kind"] == "number" {
+        let number = &prepared["request"]["types"][0];
+        let sign = if number["nonNegative"] == true {
+            "Nonnegative"
+        } else {
+            "Any"
+        };
+        assert!(field.contains("<v8:Type>xs:decimal</v8:Type>"));
+        assert_eq!(field.matches("<v8:NumberQualifiers>").count(), 1);
+        assert!(field.contains(&format!("<v8:Digits>{}</v8:Digits>", number["digits"])));
+        assert!(field.contains(&format!(
+            "<v8:FractionDigits>{}</v8:FractionDigits>",
+            number["fractionDigits"]
+        )));
+        assert!(field.contains(&format!("<v8:AllowedSign>{sign}</v8:AllowedSign>")));
     } else {
         assert!(field.contains("<v8:Type>xs:boolean</v8:Type>"));
         assert!(!field.contains("Qualifiers"));
@@ -8603,7 +8618,14 @@ fn invalid_periodic_attribute_owners(before: &str) -> Vec<String> {
     for (flag, value) in [
         ("WriteMode", "Independent"),
         ("InformationRegisterPeriodicity", "Day"),
-        ("MainFilterOnPeriod", "false"),
+        (
+            "MainFilterOnPeriod",
+            if before.contains("<MainFilterOnPeriod>true</MainFilterOnPeriod>") {
+                "true"
+            } else {
+                "false"
+            },
+        ),
         ("EnableTotalsSliceFirst", "false"),
         ("EnableTotalsSliceLast", "false"),
     ] {
@@ -8631,6 +8653,12 @@ fn periodic_attribute_scalar_human_preview_uses_the_owner_default_in_both_locale
     for (period, kind, ru, en) in [
         ("Quarter", "date", "Дата (Дата)", "Date (Date)"),
         ("Day", "boolean", "Булево", "Boolean"),
+        (
+            "Month",
+            "number",
+            "Число (5, 2, Неотрицательный)",
+            "Number (5, 2, Nonnegative)",
+        ),
     ] {
         let before = periodic_attribute_xml(&original, "Independent", period, [true, false, false]);
         fs::write(&owner, &before).unwrap();
@@ -8761,6 +8789,193 @@ fn periodic_attribute_booleans_reject_malformed_flags_and_compound_requests() {
         json_output(&root, "ru", &preview, Some(&request), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
+    for xml in invalid_periodic_attribute_owners(&before) {
+        fs::write(&owner, &xml).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), xml);
+    }
+}
+
+fn assert_periodic_number_choices(caps: &Value, tuples: &[(u8, u8, bool)]) -> Value {
+    let choices: Vec<_> = caps["primitiveTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|choice| choice["default"]["kind"] == "number")
+        .collect();
+    assert_eq!(choices.len(), 1);
+    let qualifiers: Vec<_> = tuples
+        .iter()
+        .map(|&(digits, scale, sign)| {
+            json!({"digits":digits,"fractionDigits":scale,"nonNegative":sign})
+        })
+        .collect();
+    assert_eq!(caps["numberQualifiers"], json!(qualifiers));
+    let signs: Vec<_> = caps["allowedSign"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["value"].as_bool().unwrap())
+        .collect();
+    let expected_signs: Vec<_> = [false, true]
+        .into_iter()
+        .filter(|sign| tuples.iter().any(|q| q.2 == *sign))
+        .collect();
+    assert_eq!(signs, expected_signs);
+    assert_eq!(
+        caps["limits"]["numberDigitsMin"],
+        tuples.iter().map(|q| q.0).min().unwrap()
+    );
+    assert_eq!(
+        caps["limits"]["numberDigitsMax"],
+        tuples.iter().map(|q| q.0).max().unwrap()
+    );
+    let mut default = qualifiers[0].clone();
+    default["kind"] = json!("number");
+    assert_eq!(choices[0]["default"], default);
+    default
+}
+
+#[test]
+fn periodic_attribute_numbers_offer_exact_qualifiers_and_apply_reviewed_bytes() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    for (mode, period, main, tuples) in [
+        ("Independent", "Day", true, &[(10, 0, false)][..]),
+        ("Independent", "Month", true, &[(5, 2, true)][..]),
+        (
+            "Independent",
+            "Second",
+            false,
+            &[(10, 0, false), (15, 0, false), (25, 0, false)][..],
+        ),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            false,
+            &[(15, 2, false), (10, 4, true)][..],
+        ),
+    ] {
+        let before = periodic_attribute_xml(&original, mode, period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "ru", &schema_args, None, true);
+        assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+        let caps = &schema["result"]["capabilities"];
+        let default = assert_periodic_number_choices(caps, tuples);
+        let args = direct_register_args("attribute", &["--type", "number"]);
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(
+            plan["result"]["prepared"]["request"]["types"],
+            json!([default])
+        );
+        for &(digits, fraction, nonnegative) in tuples {
+            let digits_text = digits.to_string();
+            let fraction_text = fraction.to_string();
+            let mut options = vec![
+                "--type",
+                "number",
+                "--digits",
+                &digits_text,
+                "--fraction-digits",
+                &fraction_text,
+            ];
+            if nonnegative {
+                options.push("--nonnegative");
+            }
+            let args = direct_register_args("attribute", &options);
+            let plan = json_output(&root, "ru", &args, None, true);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            assert_eq!(
+                plan["result"]["prepared"]["request"]["types"],
+                json!([{"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":nonnegative}])
+            );
+            apply_periodic_scalar(&root, &owner, &before, &plan, None);
+            fs::write(&owner, &before).unwrap();
+        }
+    }
+}
+
+#[test]
+fn periodic_attribute_numbers_reject_unverified_qualifiers_and_changed_plans() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let args = direct_register_args("attribute", &["--type", "number"]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let month = periodic_attribute_xml(&original, "Independent", "Month", [true, false, false]);
+    fs::write(&owner, &month).unwrap();
+    let plan = json_output(&root, "ru", &args, None, true);
+    let mut request = json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"]});
+    request["request"]["types"][0]["nonNegative"] = json!(false);
+    for lang in ["ru", "en"] {
+        let error = json_output(&root, lang, &preview, Some(&request), false);
+        assert_eq!(error["error"]["kind"], "creation_invalid");
+        assert_eq!(
+            error["error"]["details"],
+            json!({"field":"types","reason":"number_qualifiers"})
+        );
+    }
+    assert_eq!(fs::read_to_string(&owner).unwrap(), month);
+    let before = periodic_attribute_xml(&original, "Independent", "Day", [true, false, false]);
+    fs::write(&owner, &before).unwrap();
+    let plan = json_output(&root, "en", &args, None, true);
+    let mut altered = plan.clone();
+    altered["result"]["prepared"]["request"]["types"][0]["digits"] = json!(15);
+    json_output(&root, "ru", &apply, Some(&altered), false);
+    for (key, value) in [("indexing", "Index"), ("fillChecking", "ShowError")] {
+        let mut altered = plan.clone();
+        altered["result"]["prepared"]["request"][key] = json!(value);
+        let error = json_output(&root, "en", &apply, Some(&altered), false);
+        assert_eq!(
+            error["error"]["details"]["reason"],
+            "invalid_prepared_request"
+        );
+    }
+    let mut mixed = json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"]});
+    mixed["request"]["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"boolean"}));
+    json_output(&root, "en", &preview, Some(&mixed), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    let stale = format!("{before}<!-- stale -->");
+    fs::write(&owner, &stale).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), stale);
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    for changed in [
+        configuration.replace("2.20", "2.22"),
+        configuration.replace(
+            "</Properties>",
+            "<ExtendedConfigurationObject/></Properties>",
+        ),
+    ] {
+        fs::write(&config, &changed).unwrap();
+        json_output(&root, "en", &args, None, false);
+        json_output(&root, "ru", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        assert_eq!(fs::read_to_string(&config).unwrap(), changed);
+    }
+    fs::write(&config, configuration).unwrap();
     for xml in invalid_periodic_attribute_owners(&before) {
         fs::write(&owner, &xml).unwrap();
         json_output(&root, "ru", &args, None, false);

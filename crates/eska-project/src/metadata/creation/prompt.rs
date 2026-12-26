@@ -350,6 +350,9 @@ fn fill_number(
     fraction_digits: u8,
     non_negative: bool,
 ) -> Result<(), Value> {
+    if !schema.capabilities.number_qualifiers.is_empty() {
+        return select_number_qualifiers(args, schema, locale);
+    }
     if args.type_args.digits.is_none() {
         args.type_args.digits = Some(number(
             locale,
@@ -377,6 +380,59 @@ fn fill_number(
             if non_negative { "Nonnegative" } else { "Any" },
         )? == "Nonnegative";
     }
+    Ok(())
+}
+
+fn select_number_qualifiers(
+    args: &mut AddArgs,
+    schema: &CreationSchema,
+    locale: &Localizer,
+) -> Result<(), Value> {
+    let options = &mut args.type_args;
+    let available: Vec<_> = schema
+        .capabilities
+        .number_qualifiers
+        .iter()
+        .copied()
+        .filter(|q| {
+            options.digits.is_none_or(|n| n == u32::from(q.digits))
+                && options
+                    .fraction_digits
+                    .is_none_or(|n| n == u32::from(q.fraction_digits))
+                && (!options.nonnegative || q.non_negative)
+        })
+        .collect();
+    let invalid = || super::input_error("types", "number_qualifiers");
+    let selected = match available.as_slice() {
+        [] => return Err(invalid()),
+        [only] => only,
+        choices => {
+            let labels: Vec<_> = choices
+                .iter()
+                .enumerate()
+                .map(|(index, &q)| {
+                    (
+                        (index + 1).to_string(),
+                        super::presentation::type_caption(&q.into(), locale),
+                    )
+                })
+                .collect();
+            let answer = choose(
+                locale,
+                "platform-property-core-NumberQualifiers",
+                &labels,
+                Some("1"),
+            )?;
+            let index = labels
+                .iter()
+                .position(|(key, _)| *key == answer)
+                .ok_or_else(invalid)?;
+            &choices[index]
+        }
+    };
+    options.digits = Some(selected.digits.into());
+    options.fraction_digits = Some(selected.fraction_digits.into());
+    options.nonnegative = selected.non_negative;
     Ok(())
 }
 

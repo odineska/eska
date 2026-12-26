@@ -241,6 +241,25 @@ pub struct CreationLimits {
     pub number_digits_max: u8,
 }
 
+/// A verified combination. Precision, scale and sign cannot be selected independently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberQualifiers {
+    pub digits: u8,
+    pub fraction_digits: u8,
+    pub non_negative: bool,
+}
+
+impl From<NumberQualifiers> for CreateType {
+    fn from(value: NumberQualifiers) -> Self {
+        Self::Number {
+            digits: value.digits,
+            fraction_digits: value.fraction_digits,
+            non_negative: value.non_negative,
+        }
+    }
+}
+
 /// Verified homogeneous direct reference combinations for the current owner.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -260,6 +279,9 @@ pub struct CreationCapabilities {
     /// Qualifiers for the date choice. The wire format also includes localized captions.
     #[serde(skip)]
     pub date_fractions: &'static [DateFractions],
+    /// When present, these are the only allowed number choices, in default-first order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub number_qualifiers: Vec<NumberQualifiers>,
     /// Whether fixed-length strings are verified for this owner profile.
     pub string_fixed_supported: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]

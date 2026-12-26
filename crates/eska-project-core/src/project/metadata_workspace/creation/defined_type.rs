@@ -12,8 +12,8 @@ use crate::project::{
     ProjectType,
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
-        CreationReference, CreationTypeChoice, DateFractions, MD, SameFamilyReferenceCombination,
-        XS,
+        CreationReference, CreationTypeChoice, DateFractions, MD, NumberQualifiers,
+        SameFamilyReferenceCombination, XS,
     },
     metadata_edit::{snapshot, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -118,6 +118,7 @@ pub(super) struct PeriodicAttributeTypes {
     named_catalog_pair: bool,
     direct_references: &'static [MetadataKind],
     dates: &'static [DateFractions],
+    numbers: &'static [NumberQualifiers],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,6 +149,9 @@ impl DefinedTypeProfile {
                 CreateType::String { fixed: false, .. } => types.variable_string,
                 CreateType::Boolean {} => types.boolean,
                 CreateType::Date { fractions } => types.dates.contains(fractions),
+                CreateType::Number { .. } => {
+                    types.numbers.iter().any(|&q| CreateType::from(q) == *value)
+                }
                 _ => false,
             };
         }
@@ -172,10 +176,11 @@ impl DefinedTypeProfile {
         }
     }
 
-    pub(super) fn configure_attribute_dates(self, capabilities: &mut CreationCapabilities) {
-        if let Self::PeriodicAttribute220(types) = self
-            && let Some(first) = types.dates.first()
-        {
+    pub(super) fn configure_attribute_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        let Self::PeriodicAttribute220(types) = self else {
+            return;
+        };
+        if let Some(first) = types.dates.first() {
             capabilities.date_fractions = types.dates;
             // Keep the general DateTime default whenever the owner allows it.
             for choice in &mut capabilities.primitive_types {
@@ -183,6 +188,23 @@ impl DefinedTypeProfile {
                     && !types.dates.contains(fractions)
                 {
                     *fractions = *first;
+                }
+            }
+        }
+        if let Some(&default) = types.numbers.first() {
+            capabilities
+                .number_qualifiers
+                .extend_from_slice(types.numbers);
+            let limits = &mut capabilities.limits;
+            limits.number_digits_min = default.digits;
+            limits.number_digits_max = default.digits;
+            for q in types.numbers {
+                limits.number_digits_min = limits.number_digits_min.min(q.digits);
+                limits.number_digits_max = limits.number_digits_max.max(q.digits);
+            }
+            for choice in &mut capabilities.primitive_types {
+                if matches!(choice.default, CreateType::Number { .. }) {
+                    choice.default = default.into();
                 }
             }
         }
@@ -349,6 +371,10 @@ impl DefinedTypeProfile {
 
 impl ProjectSession {
     pub(super) fn root_version_is(&self, version: &str) -> bool {
+        self.matches_root(version, false)
+    }
+
+    fn matches_root(&self, version: &str, require_own_configuration: bool) -> bool {
         self.source
             .read_xml(self.source.descriptor())
             .ok()
@@ -359,6 +385,10 @@ impl ProjectSession {
                         let root = doc.root_element();
                         root.has_tag_name((MD, "MetaDataObject"))
                             && root.attribute("version") == Some(version)
+                            && (!require_own_configuration
+                                || one(root, MD, "Configuration")
+                                    .and_then(|config| one(config, MD, "Properties"))
+                                    .is_some_and(|properties| !has_borrowed_identity(properties)))
                     },
                 )
             })
@@ -416,7 +446,7 @@ impl ProjectSession {
             ("2.20", MetadataKind::InformationRegister, None)
                 if kind == CreationKind::Attribute =>
             {
-                periodic_attribute_profile(item, self.root_version_is("2.20"))
+                periodic_attribute_profile(item, self.matches_root("2.20", true))
             }
             ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
                 periodic_resource_profile(item, self.root_version_is("2.20"))
@@ -544,8 +574,16 @@ impl ProjectSession {
         if !direct_reference && !direct_primitive {
             let reason = match (profile, request.types.as_slice()) {
                 (
+                    Some(DefinedTypeProfile::PeriodicAttribute220(types)),
+                    [CreateType::Number { .. }],
+                ) if !types.numbers.is_empty() => "number_qualifiers",
+                (
                     Some(DefinedTypeProfile::PeriodicAttribute220(_)),
-                    [CreateType::Date { .. } | CreateType::Boolean {}],
+                    [
+                        CreateType::Date { .. }
+                        | CreateType::Boolean {}
+                        | CreateType::Number { .. },
+                    ],
                 ) => "unsupported_type",
                 _ => "unknown_reference",
             };
@@ -1511,7 +1549,23 @@ fn register_period_filter(
     }
 }
 
+const fn number(digits: u8, fraction_digits: u8, non_negative: bool) -> NumberQualifiers {
+    NumberQualifiers {
+        digits,
+        fraction_digits,
+        non_negative,
+    }
+}
+
 fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
+    const DAY: &[NumberQualifiers] = &[number(10, 0, false)];
+    const MONTH: &[NumberQualifiers] = &[number(5, 2, true)];
+    const SECOND: &[NumberQualifiers] = &[
+        number(10, 0, false),
+        number(15, 0, false),
+        number(25, 0, false),
+    ];
+    const POSITION: &[NumberQualifiers] = &[number(15, 2, false), number(10, 4, true)];
     let properties = one(item, MD, "Properties")?;
     if has_borrowed_identity(properties) {
         return None;
@@ -1539,6 +1593,7 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
                 named_catalog_pair: true,
                 variable_string: root_220,
                 boolean: root_220,
+                numbers: if root_220 { SECOND } else { &[] },
                 dates: if root_220 {
                     &[DateFractions::DateTime]
                 } else {
@@ -1549,8 +1604,13 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         }
         _ if !root_220 => return None,
         ("Independent", "Second", "true", "false", "false") => string,
-        ("Independent", "Month", "true", "false", "false")
-        | ("Independent", "Day", "false", "false", "false") => PeriodicAttributeTypes {
+        ("Independent", "Month", "true", "false", "false") => PeriodicAttributeTypes {
+            boolean: true,
+            dates: &[DateFractions::Date],
+            numbers: MONTH,
+            ..string
+        },
+        ("Independent", "Day", "false", "false", "false") => PeriodicAttributeTypes {
             boolean: true,
             dates: &[DateFractions::Date],
             ..string
@@ -1562,12 +1622,14 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         ("Independent", "Day", "true", "false", "false") => PeriodicAttributeTypes {
             boolean: true,
             dates: &[DateFractions::DateTime],
+            numbers: DAY,
             ..string_and_catalog
         },
         ("RecorderSubordinate", "RecorderPosition", "false", "false", "false") => {
             PeriodicAttributeTypes {
                 boolean: true,
                 dates: &[DateFractions::Date, DateFractions::DateTime],
+                numbers: POSITION,
                 ..string_and_catalog
             }
         }
@@ -1972,6 +2034,67 @@ fn plain_children(node: Node<'_, '_>, count: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_attribute_numbers_require_the_whole_native_combination() {
+        for (mode, period, main, allowed) in [
+            ("Independent", "Day", true, &[(10, 0, false)][..]),
+            ("Independent", "Day", false, &[]),
+            ("Independent", "Month", true, &[(5, 2, true)]),
+            ("Independent", "Month", false, &[]),
+            (
+                "Independent",
+                "Second",
+                false,
+                &[(10, 0, false), (15, 0, false), (25, 0, false)],
+            ),
+            ("Independent", "Second", true, &[]),
+            ("Independent", "Quarter", true, &[]),
+            ("Independent", "Year", false, &[]),
+            (
+                "RecorderSubordinate",
+                "RecorderPosition",
+                false,
+                &[(15, 2, false), (10, 4, true)],
+            ),
+            ("RecorderSubordinate", "RecorderPosition", true, &[]),
+            ("RecorderSubordinate", "Day", false, &[]),
+            ("RecorderSubordinate", "Month", false, &[]),
+            ("RecorderSubordinate", "Second", false, &[]),
+        ] {
+            for (first, last) in [(false, false), (true, false), (false, true), (true, true)] {
+                let xml = format!(
+                    r#"<InformationRegister xmlns="{MD}"><Properties>
+                        <WriteMode>{mode}</WriteMode>
+                        <InformationRegisterPeriodicity>{period}</InformationRegisterPeriodicity>
+                        <MainFilterOnPeriod>{main}</MainFilterOnPeriod>
+                        <EnableTotalsSliceFirst>{first}</EnableTotalsSliceFirst>
+                        <EnableTotalsSliceLast>{last}</EnableTotalsSliceLast>
+                    </Properties></InformationRegister>"#
+                );
+                let doc = roxmltree::Document::parse(&xml).unwrap();
+                for root_220 in [false, true] {
+                    let profile = periodic_attribute_profile(doc.root_element(), root_220);
+                    for digits in 0..=39 {
+                        for fraction in 0..=digits + 1 {
+                            for sign in [false, true] {
+                                let value = CreateType::from(number(digits, fraction, sign));
+                                let verified = root_220
+                                    && !first
+                                    && !last
+                                    && allowed.contains(&(digits, fraction, sign));
+                                assert_eq!(
+                                    profile.is_some_and(|p| p.supports_register_primitive(&value)),
+                                    verified,
+                                    "{xml}, root_220={root_220}, {value:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn periodic_attribute_boolean_requires_the_exact_native_profile() {

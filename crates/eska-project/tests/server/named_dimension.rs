@@ -1156,6 +1156,11 @@ fn check_periodic_string_field(
     let boolean = kind == "attribute"
         && !mixed
         && PERIODIC_BOOLEAN_ATTRIBUTES.contains(&(write_mode, period, enabled_flag));
+    let numbers = if kind == "attribute" && !mixed {
+        periodic_attribute_numbers(write_mode, period, enabled_flag)
+    } else {
+        &[]
+    };
     assert_string_choices(
         &schema["capabilities"],
         kind,
@@ -1163,6 +1168,7 @@ fn check_periodic_string_field(
         allowed,
         dates,
         boolean,
+        numbers,
     );
     if kind == "attribute" {
         let catalog_allowed =
@@ -1175,12 +1181,7 @@ fn check_periodic_string_field(
         assert_eq!(schema["kinds"], json!(["attribute"]));
     }
     if allowed {
-        let unrelated = client.request("metadata/creationSchema",&json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":"catalog:Goods","kind":"attribute"}));
-        let other_modes = unrelated["capabilities"]["allowedLength"]
-            .as_array()
-            .unwrap();
-        assert_eq!(other_modes.len(), 2);
-        assert!(other_modes.iter().any(|m| m["value"] == true));
+        assert_unrelated_string_length_modes(&mut client, &args);
     }
     args["request"] =
         json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Text"});
@@ -1231,6 +1232,18 @@ fn check_periodic_string_field(
     client.finish();
 }
 
+fn assert_unrelated_string_length_modes(client: &mut Client, args: &serde_json::Value) {
+    let mut unrelated_args = args.clone();
+    unrelated_args["owner"] = json!("catalog:Goods");
+    unrelated_args["kind"] = json!("attribute");
+    let unrelated = client.request("metadata/creationSchema", &unrelated_args);
+    let modes = unrelated["capabilities"]["allowedLength"]
+        .as_array()
+        .unwrap();
+    assert_eq!(modes.len(), 2);
+    assert!(modes.iter().any(|mode| mode["value"] == true));
+}
+
 fn rejected_string_field_types(
     attribute: bool,
     date_fractions: &[&str],
@@ -1244,11 +1257,11 @@ fn rejected_string_field_types(
     ];
     if attribute {
         rejected.extend([
-            json!([{"kind":"number","digits":10,"fractionDigits":0}]),
             json!([{"kind":"uuid"}]),
             json!([{"kind":"valueStorage"}]),
             json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
         ]);
+        rejected.push(json!([{"kind":"number","digits":11,"fractionDigits":0}]));
     }
     if attribute && !boolean {
         rejected.push(json!([{"kind":"boolean"}]));
@@ -1266,6 +1279,7 @@ fn assert_string_choices(
     allowed: bool,
     dates: &[&str],
     boolean: bool,
+    numbers: &[(u32, u32, bool)],
 ) {
     let choices = caps["primitiveTypes"].as_array().unwrap();
     let has_type = |kind: &str| choices.iter().any(|c| c["default"]["kind"] == kind);
@@ -1273,12 +1287,16 @@ fn assert_string_choices(
     if field_kind == "attribute" {
         assert_eq!(has_type("date"), !dates.is_empty());
         assert_eq!(has_type("boolean"), boolean);
+        assert_eq!(has_type("number"), !numbers.is_empty());
+        assert_eq!(caps.get("numberQualifiers").is_some(), !numbers.is_empty());
     }
     if allowed {
         if field_kind == "attribute" {
             assert_eq!(
                 choices.len(),
-                1 + usize::from(!dates.is_empty()) + usize::from(boolean)
+                1 + usize::from(!dates.is_empty())
+                    + usize::from(boolean)
+                    + usize::from(!numbers.is_empty())
             );
         } else {
             assert!(has_type("boolean") && has_type("number"));
@@ -1818,4 +1836,223 @@ fn periodic_attribute_booleans_reject_unverified_profiles() {
             client.finish();
         }
     }
+}
+
+fn periodic_attribute_numbers(
+    mode: &str,
+    period: &str,
+    flag: Option<&str>,
+) -> &'static [(u32, u32, bool)] {
+    match (mode, period, flag) {
+        ("Independent", "Day", Some("MainFilterOnPeriod")) => &[(10, 0, false)],
+        ("Independent", "Month", Some("MainFilterOnPeriod")) => &[(5, 2, true)],
+        ("Independent", "Second", None) => &[(10, 0, false), (15, 0, false), (25, 0, false)],
+        ("RecorderSubordinate", "RecorderPosition", None) => &[(15, 2, false), (10, 4, true)],
+        _ => &[],
+    }
+}
+
+fn number_type(digits: u32, fraction: u32, non_negative: bool) -> serde_json::Value {
+    json!({"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":non_negative})
+}
+
+fn assert_number_schema(schema: &serde_json::Value, tuples: &[(u32, u32, bool)], minor: u32) {
+    let caps = &schema["capabilities"];
+    let choices: Vec<_> = caps["primitiveTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|choice| choice["default"]["kind"] == "number")
+        .collect();
+    assert_eq!(choices.len(), 1);
+    let (digits, fraction, non_negative) = tuples[0];
+    assert_eq!(
+        choices[0]["default"],
+        number_type(digits, fraction, non_negative)
+    );
+    let qualifiers: Vec<_> = tuples.iter().map(|&(digits, fraction, non_negative)| {
+        json!({"digits":digits,"fractionDigits":fraction,"nonNegative":non_negative})
+    }).collect();
+    assert_eq!(caps["numberQualifiers"], json!(qualifiers));
+    assert_eq!(schema["writable"], true);
+    if minor == 133 {
+        assert!(schema.get("xmlContext").is_none());
+    } else {
+        assert_eq!(schema["xmlContext"]["rootXmlVersion"], "2.20");
+        assert_eq!(schema["xmlContext"]["targetXmlVersion"], "2.20");
+        assert_eq!(schema["xmlContext"]["mixedXml"], false);
+    }
+}
+
+fn reviewed_number_output(before: &str, plan: &serde_json::Value) -> String {
+    let mut expected = before.to_owned();
+    let changes = plan["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    let change = &changes[0];
+    assert_eq!(change["range"]["start"], change["range"]["end"]);
+    let start = usize::try_from(change["range"]["start"].as_u64().unwrap()).unwrap();
+    expected.insert_str(start, change["replacement"].as_str().unwrap());
+    expected
+}
+
+fn reject_number_plan_tampering(
+    client: &mut Client,
+    args: &mut serde_json::Value,
+    plan: &serde_json::Value,
+    path: &std::path::Path,
+    before: &str,
+) {
+    for (field, value) in [
+        ("types", json!([number_type(11, 0, false)])),
+        ("name", json!("ChangedAfterReview")),
+    ] {
+        args["prepared"] = plan["prepared"].clone();
+        args["prepared"]["request"][field] = value;
+        assert!(client.response("metadata/create", args)["error"].is_object());
+        assert_eq!(fs::read(path).unwrap(), before.as_bytes());
+    }
+    args["prepared"] = plan["prepared"].clone();
+    args["prepared"]["expectedOutputSnapshot"] = json!("tampered");
+    assert!(client.response("metadata/create", args)["error"].is_object());
+    assert_eq!(fs::read(path).unwrap(), before.as_bytes());
+    args["prepared"] = plan["prepared"].clone();
+}
+
+fn assert_number_xml(output: &str, name: &str, tuple: (u32, u32, bool)) {
+    let (digits, fraction, non_negative) = tuple;
+    let field = output
+        .split_once(&format!("<Name>{name}</Name>"))
+        .unwrap()
+        .1
+        .split_once("</Attribute>")
+        .unwrap()
+        .0;
+    for token in [
+        "<v8:Type>xs:decimal</v8:Type>".to_owned(),
+        format!("<v8:Digits>{digits}</v8:Digits>"),
+        format!("<v8:FractionDigits>{fraction}</v8:FractionDigits>"),
+        format!(
+            "<v8:AllowedSign>{}</v8:AllowedSign>",
+            if non_negative { "Nonnegative" } else { "Any" }
+        ),
+        "<Indexing>DontIndex</Indexing>".to_owned(),
+        "<FillChecking>DontCheck</FillChecking>".to_owned(),
+    ] {
+        assert!(field.contains(&token), "{token}");
+    }
+    assert_eq!(field.matches("<v8:Type>").count(), 1);
+}
+
+#[test]
+fn periodic_attribute_numbers_discover_exact_tuples_and_apply_reviewed_bytes() {
+    for minor in [133, 134] {
+        for (mode, period, flag) in [
+            ("Independent", "Day", Some("MainFilterOnPeriod")),
+            ("Independent", "Month", Some("MainFilterOnPeriod")),
+            ("Independent", "Second", None),
+            ("RecorderSubordinate", "RecorderPosition", None),
+        ] {
+            let (stand, path, mut before) = periodic_field_fixture(period, mode, flag, false);
+            let (mut client, mut args) =
+                periodic_attribute_client(&stand, if minor == 133 { "ru" } else { "en" }, minor);
+            let tuples = periodic_attribute_numbers(mode, period, flag);
+            for (index, &(digits, fraction, non_negative)) in tuples.iter().enumerate() {
+                let schema = client.request("metadata/creationSchema", &args);
+                assert_number_schema(&schema, tuples, minor);
+                let name = format!("Amount{index}");
+                args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":name,"types":[number_type(digits, fraction, non_negative)]});
+                let plan = client.request("metadata/previewCreate", &args);
+                assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+                let expected = reviewed_number_output(&before, &plan);
+                reject_number_plan_tampering(&mut client, &mut args, &plan, &path, &before);
+                let applied = client.request("metadata/create", &args);
+                assert_eq!(applied["uuid"], plan["prepared"]["identity"]["uuid"]);
+                assert_eq!(
+                    applied["snapshot"],
+                    plan["prepared"]["expectedOutputSnapshot"]
+                );
+                assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+                assert_number_xml(&expected, &name, (digits, fraction, non_negative));
+                before = expected;
+                assert_ne!(applied["generation"], args["generation"]);
+                args["generation"] = applied["generation"].clone();
+            }
+            client.finish();
+        }
+    }
+}
+
+#[test]
+fn periodic_attribute_numbers_reject_unverified_profiles_and_versions() {
+    for minor in [133, 134] {
+        let recorder = "RecorderSubordinate";
+        let position = "RecorderPosition";
+        let filter = Some("MainFilterOnPeriod");
+        for (mode, period, flag, mixed, owner_version) in [
+            ("Independent", "Day", None, false, false),
+            ("Independent", "Month", None, false, false),
+            ("Independent", "Quarter", filter, false, false),
+            ("Independent", "Second", filter, false, false),
+            (recorder, "Day", None, false, false),
+            (recorder, "Month", None, false, false),
+            (recorder, "Second", None, false, false),
+            (recorder, position, filter, false, false),
+            (
+                recorder,
+                position,
+                Some("EnableTotalsSliceFirst"),
+                false,
+                false,
+            ),
+            (
+                recorder,
+                position,
+                Some("EnableTotalsSliceLast"),
+                false,
+                false,
+            ),
+            ("Independent", "Day", filter, true, false),
+            ("Independent", "Day", filter, false, true),
+        ] {
+            let (stand, path, mut before) = periodic_field_fixture(period, mode, flag, mixed);
+            if owner_version {
+                before = before.replace("2.20", "2.22");
+                fs::write(&path, &before).unwrap();
+            }
+            let (mut client, mut args) = periodic_attribute_client(&stand, "en", minor);
+            let schema = client.request("metadata/creationSchema", &args);
+            let caps = &schema["capabilities"];
+            assert!(caps.get("numberQualifiers").is_none());
+            assert!(
+                !caps["primitiveTypes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|choice| choice["default"]["kind"] == "number")
+            );
+            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Amount","types":[number_type(10, 0, false)]});
+            assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+            assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+            client.finish();
+        }
+    }
+}
+
+#[test]
+fn periodic_attribute_numbers_reject_unverified_qualifier_combinations() {
+    let (stand, path, before) = periodic_field_fixture("Second", "Independent", None, false);
+    let (mut client, mut args) = periodic_attribute_client(&stand, "en", 134);
+    let schema = client.request("metadata/creationSchema", &args);
+    for types in [
+        json!([number_type(11, 0, false)]),
+        json!([number_type(10, 0, true)]),
+        json!([number_type(10, 1, false)]),
+        json!([number_type(5, 2, true)]),
+        json!([number_type(10, 0, false), {"kind":"boolean"}]),
+    ] {
+        args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Amount","types":types});
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+    }
+    client.finish();
 }

@@ -83,6 +83,13 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result["allowedSign"] = json!(
         [(false, "Any"), (true, "Nonnegative"),]
             .into_iter()
+            .filter(|(sign, _)| {
+                value.number_qualifiers.is_empty()
+                    || value
+                        .number_qualifiers
+                        .iter()
+                        .any(|q| q.non_negative == *sign)
+            })
             .map(|(value, token)| json!({"value":value,
         "caption":enum_caption(labels,"AllowedSign",token)}))
             .collect::<Vec<_>>()

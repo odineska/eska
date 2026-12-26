@@ -272,7 +272,7 @@ impl ProjectSession {
             profile.configure_direct_primitives(capabilities);
         } else {
             if let Some(profile) = profile {
-                profile.configure_attribute_dates(capabilities);
+                profile.configure_attribute_qualifiers(capabilities);
             }
             capabilities.primitive_types.retain(|choice| {
                 profile.is_some_and(|profile| profile.supports_register_primitive(&choice.default))
@@ -280,7 +280,9 @@ impl ProjectSession {
             if capabilities.primitive_types.is_empty() {
                 return false;
             }
-            capabilities.limits.number_digits_min = 1;
+            if capabilities.number_qualifiers.is_empty() {
+                capabilities.limits.number_digits_min = 1;
+            }
             capabilities.string_fixed_supported = false;
         }
         true

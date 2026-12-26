@@ -999,7 +999,10 @@ printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
 Для нового реквизита регистра укажите `owner` вида
 `information-register:ИсторияЦен` и `kind: "attribute"`. Например, тип
 «Булево» можно выбрать при `writable: true` и наличии `boolean` в
-`capabilities.primitiveTypes[].default.kind`. Для просмотра и применения
+`capabilities.primitiveTypes[].default.kind`. Для прямого типа `number`
+у [периодического регистра](metadata-coverage.md#число-в-реквизите-периодического-регистра)
+возьмите `digits`, `fractionDigits` и `nonNegative` из одной записи
+`capabilities.numberQualifiers`. Для просмотра и применения
 плана дочернего элемента используйте [`metadata add`](metadata-creation.md).
 
 Создание объекта верхнего уровня выполняется в два вызова.

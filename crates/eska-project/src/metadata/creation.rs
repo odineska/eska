@@ -154,7 +154,10 @@ fn add(
         let schema = if matches!(
             (args.kind, args.type_args.value_type.as_deref()),
             (_, Some("uuid" | "value-storage"))
-                | (Some(CreationKind::Attribute), Some("date" | "boolean"))
+                | (
+                    Some(CreationKind::Attribute),
+                    Some("date" | "boolean" | "number")
+                )
         ) {
             let kind = args
                 .kind

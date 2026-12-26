@@ -438,7 +438,7 @@ fn check_opaque_form_property(root: &std::path::Path, path: &std::path::Path, fo
 }
 
 #[test]
-fn tools_periodic_attribute_boolean_discovery_matches_verified_profiles() {
+fn tools_periodic_attribute_boolean_and_number_discovery_matches_verified_profiles() {
     let dir = support::TestDir::new();
     std::fs::write(dir.0.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
     let source = dir.0.join("src");
@@ -493,6 +493,31 @@ fn tools_periodic_attribute_boolean_discovery_matches_verified_profiles() {
             for locale in ["ru-RU", "en-US"] {
                 assert_ne!(boolean["caption"][locale].as_str().unwrap(), "");
             }
+        }
+        let expected: &[(u8, u8, bool)] = match (mode, period, main) {
+            ("Independent", "Day", true) => &[(10, 0, false)],
+            ("Independent", "Month", true) => &[(5, 2, true)],
+            ("Independent", "Second", false) => &[(10, 0, false), (15, 0, false), (25, 0, false)],
+            ("RecorderSubordinate", "RecorderPosition", false) => &[(15, 2, false), (10, 4, true)],
+            _ => &[],
+        };
+        let caps = &schema["result"]["capabilities"];
+        let number = choices
+            .iter()
+            .find(|choice| choice["default"]["kind"] == "number");
+        assert_eq!(number.is_some(), !expected.is_empty());
+        if let Some(choice) = number {
+            let qualifiers: Vec<_> = expected.iter().map(|&(digits, scale, sign)| {
+                json!({"digits":digits,"fractionDigits":scale,"nonNegative":sign})
+            }).collect();
+            assert_eq!(caps["numberQualifiers"], json!(qualifiers));
+            let mut default = qualifiers[0].clone();
+            default["kind"] = json!("number");
+            assert_eq!(choice["default"], default);
+            assert_eq!(choice["caption"], json!({"ru-RU":"Число","en-US":"Number"}));
+            assert_eq!(schema["result"]["xmlContext"]["mixedXml"], false);
+        } else {
+            assert!(caps.get("numberQualifiers").is_none());
         }
         assert_eq!(std::fs::read_to_string(&owner).unwrap(), xml);
         assert_eq!(

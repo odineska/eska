@@ -2929,6 +2929,23 @@ capability; новые методы для них возвращают `-32601`.
 дополнительно возвращает `xmlContext`. Клиент берёт варианты из
 `capabilities.primitiveTypes` самой схемы реквизита.
 
+Для [числового реквизита периодического регистра XML 2.20](metadata-coverage.md#число-в-реквизите-периодического-регистра)
+в `primitiveTypes` есть один вариант с `default.kind:"number"`.
+Дополнительное поле `capabilities.numberQualifiers` содержит все допустимые
+тройки `digits`, `fractionDigits`, `nonNegative` для этого владельца.
+Первая тройка задаёт начальный выбор. Границы `numberDigitsMin` и
+`numberDigitsMax` и варианты `allowedSign` описывают отдельные параметры.
+Допустимы только полные сочетания из списка. В остальных схемах поле
+`numberQualifiers` отсутствует и действуют прежние правила выбора типа.
+
+При `writable:true` передайте в `metadata/previewCreate` одно значение,
+например `"types":[{"kind":"number","digits":10,"fractionDigits":4,"nonNegative":true}]`
+для регистра с периодичностью по позиции регистратора. Недопустимая
+тройка при доступном типе возвращает `creation_invalid` с
+`field:"types"`, `reason:"number_qualifiers"`. В `metadata/create` верните
+неизменённый `prepared`. Список и разрешения одинаковы в minor 133 и 134,
+`xmlContext` добавляется с 134.
+
 У поддерживаемых объектов дерево может возвращать подсказку `creationKinds`.
 Она помогает показать действие, но не разрешает запись: актуальные правила
 владения, поддержки и блокировки проверяются в `creationSchema` и при apply.

@@ -153,7 +153,7 @@ fn review_lines(
     lines
 }
 
-fn type_caption(value: &CreateType, locale: &Localizer) -> String {
+pub(super) fn type_caption(value: &CreateType, locale: &Localizer) -> String {
     let name = match value {
         CreateType::String { .. } => "string",
         CreateType::Number { .. } => "decimal",

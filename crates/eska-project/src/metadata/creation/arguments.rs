@@ -114,7 +114,8 @@ fn value_type(args: &AddArgs, schema: &CreationSchema) -> Result<CreateType, Val
                 *fraction_digits = u8::try_from(value)
                     .map_err(|_| input_error("fractionDigits", "out_of_range"))?;
             }
-            *non_negative = args.type_args.nonnegative;
+            // Omission of the positive-only flag preserves the owner's default sign.
+            *non_negative |= args.type_args.nonnegative;
         }
         CreateType::Date { fractions } => {
             if let Some(value) = args.type_args.date_fractions {
