@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 use super::{TestDir, command};
 
+#[path = "register_discovery.rs"]
+mod register_discovery;
+
 #[path = "xml_context.rs"]
 mod xml_context;
 

@@ -4,12 +4,21 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[path = "tools_cli/workflow.rs"]
+mod workflow;
+
 fn call(root: &std::path::Path, args: &[&str], input: Option<&Value>, success: bool) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_eska"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+    command
         .args(["--project-dir"])
         .arg(root)
         .arg("tools")
-        .args(args)
+        .args(args);
+    invoke(&mut command, input, success)
+}
+
+fn invoke(command: &mut Command, input: Option<&Value>, success: bool) -> Value {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -25,8 +34,8 @@ fn call(root: &std::path::Path, args: &[&str], input: Option<&Value>, success: b
     }
     let output = child.wait_with_output().unwrap();
     assert_eq!(
-        output.status.success(),
-        success,
+        output.status.code(),
+        Some(i32::from(!success)),
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
@@ -327,8 +336,10 @@ fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
     discover_common_module_properties(&root);
-    edit_catalog_comment(&root);
-    create_and_edit_document_form(&root, &schema["result"]["requestSchemas"]["form-edit"]);
+    let tools = call(&root, &["list"], None, true);
+    edit_catalog_comment(&root, &tools);
+    let contract = &schema["result"]["requestSchemas"]["form-edit"];
+    create_and_edit_document_form(&root, contract, &tools);
 }
 
 fn discover_common_module_properties(root: &std::path::Path) {
@@ -390,7 +401,7 @@ fn discover_common_module_properties(root: &std::path::Path) {
     assert!(!source.join("CommonModules").exists());
 }
 
-fn edit_catalog_comment(root: &std::path::Path) {
+fn edit_catalog_comment(root: &std::path::Path, tools: &Value) {
     let list = call(
         root,
         &["call", "metadata.list"],
@@ -435,31 +446,13 @@ fn edit_catalog_comment(root: &std::path::Path) {
     }});
     let catalog = root.join("src/Catalogs/Клиенты.xml");
     let bytes = std::fs::read(&catalog).unwrap();
-    assert_eq!(
-        call(
-            root,
-            &["call", "metadata.property_preview"],
-            Some(&change),
-            true
-        )["result"]["changed"],
-        true
-    );
+    let name = editor["discovery"]["preview"]["tool"].as_str().unwrap();
+    let preview = call(root, &["call", name], Some(&change), true);
+    assert_eq!(preview["result"]["changed"], true);
     assert_eq!(std::fs::read(&catalog).unwrap(), bytes);
-    assert_eq!(
-        call(
-            root,
-            &["call", "metadata.property_apply"],
-            Some(&change),
-            false
-        )["error"]["kind"],
-        "write_flag_required"
-    );
-    call(
-        root,
-        &["call", "metadata.property_apply", "--allow-write"],
-        Some(&change),
-        true,
-    );
+    let applied = workflow::apply_reviewed(root, tools, name, &change, &preview);
+    assert_eq!(applied["result"]["applied"], true);
+    assert_eq!(applied["result"]["objectId"], id);
     assert!(
         std::fs::read_to_string(&catalog)
             .unwrap()
@@ -467,7 +460,7 @@ fn edit_catalog_comment(root: &std::path::Path) {
     );
 }
 
-fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value) {
+fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value, tools: &Value) {
     for (kind, name, parent) in [
         ("Document", "Заявка", None),
         ("Form", "Карточка", Some("document:Заявка")),
@@ -476,17 +469,13 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
         if let Some(parent) = parent {
             request["parent"] = json!(parent);
         }
-        let preview = call(
-            root,
-            &["call", "metadata.create_preview"],
-            Some(&json!({"request":{"schemaVersion":1,"request":request}})),
-            true,
-        );
-        call(
-            root,
-            &["call", "metadata.create_apply", "--allow-write"],
-            Some(&json!({"plan":preview})),
-            true,
+        let args = json!({"request":{"schemaVersion":1,"request":request}});
+        let tool = "metadata.create_preview";
+        let preview = call(root, &["call", tool], Some(&args), true);
+        let applied = workflow::apply_reviewed(root, tools, tool, &args, &preview);
+        assert_eq!(
+            applied["result"]["snapshot"],
+            preview["result"]["prepared"]["expectedOutputSnapshot"]
         );
     }
     let form = "document:Заявка/form:Карточка";
@@ -521,20 +510,10 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
         true,
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
+    let applied = workflow::apply_reviewed(root, tools, "metadata.form_preview", &change, &preview);
     assert_eq!(
-        call(
-            root,
-            &["call", "metadata.form_apply"],
-            Some(&json!({"plan":preview})),
-            false
-        )["error"]["kind"],
-        "write_flag_required"
-    );
-    call(
-        root,
-        &["call", "metadata.form_apply", "--allow-write"],
-        Some(&json!({"plan":preview})),
-        true,
+        applied["result"]["snapshot"],
+        preview["result"]["prepared"]["expectedOutputSnapshot"]
     );
     assert!(std::fs::read_to_string(&path).unwrap().contains("Основное"));
     check_opaque_form_property(root, &path, form);
@@ -758,6 +737,104 @@ fn assert_periodic_reference(references: &Value, mode: &str, period: &str, main:
 }
 
 #[test]
+fn register_discovery_public_schema_rejects_conflicts_before_backend_resolution() {
+    let root = std::path::Path::new("not-a-project");
+    let list = call(root, &["list"], None, true);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let mut matching = tools
+        .iter()
+        .filter(|tool| tool["name"] == "metadata.create_schema");
+    let tool = matching.next().unwrap();
+    assert!(matching.next().is_none());
+    assert_eq!(tool["effect"], "read");
+    assert_eq!(tool["requiresAllowWrite"], false);
+    let schema = &tool["inputSchema"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["allKinds"],
+        json!({"type":"boolean","default":false})
+    );
+    assert_eq!(
+        schema["if"],
+        json!({"required":["allKinds"],"properties":{"allKinds":{"const":true}}})
+    );
+    assert_eq!(schema["then"]["not"], json!({"required":["kind"]}));
+    assert_eq!(
+        schema["then"]["properties"]["owner"]["pattern"],
+        "^information-register:[^/]+$"
+    );
+    for (request, field) in [
+        (json!({"allKinds":true}), "owner"),
+        (json!({"owner":"document:Sale","allKinds":true}), "owner"),
+        (
+            json!({"owner":"information-register:Codes/resource:X","allKinds":true}),
+            "owner",
+        ),
+        (
+            json!({"owner":"information-register:Codes","kind":"resource","allKinds":true}),
+            "kind",
+        ),
+        (
+            json!({"owner":"information-register:Codes","allKinds":"true"}),
+            "allKinds",
+        ),
+        (
+            json!({"owner":"information-register:Codes","allKinds":null}),
+            "allKinds",
+        ),
+    ] {
+        let rejected = call(
+            root,
+            &["call", "metadata.create_schema"],
+            Some(&request),
+            false,
+        );
+        assert_eq!(rejected["error"]["details"]["field"], field);
+    }
+}
+
+fn assert_monthly_register_discovery(dir: &std::path::Path, explicit: &Value) {
+    let query = |lang: &str, input: Value| {
+        call(
+            dir,
+            &["call", "metadata.create_schema", "--lang", lang],
+            Some(&input),
+            true,
+        )
+    };
+    let owner = "information-register:Codes";
+    assert_eq!(
+        &query(
+            "ru",
+            json!({"owner":owner,"kind":"attribute","allKinds":false})
+        ),
+        explicit
+    );
+    let all = query("ru", json!({"owner":owner,"allKinds":true}));
+    assert_eq!(all, query("en", json!({"owner":owner,"allKinds":true})));
+    let result = &all["result"];
+    assert_eq!(result["snapshot"], explicit["result"]["snapshot"]);
+    assert_eq!(result["xmlContext"], explicit["result"]["xmlContext"]);
+    assert_eq!(result["kindRequired"], true);
+    assert_eq!(result["availableKinds"], json!(["resource", "attribute"]));
+    let options = result["kindOptions"].as_array().unwrap();
+    for option in options {
+        let index = usize::try_from(option["typeSet"].as_u64().unwrap()).unwrap();
+        let set = &result["typeSets"][index];
+        if option["value"] == "attribute" {
+            assert_eq!(set["capabilities"]["primitiveTypes"], json!([]));
+            assert_eq!(set["referenceIds"], json!(["document:Sale"]));
+        } else {
+            assert_eq!(set["referenceIds"], json!([]));
+        }
+    }
+    assert_eq!(
+        result["referencesById"]["document:Sale"],
+        explicit["result"]["references"][0]
+    );
+}
+
+#[test]
 fn tools_monthly_attribute_offers_only_the_document_with_all_three_flags_off() {
     let dir = support::TestDir::new();
     std::fs::write(dir.0.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
@@ -802,6 +879,7 @@ fn tools_monthly_attribute_offers_only_the_document_with_all_three_flags_off() {
             assert_eq!(choices.len(), 1);
             assert_eq!(choices[0]["object"], "document:Sale");
             assert_eq!(choices[0]["key"]["name"], "DocumentRef.Sale");
+            assert_monthly_register_discovery(&dir.0, &en);
         }
         assert_eq!(std::fs::read_to_string(&owner).unwrap(), xml);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), document);
@@ -824,6 +902,17 @@ fn document_form_wizard_routes_contextual_schemas_to_the_existing_reviewed_plan(
         "metadata.object_schema:result.documentFormWizard"
     );
     let routes = &preview["inputSchemaFromByOperation"];
+    let input = &preview["workflow"]["previewInput"];
+    let sources = &input["schemaFromByOperation"];
+    assert_eq!(sources["create"], input["schemaFrom"]);
+    assert_eq!(
+        sources["create-document-form"],
+        json!({"tool":"metadata.object_schema","pointer":"/result/requestSchemas/create-document-form"})
+    );
+    assert_eq!(
+        preview["workflow"],
+        tool("metadata.create_apply")["workflow"]
+    );
     assert_eq!(routes["create"], preview["inputSchemaFrom"]);
     assert_eq!(
         routes["create-document-form"],

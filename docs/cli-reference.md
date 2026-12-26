@@ -1,13 +1,13 @@
-# Полный справочник команд ESKA
+# Справочник команд ESKA
 
-Синтаксис команд приведён для [ESKA 0.38.0](https://github.com/odineska/eska/releases/tag/v0.38.0).
-Выберите программу и команду в таблице её раздела. В раскрывающемся блоке перечислены аргументы и параметры.
-Для просмотра справки достаточно установленного бинарника.
+Для автоматизации начните с **[`eska tools list`](#command-eska-tools-list)**.
+Для работы в терминале выберите программу и команду в таблице её раздела.
 
-Команда `eska --version` показывает версию программы, а `eska version` читает версию проекта 1С.
-Параметр `--project-dir` задаёт начальный каталог для поиска проекта. У команд
-`clone`, `new` и `init` он задаёт базовый каталог для относительных путей.
-В примерах замените имена проектов, файлов и объектов на свои.
+Здесь сверены входы `eska tools`, [перечень подкоманд `metadata`](#command-eska-metadata)
+для `eska` и `eska-project`, аргументы схем и сохранённых планов. Остальные разделы
+содержат в том числе снимки справки 0.38.0. Уточняйте параметры своей установки
+через `--help`. Версию программы показывает `eska --version`, версию проекта 1С
+читает `eska version`.
 
 [Практическое руководство](user-guide.md) · [Назначение компонентов](user-guide.md#components)
 
@@ -15,35 +15,121 @@
 
 ## eska
 
-Из каталога с выгрузкой Designer XML выполните `eska init`, чтобы создать манифест. Для нового проекта используйте `eska new`. Команда `eska doctor` покажет, какие зависимости доступны для дальнейшей работы.
+<a id="command-eska-tools"></a>
+<a id="command-eska-tools-list"></a>
 
-Для изменения метаданных начните со схемы выбранного проекта. В этом примере команда проверяет возможность создать документ и сохраняет план. Последняя строка применяет его к исходникам.
+### Каталог для ИИ и скриптов
+
+`eska tools list` работает без проекта и других компонентов. Tools использует
+собственный транспорт `json-stdin-stdout`. Протокол MCP здесь не используется. Найдите инструмент
+по `result.tools[].name`, прочитайте его `description`, `inputSchema`, `effect`
+и `requiresAllowWrite`. Схема входа описывает внешний объект. Если заполнены
+`inputSchemaFrom` или `discoveryFrom`, получите указанные там данные для
+конкретного объекта. Для каждой пары preview и apply проверьте общий
+[`workflow`](tools-preview-apply.md), схемы полных ответов `outputSchema` и
+`errorSchema`, лимиты `limits` и правила `outcomes`. Каталог описывает
+установленный `eska`. При `backendNegotiated: false` поддержку операции
+компонентом проверяйте по его фактическому ответу. Без нужной схемы остановитесь.
+
+<a id="command-eska-tools-call"></a>
+
+### Вызов и границы записи
+
+`eska tools call <NAME> [--allow-write]` вызывает `eska-project`. Передайте один
+JSON-объект через stdin. В stdout проверьте `schema_version` и `result` либо
+`error.kind` и `error.details`. При ошибке код выхода ненулевой. Лимит входа
+транспорта указан в `result.inputLimitBytes` каталога. У отдельных операций
+могут быть меньшие лимиты.
+
+Из каталога подключённого проекта можно выполнить два запроса без записи.
 
 ```sh
-eska metadata object-schema --kind document --format json
-eska metadata create --kind document --name Заказ --dry-run --no-input --format json > plan.json
-eska metadata create --plan plan.json --no-input --format json
+eska tools list
+printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 ```
 
-Для workspace укажите проект через `-p ИМЯ`. Если после предпросмотра изменились исходники, получите новый план. Примеры добавления реквизитов и модулей, операций формы и восстановления записи есть в [руководстве по созданию метаданных](metadata-authoring.md).
+Каталог покрывает часть CLI. В таблице перечислены инструменты проверенной реализации.
+
+| Задача | Чтение (`read`) | Проверка (`preview`) | Запись (`write`) |
+| --- | --- | --- | --- |
+| Найти объекты | `metadata.list` | — | — |
+| Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
+| Создать объект | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
+| Изменить форму | `metadata.form_schema` | `metadata.form_preview` | `metadata.form_apply` |
+| Узнать варианты для `metadata add` | `metadata.create_schema` | — | — |
+| Создать каркас конфигурации | — | — | `project.new` |
+
+1. Выберите корень через `--project-dir`, участника workspace для метаданных — полем `project`.
+   В `metadata.list` берите `result.objects[].id.objectId`. Если `result.nextAfter`
+   задан, передайте его в `after` для следующей страницы. Для вложенных объектов задайте `parent`.
+2. Для `metadata.inspect` передайте `objectId`. Соберите запрос по
+   [описанию поля](metadata-editing.md#как-собрать-запрос-из-discovery) в
+   `result.editing.fields[].discovery` и `result.editing.requestSchemas`.
+   Для создания проверьте `allowedKinds` в `metadata.object_schema`. Используйте
+   `kindOptions[].key` для запроса схемы и соответствующее `value` в запросе создания.
+   Для [мастера формы документа](metadata-authoring.md#мастер-формы-документа)
+   передайте ID документа в `parent` и `kind: "form"`. Выберите в
+   `inputSchemaFromByOperation` схему `create-document-form` и проверьте
+   наличие операции и схемы в ответе. Нужен поддержанный вариант из
+   `result.documentFormWizard.presets`. Берите только его ключи полей.
+   При назначении основной формы скопируйте `defaultForm` в `expectedDefault`.
+   Для редактирования существующей формы передайте `formId` в `metadata.form_schema`, проверьте `writable` и каталог
+   свойств цели. При отсутствии нужной схемы или разрешения остановитесь.
+3. Передайте запрос в поле `request` соответствующего предпросмотра. Проверьте
+   результат и согласуйте изменения с пользователем. Для каждого вызова с
+   `effect: "write"` нужен `--allow-write`. Без флага Tools вернёт
+   `write_flag_required`. Для создания объекта и правки формы
+   положите **весь неизменённый ответ** предпросмотра в `plan`. Для свойства
+   повторите исходный `request` с прежними снимками. У `project.new` нет отдельного
+   предпросмотра, заранее согласуйте имя и каталог нового проекта.
+4. Не повторяйте запись автоматически. Если `error.details.writeOutcomeUnknown`
+   равно `true`, остановитесь и проверьте файлы, даже если код ошибки знаком.
+   При потере ответа или неизвестном исходе следуйте `outcomes.fallback`.
+   При `object_committed_refresh_required`, `form_committed_refresh_required`
+   или `property_committed_refresh_required` запись состоялась. Перечитайте
+   проект без повторного apply. При конфликте получите свежие снимки
+   и согласуйте новый предпросмотр.
+
+`metadata.create_schema` требует `owner` и описывает дочерние элементы.
+Предпросмотр и запись через `metadata add`, а также `copy`, `delete` и
+`create-module` доступны в обычном CLI. Отдельных инструментов Tools для
+этих действий в проверенном каталоге нет. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
+
+### Обычные команды
+
+`eska init` подключает выгрузку Designer XML, `eska new` создаёт проект.
+У `clone`, `new` и `init` параметр `--project-dir` задаёт базовый каталог
+для относительных путей. Для команд метаданных он задаёт начало поиска проекта.
+В workspace укажите проект через `-p ИМЯ`.
+
+**Вне Tools флаг `--allow-write` не действует.** Команды изменения могут
+записать исходники сразу. У `metadata add`, `create`, `create-module`, `copy`,
+`delete` и `form-edit` сначала используйте `--dry-run --format json --no-input`.
+Проверьте результат и согласуйте запись. Для точного применения передайте
+полный сохранённый ответ в `--plan` той же подкоманды вместо `--input` или
+параметров запроса. С `--plan plan.json --dry-run` можно перепроверить план без записи.
+Устаревший план замените новым. [Запросы и планы](metadata-authoring.md#запросы-и-планы-для-ии).
 
 | Вход | Назначение |
 | --- | --- |
 | [`eska`](#command-eska) | Инструментарий разработки проектов 1С:Предприятие |
+| [`eska tools`](#command-eska-tools) | Каталог и вызовы инструментов через JSON |
+| [`eska tools list`](#command-eska-tools-list) | Прочитать имена, схемы и эффекты без проекта |
+| [`eska tools call`](#command-eska-tools-call) | Передать инструменту JSON из stdin |
 | [`eska add`](#command-eska-add) | Подключить БСП к внешнему отчёту или обработке |
 | [`eska update`](#command-eska-update) | Обновить установленную ESKA |
 | [`eska metadata`](#command-eska-metadata) | Чтение, изменение и создание метаданных Designer XML |
 | [`eska metadata create`](#command-eska-metadata-create) | Создать объект метаданных, при необходимости на основе существующего. |
 | [`eska metadata copy`](#command-eska-metadata-copy) | Создать полную копию объекта с новыми идентификаторами, модулями и ресурсами. |
 | [`eska metadata delete`](#command-eska-metadata-delete) | Удалить объект и его файлы после проверки входящих ссылок. |
-| [`eska metadata object-schema`](#command-eska-metadata-object-schema) | Получить допустимые типы объектов, ограничения и JSON Schema запросов. |
+| [`eska metadata object-schema`](#command-eska-metadata-object-schema) | Получить допустимые типы объектов, ограничения и JSON Schema запросов. Для вариантов формы документа укажите его ID в --parent и добавьте --kind form. |
 | [`eska metadata form-schema`](#command-eska-metadata-form-schema) | Получить структуру формы, свойства и события для редактирования. |
 | [`eska metadata form-edit`](#command-eska-metadata-form-edit) | Проверить или применить семантические изменения формы из JSON. |
 | [`eska metadata recover`](#command-eska-metadata-recover) | Проверить или восстановить прерванную запись метаданных, включая создание начальной конфигурации. |
 | [`eska metadata list`](#command-eska-metadata-list) | Найти объекты в выбранном родителе без рекурсивного обхода конфигурации. |
-| [`eska metadata add`](#command-eska-metadata-add) | Добавить реквизит или табличную часть через общую модель метаданных |
+| [`eska metadata add`](#command-eska-metadata-add) | Добавить реквизит, ресурс, измерение или табличную часть по схеме владельца |
 | [`eska metadata create-module`](#command-eska-metadata-create-module) | Создать отсутствующий модуль поддерживаемой роли |
-| [`eska metadata create-schema`](#command-eska-metadata-create-schema) | Прочитать доступные операции создания, владельцев, типы и ограничения |
+| [`eska metadata create-schema`](#command-eska-metadata-create-schema) | Показать возможности add или схему для --owner. Для всех видов полей регистра укажите --all-kinds |
 | [`eska ide`](#command-eska-ide) | Постоянный read-only процесс для IDE |
 | [`eska build`](#command-eska-build) | Собрать нативный артефакт 1С из Designer XML |
 | [`eska run`](#command-eska-run) | Запустить 1С:Предприятие с профилем test |
@@ -78,9 +164,9 @@ eska metadata create --plan plan.json --no-input --format json
 | [`eska metadata types`](#command-eska-metadata-types) | Получить допустимые типы существующего поля |
 | [`eska metadata choices`](#command-eska-metadata-choices) | Получить допустимые ссылки на метаданные для существующего поля |
 | [`eska metadata check`](#command-eska-metadata-check) | Проверить изменение свойства и показать заменяемые байты |
-| [`eska metadata apply`](#command-eska-metadata-apply) | Применить одно проверенное изменение свойства |
+| [`eska metadata apply`](#command-eska-metadata-apply) | Применить исходный запрос из metadata check с теми же снимками |
 | [`eska metadata rename-preview`](#command-eska-metadata-rename-preview) | Показать план переименования и сомнительные ссылки без записи файлов |
-| [`eska metadata rename-apply`](#command-eska-metadata-rename-apply) | Применить проверенный план переименования по снимку источников |
+| [`eska metadata rename-apply`](#command-eska-metadata-rename-apply) | Применить переименование по схеме result.requestSchemas.rename-apply из rename-preview. Передайте result.plan.snapshot и обязательный логический признак reviewedUncertain |
 | [`eska metadata rename-recovery`](#command-eska-metadata-rename-recovery) | Проверить или восстановить прерванное переименование |
 | [`eska config init`](#command-eska-config-init) | Создать глобальный конфиг по умолчанию |
 | [`eska config edit`](#command-eska-config-edit) | Открыть глобальный конфиг в редакторе |
@@ -93,7 +179,6 @@ eska metadata create --plan plan.json --no-input --format json
 <summary>eska: синтаксис и все параметры</summary>
 
 ```text
-eska 0.38.0
 Инструментарий разработки проектов 1С:Предприятие
 
 Использование: eska [ПАРАМЕТРЫ] [КОМАНДА]
@@ -102,6 +187,7 @@ eska 0.38.0
   add        Подключить БСП к внешнему отчёту или обработке
   update     Обновить установленную ESKA
   metadata   Чтение, изменение и создание метаданных Designer XML
+  tools      Начните с eska tools list для автоматизации через JSON
   ide        Постоянный read-only процесс для IDE
   build      Собрать нативный артефакт 1С из Designer XML
   run        Запустить 1С:Предприятие с профилем test
@@ -190,42 +276,96 @@ Options:
 
 <a id="command-eska-metadata"></a>
 
-<details>
-<summary>eska metadata: синтаксис и все параметры</summary>
+### Подкоманды metadata
 
-```text
-Чтение, изменение и создание метаданных Designer XML
+`eska metadata` и `eska-project metadata` используют одни и те же подкоманды.
+Начните с `list` и `inspect`. Для синтаксиса конкретной операции выполните
+`eska metadata <команда> --help`. Для JSON укажите `--format json`.
 
-Usage: eska metadata [OPTIONS] <COMMAND>
+| Задача | Подкоманды |
+| --- | --- |
+| Найти объекты и прочитать свойства | `list`, `inspect` |
+| Получить варианты поля, проверить и применить запрос | `types`, `choices`, `check`, `apply` |
+| Узнать виды объектов, создать, скопировать или удалить объект | `object-schema`, `create`, `create-module`, `copy`, `delete` |
+| Узнать схему и добавить дочерний элемент | `create-schema`, `add` |
+| Прочитать или изменить управляемую форму | `form-schema`, `form-edit` |
+| Проверить или восстановить прерванную запись | `recover` |
+| Переименовать объект или восстановить переименование | `rename-preview`, `rename-apply`, `rename-recovery` |
+| Переместить предопределённую запись | `predefined-move-targets`, `predefined-move-preview`, `predefined-move-apply` |
 
-Commands:
-  create           Создать объект метаданных, при необходимости на основе существующего.
-  create-module    Создать отсутствующий модуль поддерживаемой роли
-  copy             Создать полную копию объекта с новыми идентификаторами, модулями и ресурсами.
-  delete           Удалить объект и его файлы после проверки входящих ссылок.
-  object-schema    Получить допустимые типы объектов, ограничения и JSON Schema запросов.
-  form-schema      Получить структуру формы, свойства и события для редактирования.
-  form-edit        Проверить или применить семантические изменения формы из JSON.
-  recover          Проверить или восстановить прерванную запись метаданных, включая создание начальной конфигурации.
-  list             Найти объекты в выбранном родителе без рекурсивного обхода конфигурации.
-  add              Добавить реквизит или табличную часть через общую модель метаданных
-  create-schema    Прочитать доступные операции создания, владельцев, типы и ограничения
-  inspect          Прочитать свойства и схему допустимых изменений
-  types            Получить допустимые типы существующего поля
-  choices          Получить допустимые ссылки на метаданные для существующего поля
-  check            Проверить изменение свойства и показать заменяемые байты
-  apply            Применить одно проверенное изменение свойства
-  rename-preview   Показать план переименования и сомнительные ссылки без записи файлов
-  rename-apply     Применить проверенный план переименования по снимку источников
-  rename-recovery  Проверить или восстановить прерванное переименование
+У `create-schema` без владельца доступны общие `capabilities`. Для точной
+проверки передайте `--owner` и `--kind`. Для регистра сведений без обоих
+селекторов вида по-прежнему возвращается схема `resource`. Чтобы получить
+[все виды полей](metadata-creation.md#виды-полей-регистра-за-один-запрос)
+вместе, вместо `--kind` укажите `--all-kinds`. В Tools передайте `allKinds: true`
+без `kind`. Для RPC `metadata/creationSchema` нужны согласованный API от 1.135
+и `registerFieldDiscovery: true`. В запросах к прежним серверам опускайте
+`allKinds` и запрашивайте каждый вид отдельно.
 
-Options:
-      --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
-  -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
-  -h, --help                   Показать справку
+```sh
+eska metadata create-schema --owner information-register:Codes --all-kinds --format json
+printf '%s\n' '{"owner":"information-register:Codes","allKinds":true}' | eska tools call metadata.create_schema
 ```
+
+Выберите вид из `availableKinds`. У его записи в `kindOptions` проверьте
+`writable` и возьмите ограничения из `typeSets` по индексу `typeSet`.
+Используйте только `referenceIds` этого набора для поиска в `referencesById`.
+Общий `snapshot` относится к владельцу. При `kindRequired: true` задайте
+вид явно. В [`add`](metadata-creation.md) вид передаётся позиционно.
+
+Для переименования проверьте `applyAvailable` и изучите `result.plan` из
+`rename-preview`. Соберите запрос по `result.requestSchemas["rename-apply"]`
+с точным `result.plan.snapshot`. Логическое поле `reviewedUncertain` обязательно.
+Подтверждайте просмотр сомнительных ссылок только после их проверки.
+
+<details>
+<summary>Права, стили, ресурсы и макеты</summary>
+
+Суффикс `-preview` означает проверку без записи, `-apply` — запись.
+Эти команды принимают позиционный JSON из файла или stdin (`-`).
+При создании макета передайте в `-create-apply` весь ответ `-create-preview`
+и тот же файл ресурса. При замене содержимого макета дополните исходный
+запрос полем `outputSnapshot` из предпросмотра.
+
+| Область | Подкоманды |
+| --- | --- |
+| Прямые права ролей | `role-rights`, `role-direct-relations`, `role-rights-preview`, `role-rights-apply` |
+| Условие ограничения роли | `role-restriction-preview`, `role-restriction-apply` |
+| Цвет стиля | `style-color-override`, `style-color-override-preview`, `style-color-override-apply` |
+| Размер шрифта | `style-font-height-override`, `style-font-height-override-preview`, `style-font-height-override-apply` |
+| Пакет XDTO | `xdto-types`, `xdto-type-preview`, `xdto-type-apply` |
+| WS-ссылка | `ws-reference`, `ws-reference-preview`, `ws-reference-apply` |
+| Общая картинка | `common-picture`, `common-picture-preview`, `common-picture-apply` |
+| Добавление языка общего HTML-макета | `common-html-page-add`, `common-html-page-add-preview`, `common-html-page-add-apply` |
+
+В таблице ниже указаны команды для чтения, замены и создания макетов.
+Для ячеек доступны поиск, чтение и правка обычного текста.
+
+| Владелец и содержимое | Подкоманды |
+| --- | --- |
+| Общий макет, ячейки | `common-spreadsheet-cells`, `common-spreadsheet-cell`, `common-spreadsheet-cell-preview`, `common-spreadsheet-cell-apply` |
+| Общий макет, табличный XML | `common-spreadsheet-template`, `common-spreadsheet-template-preview`, `common-spreadsheet-template-apply`, `common-spreadsheet-template-create-preview`, `common-spreadsheet-template-create-apply` |
+| Общий макет, текст | `common-text-template`, `common-text-template-create-preview`, `common-text-template-create-apply`, `common-text-template-preview`, `common-text-template-apply` |
+| Общий макет, двоичные данные | `common-binary-template`, `common-binary-template-preview`, `common-binary-template-apply`, `common-binary-template-create-preview`, `common-binary-template-create-apply` |
+| Общий макет, HTML | `common-html-template`, `common-html-template-create-preview`, `common-html-template-create-apply`, `common-html-template-preview`, `common-html-template-apply` |
+| Документ, ячейки | `document-spreadsheet-cells`, `document-spreadsheet-cell`, `document-spreadsheet-cell-preview`, `document-spreadsheet-cell-apply` |
+| Документ, табличный XML | `document-spreadsheet-template`, `document-spreadsheet-template-preview`, `document-spreadsheet-template-apply`, `document-spreadsheet-template-create-preview`, `document-spreadsheet-template-create-apply` |
+| Документ, текст | `document-text-template`, `document-text-template-preview`, `document-text-template-apply`, `document-text-template-create-preview`, `document-text-template-create-apply` |
+| Документ, двоичные данные | `document-binary-template`, `document-binary-template-preview`, `document-binary-template-apply`, `document-binary-template-create-preview`, `document-binary-template-create-apply` |
+| Отчёт, ячейки | `report-spreadsheet-cells`, `report-spreadsheet-cell`, `report-spreadsheet-cell-preview`, `report-spreadsheet-cell-apply` |
+| Отчёт, табличный XML | `report-spreadsheet-template`, `report-spreadsheet-template-preview`, `report-spreadsheet-template-apply`, `report-spreadsheet-template-create-preview`, `report-spreadsheet-template-create-apply` |
+| Отчёт, текст | `report-text-template`, `report-text-template-preview`, `report-text-template-apply`, `report-text-template-create-preview`, `report-text-template-create-apply` |
+| Отчёт, двоичные данные | `report-binary-template`, `report-binary-template-preview`, `report-binary-template-apply`, `report-binary-template-create-preview`, `report-binary-template-create-apply` |
+| Обработка, ячейки | `data-processor-spreadsheet-cells`, `data-processor-spreadsheet-cell`, `data-processor-spreadsheet-cell-preview`, `data-processor-spreadsheet-cell-apply` |
+| Обработка, табличный XML | `data-processor-spreadsheet-template`, `data-processor-spreadsheet-template-preview`, `data-processor-spreadsheet-template-apply`, `data-processor-spreadsheet-template-create-preview`, `data-processor-spreadsheet-template-create-apply` |
+| Обработка, текст | `data-processor-text-template`, `data-processor-text-template-preview`, `data-processor-text-template-apply`, `data-processor-text-template-create-preview`, `data-processor-text-template-create-apply` |
+| Обработка, двоичные данные | `data-processor-binary-template`, `data-processor-binary-template-preview`, `data-processor-binary-template-apply`, `data-processor-binary-template-create-preview`, `data-processor-binary-template-create-apply` |
+| Обработка, HTML | `data-processor-html-template`, `data-processor-html-template-preview`, `data-processor-html-template-apply`, `data-processor-html-template-create-preview`, `data-processor-html-template-create-apply` |
+| Внешняя обработка или отчёт, ячейки | `external-spreadsheet-cells`, `external-spreadsheet-cell`, `external-spreadsheet-cell-preview`, `external-spreadsheet-cell-apply` |
+| Внешняя обработка или отчёт, табличный XML | `external-spreadsheet-template`, `external-spreadsheet-template-preview`, `external-spreadsheet-template-apply`, `external-spreadsheet-template-create-preview`, `external-spreadsheet-template-create-apply` |
+| Внешняя обработка или отчёт, текст | `external-text-template`, `external-text-template-preview`, `external-text-template-apply`, `external-text-template-create-preview`, `external-text-template-create-apply` |
+| Внешняя обработка или отчёт, двоичные данные | `external-binary-template`, `external-binary-template-preview`, `external-binary-template-apply`, `external-binary-template-create-preview`, `external-binary-template-create-apply` |
+| Внешняя обработка или отчёт, HTML | `external-html-template`, `external-html-template-preview`, `external-html-template-apply`, `external-html-template-create-preview`, `external-html-template-create-apply` |
 
 </details>
 
@@ -240,22 +380,22 @@ Options:
 Usage: eska metadata create [OPTIONS]
 
 Options:
-      --kind <KIND>                 Ключ типа из object-schema, например catalog, document или common-module.
+      --kind <KIND>                 Ключ вида объекта из object-schema → kindOptions[].key
       --lang <ЛОКАЛЬ>               Выбрать язык интерфейса
-      --name <NAME>                 Имя нового элемента в конфигурации
+      --name <NAME>                 Имя нового объекта или дочернего элемента
       --project-dir <КАТАЛОГ>       Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
       --parent <PARENT>             Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
       --template <TEMPLATE>         Идентификатор существующего объекта того же типа, используемого как образец.
       --set <PROPERTY=VALUE>        Явное значение скалярного свойства; можно повторять. Идентификаторы менять нельзя.
-      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке; повторяйте для нескольких значений, например RegisterRecords=AccumulationRegister.Остатки.
-      --type <PROPERTY=TYPE>        Тип в свойстве-списке; повторяйте для составного типа, например Source=cfg:DocumentObject.Заказ или Type=xs:string.
-      --input <INPUT>               Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>                 Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                     Вернуть подготовленный план создания без записи исходников
+      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке. Для нескольких значений повторите параметр
+      --type <PROPERTY=TYPE>        Тип с префиксом xs: или cfg: (повторите для составного типа)
+      --input <INPUT>               Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>                 Полный ответ metadata create --dry-run --format json из файла или - для stdin
+      --dry-run                     Показать план без записи исходников
       --no-input                    Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                        Показать справку
   -p, --project <PROJECT>           Выбрать один проект рабочего пространства
-      --format <FORMAT>             Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>             Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -273,19 +413,19 @@ Usage: eska metadata copy [OPTIONS]
 Options:
       --lang <ЛОКАЛЬ>               Выбрать язык интерфейса
       --source <SOURCE>             Идентификатор копируемого объекта из metadata list или inspect.
-      --name <NAME>                 Имя нового элемента в конфигурации
+      --name <NAME>                 Имя нового объекта или дочернего элемента
       --project-dir <КАТАЛОГ>       Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
       --parent <PARENT>             Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
       --set <PROPERTY=VALUE>        Явное значение скалярного свойства; можно повторять. Идентификаторы менять нельзя.
-      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке; повторяйте для нескольких значений, например RegisterRecords=AccumulationRegister.Остатки.
-      --type <PROPERTY=TYPE>        Тип в свойстве-списке; повторяйте для составного типа, например Source=cfg:DocumentObject.Заказ или Type=xs:string.
-      --input <INPUT>               Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>                 Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                     Вернуть подготовленный план создания без записи исходников
+      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке. Для нескольких значений повторите параметр
+      --type <PROPERTY=TYPE>        Тип с префиксом xs: или cfg: (повторите для составного типа)
+      --input <INPUT>               Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>                 Полный ответ metadata copy --dry-run --format json из файла или - для stdin
+      --dry-run                     Показать план без записи исходников
       --no-input                    Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                        Показать справку
   -p, --project <PROJECT>           Выбрать один проект рабочего пространства
-      --format <FORMAT>             Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>             Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -302,17 +442,17 @@ Usage: eska metadata delete [OPTIONS]
 
 Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --object <OBJECT>        ID объекта из metadata inspect; по умолчанию корневой объект
-      --force                  Разрешить удаление с обнаруженными входящими ссылками; ссылки останутся неразрешёнными.
+      --object <OBJECT>        Точный ID объекта из metadata list
+      --force                  Разрешить удаление с неразрешёнными ссылками. Недоступно для предопределённых элементов.
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
       --yes                    Подтвердить удаление без интерактивного запроса. Не заменяет проверку ссылок и --force.
-      --input <INPUT>          Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>            Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                Вернуть подготовленный план создания без записи исходников
+      --input <INPUT>          Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>            Полный ответ metadata delete --dry-run --format json из файла или - для stdin
+      --dry-run                Показать план без записи исходников
       --no-input               Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -323,18 +463,18 @@ Options:
 <summary>eska metadata object-schema: синтаксис и все параметры</summary>
 
 ```text
-Получить допустимые типы объектов, ограничения и JSON Schema запросов.
+Получить допустимые типы объектов, ограничения и JSON Schema запросов. Для вариантов формы документа укажите его ID в --parent и добавьте --kind form.
 
 Usage: eska metadata object-schema [OPTIONS]
 
 Options:
-      --kind <KIND>            Ключ типа из object-schema, например catalog, document или common-module.
+      --kind <KIND>            Ключ вида объекта из object-schema → kindOptions[].key
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --parent <PARENT>        Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -355,7 +495,7 @@ Options:
   -h, --help                   Показать справку
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -371,15 +511,15 @@ Options:
 Usage: eska metadata form-edit [OPTIONS]
 
 Options:
-      --input <INPUT>          Файл запроса создания в JSON с версией схемы, либо - для stdin
+      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --plan <PLAN>            Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
+      --plan <PLAN>            Полный ответ metadata form-edit --dry-run --format json из файла или - для stdin
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
-      --dry-run                Вернуть подготовленный план создания без записи исходников
+      --dry-run                Показать план без записи исходников
       --no-input               Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -395,14 +535,14 @@ Options:
 Usage: eska metadata recover [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -420,14 +560,14 @@ Usage: eska metadata list [OPTIONS]
 Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --parent <PARENT>        Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
-      --kind <KIND>            Ключ типа из object-schema, например catalog, document или common-module.
+      --kind <KIND>            Ключ вида объекта из object-schema → kindOptions[].key
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
       --search <SEARCH>        Отфильтровать объекты по части идентификатора или имени без учёта регистра.
       --limit <LIMIT>          Максимальное число объектов в ответе (1–500). [default: 100]
       --after <AFTER>          Курсор nextAfter из предыдущей страницы; не включает указанный объект.
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -438,24 +578,24 @@ Options:
 <summary>eska metadata add: синтаксис и все параметры</summary>
 
 ```text
-Добавить реквизит или табличную часть через общую модель метаданных
+Добавить реквизит, ресурс, измерение или табличную часть по схеме владельца
 
 Usage: eska metadata add [OPTIONS] [KIND]
 
 Arguments:
-  [KIND]  Создаваемый элемент: реквизит или табличная часть [possible values: attribute, table-part]
+  [KIND]  Создаваемый элемент: реквизит, ресурс, измерение или табличная часть [possible values: attribute, resource, dimension, table-part]
 
 Options:
       --lang <ЛОКАЛЬ>
           Выбрать язык интерфейса
       --owner <OWNER>
-          ID существующего владельца: справочника, документа или поддерживаемой табличной части
+          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть или регистр сведений)
       --name <NAME>
-          Имя нового элемента в конфигурации
+          Имя нового объекта или дочернего элемента
       --project-dir <КАТАЛОГ>
           Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
       --type <VALUE_TYPE>
-          Тип реквизита: string, number, boolean, date или reference; для составного типа используйте --input
+          Тип поля из create-schema (string, number, boolean, date, reference, uuid или value-storage). Для составного типа используйте --input
       --reference <REFERENCE>
           ID существующего объекта метаданных для ссылочного типа
       --length <LENGTH>
@@ -477,21 +617,21 @@ Options:
       --snapshot <SNAPSHOT>
           Требовать снимок владельца из create-schema; для точного применения предпросмотра используйте --plan
       --input <INPUT>
-          Файл запроса создания в JSON с версией схемы, либо - для stdin
+          Файл JSON с полями schemaVersion и request или - для stdin
       --plan <PLAN>
-          Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
+          Полный ответ metadata add --dry-run --format json из файла или - для stdin
       --interactive
           Интерактивно выбрать владельца и свойства, затем проверить изменения
       --no-input
           Отключить все вопросы; при нехватке параметров вернуть ошибку
       --dry-run
-          Вернуть подготовленный план создания без записи исходников
+          Показать план без записи исходников
   -h, --help
           Показать справку
   -p, --project <PROJECT>
           Выбрать один проект рабочего пространства
       --format <FORMAT>
-          Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+          Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -502,17 +642,19 @@ Options:
 <summary>eska metadata create-schema: синтаксис и все параметры</summary>
 
 ```text
-Прочитать доступные операции создания, владельцев, типы и ограничения
+Показать возможности add или схему для --owner. Для всех видов полей регистра укажите --all-kinds
 
 Usage: eska metadata create-schema [OPTIONS]
 
 Options:
+      --all-kinds              Показать все виды полей регистра сведений и ограничения типов каждого вида. Без этого флага и --kind возвращается только ресурс
+      --kind <KIND>            Один вид элемента для --owner. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --owner <OWNER>          ID существующего владельца: справочника, документа или поддерживаемой табличной части
-  -h, --help                   Показать справку
+      --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть или регистр сведений)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
+  -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1179,11 +1321,11 @@ Usage: eska metadata inspect [OPTIONS]
 
 Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --object <OBJECT>        ID объекта из metadata inspect; по умолчанию корневой объект
+      --object <OBJECT>        ID из metadata list. По умолчанию выбран корневой объект
   -h, --help                   Показать справку
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1199,14 +1341,14 @@ Options:
 Usage: eska metadata types [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. Укажите schemaVersion, objectId и путь path из inspect
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1222,14 +1364,14 @@ Options:
 Usage: eska metadata choices [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. К полям schemaVersion, objectId и path добавьте key для типизированного значения
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1245,14 +1387,14 @@ Options:
 Usage: eska metadata check [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. Схема запроса в inspect → result.editing.requestSchemas.change
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1263,19 +1405,19 @@ Options:
 <summary>eska metadata apply: синтаксис и все параметры</summary>
 
 ```text
-Применить одно проверенное изменение свойства
+Применить исходный запрос из metadata check с теми же снимками
 
 Usage: eska metadata apply [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. Схема запроса в inspect → result.editing.requestSchemas.change
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1291,14 +1433,14 @@ Options:
 Usage: eska metadata rename-preview [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1309,19 +1451,19 @@ Options:
 <summary>eska metadata rename-apply: синтаксис и все параметры</summary>
 
 ```text
-Применить проверенный план переименования по снимку источников
+Применить переименование по схеме result.requestSchemas.rename-apply из rename-preview. Передайте result.plan.snapshot и обязательный логический признак reviewedUncertain
 
 Usage: eska metadata rename-apply [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1337,14 +1479,14 @@ Options:
 Usage: eska metadata rename-recovery [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -1516,14 +1658,14 @@ Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID существующего владельца модуля
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
-      --role <ROLE>            Роль модуля из object-schema (например object или manager)
-      --input <INPUT>          Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>            Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                Вернуть подготовленный план создания без записи исходников
+      --role <ROLE>            Роль модуля из object-schema → moduleRoles
+      --input <INPUT>          Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>            Полный ответ metadata create-module --dry-run --format json из файла или - для stdin
+      --dry-run                Показать план без записи исходников
       --no-input               Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 Укажите идентификатор владельца из `metadata list` или `metadata inspect` и роль из `metadata object-schema`. С `--dry-run` можно проверить будущий путь и изменения до записи.
@@ -1609,14 +1751,14 @@ Options:
 | [`eska-project metadata create`](#command-eska-project-metadata-create) | Создать объект метаданных, при необходимости на основе существующего. |
 | [`eska-project metadata copy`](#command-eska-project-metadata-copy) | Создать полную копию объекта с новыми идентификаторами, модулями и ресурсами. |
 | [`eska-project metadata delete`](#command-eska-project-metadata-delete) | Удалить объект и его файлы после проверки входящих ссылок. |
-| [`eska-project metadata object-schema`](#command-eska-project-metadata-object-schema) | Получить допустимые типы объектов, ограничения и JSON Schema запросов. |
+| [`eska-project metadata object-schema`](#command-eska-project-metadata-object-schema) | Получить допустимые типы объектов, ограничения и JSON Schema запросов. Для вариантов формы документа укажите его ID в --parent и добавьте --kind form. |
 | [`eska-project metadata form-schema`](#command-eska-project-metadata-form-schema) | Получить структуру формы, свойства и события для редактирования. |
 | [`eska-project metadata form-edit`](#command-eska-project-metadata-form-edit) | Проверить или применить семантические изменения формы из JSON. |
 | [`eska-project metadata recover`](#command-eska-project-metadata-recover) | Проверить или восстановить прерванную запись метаданных, включая создание начальной конфигурации. |
 | [`eska-project metadata list`](#command-eska-project-metadata-list) | Найти объекты в выбранном родителе без рекурсивного обхода конфигурации. |
-| [`eska-project metadata add`](#command-eska-project-metadata-add) | Добавить реквизит или табличную часть через общую модель метаданных |
+| [`eska-project metadata add`](#command-eska-project-metadata-add) | Добавить реквизит, ресурс, измерение или табличную часть по схеме владельца |
 | [`eska-project metadata create-module`](#command-eska-project-metadata-create-module) | Создать отсутствующий модуль поддерживаемой роли |
-| [`eska-project metadata create-schema`](#command-eska-project-metadata-create-schema) | Прочитать доступные операции создания, владельцев, типы и ограничения |
+| [`eska-project metadata create-schema`](#command-eska-project-metadata-create-schema) | Показать возможности add или схему для --owner. Для всех видов полей регистра укажите --all-kinds |
 | [`eska-project version`](#command-eska-project-version) | Показать или изменить версию проекта 1С |
 | [`eska-project analyzer-config status`](#command-eska-project-analyzer-config-status) | Проверить актуальность без записи файлов |
 | [`eska-project analyzer-config prepare`](#command-eska-project-analyzer-config-prepare) | Проверить и подготовить выбранный контекст |
@@ -1625,9 +1767,9 @@ Options:
 | [`eska-project metadata types`](#command-eska-project-metadata-types) | Получить допустимые типы существующего поля |
 | [`eska-project metadata choices`](#command-eska-project-metadata-choices) | Получить допустимые ссылки на метаданные для существующего поля |
 | [`eska-project metadata check`](#command-eska-project-metadata-check) | Проверить изменение свойства и показать заменяемые байты |
-| [`eska-project metadata apply`](#command-eska-project-metadata-apply) | Применить одно проверенное изменение свойства |
+| [`eska-project metadata apply`](#command-eska-project-metadata-apply) | Применить исходный запрос из metadata check с теми же снимками |
 | [`eska-project metadata rename-preview`](#command-eska-project-metadata-rename-preview) | Показать план переименования и сомнительные ссылки без записи файлов |
-| [`eska-project metadata rename-apply`](#command-eska-project-metadata-rename-apply) | Применить проверенный план переименования по снимку источников |
+| [`eska-project metadata rename-apply`](#command-eska-project-metadata-rename-apply) | Применить переименование по схеме result.requestSchemas.rename-apply из rename-preview. Передайте result.plan.snapshot и обязательный логический признак reviewedUncertain |
 | [`eska-project metadata rename-recovery`](#command-eska-project-metadata-rename-recovery) | Проверить или восстановить прерванное переименование |
 | [`eska-project version bump`](#command-eska-project-version-bump) | Увеличить один компонент версии проекта |
 
@@ -1853,7 +1995,6 @@ HTTP-сервер 1С. Для файловой базы вместо `debug.url`
 <summary>eska-project: синтаксис и все параметры</summary>
 
 ```text
-eska-project 0.38.0
 Работа с проектами Designer XML
 
 Использование: eska-project [OPTIONS] [COMMAND]
@@ -2065,44 +2206,9 @@ Options:
 
 <a id="command-eska-project-metadata"></a>
 
-<details>
-<summary>eska-project metadata: синтаксис и все параметры</summary>
-
-```text
-Чтение, изменение и создание метаданных Designer XML
-
-Usage: eska-project metadata [OPTIONS] <COMMAND>
-
-Commands:
-  create           Создать объект метаданных, при необходимости на основе существующего.
-  create-module    Создать отсутствующий модуль поддерживаемой роли
-  copy             Создать полную копию объекта с новыми идентификаторами, модулями и ресурсами.
-  delete           Удалить объект и его файлы после проверки входящих ссылок.
-  object-schema    Получить допустимые типы объектов, ограничения и JSON Schema запросов.
-  form-schema      Получить структуру формы, свойства и события для редактирования.
-  form-edit        Проверить или применить семантические изменения формы из JSON.
-  recover          Проверить или восстановить прерванную запись метаданных, включая создание начальной конфигурации.
-  list             Найти объекты в выбранном родителе без рекурсивного обхода конфигурации.
-  add              Добавить реквизит или табличную часть через общую модель метаданных
-  create-schema    Прочитать доступные операции создания, владельцев, типы и ограничения
-  inspect          Прочитать свойства и схему допустимых изменений
-  types            Получить допустимые типы существующего поля
-  choices          Получить допустимые ссылки на метаданные для существующего поля
-  check            Проверить изменение свойства и показать заменяемые байты
-  apply            Применить одно проверенное изменение свойства
-  rename-preview   Показать план переименования и сомнительные ссылки без записи файлов
-  rename-apply     Применить проверенный план переименования по снимку источников
-  rename-recovery  Проверить или восстановить прерванное переименование
-
-Options:
-      --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
-  -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
-  -h, --help                   Показать справку
-```
-
-</details>
+См. [общий перечень подкоманд metadata](#command-eska-metadata) и правила работы с планами выше.
+Для справки конкретного компонента используйте `eska-project metadata --help`.
+Каталог `eska tools list` доступен через общий вход `eska`.
 
 <a id="command-eska-project-metadata-create"></a>
 
@@ -2115,22 +2221,22 @@ Options:
 Usage: eska-project metadata create [OPTIONS]
 
 Options:
-      --kind <KIND>                 Ключ типа из object-schema, например catalog, document или common-module.
+      --kind <KIND>                 Ключ вида объекта из object-schema → kindOptions[].key
       --lang <ЛОКАЛЬ>               Выбрать язык интерфейса
-      --name <NAME>                 Имя нового элемента в конфигурации
+      --name <NAME>                 Имя нового объекта или дочернего элемента
       --project-dir <КАТАЛОГ>       Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
       --parent <PARENT>             Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
       --template <TEMPLATE>         Идентификатор существующего объекта того же типа, используемого как образец.
       --set <PROPERTY=VALUE>        Явное значение скалярного свойства; можно повторять. Идентификаторы менять нельзя.
-      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке; повторяйте для нескольких значений, например RegisterRecords=AccumulationRegister.Остатки.
-      --type <PROPERTY=TYPE>        Тип в свойстве-списке; повторяйте для составного типа, например Source=cfg:DocumentObject.Заказ или Type=xs:string.
-      --input <INPUT>               Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>                 Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                     Вернуть подготовленный план создания без записи исходников
+      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке. Для нескольких значений повторите параметр
+      --type <PROPERTY=TYPE>        Тип с префиксом xs: или cfg: (повторите для составного типа)
+      --input <INPUT>               Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>                 Полный ответ metadata create --dry-run --format json из файла или - для stdin
+      --dry-run                     Показать план без записи исходников
       --no-input                    Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                        Показать справку
   -p, --project <PROJECT>           Выбрать один проект рабочего пространства
-      --format <FORMAT>             Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>             Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2148,19 +2254,19 @@ Usage: eska-project metadata copy [OPTIONS]
 Options:
       --lang <ЛОКАЛЬ>               Выбрать язык интерфейса
       --source <SOURCE>             Идентификатор копируемого объекта из metadata list или inspect.
-      --name <NAME>                 Имя нового элемента в конфигурации
+      --name <NAME>                 Имя нового объекта или дочернего элемента
       --project-dir <КАТАЛОГ>       Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
       --parent <PARENT>             Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
       --set <PROPERTY=VALUE>        Явное значение скалярного свойства; можно повторять. Идентификаторы менять нельзя.
-      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке; повторяйте для нескольких значений, например RegisterRecords=AccumulationRegister.Остатки.
-      --type <PROPERTY=TYPE>        Тип в свойстве-списке; повторяйте для составного типа, например Source=cfg:DocumentObject.Заказ или Type=xs:string.
-      --input <INPUT>               Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>                 Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                     Вернуть подготовленный план создания без записи исходников
+      --reference <PROPERTY=VALUE>  Ссылка в свойстве-списке. Для нескольких значений повторите параметр
+      --type <PROPERTY=TYPE>        Тип с префиксом xs: или cfg: (повторите для составного типа)
+      --input <INPUT>               Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>                 Полный ответ metadata copy --dry-run --format json из файла или - для stdin
+      --dry-run                     Показать план без записи исходников
       --no-input                    Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                        Показать справку
   -p, --project <PROJECT>           Выбрать один проект рабочего пространства
-      --format <FORMAT>             Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>             Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2177,17 +2283,17 @@ Usage: eska-project metadata delete [OPTIONS]
 
 Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --object <OBJECT>        ID объекта из metadata inspect; по умолчанию корневой объект
-      --force                  Разрешить удаление с обнаруженными входящими ссылками; ссылки останутся неразрешёнными.
+      --object <OBJECT>        Точный ID объекта из metadata list
+      --force                  Разрешить удаление с неразрешёнными ссылками. Недоступно для предопределённых элементов.
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
       --yes                    Подтвердить удаление без интерактивного запроса. Не заменяет проверку ссылок и --force.
-      --input <INPUT>          Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>            Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                Вернуть подготовленный план создания без записи исходников
+      --input <INPUT>          Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>            Полный ответ metadata delete --dry-run --format json из файла или - для stdin
+      --dry-run                Показать план без записи исходников
       --no-input               Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2198,18 +2304,18 @@ Options:
 <summary>eska-project metadata object-schema: синтаксис и все параметры</summary>
 
 ```text
-Получить допустимые типы объектов, ограничения и JSON Schema запросов.
+Получить допустимые типы объектов, ограничения и JSON Schema запросов. Для вариантов формы документа укажите его ID в --parent и добавьте --kind form.
 
 Usage: eska-project metadata object-schema [OPTIONS]
 
 Options:
-      --kind <KIND>            Ключ типа из object-schema, например catalog, document или common-module.
+      --kind <KIND>            Ключ вида объекта из object-schema → kindOptions[].key
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --parent <PARENT>        Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2230,7 +2336,7 @@ Options:
   -h, --help                   Показать справку
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2246,15 +2352,15 @@ Options:
 Usage: eska-project metadata form-edit [OPTIONS]
 
 Options:
-      --input <INPUT>          Файл запроса создания в JSON с версией схемы, либо - для stdin
+      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --plan <PLAN>            Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
+      --plan <PLAN>            Полный ответ metadata form-edit --dry-run --format json из файла или - для stdin
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
-      --dry-run                Вернуть подготовленный план создания без записи исходников
+      --dry-run                Показать план без записи исходников
       --no-input               Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2270,14 +2376,14 @@ Options:
 Usage: eska-project metadata recover [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2295,14 +2401,14 @@ Usage: eska-project metadata list [OPTIONS]
 Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --parent <PARENT>        Идентификатор родителя; по умолчанию — корень проекта, для копии — исходный родитель.
-      --kind <KIND>            Ключ типа из object-schema, например catalog, document или common-module.
+      --kind <KIND>            Ключ вида объекта из object-schema → kindOptions[].key
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
       --search <SEARCH>        Отфильтровать объекты по части идентификатора или имени без учёта регистра.
       --limit <LIMIT>          Максимальное число объектов в ответе (1–500). [default: 100]
       --after <AFTER>          Курсор nextAfter из предыдущей страницы; не включает указанный объект.
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2313,24 +2419,24 @@ Options:
 <summary>eska-project metadata add: синтаксис и все параметры</summary>
 
 ```text
-Добавить реквизит или табличную часть через общую модель метаданных
+Добавить реквизит, ресурс, измерение или табличную часть по схеме владельца
 
 Usage: eska-project metadata add [OPTIONS] [KIND]
 
 Arguments:
-  [KIND]  Создаваемый элемент: реквизит или табличная часть [possible values: attribute, table-part]
+  [KIND]  Создаваемый элемент: реквизит, ресурс, измерение или табличная часть [possible values: attribute, resource, dimension, table-part]
 
 Options:
       --lang <ЛОКАЛЬ>
           Выбрать язык интерфейса
       --owner <OWNER>
-          ID существующего владельца: справочника, документа или поддерживаемой табличной части
+          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть или регистр сведений)
       --name <NAME>
-          Имя нового элемента в конфигурации
+          Имя нового объекта или дочернего элемента
       --project-dir <КАТАЛОГ>
           Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
       --type <VALUE_TYPE>
-          Тип реквизита: string, number, boolean, date или reference; для составного типа используйте --input
+          Тип поля из create-schema (string, number, boolean, date, reference, uuid или value-storage). Для составного типа используйте --input
       --reference <REFERENCE>
           ID существующего объекта метаданных для ссылочного типа
       --length <LENGTH>
@@ -2352,21 +2458,21 @@ Options:
       --snapshot <SNAPSHOT>
           Требовать снимок владельца из create-schema; для точного применения предпросмотра используйте --plan
       --input <INPUT>
-          Файл запроса создания в JSON с версией схемы, либо - для stdin
+          Файл JSON с полями schemaVersion и request или - для stdin
       --plan <PLAN>
-          Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
+          Полный ответ metadata add --dry-run --format json из файла или - для stdin
       --interactive
           Интерактивно выбрать владельца и свойства, затем проверить изменения
       --no-input
           Отключить все вопросы; при нехватке параметров вернуть ошибку
       --dry-run
-          Вернуть подготовленный план создания без записи исходников
+          Показать план без записи исходников
   -h, --help
           Показать справку
   -p, --project <PROJECT>
           Выбрать один проект рабочего пространства
       --format <FORMAT>
-          Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+          Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2377,17 +2483,19 @@ Options:
 <summary>eska-project metadata create-schema: синтаксис и все параметры</summary>
 
 ```text
-Прочитать доступные операции создания, владельцев, типы и ограничения
+Показать возможности add или схему для --owner. Для всех видов полей регистра укажите --all-kinds
 
 Usage: eska-project metadata create-schema [OPTIONS]
 
 Options:
+      --all-kinds              Показать все виды полей регистра сведений и ограничения типов каждого вида. Без этого флага и --kind возвращается только ресурс
+      --kind <KIND>            Один вид элемента для --owner. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --owner <OWNER>          ID существующего владельца: справочника, документа или поддерживаемой табличной части
-  -h, --help                   Показать справку
+      --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть или регистр сведений)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
+  -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2503,11 +2611,11 @@ Usage: eska-project metadata inspect [OPTIONS]
 
 Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-      --object <OBJECT>        ID объекта из metadata inspect; по умолчанию корневой объект
+      --object <OBJECT>        ID из metadata list. По умолчанию выбран корневой объект
   -h, --help                   Показать справку
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2523,14 +2631,14 @@ Options:
 Usage: eska-project metadata types [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. Укажите schemaVersion, objectId и путь path из inspect
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2546,14 +2654,14 @@ Options:
 Usage: eska-project metadata choices [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. К полям schemaVersion, objectId и path добавьте key для типизированного значения
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2569,14 +2677,14 @@ Options:
 Usage: eska-project metadata check [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. Схема запроса в inspect → result.editing.requestSchemas.change
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2587,19 +2695,19 @@ Options:
 <summary>eska-project metadata apply: синтаксис и все параметры</summary>
 
 ```text
-Применить одно проверенное изменение свойства
+Применить исходный запрос из metadata check с теми же снимками
 
 Usage: eska-project metadata apply [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл JSON или - для stdin. Схема запроса в inspect → result.editing.requestSchemas.change
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2615,14 +2723,14 @@ Options:
 Usage: eska-project metadata rename-preview [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2633,19 +2741,19 @@ Options:
 <summary>eska-project metadata rename-apply: синтаксис и все параметры</summary>
 
 ```text
-Применить проверенный план переименования по снимку источников
+Применить переименование по схеме result.requestSchemas.rename-apply из rename-preview. Передайте result.plan.snapshot и обязательный логический признак reviewedUncertain
 
 Usage: eska-project metadata rename-apply [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2661,14 +2769,14 @@ Options:
 Usage: eska-project metadata rename-recovery [OPTIONS] <INPUT>
 
 Arguments:
-  <INPUT>  Файл запроса JSON или - для чтения stdin
+  <INPUT>  Файл запроса JSON или - для stdin
 
 Options:
   -h, --help                   Показать справку
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 </details>
@@ -2795,14 +2903,14 @@ Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID существующего владельца модуля
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
-      --role <ROLE>            Роль модуля из object-schema (например object или manager)
-      --input <INPUT>          Файл запроса создания в JSON с версией схемы, либо - для stdin
-      --plan <PLAN>            Сохранённый JSON-вывод add --dry-run, либо - для stdin; сохраняет рассмотренные идентификаторы
-      --dry-run                Вернуть подготовленный план создания без записи исходников
+      --role <ROLE>            Роль модуля из object-schema → moduleRoles
+      --input <INPUT>          Файл JSON с полями schemaVersion и request или - для stdin
+      --plan <PLAN>            Полный ответ metadata create-module --dry-run --format json из файла или - для stdin
+      --dry-run                Показать план без записи исходников
       --no-input               Отключить все вопросы; при нехватке параметров вернуть ошибку
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
-      --format <FORMAT>        Формат вывода; add использует human, прежние операции и create-schema — JSON [possible values: human, json]
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
 
 Укажите идентификатор владельца из `metadata list` или `metadata inspect` и роль из `metadata object-schema`. С `--dry-run` можно проверить будущий путь и изменения до записи.

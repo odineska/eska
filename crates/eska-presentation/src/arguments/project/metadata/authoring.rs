@@ -4,8 +4,6 @@ use std::path::PathBuf;
 
 use clap::Args;
 
-use crate::localization::Localizer;
-
 #[derive(Clone, Debug, Args)]
 pub struct AuthoringInput {
     #[arg(long, conflicts_with = "plan")]
@@ -112,42 +110,4 @@ pub struct MetadataListArgs {
     pub after: Option<String>,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
-}
-
-pub(super) fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command {
-    for name in [
-        "create",
-        "create-module",
-        "copy",
-        "delete",
-        "object-schema",
-        "form-schema",
-        "form-edit",
-        "list",
-    ] {
-        command = command.mut_subcommand(name, |mut command| {
-            command = command.about(locale.text(&format!("metadata-authoring-{name}-about")));
-            let fields: Vec<_> = command
-                .get_arguments()
-                .map(|arg| arg.get_id().as_str().to_owned())
-                .collect();
-            for field in fields {
-                let key = match field.as_str() {
-                    "help" => "cli-help".to_owned(),
-                    "name" => "metadata-create-name-help".to_owned(),
-                    "input" => "metadata-create-input-help".to_owned(),
-                    "plan" => "metadata-create-plan-help".to_owned(),
-                    "dry_run" => "metadata-create-dry-run-help".to_owned(),
-                    "no_input" => "metadata-create-no-input-help".to_owned(),
-                    "object" => "metadata-object-help".to_owned(),
-                    "project" => "metadata-project-help".to_owned(),
-                    "format" => "metadata-format-help".to_owned(),
-                    _ => format!("metadata-authoring-{}-help", field.replace('_', "-")),
-                };
-                command = command.mut_arg(&field, |arg| arg.help(locale.text(&key)));
-            }
-            command
-        });
-    }
-    command
 }

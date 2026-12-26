@@ -268,6 +268,22 @@ fn metadata_rename_preview_is_locale_independent_and_never_applies_edits() {
     let en = call(&root, "en-US", "rename-preview", Some(&request), true);
     assert_eq!(ru, en);
     assert_eq!(ru["result"]["applyAvailable"], true);
+    assert_eq!(
+        ru["result"]["requestSchemas"]["rename-apply"],
+        json!({
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["schemaVersion","objectId","newName","snapshot","reviewedUncertain"],
+            "properties":{
+                "schemaVersion":{"const":1},
+                "objectId":{"type":"string"},
+                "newName":{"type":"string"},
+                "snapshot":{"type":"string"},
+                "reviewedUncertain":{"type":"boolean"}
+            }
+        })
+    );
     assert_eq!(ru["result"]["plan"]["newObjectId"], "configuration:Новая");
     assert_eq!(
         ru["result"]["plan"]["files"][0]["replacements"][0]["after"],
@@ -318,6 +334,21 @@ fn metadata_rename_apply_requires_review_and_rejects_external_changes() {
     assert_eq!(state["result"]["applyAvailable"], true);
     let mut request = preview.clone();
     request["snapshot"] = state["result"]["plan"]["snapshot"].clone();
+    for locale in ["ru-RU", "en-US"] {
+        assert_eq!(
+            call(&root, locale, "rename-apply", Some(&request), false)["error"]["kind"],
+            "invalid_request"
+        );
+        for invalid in [Value::Null, json!("true"), json!(1), json!({})] {
+            let mut invalid_request = request.clone();
+            invalid_request["reviewedUncertain"] = invalid;
+            assert_eq!(
+                call(&root, locale, "rename-apply", Some(&invalid_request), false)["error"]["kind"],
+                "invalid_request"
+            );
+        }
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
     request["reviewedUncertain"] = json!(false);
     let ru = call(&root, "ru-RU", "rename-apply", Some(&request), false);
     assert_eq!(ru["error"]["kind"], "rename_review_required");

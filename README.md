@@ -11,6 +11,17 @@ ESKA — инструменты для разработки на **1С:Пред�
 
 [Установка](https://odineska.tech/eska/) · [Готовые бинарники](https://github.com/odineska/eska/releases/latest) · [Руководство](docs/user-guide.md) · [Справочник CLI](https://odineska.tech/eska/docs/cli/)
 
+## ИИ-агенты и скрипты
+
+Начните с **[`eska tools list`](docs/cli-reference.md#command-eska-tools-list)**. Даже без проекта команда вернёт JSON-каталог инструментов, их входные схемы и эффекты. Для первого запроса из каталога подключённого проекта нужен также `eska-project`.
+
+```sh
+eska tools list
+printf '%s\n' '{"limit":5}' | eska tools call metadata.list
+```
+
+Берите ID из `result.objects[].id.objectId`. Каталог охватывает часть CLI. Для остальных операций смотрите `eska metadata --help`. Сначала проверьте схему и предпросмотр. Разрешайте `write` флагом `--allow-write` только для согласованного вызова. Для пар preview и apply следуйте [описанию workflow](docs/tools-preview-apply.md). Не повторяйте запись автоматически. [Границы записи и форматы запросов](docs/cli-reference.md#command-eska-tools-call).
+
 ## ESKA: 1C Explorer
 
 Расширение для VS Code и VSCodium позволяет:

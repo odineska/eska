@@ -491,6 +491,12 @@ fn special_creation_type(value: &Value) -> bool {
 }
 
 fn check_named_creation_versions(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
+    if minor < super::REGISTER_FIELD_DISCOVERY_MINOR
+        && method == "metadata/creationSchema"
+        && args.get("allKinds").is_some()
+    {
+        return Err(error(-32602));
+    }
     if minor < 133
         && matches!(method, "metadata/previewCreate" | "metadata/create")
         && [&args["request"], &args["prepared"]["request"]]
@@ -741,6 +747,14 @@ fn constrain_form_nodes(result: &mut Value, method: &str, minor: u32, writable: 
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
     if method == "metadata/creationSchema" {
         constrain_creation_types(result, minor);
+        if !writable && result.get("availableKinds").is_some() {
+            result["availableKinds"] = json!([]);
+            if let Some(options) = result["kindOptions"].as_array_mut() {
+                for option in options {
+                    option["writable"] = json!(false);
+                }
+            }
+        }
     }
     if method == "metadata/formEditSchema"
         && !writable

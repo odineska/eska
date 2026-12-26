@@ -3,6 +3,30 @@
 use super::{ProjectSession, Value, failure, json};
 use crate::ide::renaming::failure as failure_rename;
 
+const APPLY_FIELDS: &[&str] = &[
+    "schemaVersion",
+    "objectId",
+    "newName",
+    "snapshot",
+    "reviewedUncertain",
+];
+
+fn apply_schema() -> Value {
+    json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object",
+        "additionalProperties":false,
+        "required":APPLY_FIELDS,
+        "properties":{
+            "schemaVersion":{"const":1},
+            "objectId":{"type":"string"},
+            "newName":{"type":"string"},
+            "snapshot":{"type":"string"},
+            "reviewedUncertain":{"type":"boolean"}
+        }
+    })
+}
+
 /// Expose a read-only structural plan and its publication blockers.
 pub(super) fn preview(project: &mut ProjectSession, request: &Value) -> Result<Value, Value> {
     let id = serde_json::from_value(request["objectId"].clone())
@@ -11,23 +35,15 @@ pub(super) fn preview(project: &mut ProjectSession, request: &Value) -> Result<V
         .as_str()
         .ok_or_else(|| failure("invalid_request"))?;
     let plan = project.preview_rename(&id, name).map_err(failure_rename)?;
-    Ok(json!({"applyAvailable":plan.issues.is_empty(),"plan":plan}))
+    Ok(json!({"applyAvailable":plan.issues.is_empty(),"plan":plan,
+        "requestSchemas":{"rename-apply":apply_schema()}}))
 }
 
 pub(super) fn apply_input(
     project: &mut ProjectSession,
     input: &std::path::Path,
 ) -> Result<Value, Value> {
-    let request = super::read_input(
-        input,
-        &[
-            "schemaVersion",
-            "objectId",
-            "newName",
-            "snapshot",
-            "reviewedUncertain",
-        ],
-    )?;
+    let request = super::read_input(input, APPLY_FIELDS)?;
     apply(project, &request)
 }
 

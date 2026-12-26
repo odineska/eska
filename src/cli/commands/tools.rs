@@ -1,5 +1,7 @@
 //! A discoverable JSON interface to existing metadata CLI operations, without a shell.
 
+mod workflow;
+
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
@@ -15,6 +17,11 @@ use eska_tool_runtime::{Component, QueryPolicy, capture_input, resolve};
 use serde_json::{Value, json};
 
 const LIMIT: u64 = 8 * 1024 * 1024;
+const POLICY: QueryPolicy = QueryPolicy {
+    timeout: Duration::from_secs(120),
+    output_limit: LIMIT,
+    cancellation_grace: Duration::from_secs(2),
+};
 
 #[derive(Debug, Args)]
 pub(in crate::cli) struct ToolArgs {
@@ -38,6 +45,7 @@ enum ToolsCommand {
 enum Input {
     Text,
     CreationKind,
+    Flag,
     ProjectName,
     Limit,
     Object,
@@ -47,6 +55,7 @@ impl Input {
     fn schema(self) -> Value {
         match self {
             Self::Text => json!({"type":"string","minLength":1}),
+            Self::Flag => json!({"type":"boolean","default":false}),
             Self::CreationKind => json!({"type":"string","enum":CreationKind::value_variants()
                 .iter().filter_map(ValueEnum::to_possible_value)
                 .map(|value| value.get_name().to_owned()).collect::<Vec<_>>()}),
@@ -60,6 +69,7 @@ impl Input {
 
     fn accepts(self, value: &Value) -> bool {
         match self {
+            Self::Flag => value.is_boolean(),
             Self::Text => value
                 .as_str()
                 .is_some_and(|s| !s.is_empty() && !s.contains('\0')),
@@ -151,7 +161,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.create_schema",
-        description: "Inspect child creation choices and xmlContext for an existing owner. Use metadata.object_schema for structural create requests.",
+        description: "Inspect child creation choices and xmlContext. For an information register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. Use metadata add for fields and metadata.object_schema for structural create requests.",
         effect: "read",
         argv: &["metadata", "create-schema"],
         fields: &[
@@ -161,6 +171,12 @@ const TOOLS: &[Tool] = &[
                 key: "kind",
                 flag: Some("kind"),
                 input: Input::CreationKind,
+                required: false,
+            },
+            Field {
+                key: "allKinds",
+                flag: Some("all-kinds"),
+                input: Input::Flag,
                 required: false,
             },
         ],
@@ -219,7 +235,7 @@ const TOOLS: &[Tool] = &[
         discovery_from: Some(PROPERTY_DISCOVERY),
     },
     Tool {
-        name: "metadata.property_preview",
+        name: workflow::PROPERTY.preview,
         description: "Validate a property change without writing. Build the request from metadata.inspect requestSchemas.change and the field discovery; preserve its snapshot and contextSnapshot dependencies.",
         effect: "preview",
         argv: &["metadata", "check", "-"],
@@ -228,7 +244,7 @@ const TOOLS: &[Tool] = &[
         discovery_from: Some(PROPERTY_DISCOVERY),
     },
     Tool {
-        name: "metadata.property_apply",
+        name: workflow::PROPERTY.apply,
         description: "Apply the same reviewed property request using its original snapshots. Requires --allow-write and caller approval.",
         effect: "write",
         argv: &["metadata", "apply", "-"],
@@ -249,7 +265,7 @@ const TOOLS: &[Tool] = &[
         discovery_from: None,
     },
     Tool {
-        name: "metadata.form_preview",
+        name: workflow::FORM.preview,
         description: "Preview managed form operations without writing. Use the schemaVersion 1 form edit request and the snapshot from metadata.form_schema.",
         effect: "preview",
         argv: &[
@@ -264,7 +280,7 @@ const TOOLS: &[Tool] = &[
         discovery_from: None,
     },
     Tool {
-        name: "metadata.form_apply",
+        name: workflow::FORM.apply,
         description: "Apply the full, unmodified response from metadata.form_preview. Requires --allow-write and caller approval.",
         effect: "write",
         argv: &["metadata", "form-edit", "--plan=-", "--no-input"],
@@ -273,7 +289,7 @@ const TOOLS: &[Tool] = &[
         discovery_from: None,
     },
     Tool {
-        name: "metadata.create_preview",
+        name: workflow::CREATE.preview,
         description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema. A new scaffold needs Configuration first. For create-document-form use only the returned schema, preset field keys and exact defaultForm as expectedDefault. Stop if the backend omits the schema.",
         effect: "preview",
         argv: &["metadata", "create", "--input=-", "--dry-run", "--no-input"],
@@ -282,7 +298,7 @@ const TOOLS: &[Tool] = &[
         discovery_from: Some(DOCUMENT_FORM_DISCOVERY),
     },
     Tool {
-        name: "metadata.create_apply",
+        name: workflow::CREATE.apply,
         description: "Create an object from the full, unmodified response of metadata.create_preview. Requires --allow-write and caller approval.",
         effect: "write",
         argv: &["metadata", "create", "--plan=-", "--no-input"],
@@ -314,16 +330,26 @@ impl Tool {
         if let Some(source) = self.discovery_from {
             descriptor["discoveryFrom"] = json!(source);
         }
-        if self.name == "metadata.create_preview" {
+        if self.name == workflow::CREATE.preview {
             descriptor["inputSchemaFromByOperation"] = json!({
                 "create": self.input_schema_from,
                 "create-document-form": "metadata.object_schema:result.requestSchemas.create-document-form"
             });
         }
+        workflow::describe(self.name, &mut descriptor);
+        if self.name == "metadata.create_schema" {
+            descriptor["inputSchema"]["if"] = json!({
+                "required":["allKinds"], "properties":{"allKinds":{"const":true}}
+            });
+            descriptor["inputSchema"]["then"] = json!({
+                "not":{"required":["kind"]},
+                "properties":{"owner":{"pattern":"^information-register:[^/]+$"}}
+            });
+        }
         descriptor
     }
 
-    fn execute(&self, project_dir: &Path, input: &Value) -> Result<Value, Value> {
+    fn arguments(&self, input: &Value) -> Result<(Vec<String>, Vec<u8>), Value> {
         let args = input
             .as_object()
             .ok_or_else(|| error("invalid_arguments", json!({"expected":"object"})))?;
@@ -343,6 +369,12 @@ impl Tool {
                     ));
                 }
                 if let Some(flag) = field.flag {
+                    if matches!(field.input, Input::Flag) {
+                        if value == true {
+                            flags.push(format!("--{flag}"));
+                        }
+                        continue;
+                    }
                     let part = value
                         .as_str()
                         .map_or_else(|| value.to_string(), ToOwned::to_owned);
@@ -362,6 +394,14 @@ impl Tool {
                 return Err(error("missing_field", json!({"field":field.key})));
             }
         }
+        if self.name == "metadata.create_schema" && input["allKinds"] == true {
+            validate_register_request(input)?;
+        }
+        Ok((flags, payload))
+    }
+
+    fn execute(&self, project_dir: &Path, input: &Value) -> Result<Value, Value> {
+        let (flags, payload) = self.arguments(input)?;
         let component = Component::Project;
         let binary = resolve(component)
             .map_err(|e| error(e.code(), json!({"component":component.name()})))?;
@@ -373,16 +413,11 @@ impl Tool {
             .args(self.argv)
             .arg("--format=json")
             .args(flags);
-        let policy = QueryPolicy {
-            timeout: Duration::from_secs(120),
-            output_limit: LIMIT,
-            cancellation_grace: Duration::from_secs(2),
-        };
         let output = capture_input(
             component,
             &mut command,
             payload,
-            policy,
+            POLICY,
             &AtomicBool::new(false),
             &AtomicBool::new(false),
         )
@@ -422,6 +457,26 @@ impl Tool {
         }
         Ok(response)
     }
+}
+
+fn validate_register_request(input: &Value) -> Result<(), Value> {
+    if input.get("kind").is_some() {
+        return Err(error(
+            "invalid_field",
+            json!({"field":"kind","conflictsWith":"allKinds"}),
+        ));
+    }
+    if !input["owner"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("information-register:"))
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    {
+        return Err(error(
+            "invalid_field",
+            json!({"field":"owner","expected":"information-register"}),
+        ));
+    }
+    Ok(())
 }
 
 fn error(kind: &str, details: Value) -> Value {

@@ -1,6 +1,6 @@
 //! Shared project command options and help; metadata and transactions stay with their owner.
 
-use crate::localization::Localizer;
+use crate::localization::{LocalizationValue, Localizer};
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -11,6 +11,11 @@ pub use authoring::{
     ObjectCreateArgs, ObjectDeleteArgs, ObjectSchemaArgs,
 };
 pub use creation::{AddArgs, CreationKind, CreationSchemaArgs, CreationTypeArgs, DateFractions};
+
+/// Bounds for the JSON body read by the metadata CLI, after Tools removes its arguments.
+pub const REQUEST_LIMIT_BYTES: u64 = 1024 * 1024;
+/// Saved authoring plans include display data for all affected files.
+pub const AUTHORING_PLAN_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Args)]
 pub struct MetadataArgs {
@@ -450,232 +455,79 @@ pub struct CommonHtmlTemplateInput {
 
 /// Localize help while keeping every machine response independent of --lang.
 #[must_use]
-pub fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command {
-    command = command
+pub fn localize(command: clap::Command, locale: &Localizer) -> clap::Command {
+    command
         .about(locale.text("metadata-about"))
+        .long_about(locale.text("metadata-discovery"))
         .mut_arg("project", |arg| {
             arg.help(locale.text("metadata-project-help"))
         })
         .mut_arg("format", |arg| {
             arg.help(locale.text("metadata-format-help"))
         })
-        .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-    for name in [
-        "inspect",
-        "xdto-types",
-        "ws-reference",
-        "common-picture",
-        "role-rights",
-        "role-direct-relations",
-        "role-rights-preview",
-        "role-rights-apply",
-        "role-restriction-preview",
-        "role-restriction-apply",
-        "common-picture-preview",
-        "common-picture-apply",
-        "common-binary-template",
-        "common-spreadsheet-cells",
-        "common-spreadsheet-cell",
-        "common-spreadsheet-cell-preview",
-        "common-spreadsheet-cell-apply",
-        "common-spreadsheet-template",
-        "document-spreadsheet-template",
-        "document-spreadsheet-template-preview",
-        "document-spreadsheet-template-apply",
-        "document-spreadsheet-template-create-preview",
-        "document-spreadsheet-template-create-apply",
-        "common-spreadsheet-template-preview",
-        "common-spreadsheet-template-apply",
-        "common-spreadsheet-template-create-preview",
-        "common-spreadsheet-template-create-apply",
-        "common-binary-template-preview",
-        "common-binary-template-apply",
-        "common-binary-template-create-preview",
-        "common-binary-template-create-apply",
-        "common-text-template",
-        "common-text-template-create-preview",
-        "common-text-template-create-apply",
-        "common-text-template-preview",
-        "common-text-template-apply",
-        "common-html-template",
-        "common-html-template-create-preview",
-        "common-html-template-create-apply",
-        "common-html-template-preview",
-        "common-html-template-apply",
-        "ws-reference-preview",
-        "ws-reference-apply",
-        "xdto-type-preview",
-        "xdto-type-apply",
-        "types",
-        "choices",
-        "check",
-        "apply",
-        "rename-preview",
-        "rename-apply",
-        "rename-recovery",
-        "predefined-move-targets",
-        "predefined-move-preview",
-        "predefined-move-apply",
-        "recover",
-    ] {
-        command =
-            command.mut_subcommand(name, |command| localize_subcommand(command, name, locale));
-    }
-    for name in [
-        "style-color-override",
-        "style-color-override-preview",
-        "style-color-override-apply",
-        "style-font-height-override",
-        "style-font-height-override-preview",
-        "style-font-height-override-apply",
-    ] {
-        command = command.mut_subcommand(name, |part| localize_style_color(part, name, locale));
-    }
-    authoring::localize(creation::localize(command, locale), locale)
+        .mut_arg("help", |arg| arg.help(locale.text("cli-help")))
+        .mut_subcommands(|command| {
+            let name = command.get_name().to_owned();
+            command
+                .about(locale.text(&format!("metadata-{name}-about")))
+                .mut_args(|arg| {
+                    let help = argument_help(locale, &name, &arg);
+                    arg.help(help)
+                })
+        })
 }
 
-fn localize_style_color(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
-    let command = command
-        .about(locale.text(&format!("metadata-{name}-about")))
-        .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-    if matches!(name, "style-color-override" | "style-font-height-override") {
-        command
-            .mut_arg("style", |arg| {
-                arg.help(locale.text("metadata-style-id-help"))
-            })
-            .mut_arg("item", |arg| {
-                arg.help(locale.text("metadata-style-item-id-help"))
-            })
-    } else {
-        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-    }
-}
-
-fn is_role_command(name: &str) -> bool {
-    matches!(
-        name,
-        "role-rights"
-            | "role-direct-relations"
-            | "role-rights-preview"
-            | "role-rights-apply"
-            | "role-restriction-preview"
-            | "role-restriction-apply"
-    )
-}
-
-fn localize_role_command(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
-    if matches!(name, "role-rights" | "role-direct-relations") {
-        let command = command
-            .mut_arg("object", |arg| {
-                arg.help(locale.text("metadata-role-object-help"))
-            })
-            .mut_arg("role", |arg| arg.help(locale.text("metadata-role-help")));
-        if name == "role-direct-relations" {
-            return command;
+// Walk the actual Clap arguments. The same ID can refer to a different input
+// contract depending on the command (notably --plan, <INPUT> and --file).
+fn argument_help(locale: &Localizer, name: &str, arg: &clap::Arg) -> String {
+    let field = arg.get_id().as_str();
+    let key = match field {
+        "help" => "cli-help",
+        "plan" => return locale.text(&format!("metadata-{name}-plan-help")),
+        "input" if name == "form-edit" => "metadata-form-edit-input-help",
+        "input" if arg.get_long().is_some() => "metadata-request-help",
+        "input" if name.ends_with("-template-create-apply") => {
+            let preview = format!("{}-preview", name.trim_end_matches("-apply"));
+            return locale.format(
+                "metadata-template-plan-help",
+                &[("preview", LocalizationValue::Text(&preview))],
+            );
         }
-        command.mut_arg("restrictions", |arg| {
-            arg.help(locale.text("metadata-role-restrictions-help"))
-        })
-    } else {
-        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-    }
-}
-
-fn localize_subcommand(command: clap::Command, name: &str, locale: &Localizer) -> clap::Command {
-    let command = command
-        .about(locale.text(&format!("metadata-{name}-about")))
-        .mut_arg("help", |arg| arg.help(locale.text("cli-help")));
-    if matches!(
-        name,
-        "inspect"
-            | "xdto-types"
-            | "ws-reference"
-            | "common-picture"
-            | "common-text-template"
-            | "common-binary-template"
-            | "common-spreadsheet-template"
-            | "document-spreadsheet-template"
-    ) {
-        command.mut_arg("object", |arg| {
-            arg.help(locale.text("metadata-object-help"))
-        })
-    } else if is_role_command(name) {
-        localize_role_command(command, name, locale)
-    } else if name == "common-html-template" {
-        command
-            .mut_arg("object", |arg| {
-                arg.help(locale.text("metadata-object-help"))
-            })
-            .mut_arg("language", |arg| {
-                arg.help(locale.text("metadata-template-language-help"))
-            })
-    } else if matches!(
-        name,
-        "common-html-template-preview"
-            | "common-html-template-apply"
-            | "common-html-template-create-preview"
-            | "common-html-template-create-apply"
-    ) {
-        command
-            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-            .mut_arg("html", |arg| {
-                arg.help(locale.text("metadata-template-html-help"))
-            })
-    } else if matches!(
-        name,
-        "common-spreadsheet-template-preview"
-            | "common-spreadsheet-template-apply"
-            | "common-spreadsheet-template-create-preview"
-            | "common-spreadsheet-template-create-apply"
-            | "document-spreadsheet-template-preview"
-            | "document-spreadsheet-template-apply"
-            | "document-spreadsheet-template-create-preview"
-            | "document-spreadsheet-template-create-apply"
-    ) {
-        localize_template_file(command, locale)
-    } else if matches!(
-        name,
-        "common-binary-template-preview"
-            | "common-binary-template-apply"
-            | "common-binary-template-create-preview"
-            | "common-binary-template-create-apply"
-    ) {
-        command
-            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-            .mut_arg("file", |arg| {
-                arg.help(locale.text("metadata-template-binary-file-help"))
-            })
-    } else if matches!(name, "common-picture-preview" | "common-picture-apply") {
-        command
-            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-            .mut_arg("png", |arg| {
-                arg.help(locale.text("metadata-picture-png-help"))
-            })
-    } else if matches!(
-        name,
-        "common-text-template-preview"
-            | "common-text-template-apply"
-            | "common-text-template-create-preview"
-            | "common-text-template-create-apply"
-    ) {
-        command
-            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-            .mut_arg("text", |arg| {
-                arg.help(locale.text("metadata-template-text-help"))
-            })
-    } else if matches!(name, "ws-reference-preview" | "ws-reference-apply") {
-        command
-            .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-            .mut_arg("wsdl", |arg| arg.help(locale.text("metadata-wsdl-help")))
-    } else {
-        command.mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-    }
-}
-
-fn localize_template_file(command: clap::Command, locale: &Localizer) -> clap::Command {
-    command
-        .mut_arg("input", |arg| arg.help(locale.text("metadata-input-help")))
-        .mut_arg("file", |arg| {
-            arg.help(locale.text("metadata-spreadsheet-template-file-help"))
-        })
+        "input" if name.ends_with("-template-apply") => "metadata-template-apply-help",
+        "input" => match name {
+            "types" => "metadata-types-input-help",
+            "choices" => "metadata-choices-input-help",
+            "check" | "apply" => "metadata-change-input-help",
+            _ => "metadata-input-help",
+        },
+        "dry_run" => "metadata-dry-run-help",
+        "no_input" => "metadata-create-no-input-help",
+        "name" => "metadata-create-name-help",
+        "value_type" => "metadata-create-type-help",
+        "kind" if name == "create-schema" => "metadata-create-schema-kind-help",
+        _ if matches!(name, "add" | "create-schema") => {
+            return locale.text(&format!("metadata-create-{}-help", field.replace('_', "-")));
+        }
+        "object" if name.starts_with("role-") => "metadata-role-object-help",
+        "object" if name == "inspect" => "metadata-inspect-object-help",
+        "object" => "metadata-object-help",
+        "role" if name.starts_with("role-") => "metadata-role-help",
+        "restrictions" => "metadata-role-restrictions-help",
+        "style" => "metadata-style-id-help",
+        "item" => "metadata-style-item-id-help",
+        "language" => "metadata-template-language-help",
+        "html" => "metadata-template-html-help",
+        "text" => "metadata-template-text-help",
+        "file" if name.contains("-binary-template-") => "metadata-template-binary-file-help",
+        "file" => "metadata-spreadsheet-template-file-help",
+        "png" => "metadata-picture-png-help",
+        "wsdl" => "metadata-wsdl-help",
+        _ => {
+            return locale.text(&format!(
+                "metadata-authoring-{}-help",
+                field.replace('_', "-")
+            ));
+        }
+    };
+    locale.text(key)
 }

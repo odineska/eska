@@ -2881,7 +2881,7 @@ capability; новые методы для них возвращают `-32601`.
 
 | Метод | Дополнительные параметры | Результат |
 | --- | --- | --- |
-| `metadata/creationSchema` | `owner` | Снимок владельца, `writable`, допустимые виды, типы, ограничения, ссылки и языки конфигурации |
+| `metadata/creationSchema` | `owner`, `kind?` с 1.131, `allKinds?` с 1.135 | Снимок владельца, `writable`, допустимые виды, типы, ограничения, ссылки и языки конфигурации |
 | `metadata/previewCreate` | `request` | Проверенный план с `prepared`, `objectId`, `source`, `snapshot` и точными `changes` |
 | `metadata/create` | `prepared` | Записанные `objectId`, `uuid`, новый `snapshot` и `changed:true` |
 
@@ -2907,7 +2907,8 @@ capability; новые методы для них возвращают `-32601`.
 Для создания реквизита регистра сведений нужны minor от `132` и
 `definedRegisterAttributeCreation:true`. В `metadata/creationSchema`
 передайте `owner` вида `information-register:Имя` и `kind:"attribute"`.
-Без `kind` сервер возвращает схему ресурса.
+Без `kind` в одиночном режиме сервер возвращает схему ресурса.
+Все варианты сразу доступны [с API 1.135](#api-1135-поля-регистра-сведений).
 У [проверенных периодических регистров](metadata-coverage.md#прямой-строковый-реквизит-периодического-регистра-сведений)
 в `capabilities.primitiveTypes` доступна строка переменной длины.
 Параметр `stringFixedSupported` равен `false`, в `allowedLength` один вариант
@@ -3669,3 +3670,30 @@ CLI: `metadata role-direct-relations --object ID` либо `--role ID`.
 Ранние серверы 1.134 также могут его не возвращать. Прямой метод
 `metadata/documentFormWizard` и его capability действуют с 1.114 без
 изменений. Наличие capability само по себе не гарантирует новую схему.
+
+### API 1.135. Поля регистра сведений
+
+При согласованном minor от 135 сервер сообщает
+`capabilities.registerFieldDiscovery: true`, в том числе в сеансе чтения.
+В `metadata/creationSchema` передайте обычный контекст проекта,
+`owner: "information-register:ИсторияЦен"` и `allKinds: true`.
+Требуется регистр сведений основной конфигурации. Сервер возвращает
+`-32602`, если вместе с `allKinds: true` передан `kind` или значение
+`allKinds` не является логическим. На сервере 1.135 при согласованном
+minor до 134 включительно само присутствие `allKinds` даёт `-32602`,
+даже для `false`. Прежние серверы 1.134 могут проигнорировать это поле
+и вернуть схему ресурса. Проверяйте согласованный minor и capability.
+Если дополнение недоступно, опускайте `allKinds` и запрашивайте виды
+отдельно с учётом версии протокола.
+
+Результат соответствует [общей схеме CLI](metadata-creation.md#виды-полей-регистра-за-один-запрос).
+Проверьте `availableKinds`, выберите запись `kindOptions[]` и применяйте
+только её набор `typeSets[typeSet]`. При отключённой записи в сеансе
+`availableKinds` пуст, `writable` равен `false` у ответа и каждого варианта.
+`kindRequired: true` требует явно задать `request.kind` в `metadata/previewCreate`.
+Передайте также `request.owner` и `request.snapshot` из того же ответа.
+Правила проверки и применения `prepared` сохраняются.
+
+При minor от 135 `allKinds: false` равнозначно отсутствию параметра.
+Старые запросы сохраняют прежнюю форму результата и ограничения по minor
+для измерений, реквизитов, специальных типов и `xmlContext`.

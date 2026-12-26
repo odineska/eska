@@ -25,7 +25,8 @@ mod runtime;
 mod server;
 mod source_labels;
 
-pub(crate) const API_MINOR: u32 = 134;
+pub(crate) const API_MINOR: u32 = 135;
+const REGISTER_FIELD_DISCOVERY_MINOR: u32 = 135;
 const XML_CONTEXT_MINOR: u32 = 134;
 const OBJECT_PROPERTIES_MINOR: u32 = 134;
 const PROPERTY_DISCOVERY_MINOR: u32 = 134;

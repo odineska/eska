@@ -394,6 +394,81 @@ impl DefinedTypeProfile {
     }
 }
 
+/// The expanded configuration already contains every qualified property key,
+/// including unsupported values. Use it without re-parsing the root per field.
+pub(super) fn register_profiles(
+    configuration: &metadata_parser::ParsedDescriptor,
+    root: Node<'_, '_>,
+    kinds: &[CreationKind],
+) -> Vec<(CreationKind, Option<DefinedTypeProfile>)> {
+    let own = configuration
+        .objects
+        .first()
+        .filter(|item| item.metadata.kind() == MetadataKind::Configuration)
+        .and_then(|item| item.properties.as_ref())
+        .is_some_and(|properties| {
+            !properties.iter().any(|property| {
+                let key = &property.property.key;
+                ownership_marker(key.namespace.as_deref(), &key.name)
+            })
+        });
+    let item = one(root, MD, "InformationRegister");
+    let profile = |kind| {
+        let version = root.attribute("version")?;
+        register_profile(version, item?, kind, |require_own| {
+            configuration.version.as_deref() == Some(version) && (!require_own || own)
+        })
+    };
+    kinds.iter().map(|&kind| (kind, profile(kind))).collect()
+}
+
+fn register_profile(
+    version: &str,
+    item: Node<'_, '_>,
+    kind: CreationKind,
+    matches: impl Fn(bool) -> bool,
+) -> Option<DefinedTypeProfile> {
+    match version {
+        "2.20" if independent_register(item) => match kind {
+            CreationKind::Dimension if matches(false) => {
+                Some(DefinedTypeProfile::DirectRegisterDimension220)
+            }
+            CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
+            CreationKind::Resource if matches(false) => {
+                Some(DefinedTypeProfile::DirectRegisterResource220)
+            }
+            CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
+            CreationKind::Attribute if matches(false) => {
+                Some(DefinedTypeProfile::DirectRegisterAttribute220)
+            }
+            CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
+            CreationKind::TablePart => None,
+        },
+        "2.20" => match kind {
+            CreationKind::Attribute => periodic_attribute_profile(item, matches(true)),
+            CreationKind::Resource => periodic_resource_profile(item, matches(false)),
+            CreationKind::Dimension => periodic_dimension_profile(item, matches(false)),
+            CreationKind::TablePart => None,
+        },
+        "2.22" if independent_register(item) => match kind {
+            CreationKind::Resource if matches(false) => {
+                Some(DefinedTypeProfile::IndependentRegisterResource222)
+            }
+            CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
+                Some(DefinedTypeProfile::IndependentRegisterReference222)
+            }
+            CreationKind::TablePart => None,
+        },
+        "2.22"
+            if kind == CreationKind::Resource
+                && recorder_period(item) == Some(RecorderPeriod::Day) =>
+        {
+            Some(DefinedTypeProfile::DayRecorderResource222)
+        }
+        _ => None,
+    }
+}
+
 impl ProjectSession {
     pub(super) fn root_version_is(&self, version: &str) -> bool {
         self.matches_root(version, false)
@@ -451,52 +526,8 @@ impl ProjectSession {
         }
         let item = one(root, MD, tag)?;
         match (root.attribute("version")?, descriptor.kind, column_owner) {
-            ("2.20", MetadataKind::InformationRegister, None) if independent_register(item) => {
-                match kind {
-                    CreationKind::Dimension if self.root_version_is("2.20") => {
-                        Some(DefinedTypeProfile::DirectRegisterDimension220)
-                    }
-                    CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
-                    CreationKind::Resource if self.root_version_is("2.20") => {
-                        Some(DefinedTypeProfile::DirectRegisterResource220)
-                    }
-                    CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
-                    CreationKind::Attribute if self.root_version_is("2.20") => {
-                        Some(DefinedTypeProfile::DirectRegisterAttribute220)
-                    }
-                    CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
-                    CreationKind::TablePart => None,
-                }
-            }
-            ("2.20", MetadataKind::InformationRegister, None)
-                if kind == CreationKind::Attribute =>
-            {
-                periodic_attribute_profile(item, self.matches_root("2.20", true))
-            }
-            ("2.20", MetadataKind::InformationRegister, None) if kind == CreationKind::Resource => {
-                periodic_resource_profile(item, self.root_version_is("2.20"))
-            }
-            ("2.20", MetadataKind::InformationRegister, None)
-                if kind == CreationKind::Dimension =>
-            {
-                periodic_dimension_profile(item, self.root_version_is("2.20"))
-            }
-            ("2.22", MetadataKind::InformationRegister, None) if independent_register(item) => {
-                match kind {
-                    CreationKind::Resource if self.root_version_is("2.22") => {
-                        Some(DefinedTypeProfile::IndependentRegisterResource222)
-                    }
-                    CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
-                        Some(DefinedTypeProfile::IndependentRegisterReference222)
-                    }
-                    CreationKind::TablePart => None,
-                }
-            }
-            ("2.22", MetadataKind::InformationRegister, None)
-                if kind == CreationKind::Resource
-                    && recorder_period(item) == Some(RecorderPeriod::Day) =>
-            {
-                Some(DefinedTypeProfile::DayRecorderResource222)
+            (version, MetadataKind::InformationRegister, None) => {
+                register_profile(version, item, kind, |own| self.matches_root(version, own))
             }
             ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
                 if one(item, MD, "Properties")
@@ -653,7 +684,7 @@ impl ProjectSession {
         id: &ObjectId,
         profile: DefinedTypeProfile,
     ) -> Option<DefinedChoice> {
-        let spec = self.defined_spec(id, profile)?;
+        let (_, spec) = self.defined_specs(id, &[profile])?.pop()?;
         let resolved = self.resolve_reference_targets(&spec.members, profile, |target, profile| {
             target
                 .valid(profile)
@@ -676,26 +707,31 @@ impl ProjectSession {
         })
     }
 
-    /// Discover all eligible definitions with one validation per distinct target.
-    /// Source path resolution and reads stay on the session thread; the bounded
-    /// batches of independent XML validations use no shared session or cache.
-    pub(super) fn defined_choices(&self, profile: DefinedTypeProfile) -> Vec<CreationReference> {
-        if !profile.has_named_types() {
-            return Vec::new();
-        }
+    /// Parse each definition once. Member eligibility is profile-specific, but
+    /// validating each referenced descriptor only depends on the owner XML version.
+    pub(super) fn extend_defined_choices(
+        &self,
+        mut destinations: Vec<(DefinedTypeProfile, &mut Vec<CreationReference>)>,
+    ) {
+        destinations.retain(|(profile, _)| profile.has_named_types());
+        let Some(&(first, _)) = destinations.first() else {
+            return;
+        };
+        let profiles: Vec<_> = destinations.iter().map(|&(profile, _)| profile).collect();
         let specs: Vec<_> = self
             .objects
             .values()
             .filter(|object| object.kind == MetadataKind::DefinedType)
-            .filter_map(|object| self.defined_spec(&object.id, profile))
+            .filter_map(|object| self.defined_specs(&object.id, &profiles))
+            .flatten()
             .collect();
-        let members: BTreeSet<_> = specs.iter().flat_map(|spec| spec.members.iter()).collect();
-        let valid = self.resolve_reference_targets(members, profile, TargetInput::checked);
-        specs
-            .into_iter()
-            .filter(|spec| spec.members.iter().all(|member| valid.contains_key(member)))
-            .map(|spec| spec.reference)
-            .collect()
+        let members: BTreeSet<_> = specs.iter().flat_map(|(_, spec)| &spec.members).collect();
+        let valid = self.resolve_reference_targets(members, first, TargetInput::checked);
+        for (index, spec) in specs {
+            if spec.members.iter().all(|member| valid.contains_key(member)) {
+                destinations[index].1.push(spec.reference);
+            }
+        }
     }
 
     /// Both discovery and the actual plan validate the same target bytes in
@@ -735,8 +771,13 @@ impl ProjectSession {
         valid
     }
 
-    fn defined_spec(&self, id: &ObjectId, profile: DefinedTypeProfile) -> Option<DefinedSpec> {
-        if !profile.has_named_types() {
+    fn defined_specs(
+        &self,
+        id: &ObjectId,
+        profiles: &[DefinedTypeProfile],
+    ) -> Option<Vec<(usize, DefinedSpec)>> {
+        let first = profiles.first()?;
+        if !first.has_named_types() {
             return None;
         }
         let object = self.objects.get(id)?;
@@ -746,40 +787,38 @@ impl ProjectSession {
         let (location, input) = metadata_parser::descriptor_source(&self.source, id).ok()?;
         let doc = reference_descriptor(&input, &location.path, id).ok()?;
         let root = doc.root_element();
-        if root.attribute("version") != Some(profile.xml_version()) {
+        if root.attribute("version") != Some(first.xml_version()) {
             return None;
         }
         let description = type_description(root, &object.name)?;
-        let members = if primitive_for_profile(description, profile) {
-            Vec::new()
-        } else {
-            reference_members(description, profile)
-                .or_else(|| {
-                    (profile == DefinedTypeProfile::Attribute220)
-                        .then(|| {
-                            mixed_primitive_reference_members(description)
-                                .or_else(|| small_special_reference_members(description))
-                        })
-                        .flatten()
-                })?
-                .into_iter()
-                .map(|(kind, name)| (kind, name.to_owned()))
-                .collect()
-        };
-        Some(DefinedSpec {
-            reference: CreationReference {
-                object: id.clone(),
-                kind: object.kind,
-                name: object.name.clone(),
-                key: PropertyKey {
-                    namespace: Some(CFG.to_owned()),
-                    name: format!("DefinedType.{}", object.name),
+        let mut specs = Vec::new();
+        let mut hash = None;
+        for (index, &profile) in profiles.iter().enumerate() {
+            if profile.xml_version() != first.xml_version() {
+                continue;
+            }
+            let Some(members) = definition_members(description, profile) else {
+                continue;
+            };
+            specs.push((
+                index,
+                DefinedSpec {
+                    reference: CreationReference {
+                        object: id.clone(),
+                        kind: object.kind,
+                        name: object.name.clone(),
+                        key: PropertyKey {
+                            namespace: Some(CFG.to_owned()),
+                            name: format!("DefinedType.{}", object.name),
+                        },
+                    },
+                    path: location.path.clone(),
+                    snapshot: hash.get_or_insert_with(|| snapshot(&input)).clone(),
+                    members,
                 },
-            },
-            path: location.path,
-            snapshot: snapshot(&input),
-            members,
-        })
+            ));
+        }
+        Some(specs)
     }
 
     fn read_reference_target(&self, kind: MetadataKind, name: &str) -> Option<TargetInput> {
@@ -796,6 +835,29 @@ impl ProjectSession {
             input,
         })
     }
+}
+
+fn definition_members(
+    description: Node<'_, '_>,
+    profile: DefinedTypeProfile,
+) -> Option<Vec<ReferenceMember>> {
+    if primitive_for_profile(description, profile) {
+        return Some(Vec::new());
+    }
+    let members = reference_members(description, profile).or_else(|| {
+        (profile == DefinedTypeProfile::Attribute220)
+            .then(|| {
+                mixed_primitive_reference_members(description)
+                    .or_else(|| small_special_reference_members(description))
+            })
+            .flatten()
+    })?;
+    Some(
+        members
+            .into_iter()
+            .map(|(kind, name)| (kind, name.to_owned()))
+            .collect(),
+    )
 }
 
 impl TargetInput {
@@ -1857,10 +1919,14 @@ fn type_description<'a, 'i>(root: Node<'a, 'i>, expected: &str) -> Option<Node<'
     one(properties, MD, "Type")
 }
 
+fn ownership_marker(namespace: Option<&str>, name: &str) -> bool {
+    namespace == Some(MD) && matches!(name, "ObjectBelonging" | "ExtendedConfigurationObject")
+}
+
 fn has_borrowed_identity(properties: Node<'_, '_>) -> bool {
     properties.children().any(|child| {
-        child.has_tag_name((MD, "ObjectBelonging"))
-            || child.has_tag_name((MD, "ExtendedConfigurationObject"))
+        let tag = child.tag_name();
+        ownership_marker(tag.namespace(), tag.name())
     })
 }
 
@@ -2117,6 +2183,43 @@ mod tests {
             DateFractions::Time,
         ] {
             assert!(!profile.supports_register_primitive(&CreateType::Date { fractions }));
+        }
+    }
+
+    #[test]
+    fn register_discovery_uses_the_qualified_ownership_markers_of_the_expanded_root() {
+        let owner = format!(
+            r#"<MetaDataObject xmlns="{MD}" version="2.20">
+            <InformationRegister><Properties>
+                <WriteMode>Independent</WriteMode>
+                <InformationRegisterPeriodicity>Month</InformationRegisterPeriodicity>
+                <MainFilterOnPeriod>false</MainFilterOnPeriod>
+                <EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>
+                <EnableTotalsSliceLast>false</EnableTotalsSliceLast>
+            </Properties></InformationRegister></MetaDataObject>"#
+        );
+        let doc = roxmltree::Document::parse(&owner).unwrap();
+        for (marker, expected) in [
+            ("", true),
+            ("<ObjectBelonging>Adopted</ObjectBelonging>", false),
+            ("<ExtendedConfigurationObject/>", false),
+            ("<ObjectBelonging xmlns='urn:vendor'/>", true),
+        ] {
+            let xml = format!(
+                r#"<MetaDataObject xmlns="{MD}" version="2.20">
+                <Configuration uuid="11111111-1111-4111-8111-111111111111">
+                <Properties><Name>Demo</Name>{marker}</Properties>
+                </Configuration></MetaDataObject>"#
+            );
+            let configuration =
+                metadata_parser::parse(&xml, None, metadata_parser::PropertiesMode::All).unwrap();
+            let profiles = register_profiles(
+                &configuration,
+                doc.root_element(),
+                &[CreationKind::Resource, CreationKind::Attribute],
+            );
+            assert!(profiles[0].1.is_some());
+            assert_eq!(profiles[1].1.is_some(), expected, "{marker}");
         }
     }
 

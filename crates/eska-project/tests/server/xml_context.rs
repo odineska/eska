@@ -122,6 +122,8 @@ fn document_form_discovery_respects_negotiated_minor_and_write_permission() {
         (133, false, "ru"),
         (134, true, "ru"),
         (134, false, "en"),
+        (135, true, "en"),
+        (135, false, "ru"),
     ] {
         let mut client = Client::new(&dir.0, locale);
         let context = connect(&mut client, &dir, minor, writable);
@@ -138,19 +140,19 @@ fn document_form_discovery_respects_negotiated_minor_and_write_permission() {
         args["kind"] = json!("Form");
         let schema = client.request("metadata/objectSchema", &args);
         assert_context(&schema, minor, "2.20", "configured");
-        assert_eq!(schema.get("documentFormWizard").is_some(), minor == 134);
+        assert_eq!(schema.get("documentFormWizard").is_some(), minor >= 134);
         assert_eq!(
             schema["requestSchemas"]
                 .get("create-document-form")
                 .is_some(),
-            minor == 134 && writable
+            minor >= 134 && writable
         );
         assert_eq!(
             schema["operations"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("create-document-form")),
-            minor == 134 && writable
+            minor >= 134 && writable
         );
         for preset in ["card", "list"] {
             let mut query = context.clone();
@@ -159,7 +161,7 @@ fn document_form_discovery_respects_negotiated_minor_and_write_permission() {
             let direct = client.request("metadata/documentFormWizard", &query);
             assert_eq!(direct["supported"], writable);
             assert!(direct.get("requestSchemas").is_none());
-            if minor == 134 {
+            if minor >= 134 {
                 let wizard = &schema["documentFormWizard"];
                 assert_eq!(wizard["owner"], query["owner"]);
                 let row = wizard["presets"]

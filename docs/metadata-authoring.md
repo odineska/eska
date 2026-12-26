@@ -1059,10 +1059,12 @@ eska metadata common-picture-apply request.json --png ./logo.png
 
 Вызов читает один JSON-объект из stdin и возвращает один JSON-ответ в stdout.
 Проект выбирается стандартным `--project-dir`, участник workspace — полем
-`project`. При успехе ответ содержит `result`, при ошибке — `error.kind` и
-`error.details`, а код процесса ненулевой. Версия конверта — `schema_version: 1`.
-Если ошибка содержит `writeOutcomeUnknown: true`, сначала прочитайте состояние
-проекта; не повторяйте применение вслепую.
+`project`. При успехе ответ содержит `result`, при ошибке — `error` и ненулевой
+код процесса. Версия конверта — `schema_version: 1`. Для создания, правки формы
+и изменения свойства каталог описывает [переход от preview к apply](tools-preview-apply.md),
+включая схемы ответов, лимиты и действия при ошибках. При
+`error.details.writeOutcomeUnknown: true` остановитесь и проверьте состояние
+проекта. Если запись уже подтверждена, повторять её нельзя.
 
 Пример из корня уже подключённого проекта:
 
@@ -1087,6 +1089,27 @@ printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata
 `metadata.form_schema` требует `formId`. Для выбора типа дочернего элемента
 вызовите `metadata.create_schema` с обязательным `owner` и необязательным
 `kind` (`attribute`, `dimension`, `resource` или `table-part`).
+
+Для [всех видов полей одного регистра сведений](metadata-creation.md#виды-полей-регистра-за-один-запрос)
+передайте `allKinds: true` без `kind`. Это операция чтения. Она не требует
+`--allow-write`. Пример выводит только доступные для создания виды и их типы.
+
+```sh
+printf '%s\n' '{"owner":"information-register:ИсторияЦен","allKinds":true}' |
+  eska tools call metadata.create_schema |
+  jq '.result as $s | $s.kindOptions[] | select(.writable) |
+      {kind: .value, types: $s.typeSets[.typeSet]}'
+```
+
+Выберите `kind` из `availableKinds` и проверьте `referenceIds` именно его набора.
+Если `allKinds` отсутствует или равно `false`, сохраняется одиночная схема.
+У регистра без явного `kind` она описывает только ресурс. Каталог Tools
+описывает локальный CLI. Для работы со старой парой запрашивайте каждый
+вид отдельно через `kind`. Для общего ответа проверяйте наличие
+`kindRequired: true`, `kindOptions` и `typeSets` у самого результата.
+Поля создаёт
+`metadata add`. Инструмент `metadata.create_preview` относится к другой
+операции, структурному созданию объектов через `metadata.object_schema`.
 
 ```sh
 printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |

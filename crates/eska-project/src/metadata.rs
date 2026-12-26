@@ -1,7 +1,9 @@
 //! Machine-oriented property inspection and mutation using the same backend as the IDE.
 
 pub use eska_presentation::arguments::project::metadata::{MetadataArgs, localize};
-use eska_presentation::arguments::project::metadata::{MetadataCommand, OutputFormat};
+use eska_presentation::arguments::project::metadata::{
+    MetadataCommand, OutputFormat, REQUEST_LIMIT_BYTES,
+};
 
 use std::{io::Read, path::Path, process::ExitCode};
 
@@ -1773,7 +1775,7 @@ fn read_input(path: &Path, allowed: &[&str]) -> Result<Value, Value> {
 
 /// Requests and saved plans have the same bounded file/stdin input path.
 fn read_json(path: &Path) -> Result<Value, Value> {
-    read_json_limited(path, 1_048_576)
+    read_json_limited(path, REQUEST_LIMIT_BYTES)
 }
 
 /// Semantic requests stay small; multi-file display plans may use a separate documented bound.

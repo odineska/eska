@@ -229,11 +229,12 @@ impl ProjectSession {
     }
 
     pub(super) fn creation_xml_context(&self, owner: &ObjectId, snapshot: &str) -> XmlContext {
+        self.creation_context_for_version(self.indexed_version(owner, Some(snapshot)))
+    }
+
+    pub(super) fn creation_context_for_version(&self, version: XmlVersion) -> XmlContext {
         let mut context = self.object_xml_context(None, self.root_xml.clone());
-        context.set_target(
-            "objectDescriptor",
-            self.indexed_version(owner, Some(snapshot)),
-        );
+        context.set_target("objectDescriptor", version);
         context
     }
 

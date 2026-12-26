@@ -10,6 +10,34 @@ use eska_project_core::project::{
 };
 use serde_json::json;
 
+/// Exercise the real mappings without inducing a failure after publication.
+#[test]
+fn committed_refresh_errors_keep_their_operation_family() {
+    use super::{authoring, editing};
+    use eska_project_core::project::{
+        metadata_form_edit::FormEditError,
+        metadata_objects::ObjectError,
+        metadata_workspace::{PropertyEditError, WorkspaceError},
+    };
+    let refresh = || Box::new(WorkspaceError::GenerationExhausted);
+    for (failure, kind) in [
+        (
+            authoring::object_failure(ObjectError::Committed(refresh())),
+            "object_committed_refresh_required",
+        ),
+        (
+            authoring::form_failure(FormEditError::Committed(refresh())),
+            "form_committed_refresh_required",
+        ),
+        (
+            editing::failure(PropertyEditError::Committed(refresh())),
+            "property_committed_refresh_required",
+        ),
+    ] {
+        assert_eq!(failure["data"], json!({"kind":kind,"details":{}}));
+    }
+}
+
 /// Every kind, collection and module role round-trips through the public wire vocabulary.
 #[test]
 fn node_dtos_round_trip_all_kinds_and_roles() {

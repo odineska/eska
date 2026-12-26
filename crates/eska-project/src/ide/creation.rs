@@ -10,7 +10,7 @@ use super::{
 use eska_project_core::project::{
     metadata_create::{
         CreateRequest, CreationCapabilities, CreationError, CreationKind, CreationPlan,
-        CreationResult, CreationSchema, PreparedCreate,
+        CreationResult, CreationSchema, PreparedCreate, RegisterCreationSchema,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_workspace::{ProjectSession, PropertyEditError},
@@ -19,19 +19,8 @@ use serde_json::{Value, json};
 
 /// Captions enrich the existing machine vocabulary without making it depend on a locale.
 pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
-    let mut result = json!(value);
+    let mut result = labeled_capabilities(labels, value);
     result["kindOptions"] = kind_options(labels, &value.kinds);
-    if let Some(combinations) = result
-        .get_mut("sameFamilyReferenceCombinations")
-        .and_then(Value::as_array_mut)
-    {
-        for (choice, native) in combinations
-            .iter_mut()
-            .zip(&value.same_family_reference_combinations)
-        {
-            choice["caption"] = kind_caption(labels, native.kind);
-        }
-    }
     result["ownerOptions"] = json!(
         value
             .owner_kinds
@@ -39,6 +28,11 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
             .map(|kind| { json!({"value":kind,"caption":kind_caption(labels, *kind)}) })
             .collect::<Vec<_>>()
     );
+    result["fieldCaptions"] = field_captions(labels);
+    result
+}
+
+fn field_captions(labels: &Labels) -> Value {
     let properties = [
         ("name", "md", "Name"),
         ("synonym", "md", "Synonym"),
@@ -51,7 +45,7 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
         ("nonNegative", "core", "AllowedSign"),
         ("fractions", "core", "DateFractions"),
     ];
-    result["fieldCaptions"] = Value::Object(
+    Value::Object(
         properties
             .into_iter()
             .map(|(key, namespace, property)| {
@@ -61,7 +55,22 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
                 )
             })
             .collect(),
-    );
+    )
+}
+
+fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
+    let mut result = json!(value);
+    if let Some(combinations) = result
+        .get_mut("sameFamilyReferenceCombinations")
+        .and_then(Value::as_array_mut)
+    {
+        for (choice, native) in combinations
+            .iter_mut()
+            .zip(&value.same_family_reference_combinations)
+        {
+            choice["caption"] = kind_caption(labels, native.kind);
+        }
+    }
     result["dateFractions"] = json!(
         value
             .date_fractions
@@ -136,6 +145,63 @@ pub fn schema_for(
     Ok(result)
 }
 
+/// Each kind links to one complete set of constraints. A shared reference
+/// descriptor alone never grants that reference to a different field kind.
+pub fn register_schema(
+    labels: &Labels,
+    project: &ProjectSession,
+    owner: &ObjectId,
+) -> Result<Value, Value> {
+    let (schema, context) = project.register_creation_schema(owner).map_err(failure)?;
+    let mut references = serde_json::Map::new();
+    let mut sets = Vec::new();
+    let mut options = Vec::new();
+    let mut available = Vec::new();
+    for field in schema.fields {
+        let mut ids = Vec::with_capacity(field.references.len());
+        for reference in field.references {
+            references
+                .entry(reference.object.as_str())
+                .or_insert_with(|| {
+                    let mut result = json!(reference);
+                    result["caption"] = labels.type_caption(&reference.key);
+                    result
+                });
+            ids.push(reference.object);
+        }
+        let mut types = labeled_capabilities(labels, &field.capabilities);
+        if let Some(fields) = types.as_object_mut() {
+            fields.remove("ownerKinds");
+            fields.remove("kinds");
+        }
+        let set = json!({"capabilities":types,"referenceIds":ids});
+        let index = sets
+            .iter()
+            .position(|known| *known == set)
+            .unwrap_or_else(|| {
+                sets.push(set);
+                sets.len() - 1
+            });
+        if field.writable {
+            available.push(field.kind);
+        }
+        let mut option = kind_option(labels, field.kind);
+        option["writable"] = json!(field.writable);
+        option["typeSet"] = json!(index);
+        options.push(option);
+    }
+    let mut result = json!({
+        "schemaVersion":1, "owner":schema.owner, "snapshot":schema.snapshot,
+        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels),
+        "defaultKind":RegisterCreationSchema::DEFAULT_KIND, "kindRequired":true,
+        "writable":!available.is_empty(), "availableKinds":available,
+        "kindOptions":options,
+    });
+    result["typeSets"] = Value::Array(sets);
+    result["referencesById"] = Value::Object(references);
+    Ok(result)
+}
+
 /// Preview exposes computed replacements; only its typed prepared input can be applied.
 pub fn plan(value: &CreationPlan) -> Value {
     json!({
@@ -178,15 +244,19 @@ pub fn failure(value: CreationError) -> Value {
 }
 
 fn kind_options(labels: &Labels, kinds: &[CreationKind]) -> Value {
-    json!(
+    Value::Array(
         kinds
             .iter()
-            .map(|kind| json!({
-                "value":kind,"metadataKind":kind.metadata_kind(),
-                "caption":kind_caption(labels,kind.metadata_kind()),
-            }))
-            .collect::<Vec<_>>()
+            .map(|&kind| kind_option(labels, kind))
+            .collect(),
     )
+}
+
+fn kind_option(labels: &Labels, kind: CreationKind) -> Value {
+    json!({
+        "value":kind,"metadataKind":kind.metadata_kind(),
+        "caption":kind_caption(labels,kind.metadata_kind()),
+    })
 }
 
 fn kind_caption(labels: &Labels, kind: MetadataKind) -> Value {
@@ -212,6 +282,17 @@ pub(super) fn query(
         "metadata/creationSchema" => {
             let owner: ObjectId = params::decode(&args["owner"])?;
             let kind = args.get("kind").map(params::decode).transpose()?;
+            if args
+                .get("allKinds")
+                .map(params::decode::<bool>)
+                .transpose()?
+                .unwrap_or(false)
+            {
+                if kind.is_some() {
+                    return Err(error(-32602));
+                }
+                return register_schema(labels, project, &owner);
+            }
             schema_for(labels, project, &owner, kind, minor)
         }
         "metadata/previewCreate" => {

@@ -302,6 +302,29 @@ pub struct CreationSchema {
     pub languages: Vec<CreationLanguage>,
 }
 
+/// Register field discovery shares one owner snapshot across all choices.
+#[derive(Debug)]
+pub struct RegisterCreationSchema {
+    pub owner: ObjectId,
+    pub snapshot: String,
+    pub languages: Vec<CreationLanguage>,
+    pub fields: Vec<RegisterFieldSchema>,
+}
+
+impl RegisterCreationSchema {
+    /// Omitted kind on the single-schema endpoint preserves the legacy resource selection.
+    pub const DEFAULT_KIND: CreationKind = CreationKind::Resource;
+}
+
+/// Type constraints and access belong to one kind, even for the same register.
+#[derive(Debug)]
+pub struct RegisterFieldSchema {
+    pub kind: CreationKind,
+    pub writable: bool,
+    pub capabilities: CreationCapabilities,
+    pub references: Vec<CreationReference>,
+}
+
 /// Domain failures keep client presentation and human localization outside the core.
 #[derive(Debug)]
 pub enum CreationError {

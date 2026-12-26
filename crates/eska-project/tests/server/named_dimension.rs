@@ -3,6 +3,153 @@ use super::{Client, fs, json, support};
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
 const OWNER: &str = "information-register:Codes";
 
+#[test]
+fn register_field_discovery_negotiates_and_validates_the_opt_in() {
+    let stand = named_dimension_fixture();
+    for minor in [134, 135] {
+        let mut client = Client::new(&stand.0, "en");
+        let init = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"register-discovery","version":"1"},"allowPropertyEdits":true}));
+        assert_eq!(
+            init["capabilities"]["registerFieldDiscovery"].as_bool(),
+            (minor == 135).then_some(true)
+        );
+        let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER});
+        let legacy = client.request("metadata/creationSchema", &args);
+        assert_eq!(legacy["kinds"], json!(["resource"]));
+        assert!(legacy.get("typeSets").is_none());
+        for value in [
+            json!(false),
+            json!(true),
+            json!(null),
+            json!("true"),
+            json!(1),
+        ] {
+            let mut query = args.clone();
+            query["allKinds"] = value.clone();
+            if minor == 134 || !value.is_boolean() {
+                assert_eq!(
+                    client.response("metadata/creationSchema", &query)["error"]["code"],
+                    -32602
+                );
+            } else if value == false {
+                assert_eq!(client.request("metadata/creationSchema", &query), legacy);
+                query["kind"] = json!("dimension");
+                let explicit = client.request("metadata/creationSchema", &query);
+                assert_eq!(explicit["kinds"], json!(["dimension"]));
+                query.as_object_mut().unwrap().remove("allKinds");
+                assert_eq!(client.request("metadata/creationSchema", &query), explicit);
+            } else {
+                query["owner"] = json!("catalog:Goods");
+                assert_eq!(
+                    client.response("metadata/creationSchema", &query)["error"]["data"]["kind"],
+                    "creation_unsupported_owner"
+                );
+                query["owner"] = json!(OWNER);
+                query["kind"] = json!("resource");
+                assert_eq!(
+                    client.response("metadata/creationSchema", &query)["error"]["code"],
+                    -32602
+                );
+            }
+        }
+        client.finish();
+    }
+}
+
+#[test]
+fn register_field_discovery_shares_type_sets_and_preserves_per_kind_constraints() {
+    let stand = named_dimension_fixture();
+    let path = stand.0.join("src/InformationRegisters/Codes.xml");
+    let before = fs::read(&path).unwrap();
+    let mut localized = Vec::new();
+    for (locale, writable) in [("en", true), ("ru", true), ("en", false)] {
+        let mut client = Client::new(&stand.0, locale);
+        let init = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":135},"client":{"name":"register-discovery","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(init["capabilities"]["registerFieldDiscovery"], true);
+        let session = client.request("workspace/open", &json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &session["projects"][0];
+        let args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER});
+        let mut query = args.clone();
+        query["allKinds"] = json!(true);
+        let aggregate = client.request("metadata/creationSchema", &query);
+        assert_eq!(aggregate["owner"], OWNER);
+        assert_eq!(aggregate["kindRequired"], true);
+        assert_eq!(aggregate["defaultKind"], "resource");
+        assert_eq!(aggregate["writable"], writable);
+        let options = aggregate["kindOptions"].as_array().unwrap();
+        assert_eq!(options.len(), 3);
+        let available: Vec<_> = options
+            .iter()
+            .filter(|option| option["writable"] == true)
+            .map(|option| option["value"].clone())
+            .collect();
+        assert_eq!(aggregate["availableKinds"], json!(available));
+        assert_eq!(available.len(), if writable { 3 } else { 0 });
+        let sets = aggregate["typeSets"].as_array().unwrap();
+        assert!(!sets.is_empty() && sets.len() < options.len());
+        for (index, set) in sets.iter().enumerate() {
+            assert!(!sets[..index].contains(set));
+        }
+        let references = aggregate["referencesById"].as_object().unwrap();
+        for kind in ["dimension", "resource", "attribute"] {
+            let option = options
+                .iter()
+                .find(|option| option["value"] == kind)
+                .unwrap();
+            assert_eq!(option["writable"], writable);
+            let mut query = args.clone();
+            query["kind"] = json!(kind);
+            let separate = client.request("metadata/creationSchema", &query);
+            for field in ["owner", "snapshot", "xmlContext", "languages"] {
+                assert_eq!(aggregate[field], separate[field], "{kind}: {field}");
+            }
+            assert_eq!(
+                option["metadataKind"],
+                separate["kindOptions"][0]["metadataKind"]
+            );
+            assert_eq!(option["caption"], separate["kindOptions"][0]["caption"]);
+            let index = usize::try_from(option["typeSet"].as_u64().unwrap()).unwrap();
+            let set = &sets[index];
+            let mut expected_caps = separate["capabilities"].clone();
+            assert_eq!(aggregate["fieldCaptions"], expected_caps["fieldCaptions"]);
+            for field in [
+                "kinds",
+                "kindOptions",
+                "ownerKinds",
+                "ownerOptions",
+                "fieldCaptions",
+            ] {
+                expected_caps.as_object_mut().unwrap().remove(field);
+            }
+            assert_eq!(set["capabilities"], expected_caps);
+            let resolved: Vec<_> = set["referenceIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| references[id.as_str().unwrap()].clone())
+                .collect();
+            assert_eq!(json!(resolved), separate["references"]);
+            let storage = set["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "valueStorage");
+            assert_eq!(storage, kind != "dimension");
+        }
+        if writable {
+            let mut preview = args;
+            preview["request"] = json!({"owner":OWNER,"snapshot":aggregate["snapshot"],"kind":"dimension","name":"Stored","types":[{"kind":"valueStorage"}]});
+            assert!(client.response("metadata/previewCreate", &preview)["error"].is_object());
+            localized.push(aggregate);
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        client.finish();
+    }
+    assert_eq!(localized[0], localized[1]);
+}
+
 fn descriptor(tag: &str, uuid: &str, name: &str, properties: &str, children: &str) -> String {
     format!(
         "<MetaDataObject xmlns='{MD}' xmlns:v8='http://v8.1c.ru/8.1/data/core' xmlns:cfg='http://v8.1c.ru/8.1/data/enterprise/current-config' version='2.20'><{tag} uuid='{uuid}'><Properties><Name>{name}</Name>{properties}</Properties><ChildObjects>{children}</ChildObjects></{tag}></MetaDataObject>"

@@ -9,9 +9,9 @@ use crate::project::{
     metadata_create::{
         self, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationIdentity,
         CreationKind, CreationLanguage, CreationPlan, CreationReference, CreationResult,
-        CreationSchema, PreparedCreate,
+        CreationSchema, PreparedCreate, RegisterCreationSchema, RegisterFieldSchema,
     },
-    metadata_edit::{EditError, snapshot, types},
+    metadata_edit::{EditError, snapshot, snapshot_digest, types},
     metadata_model::{MetadataKind, MetadataValue, ObjectId, PropertyKey},
     metadata_parser::{self, LoadError, PropertiesMode},
     metadata_rename::transaction::Guard,
@@ -31,6 +31,59 @@ impl ProjectSession {
         let mut current = self.creation_current()?;
         let schema = current.creation_schema_current(owner, true, kind)?;
         let context = current.creation_xml_context(owner, &schema.snapshot);
+        Ok((schema, context))
+    }
+
+    /// Inspect every register field kind in one fresh session without allocating identities.
+    ///
+    /// # Errors
+    /// Rejects undeclared owners, non-registers, extensions and inconsistent source snapshots.
+    pub fn register_creation_schema(
+        &self,
+        owner: &ObjectId,
+    ) -> Result<(RegisterCreationSchema, super::XmlContext), CreationError> {
+        let mut current = self.creation_current()?;
+        let root = current.source.root().id().clone();
+        let configuration = current.load(&root, PropertiesMode::All)?;
+        let object = current.reveal_declared_object(owner)?;
+        if object.kind != MetadataKind::InformationRegister
+            || object.parent.is_some()
+            || current.project().configuration().project_type() != ProjectType::Configuration
+        {
+            return Err(CreationError::UnsupportedOwner(object.kind));
+        }
+        let (location, input) = current.editing_source(owner)?;
+        let snapshot = snapshot(&input);
+        if current
+            .fingerprints
+            .get(&location.path)
+            .is_none_or(|digest| snapshot_digest(digest) != snapshot)
+        {
+            return Err(WorkspaceError::SourceChanged(location.path).into());
+        }
+        let descriptor = reference_descriptor(&input, &location.path, owner)?;
+        let target = descriptor.root_element();
+        let profiles = defined_type::register_profiles(
+            &configuration,
+            target,
+            metadata_create::kinds_for_owner(object.kind),
+        );
+        let writable = current.creation_access(
+            owner,
+            &location.path,
+            profiles.iter().any(|(_, profile)| profile.is_some()),
+        )?;
+        let fields = current.register_fields(&profiles, writable, true);
+        let schema = RegisterCreationSchema {
+            owner: owner.clone(),
+            snapshot,
+            languages: current.creation_languages()?,
+            fields,
+        };
+        current.verify_source(&root)?;
+        current.verify_source(owner)?;
+        let context = current
+            .creation_context_for_version(super::XmlVersion::observed(target.attribute("version")));
         Ok((schema, context))
     }
 
@@ -168,17 +221,13 @@ impl ProjectSession {
         requested_kind: Option<CreationKind>,
     ) -> Result<CreationSchema, CreationError> {
         let object = self.reveal_declared_object(owner)?;
+        let register_field = object.kind == MetadataKind::InformationRegister;
+        let selected = requested_kind
+            .or_else(|| register_field.then_some(RegisterCreationSchema::DEFAULT_KIND));
         let kinds: Vec<_> = metadata_create::kinds_for_owner(object.kind)
             .iter()
             .copied()
-            .filter(|kind| {
-                requested_kind.map_or(
-                    *kind != CreationKind::Dimension
-                        && !(object.kind == MetadataKind::InformationRegister
-                            && *kind == CreationKind::Attribute),
-                    |requested| *kind == requested,
-                )
-            })
+            .filter(|kind| selected.is_none_or(|requested| *kind == requested))
             .collect();
         if kinds.is_empty()
             || self.project().configuration().project_type() == ProjectType::Extension
@@ -195,63 +244,42 @@ impl ProjectSession {
             }
         }
         let (location, input) = self.editing_source(owner)?;
-        let source_path = self.project().source().join(&location.path);
-        let lease_available = match SourceLease::check(self.project().root(), &source_path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
-            Err(error) => return Err(EditError::Io(error).into()),
-        };
-        let register_field = object.kind == MetadataKind::InformationRegister;
-        let defined_profile = (register_field
+        let kind = selected.unwrap_or(CreationKind::Attribute);
+        let profile = if register_field
             || include_defined_types
-            || requested_kind == Some(CreationKind::Attribute))
-        .then(|| {
-            self.defined_type_profile(
-                owner,
-                &input,
-                requested_kind.unwrap_or(if register_field {
-                    CreationKind::Resource
-                } else {
-                    CreationKind::Attribute
-                }),
-            )
-        })
-        .flatten();
-        let mut writable = (!register_field || defined_profile.is_some())
-            && lease_available
-            && self.can_edit(owner, &location.path)?
-            && !std::fs::metadata(self.project().source().join(&location.path))
-                .map_err(EditError::Io)?
-                .permissions()
-                .readonly();
-        let mut references =
-            self.creation_direct_references(register_field, writable, defined_profile);
-        if writable
-            && include_defined_types
-            && let Some(profile) = defined_profile
+            || requested_kind == Some(CreationKind::Attribute)
         {
-            references.extend(self.defined_choices(profile));
-        }
-        let mut capabilities = metadata_create::capabilities();
-        if requested_kind == Some(CreationKind::Dimension)
-            || (register_field && requested_kind == Some(CreationKind::Attribute))
-        {
-            capabilities.kinds.clone_from(&kinds);
-        }
-        if register_field
-            && !Self::configure_register_creation_types(&mut capabilities, defined_profile)
-        {
-            writable &= !include_defined_types || !references.is_empty();
-        }
-        if !register_field
-            && kinds.contains(&CreationKind::Attribute)
-            && defined_profile == Some(defined_type::DefinedTypeProfile::Attribute220)
-            && self.root_version_is("2.20")
-        {
-            defined_type::DefinedTypeProfile::Attribute220
-                .configure_special_primitives(&mut capabilities);
-        }
-        let languages = self.creation_languages()?;
+            self.defined_type_profile(owner, &input, kind)
+        } else {
+            None
+        };
+        let writable =
+            self.creation_access(owner, &location.path, !register_field || profile.is_some())?;
+        let (capabilities, references, writable) = if register_field {
+            // The legacy selector always resolves to a single register field.
+            let field = self
+                .register_fields(&[(kind, profile)], writable, include_defined_types)
+                .pop()
+                .ok_or(CreationError::UnsupportedOwner(object.kind))?;
+            (field.capabilities, field.references, field.writable)
+        } else {
+            let mut references: Vec<_> = self.creation_references().collect();
+            if writable
+                && include_defined_types
+                && let Some(profile) = profile
+            {
+                self.extend_defined_choices(vec![(profile, &mut references)]);
+            }
+            let mut capabilities = metadata_create::capabilities();
+            if kinds.contains(&CreationKind::Attribute)
+                && profile == Some(defined_type::DefinedTypeProfile::Attribute220)
+                && self.root_version_is("2.20")
+            {
+                defined_type::DefinedTypeProfile::Attribute220
+                    .configure_special_primitives(&mut capabilities);
+            }
+            (capabilities, references, writable)
+        };
         Ok(CreationSchema {
             owner: owner.clone(),
             snapshot: snapshot(&input),
@@ -259,15 +287,90 @@ impl ProjectSession {
             capabilities,
             kinds,
             references,
-            languages,
+            languages: self.creation_languages()?,
         })
     }
 
-    /// Returns whether the exact register profile has direct type choices.
+    fn creation_access(
+        &mut self,
+        owner: &ObjectId,
+        path: &Path,
+        supported: bool,
+    ) -> Result<bool, CreationError> {
+        let source_path = self.project().source().join(path);
+        match SourceLease::check(self.project().root(), &source_path) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+            Err(error) => return Err(EditError::Io(error).into()),
+        }
+        Ok(supported
+            && self.can_edit(owner, path)?
+            && !std::fs::metadata(source_path)
+                .map_err(EditError::Io)?
+                .permissions()
+                .readonly())
+    }
+
+    fn register_fields(
+        &self,
+        profiles: &[(CreationKind, Option<defined_type::DefinedTypeProfile>)],
+        writable: bool,
+        include_defined_types: bool,
+    ) -> Vec<RegisterFieldSchema> {
+        let mut fields: Vec<_> = profiles
+            .iter()
+            .map(|&(kind, profile)| {
+                let mut capabilities = metadata_create::capabilities();
+                if kind != CreationKind::Resource {
+                    capabilities.kinds = vec![kind];
+                }
+                Self::configure_register_creation_types(&mut capabilities, profile);
+                RegisterFieldSchema {
+                    kind,
+                    writable: writable && profile.is_some(),
+                    capabilities,
+                    references: Vec::new(),
+                }
+            })
+            .collect();
+        if writable {
+            if profiles
+                .iter()
+                .any(|(_, profile)| profile.is_some_and(|p| !p.direct_reference_kinds().is_empty()))
+            {
+                for reference in self.creation_references() {
+                    for (field, (_, profile)) in fields.iter_mut().zip(profiles) {
+                        if profile
+                            .is_some_and(|p| p.supports_direct_field_reference(reference.kind))
+                        {
+                            field.references.push(reference.clone());
+                        }
+                    }
+                }
+            }
+            if include_defined_types {
+                self.extend_defined_choices(
+                    profiles
+                        .iter()
+                        .zip(&mut fields)
+                        .filter_map(|(&(_, profile), field)| {
+                            Some((profile?, &mut field.references))
+                        })
+                        .collect(),
+                );
+                for field in &mut fields {
+                    field.writable &= !field.capabilities.primitive_types.is_empty()
+                        || !field.references.is_empty();
+                }
+            }
+        }
+        fields
+    }
+
     fn configure_register_creation_types(
         capabilities: &mut CreationCapabilities,
         profile: Option<defined_type::DefinedTypeProfile>,
-    ) -> bool {
+    ) {
         if let Some(profile) = profile.filter(|profile| profile.has_full_primitive_set()) {
             profile.configure_direct_primitives(capabilities);
         } else {
@@ -278,40 +381,16 @@ impl ProjectSession {
                 profile.is_some_and(|profile| profile.supports_register_primitive(&choice.default))
             });
             if capabilities.primitive_types.is_empty() {
-                return false;
+                return;
             }
             if capabilities.number_qualifiers.is_empty() {
                 capabilities.limits.number_digits_min = 1;
             }
             capabilities.string_fixed_supported = false;
         }
-        true
     }
 
-    fn creation_direct_references(
-        &self,
-        register_field: bool,
-        writable: bool,
-        profile: Option<defined_type::DefinedTypeProfile>,
-    ) -> Vec<CreationReference> {
-        if !register_field {
-            return self.creation_references();
-        }
-        let kinds = profile.map_or(
-            &[][..],
-            defined_type::DefinedTypeProfile::direct_reference_kinds,
-        );
-        if !writable || kinds.is_empty() {
-            return Vec::new();
-        }
-        // Use the root index; validate only the selected target on the exact plan bytes.
-        self.creation_references()
-            .into_iter()
-            .filter(|reference| kinds.contains(&reference.kind))
-            .collect()
-    }
-
-    fn creation_references(&self) -> Vec<CreationReference> {
+    fn creation_references(&self) -> impl Iterator<Item = CreationReference> {
         self.objects
             .values()
             .filter(|object| object.parent.is_none())
@@ -329,7 +408,6 @@ impl ProjectSession {
                     },
                 })
             })
-            .collect()
     }
 
     fn creation_languages(&self) -> Result<Vec<CreationLanguage>, CreationError> {

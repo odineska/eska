@@ -544,9 +544,11 @@ CatalogRef. Корень реальной бухгалтерии прочита�
 {"schemaVersion":1,"objectId":"catalog:Товары","newName":"Номенклатура"}
 ```
 
-Ответ содержит `applyAvailable` (нет блокирующих `issues`) и `plan`: исходный/новый ID, UUID, имена,
-SHA-256 снимка источников, `files` с заменами и сомнительными вхождениями,
-`moves` для descriptor/payload и `issues`. Координаты замен — UTF-8 байты
+Ответ содержит `requestSchemas["rename-apply"]` — самостоятельную JSON Schema
+Draft 2020-12 для входа `rename-apply`, `applyAvailable` (нет блокирующих
+`issues`) и `plan` с исходным и новым ID, UUID, именами,
+SHA-256 снимка источников, списком `files` с заменами и сомнительными вхождениями,
+перемещениями `moves` и проблемами `issues`. Координаты замен — UTF-8 байты
 исходного файла; `before`/`after` содержат исходный и предлагаемый XML-текст.
 Снимок учитывает содержимое всех исходных файлов и состав каталогов, включая
 добавленные файлы и бинарные payload. Git internals, `.eska` и каталог
@@ -608,7 +610,11 @@ UTF-16 единиц, буква/подчёркивание в начале, да
 {"schemaVersion":1,"objectId":"catalog:Товары","newName":"Номенклатура","snapshot":"<plan.snapshot>","reviewedUncertain":true}
 ```
 
-`snapshot` должен совпадать с preview. `reviewedUncertain:true` подтверждает,
+Передавайте отдельный запрос по `result.requestSchemas["rename-apply"]`.
+Обязательны все пять полей из примера, дополнительные поля отклоняются.
+`snapshot` копируется из `result.plan.snapshot`.
+`reviewedUncertain` принимает только логическое значение JSON. Пропуск, `null`
+или строка дают `invalid_request`. `reviewedUncertain:true` подтверждает,
 что вызывающий просмотрел сомнительные места; они остаются без изменения.
 Если таких мест нет, допустимо `false`. Все `issues` блокируют запись.
 Клиент не может передавать собственные пути, XML или диапазоны замены.
