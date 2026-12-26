@@ -572,17 +572,21 @@ fn check_opaque_form_property(root: &std::path::Path, path: &std::path::Path, fo
 }
 
 #[test]
-fn tools_periodic_attribute_boolean_and_number_and_chart_discovery_matches_verified_profiles() {
+fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verified_profiles() {
     let dir = support::TestDir::new();
     std::fs::write(dir.0.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
     let source = dir.0.join("src");
     std::fs::create_dir_all(source.join("InformationRegisters")).unwrap();
-    let configuration = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects><InformationRegister>Codes</InformationRegister><ChartOfCharacteristicTypes>Properties</ChartOfCharacteristicTypes></ChildObjects></Configuration></MetaDataObject>";
+    let configuration = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Demo</Name></Properties><ChildObjects><InformationRegister>Codes</InformationRegister><ChartOfCharacteristicTypes>Properties</ChartOfCharacteristicTypes><Enum>States</Enum></ChildObjects></Configuration></MetaDataObject>";
     std::fs::write(source.join("Configuration.xml"), configuration).unwrap();
     std::fs::create_dir(source.join("ChartsOfCharacteristicTypes")).unwrap();
     let chart = source.join("ChartsOfCharacteristicTypes/Properties.xml");
     let chart_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><ChartOfCharacteristicTypes uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Properties</Name></Properties><ChildObjects/></ChartOfCharacteristicTypes></MetaDataObject>";
     std::fs::write(&chart, chart_xml).unwrap();
+    std::fs::create_dir_all(source.join("Enums")).unwrap();
+    let enumeration = source.join("Enums/States.xml");
+    let enum_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Enum uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>States</Name></Properties><ChildObjects/></Enum></MetaDataObject>";
+    std::fs::write(&enumeration, enum_xml).unwrap();
     let owner = source.join("InformationRegisters/Codes.xml");
     for (mode, period, main, supported) in [
         ("Independent", "Day", false, true),
@@ -658,10 +662,8 @@ fn tools_periodic_attribute_boolean_and_number_and_chart_discovery_matches_verif
         } else {
             assert!(caps.get("numberQualifiers").is_none());
         }
-        assert_chart_choice(
-            &schema["result"]["references"],
-            (mode, period, main) == ("RecorderSubordinate", "RecorderPosition", false),
-        );
+        assert_periodic_reference(&schema["result"]["references"], mode, period, main);
+        assert_eq!(std::fs::read_to_string(&enumeration).unwrap(), enum_xml);
         assert_eq!(std::fs::read_to_string(&chart).unwrap(), chart_xml);
         assert_eq!(std::fs::read_to_string(&owner).unwrap(), xml);
         assert_eq!(
@@ -671,20 +673,25 @@ fn tools_periodic_attribute_boolean_and_number_and_chart_discovery_matches_verif
     }
 }
 
-fn assert_chart_choice(references: &Value, allowed: bool) {
+fn assert_periodic_reference(references: &Value, mode: &str, period: &str, main: bool) {
     let references = references.as_array().unwrap();
-    assert_eq!(references.len(), usize::from(allowed));
-    if allowed {
-        assert_eq!(
-            references[0]["object"],
-            "chart-of-characteristic-types:Properties"
-        );
-        assert_eq!(
-            references[0]["key"],
-            json!({
-                "namespace":"http://v8.1c.ru/8.1/data/enterprise/current-config",
-                "name":"ChartOfCharacteristicTypesRef.Properties"
-            })
-        );
-    }
+    let (object, name) = match (mode, period, main) {
+        ("RecorderSubordinate", "RecorderPosition", false) => (
+            "chart-of-characteristic-types:Properties",
+            "ChartOfCharacteristicTypesRef.Properties",
+        ),
+        ("Independent", "Second", false)
+        | ("Independent", "Day", _)
+        | ("Independent", "Month", true) => ("enum:States", "EnumRef.States"),
+        _ => {
+            assert!(references.is_empty(), "{mode} {period} main={main}");
+            return;
+        }
+    };
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0]["object"], object);
+    assert_eq!(
+        references[0]["key"],
+        json!({"namespace":"http://v8.1c.ru/8.1/data/enterprise/current-config","name":name})
+    );
 }

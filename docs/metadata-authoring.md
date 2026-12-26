@@ -1011,8 +1011,9 @@ printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
 возьмите `digits`, `fractionDigits` и `nonNegative` из одной записи
 `capabilities.numberQualifiers`. Для [ссылки на план видов характеристик](metadata-coverage.md#ссылка-на-пвх-в-реквизите-периодического-регистра)
 проверьте `writable` и возьмите `chart-of-characteristic-types:Имя` из
-`references[].object` результата `metadata.create_schema`. Для просмотра и применения
-плана дочернего элемента используйте [`metadata add`](metadata-creation.md).
+`references[].object` результата `metadata.create_schema`. Для [перечисления](metadata-coverage.md#ссылка-на-перечисление-в-реквизите-периодического-регистра)
+так же проверьте `writable` и найдите `enum:Имя` в этом списке. Для просмотра
+и применения плана дочернего элемента используйте [`metadata add`](metadata-creation.md).
 
 Создание объекта верхнего уровня выполняется в два вызова.
 Вход для `metadata.create_preview` берётся

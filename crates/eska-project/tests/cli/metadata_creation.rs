@@ -8288,64 +8288,63 @@ fn periodic_attribute_catalog_reference_guards_owner_root_target_and_saved_plan(
     assert_eq!(fs::read_to_string(&catalog).unwrap(), target);
 }
 
-fn declare_properties_chart(root: &TestDir) -> std::path::PathBuf {
+fn declare_properties_reference(root: &TestDir, tag: &str, folder: &str) -> std::path::PathBuf {
     let source = root.0.join("src");
     let config = source.join("Configuration.xml");
     fs::write(
         &config,
         fs::read_to_string(&config).unwrap().replace(
             "</ChildObjects>",
-            "<ChartOfCharacteristicTypes>Properties</ChartOfCharacteristicTypes></ChildObjects>",
+            &format!("<{tag}>Properties</{tag}></ChildObjects>"),
         ),
     )
     .unwrap();
-    fs::create_dir(source.join("ChartsOfCharacteristicTypes")).unwrap();
-    let chart = source.join("ChartsOfCharacteristicTypes/Properties.xml");
-    fs::write(
-        &chart,
-        descriptor("ChartOfCharacteristicTypes", "Properties", 10, "", ""),
-    )
-    .unwrap();
-    chart
+    fs::create_dir(source.join(folder)).unwrap();
+    let file = source.join(folder).join("Properties.xml");
+    fs::write(&file, descriptor(tag, "Properties", 10, "", "")).unwrap();
+    file
 }
 
 #[test]
 fn periodic_attribute_characteristic_reference_requires_the_declared_own_chart() {
-    const ID: &str = "chart-of-characteristic-types:Properties";
+    check_periodic_attribute_reference(
+        "RecorderSubordinate",
+        "RecorderPosition",
+        "ChartOfCharacteristicTypes",
+        "ChartsOfCharacteristicTypes",
+        "chart-of-characteristic-types:Properties",
+    );
+}
+
+#[test]
+fn periodic_attribute_enum_reference_requires_the_declared_own_enum() {
+    check_periodic_attribute_reference("Independent", "Second", "Enum", "Enums", "enum:Properties");
+}
+
+fn check_periodic_attribute_reference(mode: &str, period: &str, tag: &str, folder: &str, id: &str) {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
     let before = periodic_attribute_xml(
         &fs::read_to_string(&owner).unwrap(),
-        "RecorderSubordinate",
-        "RecorderPosition",
+        mode,
+        period,
         [false; 3],
     );
     fs::write(&owner, &before).unwrap();
     let config = root.0.join("src/Configuration.xml");
     let undeclared = fs::read_to_string(&config).unwrap();
-    let chart = declare_properties_chart(&root);
-    let target = fs::read_to_string(&chart).unwrap();
+    let file = declare_properties_reference(&root, tag, folder);
+    let target = fs::read_to_string(&file).unwrap();
     let declaration = fs::read_to_string(&config).unwrap();
-    let args = direct_register_args("attribute", &["--type", "reference", "--reference", ID]);
+    let reference = ["--type", "reference", "--reference", id];
+    let args = direct_register_args("attribute", &reference);
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let plan = json_output(&root, "ru", &args, None, true);
-    let prepared = &plan["result"]["prepared"];
-    let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
-    assert_eq!(snapshots.len(), 1);
-    assert_eq!(
-        snapshots[ID],
-        eska_project_core::project::metadata_edit::snapshot(&target)
-    );
-    assert!(prepared.get("definedTypeSnapshot").is_none());
-    let mut stripped = plan.clone();
-    stripped["result"]["prepared"]["referenceSnapshots"] = json!({});
-    json_output(&root, "en", &apply, Some(&stripped), false);
-    fs::remove_file(&chart).unwrap();
-    json_output(&root, "ru", &args, None, false);
-    json_output(&root, "en", &apply, Some(&plan), false);
-    fs::write(&chart, &target).unwrap();
+    check_reference_target_snapshot(&root, &file, &target, id, &args, &apply, &plan);
     assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    let manifest = root.0.join("eska.toml");
     for (path, invalid) in [
+        (&manifest, "[project]\ntype='extension'\n".to_owned()),
         (&config, undeclared),
         (&config, declaration.replace("2.20", "2.22")),
         (
@@ -8355,21 +8354,26 @@ fn periodic_attribute_characteristic_reference_requires_the_declared_own_chart()
                 "<ExtendedConfigurationObject/></Properties>",
             ),
         ),
-        (&chart, target.replace("2.20", "2.22")),
+        (&file, target.replace("2.20", "2.22")),
+        (&file, target.replace(tag, "Catalog")),
+        (&file, target.replace(">Properties<", ">Other<")),
         (
-            &chart,
-            target.replace("ChartOfCharacteristicTypes", "Catalog"),
-        ),
-        (&chart, target.replace(">Properties<", ">Other<")),
-        (
-            &chart,
+            &file,
             target.replace(
                 "</Properties>",
                 "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
             ),
         ),
         (&owner, before.replace("2.20", "2.22")),
-        (&owner, before.replace("RecorderPosition", "Day")),
+        (
+            &owner,
+            before.replacen(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+                1,
+            ),
+        ),
+        (&owner, before.replace(period, "Quarter")),
         (
             &owner,
             before.replace(
@@ -8391,16 +8395,57 @@ fn periodic_attribute_characteristic_reference_requires_the_declared_own_chart()
         fs::write(path, original).unwrap();
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
-    for kind in ["resource", "dimension"] {
-        let other = direct_register_args(kind, &["--type", "reference", "--reference", ID]);
-        json_output(&root, "ru", &other, None, false);
+    if tag == "ChartOfCharacteristicTypes" {
+        for kind in ["resource", "dimension"] {
+            let other = direct_register_args(kind, &reference);
+            json_output(&root, "ru", &other, None, false);
+        }
+    }
+    for (key, value) in [("indexing", "Index"), ("fillChecking", "ShowError")] {
+        let mut changed = plan.clone();
+        changed["result"]["prepared"]["request"][key] = json!(value);
+        let rejected = json_output(&root, "en", &apply, Some(&changed), false);
+        assert_eq!(rejected["error"]["kind"], "creation_input_invalid");
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
     apply_periodic_attribute(&root, &owner, &before, &plan, None);
     let published = fs::read(&owner).unwrap();
     json_output(&root, "ru", &apply, Some(&plan), false);
     assert_eq!(fs::read(&owner).unwrap(), published);
-    assert_eq!(fs::read_to_string(chart).unwrap(), target);
+    assert_eq!(fs::read_to_string(file).unwrap(), target);
     assert_eq!(fs::read_to_string(config).unwrap(), declaration);
+}
+
+fn check_reference_target_snapshot(
+    root: &TestDir,
+    file: &std::path::Path,
+    target: &str,
+    id: &str,
+    args: &[&str],
+    apply: &[&str],
+    plan: &Value,
+) {
+    let prepared = &plan["result"]["prepared"];
+    let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[id],
+        eska_project_core::project::metadata_edit::snapshot(target)
+    );
+    assert!(prepared.get("definedTypeSnapshot").is_none());
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"] = json!({});
+    let rejected = json_output(root, "en", apply, Some(&stripped), false);
+    assert_eq!(rejected["error"]["kind"], "property_conflict");
+    let stale = format!("{target}<!-- stale target -->");
+    fs::write(file, &stale).unwrap();
+    let rejected = json_output(root, "en", apply, Some(plan), false);
+    assert_eq!(rejected["error"]["kind"], "property_conflict");
+    assert_eq!(fs::read_to_string(file).unwrap(), stale);
+    fs::remove_file(file).unwrap();
+    json_output(root, "ru", args, None, false);
+    json_output(root, "en", apply, Some(plan), false);
+    fs::write(file, target).unwrap();
 }
 
 #[test]
@@ -8417,7 +8462,11 @@ fn periodic_attribute_catalog_references_reject_named_and_compound_types() {
     );
     fs::write(&owner, &before).unwrap();
     declare_reference_members(&root, 1);
-    declare_properties_chart(&root);
+    declare_properties_reference(
+        &root,
+        "ChartOfCharacteristicTypes",
+        "ChartsOfCharacteristicTypes",
+    );
     for id in [
         "document:Sale",
         "enum:Status",
@@ -8590,7 +8639,14 @@ fn apply_periodic_attribute(
         assert!(field.contains("<v8:Type>xs:dateTime</v8:Type>"));
         assert!(field.contains(&format!("<v8:DateFractions>{token}</v8:DateFractions>")));
     } else if field_type["kind"] == "reference" {
-        assert!(field.contains("<v8:Type>cfg:ChartOfCharacteristicTypesRef.Properties</v8:Type>"));
+        let token = match field_type["object"].as_str().unwrap() {
+            "enum:Properties" => "EnumRef.Properties",
+            "chart-of-characteristic-types:Properties" => {
+                "ChartOfCharacteristicTypesRef.Properties"
+            }
+            other => panic!("unexpected reference {other}"),
+        };
+        assert!(field.contains(&format!("<v8:Type>cfg:{token}</v8:Type>")));
         assert!(!field.contains("Qualifiers"));
     } else if field_type["kind"] == "number" {
         let number = field_type;
@@ -9087,4 +9143,92 @@ fn periodic_attribute_numbers_reject_unverified_qualifiers_and_changed_plans() {
         json_output(&root, "ru", &args, None, false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), xml);
     }
+}
+
+#[test]
+fn periodic_attribute_enum_references_apply_only_exact_verified_profiles() {
+    for (mode, period, flags, allowed) in [
+        ("Independent", "Second", [false, false, false], true),
+        ("Independent", "Day", [true, false, false], true),
+        ("Independent", "Month", [true, false, false], true),
+        ("Independent", "Day", [false, false, false], true),
+        ("Independent", "Month", [false, false, false], false),
+        ("Independent", "Second", [true, false, false], false),
+        ("Independent", "Quarter", [true, false, false], false),
+        ("Independent", "Year", [true, false, false], false),
+        ("Independent", "Second", [false, true, false], false),
+        ("Independent", "Second", [false, false, true], false),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            [false, false, false],
+            false,
+        ),
+    ] {
+        let root = fixture();
+        let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+        let before =
+            periodic_attribute_xml(&fs::read_to_string(&owner).unwrap(), mode, period, flags);
+        fs::write(&owner, &before).unwrap();
+        declare_properties_reference(&root, "Enum", "Enums");
+        let args = direct_register_args(
+            "attribute",
+            &["--type", "reference", "--reference", "enum:Properties"],
+        );
+        let plan = json_output(&root, "ru", &args, None, allowed);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        if allowed {
+            apply_periodic_attribute(&root, &owner, &before, &plan, None);
+        }
+    }
+}
+
+#[test]
+fn periodic_attribute_enum_reference_respects_readonly_owner_after_preview() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    declare_properties_reference(&root, "Enum", "Enums");
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Day",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let args = direct_register_args(
+        "attribute",
+        &["--type", "reference", "--reference", "enum:Properties"],
+    );
+    let plan = json_output(&root, "en", &args, None, true);
+    let permissions = fs::metadata(&owner).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&owner, readonly).unwrap();
+    let schema = json_output(
+        &root,
+        "ru",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            "attribute",
+            "--format",
+            "json",
+        ],
+        None,
+        true,
+    );
+    assert_eq!(schema["result"]["writable"], false);
+    assert_eq!(schema["result"]["references"], json!([]));
+    json_output(&root, "en", &args, None, false);
+    json_output(
+        &root,
+        "ru",
+        &["add", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        false,
+    );
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    fs::set_permissions(&owner, permissions).unwrap();
 }

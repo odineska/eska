@@ -1593,25 +1593,27 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
                 named_catalog_pair: true,
                 variable_string: root_220,
                 boolean: root_220,
+                direct_references: if root_220 { &[MetadataKind::Enum] } else { &[] },
                 numbers: if root_220 { SECOND } else { &[] },
                 dates: if root_220 {
                     &[DateFractions::DateTime]
                 } else {
                     &[]
                 },
-                ..PeriodicAttributeTypes::default()
             }
         }
         _ if !root_220 => return None,
         ("Independent", "Second", "true", "false", "false") => string,
         ("Independent", "Month", "true", "false", "false") => PeriodicAttributeTypes {
             boolean: true,
+            direct_references: &[MetadataKind::Enum],
             dates: &[DateFractions::Date],
             numbers: MONTH,
             ..string
         },
         ("Independent", "Day", "false", "false", "false") => PeriodicAttributeTypes {
             boolean: true,
+            direct_references: &[MetadataKind::Enum],
             dates: &[DateFractions::Date],
             ..string
         },
@@ -1621,9 +1623,10 @@ fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<Defi
         },
         ("Independent", "Day", "true", "false", "false") => PeriodicAttributeTypes {
             boolean: true,
+            direct_references: &[MetadataKind::Catalog, MetadataKind::Enum],
             dates: &[DateFractions::DateTime],
             numbers: DAY,
-            ..string_and_catalog
+            ..string
         },
         ("RecorderSubordinate", "RecorderPosition", "false", "false", "false") => {
             PeriodicAttributeTypes {
@@ -2101,7 +2104,7 @@ mod tests {
     }
 
     #[test]
-    fn periodic_attribute_boolean_and_chart_references_require_exact_profiles() {
+    fn periodic_attribute_boolean_and_references_require_exact_profiles() {
         for (mode, period, main, allowed) in [
             ("Independent", "Day", false, true),
             ("Independent", "Day", true, true),
@@ -2110,6 +2113,7 @@ mod tests {
             ("Independent", "Second", false, true),
             ("Independent", "Second", true, false),
             ("Independent", "Quarter", true, false),
+            ("Independent", "Year", false, false),
             ("Independent", "RecorderPosition", false, false),
             ("RecorderSubordinate", "RecorderPosition", false, true),
             ("RecorderSubordinate", "RecorderPosition", true, false),
@@ -2134,6 +2138,19 @@ mod tests {
                     assert_eq!(
                         profile.is_some_and(|p| p.supports_register_primitive(&CreateType::Boolean {})),
                         root_220 && allowed && !first && !last,
+                        "{xml}, root_220={root_220}"
+                    );
+                    assert_eq!(
+                        profile
+                            .is_some_and(|p| p.supports_direct_field_reference(MetadataKind::Enum)),
+                        root_220
+                            && mode == "Independent"
+                            && matches!(
+                                (period, main),
+                                ("Second", false) | ("Day", _) | ("Month", true)
+                            )
+                            && !first
+                            && !last,
                         "{xml}, root_220={root_220}"
                     );
                     assert_eq!(
@@ -2168,7 +2185,12 @@ mod tests {
         for root_220 in [false, true] {
             let profile = periodic_attribute_profile(doc.root_element(), root_220).unwrap();
             assert!(profile.has_named_types());
-            assert_eq!(profile.direct_reference_kinds(), []);
+            let direct: &[MetadataKind] = if root_220 { &[MetadataKind::Enum] } else { &[] };
+            assert_eq!(profile.direct_reference_kinds(), direct);
+            assert_eq!(
+                profile.same_family_reference_limit(MetadataKind::Enum),
+                None
+            );
             assert_eq!(
                 profile.supports_register_primitive(&CreateType::Boolean {}),
                 root_220

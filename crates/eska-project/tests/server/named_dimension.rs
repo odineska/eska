@@ -2059,100 +2059,202 @@ fn periodic_attribute_numbers_reject_unverified_qualifier_combinations() {
 
 #[test]
 fn periodic_characteristic_reference_attribute_replays_exact_plan_on_minors_133_and_134() {
-    const TARGET: &str = "chart-of-characteristic-types:Kinds";
     for minor in [133, 134] {
         for flag in [None, Some("MainFilterOnPeriod")] {
-            let (stand, path, before) =
-                periodic_field_fixture("RecorderPosition", "RecorderSubordinate", flag, false);
-            let config = stand.0.join("src/Configuration.xml");
-            fs::write(
-                &config,
-                fs::read_to_string(&config).unwrap().replace(
-                    "<InformationRegister>Codes</InformationRegister>",
-                    "<InformationRegister>Codes</InformationRegister><ChartOfCharacteristicTypes>Kinds</ChartOfCharacteristicTypes>",
-                ),
-            )
-            .unwrap();
-            let target = stand.0.join("src/ChartsOfCharacteristicTypes/Kinds.xml");
-            fs::create_dir_all(target.parent().unwrap()).unwrap();
-            let original = descriptor(
+            check_periodic_reference(
+                minor,
+                "RecorderPosition",
+                flag,
                 "ChartOfCharacteristicTypes",
-                "55555555-5555-4555-8555-555555555555",
-                "Kinds",
-                "",
-                "",
+                flag.is_none(),
             );
-            fs::write(&target, &original).unwrap();
-            let (mut client, mut args) =
-                periodic_attribute_client(&stand, if minor == 133 { "ru" } else { "en" }, minor);
-            let schema = client.request("metadata/creationSchema", &args);
-            assert_eq!(schema["kinds"], json!(["attribute"]));
-            assert_eq!(schema.get("xmlContext").is_some(), minor == 134);
-            let reference = schema["references"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|item| item["object"] == TARGET);
-            assert_eq!(reference.is_some(), flag.is_none());
-            if let Some(reference) = reference {
-                assert_eq!(
-                    reference["key"]["name"],
-                    "ChartOfCharacteristicTypesRef.Kinds"
-                );
-            }
-            let types = json!([{"kind":"reference","object":TARGET}]);
-            args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Kind","types":types});
-            if flag.is_some() {
-                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
-                assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
-                client.finish();
-                continue;
-            }
-            assert_eq!(schema["writable"], true);
-            for composite in [
-                json!([{"kind":"reference","object":TARGET},{"kind":"reference","object":"catalog:Goods"}]),
-                json!([{"kind":"reference","object":TARGET},{"kind":"boolean"}]),
-            ] {
-                args["request"]["types"] = composite;
-                assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
-                assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
-            }
-            args["request"]["types"] = types;
-            let plan = client.request("metadata/previewCreate", &args);
-            let snapshots = plan["prepared"]["referenceSnapshots"].as_object().unwrap();
-            assert_eq!(snapshots.len(), 1);
-            assert_eq!(
-                snapshots[TARGET],
-                eska_project_core::project::metadata_edit::snapshot(&original)
-            );
-            assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
-            let expected = reviewed_attribute_output(&before, &plan);
-            assert!(
-                expected.contains("<v8:Type>cfg:ChartOfCharacteristicTypesRef.Kinds</v8:Type>")
-            );
-            assert!(expected.contains("<FillChecking>DontCheck</FillChecking>"));
-            assert!(expected.contains("<Indexing>DontIndex</Indexing>"));
-            assert_eq!(expected.matches("<v8:Type>").count(), 1);
-            assert!(!expected.contains("cfg:Characteristic.") && !expected.contains("TypeSet"));
-            args["prepared"] = plan["prepared"].clone();
-            fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
-            assert!(client.response("metadata/create", &args)["error"].is_object());
-            assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
-            fs::write(&target, &original).unwrap();
-            let result = client.request("metadata/create", &args);
-            assert_eq!(result["objectId"], format!("{OWNER}/attribute:Kind"));
-            assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
-            assert_eq!(
-                result["snapshot"],
-                plan["prepared"]["expectedOutputSnapshot"]
-            );
-            assert_eq!(
-                result["snapshot"],
-                eska_project_core::project::metadata_edit::snapshot(&expected)
-            );
-            assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
-            assert_eq!(fs::read(&target).unwrap(), original.as_bytes());
-            client.finish();
         }
     }
+}
+
+#[test]
+fn periodic_enum_reference_attribute_replays_exact_plan_on_minors_133_and_134() {
+    for minor in [133, 134] {
+        for (period, flag, supported) in [
+            ("Second", None, true),
+            ("Day", Some("MainFilterOnPeriod"), true),
+            ("Month", Some("MainFilterOnPeriod"), true),
+            ("Day", None, true),
+            ("Second", Some("MainFilterOnPeriod"), false),
+            ("Month", None, false),
+            ("Quarter", Some("MainFilterOnPeriod"), false),
+            ("Second", Some("EnableTotalsSliceFirst"), false),
+            ("Second", Some("EnableTotalsSliceLast"), false),
+        ] {
+            check_periodic_reference(minor, period, flag, "Enum", supported);
+        }
+    }
+}
+
+fn check_periodic_reference(
+    minor: u32,
+    period: &str,
+    flag: Option<&str>,
+    tag: &str,
+    supported: bool,
+) {
+    let (mode, folder, id) = match tag {
+        "Enum" => ("Independent", "Enums", "enum:Kinds"),
+        "ChartOfCharacteristicTypes" => (
+            "RecorderSubordinate",
+            "ChartsOfCharacteristicTypes",
+            "chart-of-characteristic-types:Kinds",
+        ),
+        _ => unreachable!(),
+    };
+    let (stand, path, before) = periodic_field_fixture(period, mode, flag, false);
+    let config = stand.0.join("src/Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "<InformationRegister>Codes</InformationRegister>",
+            &format!("<InformationRegister>Codes</InformationRegister><{tag}>Kinds</{tag}>"),
+        ),
+    )
+    .unwrap();
+    let target = stand.0.join("src").join(folder).join("Kinds.xml");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let original = descriptor(tag, "55555555-5555-4555-8555-555555555555", "Kinds", "", "");
+    fs::write(&target, &original).unwrap();
+    let (mut client, mut args) =
+        periodic_attribute_client(&stand, if minor == 133 { "ru" } else { "en" }, minor);
+    let schema = client.request("metadata/creationSchema", &args);
+    assert_eq!(schema["kinds"], json!(["attribute"]));
+    assert_eq!(schema.get("xmlContext").is_some(), minor == 134);
+    let reference = schema["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["object"] == id);
+    assert_eq!(reference.is_some(), supported);
+    if let Some(reference) = reference {
+        assert_eq!(reference["key"]["name"], format!("{tag}Ref.Kinds"));
+    }
+    let types = json!([{"kind":"reference","object":id}]);
+    args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"attribute","name":"Kind","types":types});
+    if !supported {
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+        client.finish();
+        return;
+    }
+    assert_eq!(schema["writable"], true);
+    for composite in [
+        json!([{"kind":"reference","object":id},{"kind":"reference","object":"catalog:Goods"}]),
+        json!([{"kind":"reference","object":id},{"kind":"boolean"}]),
+    ] {
+        args["request"]["types"] = composite;
+        assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
+        assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+    }
+    args["request"]["types"] = types;
+    let plan = client.request("metadata/previewCreate", &args);
+    let snapshots = plan["prepared"]["referenceSnapshots"].as_object().unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[id],
+        eska_project_core::project::metadata_edit::snapshot(&original)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+    let expected = reviewed_attribute_output(&before, &plan);
+    assert!(expected.contains(&format!("<v8:Type>cfg:{tag}Ref.Kinds</v8:Type>")));
+    assert!(expected.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(expected.contains("<Indexing>DontIndex</Indexing>"));
+    assert_eq!(expected.matches("<v8:Type>").count(), 1);
+    assert!(!expected.contains("cfg:Characteristic.") && !expected.contains("TypeSet"));
+    args["prepared"] = plan["prepared"].clone();
+    reject_stale_periodic_reference(&mut client, &mut args, &path, &before, &target, &original);
+    let result = client.request("metadata/create", &args);
+    assert_eq!(result["objectId"], format!("{OWNER}/attribute:Kind"));
+    assert_eq!(result["uuid"], plan["prepared"]["identity"]["uuid"]);
+    assert_eq!(
+        result["snapshot"],
+        plan["prepared"]["expectedOutputSnapshot"]
+    );
+    assert_eq!(
+        result["snapshot"],
+        eska_project_core::project::metadata_edit::snapshot(&expected)
+    );
+    assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+    assert_eq!(fs::read(&target).unwrap(), original.as_bytes());
+    if tag == "Enum" && period == "Day" && flag.is_none() {
+        check_new_enum_fill(&mut client, &args, &result, &path, &expected);
+    }
+    client.finish();
+}
+
+fn reject_stale_periodic_reference(
+    client: &mut Client,
+    args: &mut serde_json::Value,
+    path: &std::path::Path,
+    before: &str,
+    target: &std::path::Path,
+    original: &str,
+) {
+    let prepared = args["prepared"].clone();
+    args["prepared"]["referenceSnapshots"] = json!({});
+    assert_eq!(
+        client.response("metadata/create", args)["error"]["data"]["kind"],
+        "property_conflict"
+    );
+    args["prepared"] = prepared;
+    fs::write(path, format!("{before}<!-- stale owner -->")).unwrap();
+    assert_eq!(
+        client.response("metadata/create", args)["error"]["data"]["kind"],
+        "property_conflict"
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        format!("{before}<!-- stale owner -->")
+    );
+    fs::write(path, before).unwrap();
+    fs::write(target, format!("{original}<!-- stale -->")).unwrap();
+    assert_eq!(
+        client.response("metadata/create", args)["error"]["data"]["kind"],
+        "property_conflict"
+    );
+    assert_eq!(fs::read(path).unwrap(), before.as_bytes());
+    fs::write(target, original).unwrap();
+}
+
+fn check_new_enum_fill(
+    client: &mut Client,
+    args: &serde_json::Value,
+    created: &serde_json::Value,
+    path: &std::path::Path,
+    expected: &str,
+) {
+    let mut edit = json!({"sessionId":args["sessionId"],"projectId":args["projectId"],"generation":created["generation"],"objectId":created["objectId"]});
+    let info = client.request("metadata/propertyEditing", &edit);
+    assert_eq!(info["writable"], true);
+    let field = info["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["schema"]["domain"] == "FillChecking")
+        .unwrap();
+    assert_eq!(field["value"], "DontCheck");
+    assert_eq!(field["schema"]["values"], json!(["DontCheck", "ShowError"]));
+    edit["snapshot"] = created["snapshot"].clone();
+    edit["path"] = field["path"].clone();
+    edit["change"] = json!({"kind":"text","value":"ShowError"});
+    let preview = client.request("metadata/previewProperty", &edit);
+    assert_eq!(preview["valid"], true);
+    assert_eq!(preview["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    let result = client.request("metadata/updateProperty", &edit);
+    let updated = expected.replace(
+        "<FillChecking>DontCheck</FillChecking>",
+        "<FillChecking>ShowError</FillChecking>",
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), updated);
+    assert_eq!(
+        result["editing"]["snapshot"],
+        eska_project_core::project::metadata_edit::snapshot(&updated)
+    );
 }
