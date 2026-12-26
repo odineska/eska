@@ -569,6 +569,23 @@ mtime и поколение дерева не заменяют сверку ис
 | `metadata/updateProperty` | snapshot, path, change | обычные properties/picture и новый editing |
 | `metadata/undoProperty` | snapshot, direction:undo\|redo | обычные properties/picture и новый editing |
 
+При согласованном API 1.134 ответ `metadata/propertyEditing` может содержать
+[описание запросов изменения](metadata-editing.md#как-собрать-запрос-из-discovery)
+в `requestSchemas`, `discovery` и `fields[].discovery`. Элементы
+`schema.types` типизированного значения получают `valueSource`.
+Клиент проверяет наличие этих полей, поскольку ранние сборки 1.134
+их не публиковали. При согласовании 1.133 или более ранней версии
+ответ остаётся прежним. Версия конверта CLI `schemaVersion` в RPC не передаётся.
+Вместо неё добавьте параметры `discovery.rpcContext` из того же ответа
+и вызовите метод `rpc` выбранного маршрута. При изменении поколения
+повторите чтение. После записи для нового discovery снова запросите
+`metadata/propertyEditing`.
+
+Поле `writable` по-прежнему относится к исходнику. Без `allowPropertyEdits`
+новый `fields[].discovery.status` равен `readOnly` даже при доступном
+для записи исходнике. Чтение вариантов и `metadata/previewProperty`
+сохраняют прежние проверки. `metadata/updateProperty` в такой сессии запрещён.
+
 Форматы path/change и проверки общие с [CLI для ИИ](metadata-editing.md).
 Скаляр `text` может дополнительно объявлять `domain:"choiceParameterName"`:
 имя существующей связи параметров выбора с проверкой синтаксиса и конфликтов

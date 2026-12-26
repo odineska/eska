@@ -31,6 +31,15 @@ pub struct EditingSnapshot {
     pub linked_objects: usize,
 }
 
+/// Reuse the planner's path predicates. A token on the owner does not bind every field.
+#[must_use]
+pub fn property_requires_context(owner: MetadataKind, path: &[FieldStep]) -> bool {
+    numbering::linked_field(owner, path)
+        || super::editing_characteristic::path_is_characteristic_type(path)
+        || super::editing_dimensions::path_is_dimensions(path)
+        || super::editing_calculation_links::calculation_list(path).is_some()
+}
+
 /// A type choice carries semantic identity and optional metadata context for presentation.
 #[derive(Debug)]
 pub struct PropertyTypeChoice {
@@ -1004,4 +1013,57 @@ fn predefined_owner_fields(
         })
         .ok_or(EditError::InvalidXml)?;
     OwnerFields::read(kind, properties)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{
+        metadata_edit::{
+            predefined_calculation_links::List, predefined_characteristic, predefined_dimensions,
+        },
+        metadata_model::PropertyKey,
+    };
+
+    #[test]
+    fn property_discovery_uses_the_exact_dependency_paths() {
+        let direct = |key| FieldStep { key, occurrence: 0 };
+        let md = |name: &str| {
+            direct(PropertyKey {
+                namespace: Some("http://v8.1c.ru/8.3/MDClasses".to_owned()),
+                name: name.to_owned(),
+            })
+        };
+        assert!(property_requires_context(
+            MetadataKind::Document,
+            &[md("Numerator")]
+        ));
+        assert!(property_requires_context(
+            MetadataKind::DocumentNumerator,
+            &[md("NumberLength")]
+        ));
+        assert!(!property_requires_context(
+            MetadataKind::Document,
+            &[md("NumberLength")]
+        ));
+        assert!(!property_requires_context(
+            MetadataKind::Document,
+            &[md("Type")]
+        ));
+        for key in List::ALL.into_iter().map(List::key).chain([
+            predefined_characteristic::key(),
+            predefined_dimensions::key(),
+        ]) {
+            let mut path = [direct(key)];
+            assert!(property_requires_context(
+                MetadataKind::PredefinedItem,
+                &path
+            ));
+            path[0].occurrence = 1;
+            assert!(!property_requires_context(
+                MetadataKind::PredefinedItem,
+                &path
+            ));
+        }
+    }
 }

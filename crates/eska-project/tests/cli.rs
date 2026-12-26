@@ -30,6 +30,8 @@ mod libraries;
 mod metadata_creation;
 #[path = "cli/metadata_inventory.rs"]
 mod metadata_inventory;
+#[path = "cli/property_discovery.rs"]
+mod property_discovery;
 #[path = "cli/role_rights.rs"]
 mod role_rights;
 #[path = "cli/ws_reference.rs"]

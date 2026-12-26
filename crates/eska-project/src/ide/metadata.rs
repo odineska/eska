@@ -797,6 +797,14 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     if let Some(schema) = schema {
         if !writable && let Some(schema) = schema.as_object_mut() {
             schema.remove("choiceLinkList");
+            // Legacy writable describes the source, independently of this connection's opt-in.
+            if let Some(fields) = schema.get_mut("fields").and_then(Value::as_array_mut) {
+                for field in fields {
+                    if let Some(discovery) = field.get_mut("discovery") {
+                        discovery["status"] = json!("readOnly");
+                    }
+                }
+            }
         }
         if minor < 9
             && let Some(schema) = schema.as_object_mut()
@@ -863,7 +871,7 @@ fn metadata_request(
         | "metadata/propertyTypeChoices"
         | "metadata/propertyReferenceChoices"
         | "metadata/propertyValueChoices"
-        | "metadata/previewProperty" => super::editing::query(labels, project, method, args),
+        | "metadata/previewProperty" => super::editing::query(labels, project, method, args, minor),
         "metadata/updateProperty" | "metadata/undoProperty" => {
             update_property(labels, session, state, project, method, args, events)
         }
@@ -1436,7 +1444,7 @@ pub(super) fn edited_properties(
             .map_err(|failure| committed(errors::workspace(&failure)))?;
     }
     let mut result = properties(labels, project, &json!({"objectId":id})).map_err(committed)?;
-    result["editing"] = super::editing::describe(labels, project, id).map_err(committed)?;
+    result["editing"] = super::editing::describe(labels, project, id, false).map_err(committed)?;
     Ok(result)
 }
 

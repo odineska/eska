@@ -49,6 +49,8 @@ mod form_choice_link_source;
 mod named_dimension;
 #[path = "server/picture_import.rs"]
 mod picture_import;
+#[path = "server/property_discovery.rs"]
+mod property_discovery;
 #[path = "server/spreadsheet_template_import.rs"]
 mod spreadsheet_template_import;
 #[path = "server/text_template_import.rs"]

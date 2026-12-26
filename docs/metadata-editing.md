@@ -37,6 +37,99 @@ eska metadata apply change.json
 `fields` — закрытый список разрешённых операций. Отсутствующее поле нельзя
 изменить, даже если его значение выглядит как строка или число.
 
+### Как собрать запрос из discovery
+
+Начните с `eska tools list`, затем вызовите `metadata.inspect` для нужного
+`objectId` из `metadata.list`. У CLI та же информация доступна через
+`eska-project metadata inspect --object ID`. В обоих случаях возьмите
+`result.editing`. Для изменения конкретного поля нужны три части ответа.
+
+* `requestSchemas.types`, `requestSchemas.choices` и `requestSchemas.change`
+  описывают синтаксис JSON-запроса по Draft 2020-12. Это тело для stdin
+  `metadata types -`, `metadata choices -`, `metadata check -` или
+  `metadata apply -`. Tools принимает его в `{"request":…}`. Поле `project`
+  для выбора участника workspace идёт рядом с `request`. В каталоге Tools
+  `inputSchema` проверяет внешний объект, `inputSchemaFrom` указывает на схему
+  тела, `discoveryFrom` — на правила конкретного поля.
+* `discovery` содержит `objectId`, `schemaVersion`, маршруты `sources` и
+  `preview`. У каждого маршрута есть команда `cli` внутри `metadata`, имя
+  `tool`, метод `rpc` и ключ `requestSchema`. Вложенные списки вариантов
+  запрашивайте только для выбранного поля.
+* `fields[].discovery` задаёт `changeKind`, имя аргумента `input`, форму
+  `multiple`, источник `source`, `status` и `contextSnapshotRequired`.
+  При `multiple:true` передаётся массив полного нового состава. Число
+  допустимых элементов зависит от домена. Например, `schema.singleType:true`
+  требует массив из одного ключа.
+
+**Проверка доступа.** Обычное чтение `properties` не даёт права менять поле.
+Область `discovery.scope:"fields"` ограничена точными путями из `fields`.
+Для остальных путей действует `unlistedFields:"unsupported"`.
+Причины для известных свойств смотрите в `readOnlyProperties`, например
+`structural_operation`, `unsupported_domain_or_shape`, `linked_context_unavailable`.
+Операции `addChoiceLink` и `removeChoiceLink` в общей схеме относятся только
+к отдельному существующему `choiceLinkList`. Они не применимы к полям.
+
+Готовьте запрос только при `writable:true` и `status:"previewRequired"`.
+При `readOnly`, `dependencyUnavailable`, неизвестном статусе или отсутствии
+discovery остановитесь. Например, старый компонент может вернуть обычный
+`editing` без новых полей. Если в `tools list` нет нужного маршрута,
+не подменяйте его другим. Отсутствие подходящего кандидата не разрешает
+подставлять текущее значение или строить имя типа по догадке.
+
+**Выбор значения.** Для `source:"schema"` используйте `discovery.values`
+поля, если такой список есть. Для свободного ввода учитывайте `field.schema`
+с доменом и ограничениями. Для внешнего источника возьмите
+`route = editing.discovery.sources[source]`. Скопируйте `schemaVersion`,
+`objectId` и точный `field.path` вместе с `occurrence`. При
+`route.requiresKey:true` добавьте выбранный `key`. Снимки в запрос вариантов
+не входят. Из `result[editing.discovery.resultList]` возьмите у выбранной
+строки значение `row[route.resultMember]`. Для списков `field.options`
+отражает текущий состав.
+
+| Поле | Источник | Аргументы внутри `change` |
+| --- | --- | --- |
+| Boolean, enum | `schema`, строки из `discovery.values` | `kind:"text"`, `value` |
+| Число, текст | `schema`, ввод строки | `kind:"text"`, `value` |
+| Reference | `choices` | `kind:"text"`, `value` |
+| DataType | `types` для пути элемента | `kind:"dataType"`, `key` |
+| References | `choices` | `kind:"references"`, `values` |
+| Types | `types` для пути контейнера | `kind:"types"`, `keys` |
+| Типизированное значение | `schema.types`, далее `valueSource` выбранного ключа | `kind:"value"`, `key`, `value` |
+
+Для типизированного значения `keySource:"schema.types"` указывает на список
+в схеме поля. Копируйте ключ целиком. При `valueSource:"schema"` учитывайте
+`constraints` и, если есть, `options[].value`. При
+`valueSource:"valueChoices"` вызовите `choices` с этим ключом.
+Только при наличии `additionalKeys` можно дополнить список через его
+`source`. Для `choiceParameter` запрос `types` вернёт также примитивы.
+Согласно `excludeListedKeys:true` исключите уже перечисленные в `schema.types`
+ключи. Для оставшихся ссылок примените `additionalKeys.valueSource`.
+У `FillValue` дополнительного каталога нет. `currentKeyStatus` различает
+`unset`, `listed` и `unknown`. При `unknown` сохраните исходное значение
+и остановите автоматический подбор. Если пользователь запросил очистку
+и присутствует `clear`, это готовые аргументы к `change.kind`.
+У типизированного значения `key:null,value:""` отличается от пустой строки
+с ключом строкового типа.
+
+**Предпросмотр.** Соберите `change.kind` из `changeKind`, поместите выбранное
+значение в `change[input]`. Для типизированного значения добавьте `change.key`.
+В запрос передайте `schemaVersion`, `objectId`, `path`, `change` и
+`snapshot` из того же `editing`. Если `contextSnapshotRequired:true`,
+нужен ещё непустой `editing.contextSnapshot`. Это относится к связанным
+параметрам нумерации, спискам связей видов расчёта, видам субконто счёта
+и составу типов предопределённой характеристики. Признак `linked` описывает
+только нумерацию. У соседнего поля того же объекта токен может не требоваться.
+
+Вызовите маршрут `preview`. JSON Schema проверяет форму запроса.
+Существование ссылок, сочетание типов, зависимые свойства, права и актуальность
+снимков проверяет Core. Даже успешный preview не резервирует файл.
+При конфликте получите новый `inspect` и заново проверьте намерение.
+После записи повторите `inspect` для следующего изменения. Ответы записи
+сохраняют прежний формат `editing`. Для Tools запись по-прежнему требует
+отдельного согласования и флага `--allow-write`.
+
+### Примеры запросов CLI
+
 Запрос `types`:
 
 ```json

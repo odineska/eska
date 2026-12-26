@@ -983,6 +983,13 @@ printf '%s\n' '{"kind":"catalog","search":"Клиенты"}' | eska tools call m
 printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata.inspect
 ```
 
+Для редактирования свойств используйте [контракт поля](metadata-editing.md#как-собрать-запрос-из-discovery)
+из `metadata.inspect`. Инструмент `metadata.property_types` читает кандидатов
+для смены типа или состава типов. `metadata.property_choices` читает ссылки
+и варианты типизированного значения. Оба принимают `request` с точным
+путём поля. Для типизированной ссылки добавьте `request.key`.
+Проверку выполняет `metadata.property_preview`.
+
 Три операции чтения возвращают [контекст XML](#контекст-designer-xml).
 У `metadata.object_schema` необязательны поля `parent` и `kind`.
 Например, `{"kind":"common-module"}` возвращает

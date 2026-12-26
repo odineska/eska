@@ -47,7 +47,41 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     let list_ru = call(root, &["list", "--lang", "ru"], None, true);
     assert_eq!(list, list_ru);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
+    for (name, schema, effect) in [
+        ("metadata.property_types", "types", "read"),
+        ("metadata.property_choices", "choices", "read"),
+        ("metadata.property_preview", "change", "preview"),
+        ("metadata.property_apply", "change", "write"),
+    ] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(tool["effect"], effect);
+        assert_eq!(tool["requiresAllowWrite"], effect == "write");
+        assert_eq!(tool["inputSchema"]["required"], json!(["request"]));
+        assert_eq!(
+            tool["inputSchemaFrom"],
+            format!("metadata.inspect:result.editing.requestSchemas.{schema}")
+        );
+        assert_eq!(
+            tool["discoveryFrom"],
+            "metadata.inspect:result.editing.fields[].discovery"
+        );
+    }
+    let missing_types = call(
+        root,
+        &["call", "metadata.property_types"],
+        Some(&json!({})),
+        false,
+    );
+    assert_eq!(missing_types["error"]["kind"], "missing_field");
+    assert_eq!(missing_types["error"]["details"]["field"], "request");
+    let invalid_types = call(
+        root,
+        &["call", "metadata.property_types"],
+        Some(&json!({"request":[]})),
+        false,
+    );
+    assert_eq!(invalid_types["error"]["kind"], "invalid_field");
     let creation = tools
         .iter()
         .find(|tool| tool["name"] == "metadata.create_schema")
@@ -94,7 +128,107 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     assert_eq!(invalid_limit["error"]["kind"], "invalid_field");
 }
 
+#[path = "fixtures/property-discovery/mod.rs"]
+mod property_sample;
 mod support;
+
+#[test]
+fn property_type_and_value_choice_tools_route_exact_paths_and_type_keys_without_writing() {
+    let dir = property_sample::fixture();
+    let before = property_sample::files(&dir.0);
+    let inspect = call(
+        &dir.0,
+        &["call", "metadata.inspect"],
+        Some(&json!({"objectId":"document:Sale/attribute:Target"})),
+        true,
+    );
+    let field = inspect["result"]["editing"]["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["schema"]["domain"] == "choiceParameter")
+        .unwrap();
+    let discovery = &inspect["result"]["editing"]["discovery"];
+    let extra = &field["discovery"]["additionalKeys"];
+    assert_eq!(extra["excludeListedKeys"], true);
+    let route = |key: &Value| &discovery["sources"][key.as_str().unwrap()];
+    let types_tool = route(&extra["source"])["tool"].as_str().unwrap();
+    let value_source = route(&extra["valueSource"]);
+    assert_eq!(value_source["requiresKey"], true);
+    let choices_tool = value_source["tool"].as_str().unwrap();
+    let mut query = json!({"request":{
+        "schemaVersion":discovery["schemaVersion"],"objectId":discovery["objectId"],"path":field["path"]
+    }});
+    let types = call(
+        &dir.0,
+        &["call", types_tool, "--lang", "en"],
+        Some(&query),
+        true,
+    );
+    assert_eq!(
+        types,
+        call(
+            &dir.0,
+            &["call", types_tool, "--lang", "ru"],
+            Some(&query),
+            true
+        )
+    );
+    let reference = types["result"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| {
+            !field["schema"]["types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|known| known["key"] == choice["key"])
+        })
+        .unwrap();
+    assert_eq!(reference["key"]["name"], "DocumentRef.Sale");
+    query["request"]["key"] = reference["key"].clone();
+    let choices = call(
+        &dir.0,
+        &["call", choices_tool, "--lang", "en"],
+        Some(&query),
+        true,
+    );
+    assert_eq!(
+        choices,
+        call(
+            &dir.0,
+            &["call", choices_tool, "--lang", "ru"],
+            Some(&query),
+            true
+        )
+    );
+    assert_eq!(
+        choices["result"]["choices"][0]["value"],
+        "Document.Sale.EmptyRef"
+    );
+    let d = &field["discovery"];
+    let mut change = json!({"kind":d["changeKind"],"key":reference["key"]});
+    change[d["input"].as_str().unwrap()] =
+        choices["result"]["choices"][0][value_source["resultMember"].as_str().unwrap()].clone();
+    let request = json!({"request":{
+        "schemaVersion":discovery["schemaVersion"],"objectId":discovery["objectId"],"path":field["path"],
+        "snapshot":inspect["result"]["editing"]["snapshot"],"change":change
+    }});
+    let preview = discovery["preview"]["tool"].as_str().unwrap();
+    let result = call(&dir.0, &["call", preview], Some(&request), true);
+    assert_eq!(result["result"]["changed"], true);
+    assert_eq!(
+        call(
+            &dir.0,
+            &["call", "metadata.property_apply"],
+            Some(&request),
+            false
+        )["error"]["kind"],
+        "write_flag_required"
+    );
+    assert_eq!(property_sample::files(&dir.0), before);
+}
 
 #[test]
 fn tools_create_root_and_catalog_then_inspect_using_discovered_id() {

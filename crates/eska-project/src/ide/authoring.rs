@@ -19,7 +19,7 @@ use super::{
     envelope::domain,
 };
 
-mod contracts;
+pub(super) mod contracts;
 mod discovery;
 mod rpc;
 pub(super) use contracts::{form_operation_minor, request_schemas};

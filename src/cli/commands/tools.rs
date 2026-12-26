@@ -112,7 +112,10 @@ struct Tool {
     argv: &'static [&'static str],
     fields: &'static [Field],
     input_schema_from: Option<&'static str>,
+    discovery_from: Option<&'static str>,
 }
+
+const PROPERTY_DISCOVERY: &str = "metadata.inspect:result.editing.fields[].discovery";
 
 const TOOLS: &[Tool] = &[
     Tool {
@@ -130,6 +133,7 @@ const TOOLS: &[Tool] = &[
             text("platformVersion", "platform-version", false),
         ],
         input_schema_from: None,
+        discovery_from: None,
     },
     Tool {
         name: "metadata.object_schema",
@@ -142,6 +146,7 @@ const TOOLS: &[Tool] = &[
             text("kind", "kind", false),
         ],
         input_schema_from: None,
+        discovery_from: None,
     },
     Tool {
         name: "metadata.create_schema",
@@ -159,6 +164,7 @@ const TOOLS: &[Tool] = &[
             },
         ],
         input_schema_from: None,
+        discovery_from: None,
     },
     Tool {
         name: "metadata.list",
@@ -179,10 +185,11 @@ const TOOLS: &[Tool] = &[
             text("after", "after", false),
         ],
         input_schema_from: None,
+        discovery_from: None,
     },
     Tool {
         name: "metadata.inspect",
-        description: "Read properties and editable fields of an object. Use the exact objectId returned by metadata.list.",
+        description: "Read properties, per-field change discovery and requestSchemas of an object. Use the exact objectId returned by metadata.list. Stop if editing.fields[].discovery is unavailable; do not infer change kinds from editor kinds.",
         effect: "read",
         argv: &["metadata", "inspect"],
         fields: &[
@@ -190,22 +197,34 @@ const TOOLS: &[Tool] = &[
             text("objectId", "object", true),
         ],
         input_schema_from: None,
+        discovery_from: Some(PROPERTY_DISCOVERY),
     },
     Tool {
         name: "metadata.property_choices",
-        description: "Get candidates for an editable reference, list or typed value, using the exact path from metadata.inspect.",
+        description: "Get candidates for an editable reference, list or typed value. Use the field discovery arguments and exact path from metadata.inspect; typed values require the selected type key.",
         effect: "read",
         argv: &["metadata", "choices", "-"],
         fields: &[text("project", "project", false), body("request")],
-        input_schema_from: Some("metadata.inspect:result.editing"),
+        input_schema_from: Some("metadata.inspect:result.editing.requestSchemas.choices"),
+        discovery_from: Some(PROPERTY_DISCOVERY),
+    },
+    Tool {
+        name: "metadata.property_types",
+        description: "Get allowed semantic type keys for an editable data type, type list or typed value when advertised by field discovery. Use its arguments and exact path from metadata.inspect.",
+        effect: "read",
+        argv: &["metadata", "types", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.inspect:result.editing.requestSchemas.types"),
+        discovery_from: Some(PROPERTY_DISCOVERY),
     },
     Tool {
         name: "metadata.property_preview",
-        description: "Validate a property change without writing. Use schemaVersion 1, objectId, snapshot, exact path and change from the editing schema; include contextSnapshot when present.",
+        description: "Validate a property change without writing. Build the request from metadata.inspect requestSchemas.change and the field discovery; preserve its snapshot and contextSnapshot dependencies.",
         effect: "preview",
         argv: &["metadata", "check", "-"],
         fields: &[text("project", "project", false), body("request")],
-        input_schema_from: Some("metadata.inspect:result.editing"),
+        input_schema_from: Some("metadata.inspect:result.editing.requestSchemas.change"),
+        discovery_from: Some(PROPERTY_DISCOVERY),
     },
     Tool {
         name: "metadata.property_apply",
@@ -213,7 +232,8 @@ const TOOLS: &[Tool] = &[
         effect: "write",
         argv: &["metadata", "apply", "-"],
         fields: &[text("project", "project", false), body("request")],
-        input_schema_from: Some("metadata.inspect:result.editing"),
+        input_schema_from: Some("metadata.inspect:result.editing.requestSchemas.change"),
+        discovery_from: Some(PROPERTY_DISCOVERY),
     },
     Tool {
         name: "metadata.form_schema",
@@ -225,6 +245,7 @@ const TOOLS: &[Tool] = &[
             text("formId", "form", true),
         ],
         input_schema_from: None,
+        discovery_from: None,
     },
     Tool {
         name: "metadata.form_preview",
@@ -239,6 +260,7 @@ const TOOLS: &[Tool] = &[
         ],
         fields: &[text("project", "project", false), body("request")],
         input_schema_from: Some("metadata.form_schema:result"),
+        discovery_from: None,
     },
     Tool {
         name: "metadata.form_apply",
@@ -247,6 +269,7 @@ const TOOLS: &[Tool] = &[
         argv: &["metadata", "form-edit", "--plan=-", "--no-input"],
         fields: &[text("project", "project", false), body("plan")],
         input_schema_from: None,
+        discovery_from: None,
     },
     Tool {
         name: "metadata.create_preview",
@@ -255,6 +278,7 @@ const TOOLS: &[Tool] = &[
         argv: &["metadata", "create", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],
         input_schema_from: Some("metadata.object_schema:result.requestSchemas.create"),
+        discovery_from: None,
     },
     Tool {
         name: "metadata.create_apply",
@@ -263,6 +287,7 @@ const TOOLS: &[Tool] = &[
         argv: &["metadata", "create", "--plan=-", "--no-input"],
         fields: &[text("project", "project", false), body("plan")],
         input_schema_from: None,
+        discovery_from: None,
     },
 ];
 
@@ -279,12 +304,16 @@ impl Tool {
             .filter(|field| field.required)
             .map(|field| field.key)
             .collect();
-        json!({
+        let mut descriptor = json!({
             "name": self.name, "description": self.description, "effect": self.effect,
             "inputSchema": {"type":"object","properties":properties,"required":required,"additionalProperties":false},
             "inputSchemaFrom":self.input_schema_from,
             "requiresAllowWrite":self.effect == "write",
-        })
+        });
+        if let Some(source) = self.discovery_from {
+            descriptor["discoveryFrom"] = json!(source);
+        }
+        descriptor
     }
 
     fn execute(&self, project_dir: &Path, input: &Value) -> Result<Value, Value> {

@@ -49,7 +49,9 @@ pub use common_text_template::{
     StyleOverrideKind, StyleOverrideRow, TemplateBinary, TemplateFinalEol, TemplateLineEndings,
     TemplateText,
 };
-pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
+pub use editing::{
+    EditingSnapshot, PropertyEditError, PropertyTypeChoice, property_requires_context,
+};
 pub use editing_history::{HistoryOperation, PropertyReplay};
 pub use editing_linked::PropertyEditPlan;
 pub use editing_references::PropertyReferenceChoice;

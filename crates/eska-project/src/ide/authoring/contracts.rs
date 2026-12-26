@@ -45,7 +45,7 @@ fn envelope(request: Value) -> Value {
     schema
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(in crate::ide) fn object(properties: Value, required: &[&str]) -> Value {
     let mut schema = json!({"type":"object","required":required,"additionalProperties":false});
     schema["properties"] = properties;
     schema
@@ -55,7 +55,7 @@ fn string_map() -> Value {
     json!({"type":"object","additionalProperties":{"type":"string"}})
 }
 
-fn operation(kind: &str, mut properties: Value, required: &[&str]) -> Value {
+pub(in crate::ide) fn operation(kind: &str, mut properties: Value, required: &[&str]) -> Value {
     properties["kind"] = json!({"const":kind});
     let mut fields = vec!["kind"];
     fields.extend_from_slice(required);
@@ -385,7 +385,7 @@ fn appearance_definitions(extended: bool) -> (Value, Value, Value) {
     (appearance_rule, appearance_condition, appearance_value)
 }
 
-fn property_key() -> Value {
+pub(in crate::ide) fn property_key() -> Value {
     object(
         json!({"namespace":{"type":["string","null"]},"name":{"type":"string","minLength":1}}),
         &["name"],

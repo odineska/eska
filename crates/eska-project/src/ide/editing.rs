@@ -1,5 +1,7 @@
 //! Shared presentation of property schemas and validated mutations for IDE and JSON CLI clients.
 
+mod discovery;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -90,6 +92,7 @@ pub fn describe(
     labels: &Labels,
     project: &mut ProjectSession,
     id: &ObjectId,
+    include_discovery: bool,
 ) -> Result<Value, Value> {
     let state = project.property_editing(id).map_err(failure)?;
     let owner = project
@@ -106,6 +109,9 @@ pub fn describe(
             let mut value = json!({"path":field.path,"value":field.value,"schema":field.schema,"language":field.language});
             if eska_project_core::project::metadata_edit::linked_numbering_field(owner, &field.path) {
                 value["linked"] = json!(true);
+            }
+            if include_discovery {
+                value["discovery"] = discovery::field(owner, field, state.writable, state.context_snapshot.is_some());
             }
             value["captions"] = json!(
                 field
@@ -144,6 +150,9 @@ pub fn describe(
                 value["schema"]["types"] = json!(types.iter().map(|choice| {
                     let mut choice_json = json!(choice);
                     choice_json["caption"] = labels.type_caption(&choice.key);
+                    if include_discovery {
+                        choice_json["valueSource"] = json!(discovery::value_source(&choice.constraints));
+                    }
                     if matches!(choice.constraints, eska_project_core::project::metadata_edit::ValueConstraints::Boolean) {
                         choice_json["options"] = json!(["true", "false"].map(|token| json!({"value":token,"caption":paired(labels, |locale| locale.text(&format!("platform-presentation-boolean-{token}")))})));
                     }
@@ -166,8 +175,7 @@ pub fn describe(
             value
         })
         .collect();
-    Ok(
-        json!({"snapshot":state.properties.snapshot,"source":dto::path(&state.path),"writable":state.writable,
+    let mut result = json!({"snapshot":state.properties.snapshot,"source":dto::path(&state.path),"writable":state.writable,
         "readOnlyReason":if state.writable { Value::Null } else { json!("support_or_source_unavailable") },
         "contextSnapshot":state.context_snapshot,"linkedObjects":state.linked_objects,
         "undoLinked":state.undo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Linked),"redoLinked":state.redo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Linked),
@@ -175,8 +183,12 @@ pub fn describe(
         "referenceLists":state.properties.fields.iter().any(|field| matches!(field.schema, ScalarSchema::References { .. })),
         "choiceLinkList":state.properties.choice_link_list.as_ref().map(|step| [step]),
         "typeLists":state.properties.fields.iter().any(|field| matches!(field.schema, ScalarSchema::Types { .. })),
-        "renameAvailable":rename_available,"predefinedMoveAvailable":state.writable && project.predefined_move_available(id),"undoRename":state.undo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename),"redoRename":state.redo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename)}),
-    )
+        "renameAvailable":rename_available,"predefinedMoveAvailable":state.writable && project.predefined_move_available(id),"undoRename":state.undo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename),"redoRename":state.redo == Some(eska_project_core::project::metadata_workspace::HistoryOperation::Rename)});
+    if include_discovery {
+        result["requestSchemas"] = discovery::request_schemas();
+        result["discovery"] = discovery::routes(id);
+    }
+    Ok(result)
 }
 
 /// Return the backend's allowed semantic type identities with readable paired captions.
@@ -292,10 +304,16 @@ pub(super) fn query(
     project: &mut ProjectSession,
     method: &str,
     args: &Value,
+    minor: u32,
 ) -> Result<Value, Value> {
     let id: ObjectId = params::decode(&args["objectId"])?;
     match method {
-        "metadata/propertyEditing" => describe(labels, project, &id),
+        "metadata/propertyEditing" => describe(
+            labels,
+            project,
+            &id,
+            minor >= super::PROPERTY_DISCOVERY_MINOR,
+        ),
         "metadata/propertyTypeChoices" => choices(
             labels,
             project,

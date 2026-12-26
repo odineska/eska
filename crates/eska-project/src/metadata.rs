@@ -1711,7 +1711,7 @@ fn apply(
             &request.change,
         )
         .map_err(editing::failure)?;
-    let state = editing::describe(labels, project, &request.object_id)
+    let state = editing::describe(labels, project, &request.object_id, false)
         .map_err(|_| failure("property_committed_refresh_required"))?;
     Ok(json!({"applied":true,"objectId":request.object_id,"editing":state}))
 }
@@ -1754,7 +1754,7 @@ fn inspect(
     }
     Ok(
         json!({"object":dto::object(&summary),"properties":properties.iter().map(|property| dto::property(labels, summary.kind, property)).collect::<Vec<_>>(),
-        "editing":editing::describe(labels, project, id)?,"children":children}),
+        "editing":editing::describe(labels, project, id, true)?,"children":children}),
     )
 }
 
