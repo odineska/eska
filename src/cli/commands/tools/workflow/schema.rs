@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::Family;
+use super::{CREATE_OPERATIONS, Family};
 
 const DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 
@@ -80,19 +80,21 @@ fn changes() -> Value {
 }
 
 fn create_plan() -> Value {
-    // Both operations already use the create route. The input schema is supplied by the
-    // selected project, not inferred from a serialized prepared request.
-    let operation = json!({"enum":["create","create-document-form"]});
-    let mut request = record(json!({"operation":operation,"name":{"type":"string"}}));
-    request["if"] = json!({"properties":{"operation":{"const":"create"}}});
-    request["then"] = json!({"required":["kind"],"properties":{"kind":{"type":"string"}}});
-    request["else"] = record(json!({
+    let create = record(json!({
+        "operation":{"const":"create"},"kind":{"type":"string"},"name":{"type":"string"}
+    }));
+    let form = record(json!({
+        "operation":{"const":"create-document-form"},"name":{"type":"string"},
         "owner":{"type":"string"},"preset":{"enum":["card","list"]},
         "fields":{"type":"array","items":{"type":"string"},"minItems":1,"uniqueItems":true},
         "makeDefault":{"type":"boolean"},"expectedDefault":{"type":["string","null"]}
     }));
+    let mut module = record(json!({
+        "operation":{"const":"create-module"},"owner":{"type":"string"},"role":{"type":"string"}
+    }));
+    module["additionalProperties"] = json!(false);
     let mut prepared = record(json!({
-        "request":request,
+        "request":{"oneOf":[create,form,module]},
         "sourceSnapshot":{"type":"string"},"expectedOutputSnapshot":{"type":"string"},
         "identities":{"type":"object","additionalProperties":{"type":"string"}}
     }));
@@ -105,19 +107,15 @@ fn create_plan() -> Value {
     }));
     let mut result = record(json!({
         "schemaVersion":{"const":1},"valid":{"const":true},"changed":{"type":"boolean"},
-        "operation":operation,"objectId":{"type":"string"},"prepared":prepared,
+        "operation":{"enum":CREATE_OPERATIONS},"objectId":{"type":"string"},"prepared":prepared,
         "inputs":{"type":"array","items":path()},"files":{"type":"array","items":file},
         "directories":{"type":"array"},"references":{"type":"array"}
     }));
     // The displayed operation is derived from the request that apply will replay.
-    let prepared_operation = |name: &str| {
-        json!({"properties":{"prepared":{"properties":{"request":{
-            "properties":{"operation":{"const":name}}
-        }}}}})
-    };
-    result["if"] = json!({"properties":{"operation":{"const":"create"}}});
-    result["then"] = prepared_operation("create");
-    result["else"] = prepared_operation("create-document-form");
+    result["oneOf"] = json!(CREATE_OPERATIONS.map(|name| json!({"properties":{
+        "operation":{"const":name},
+        "prepared":{"properties":{"request":{"properties":{"operation":{"const":name}}}}}
+    }})));
     result
 }
 

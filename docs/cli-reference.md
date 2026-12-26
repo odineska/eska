@@ -54,7 +54,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | --- | --- | --- | --- |
 | Найти объекты | `metadata.list` | — | — |
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
-| Создать объект | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
+| Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
 | Изменить форму | `metadata.form_schema` | `metadata.form_preview` | `metadata.form_apply` |
 | Узнать варианты для `metadata add` | `metadata.create_schema` | — | — |
 | Создать каркас конфигурации | — | — | `project.new` |
@@ -73,12 +73,15 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
    наличие операции и схемы в ответе. Нужен поддержанный вариант из
    `result.documentFormWizard.presets`. Берите только его ключи полей.
    При назначении основной формы скопируйте `defaultForm` в `expectedDefault`.
+   Для [создания модуля](metadata-authoring.md#добавить-модуль) передайте ID владельца
+   в `parent`. Выберите `create-module` в `inputSchemaFromByOperation`. Проверьте
+   наличие схемы `requestSchemas.create-module` и роли в `moduleRoles` этого владельца.
    Для редактирования существующей формы передайте `formId` в `metadata.form_schema`, проверьте `writable` и каталог
    свойств цели. При отсутствии нужной схемы или разрешения остановитесь.
 3. Передайте запрос в поле `request` соответствующего предпросмотра. Проверьте
    результат и согласуйте изменения с пользователем. Для каждого вызова с
    `effect: "write"` нужен `--allow-write`. Без флага Tools вернёт
-   `write_flag_required`. Для создания объекта и правки формы
+   `write_flag_required`. Для создания объекта, модуля и правки формы
    положите **весь неизменённый ответ** предпросмотра в `plan`. Для свойства
    повторите исходный `request` с прежними снимками. У `project.new` нет отдельного
    предпросмотра, заранее согласуйте имя и каталог нового проекта.
@@ -91,8 +94,8 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
    и согласуйте новый предпросмотр.
 
 `metadata.create_schema` требует `owner` и описывает дочерние элементы.
-Предпросмотр и запись через `metadata add`, а также `copy`, `delete` и
-`create-module` доступны в обычном CLI. Отдельных инструментов Tools для
+Предпросмотр и запись через `metadata add`, а также `copy` и
+`delete` доступны в обычном CLI. Отдельных инструментов Tools для
 этих действий в проверенном каталоге нет. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
 
 ### Обычные команды

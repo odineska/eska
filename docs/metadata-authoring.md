@@ -599,6 +599,28 @@ UUID: `objectId` результата — его владелец. Повтор�
 {"schemaVersion":1,"request":{"operation":"create-module","owner":"document:Order","role":"manager"}}
 ```
 
+В Tools используйте ту же пару, что и для создания объекта. Передайте ID
+владельца в `parent` инструмента `metadata.object_schema`. Откройте схему из
+`inputSchemaFromByOperation.create-module` и проверьте `result.moduleRoles`
+для этого ID. Список `operations` может не содержать `create-module`.
+Подписи ролей доступны в `moduleOptions`. Если схемы или роли нет, остановитесь.
+
+```sh
+printf '%s\n' '{"parent":"document:Order"}' | eska tools call metadata.object_schema
+# Если есть requestSchemas.create-module и роль manager входит в moduleRoles
+printf '%s\n' '{"request":{"schemaVersion":1,"request":{"operation":"create-module","owner":"document:Order","role":"manager"}}}' |
+  eska tools call metadata.create_preview > plan.json
+# Только после проверки плана и согласования записи
+jq '{plan:.}' plan.json | eska tools call metadata.create_apply --allow-write
+```
+
+В `owner` укажите исходный ID, в `role` — точный ключ роли. Снимки появляются
+в `result.prepared` при preview. Сверьте `objectId` с владельцем, проверьте
+роль в `prepared.request` и создание одного пустого файла в `files`.
+Передайте весь ответ без изменений в том же проекте. После успеха
+`result.snapshot` равен `prepared.expectedOutputSnapshot`, а при повторном
+запросе схемы созданная роль исчезает из `moduleRoles`.
+
 Модули управляемых форм создаются у формы, а не у её документа. Для обычных
 двоичных форм создание BSL-модуля этим способом не поддерживается.
 
@@ -1140,7 +1162,8 @@ printf '%s\n' '{"owner":"document:Заявка","kind":"attribute"}' |
 Для [формы документа](#мастер-формы-документа) используйте тот же инструмент
 `metadata.object_schema` с ID документа в `parent` и `kind: "form"`.
 В каталоге `metadata.create_preview` поле `discoveryFrom` указывает на
-варианты мастера, а `inputSchemaFromByOperation` связывает каждую операцию
+варианты мастера. Для [модулей](#добавить-модуль) и мастера используйте
+`discoveryFromByOperation`. Поле `inputSchemaFromByOperation` связывает каждую операцию
 с её схемой. Прежнее `inputSchemaFrom` указывает на `create`. Каталог принадлежит
 `eska`, а живой ответ даёт `eska-project`. При разных версиях компонентов
 проверяйте наличие схемы в ответе, даже если в каталоге есть ссылка.

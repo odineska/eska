@@ -27,6 +27,7 @@ pub(super) const CREATE: Pair = Pair {
     apply: "metadata.create_apply",
     family: Family::Create,
 };
+const CREATE_OPERATIONS: [&str; 3] = ["create", "create-document-form", "create-module"];
 pub(super) const FORM: Pair = Pair {
     preview: "metadata.form_preview",
     apply: "metadata.form_apply",
@@ -47,6 +48,13 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
     };
     let apply = name == pair.apply;
     let plan = apply && pair.family != Family::Property;
+    if name == CREATE.preview {
+        for operation in CREATE_OPERATIONS {
+            descriptor["inputSchemaFromByOperation"][operation] = json!(format!(
+                "metadata.object_schema:result.requestSchemas.{operation}"
+            ));
+        }
+    }
     descriptor["workflow"] = json!({
         "version":1, "backendNegotiated":false,
         "previewTool":pair.preview, "applyTool":pair.apply, "sameProject":true,
@@ -94,11 +102,10 @@ impl Family {
         };
         let mut input = json!({"field":"request","schemaFrom":{"tool":tool,"pointer":pointer},"snapshots":snapshots});
         if self == Self::Create {
-            // The wizard schema exists only for a specific owner and supported presets.
-            input["schemaFromByOperation"] = json!({
-                "create":{"tool":tool,"pointer":pointer},
-                "create-document-form":{"tool":tool,"pointer":"/result/requestSchemas/create-document-form"}
-            });
+            for operation in CREATE_OPERATIONS {
+                input["schemaFromByOperation"][operation] =
+                    json!({"tool":tool,"pointer":format!("/result/requestSchemas/{operation}")});
+            }
         }
         if self == Self::Property {
             input["fieldsFrom"] = json!("/result/editing/fields");

@@ -148,7 +148,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.object_schema",
-        description: "Discover allowedKinds for this project or parent, including a new scaffold. The create schema enum is syntax only. Pass a kindOptions.key for allowedProperties, propertyScope and xmlContext. For document form presets pass the document ID as parent and kind=form. Check documentFormWizard.presets[].supported and requestSchemas before preview.",
+        description: "Discover allowedKinds for this project or parent, including a new scaffold. The create schema enum is syntax only. Pass a kindOptions.key for allowedProperties, propertyScope and xmlContext. For create-module pass the owner ID as parent and check moduleRoles for missing roles. For document form presets pass the document ID as parent and kind=form. Check documentFormWizard.presets[].supported and requestSchemas before preview.",
         effect: "read",
         argv: &["metadata", "object-schema"],
         fields: &[
@@ -290,7 +290,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::CREATE.preview,
-        description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema. A new scaffold needs Configuration first. For create-document-form use only the returned schema, preset field keys and exact defaultForm as expectedDefault. Stop if the backend omits the schema.",
+        description: "Prepare creation without writing. Pass the request envelope from metadata.object_schema. A new scaffold needs Configuration first. For create-module use the same parent ID as owner and a role from moduleRoles, even if operations omits create-module. For create-document-form use only the returned schema, preset field keys and exact defaultForm as expectedDefault. Stop if the backend omits the schema.",
         effect: "preview",
         argv: &["metadata", "create", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],
@@ -299,7 +299,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::CREATE.apply,
-        description: "Create an object from the full, unmodified response of metadata.create_preview. Requires --allow-write and caller approval.",
+        description: "Create an object or missing module from the full, unmodified response of metadata.create_preview, including both prepared snapshots. Requires --allow-write and caller approval.",
         effect: "write",
         argv: &["metadata", "create", "--plan=-", "--no-input"],
         fields: &[text("project", "project", false), body("plan")],
@@ -331,9 +331,9 @@ impl Tool {
             descriptor["discoveryFrom"] = json!(source);
         }
         if self.name == workflow::CREATE.preview {
-            descriptor["inputSchemaFromByOperation"] = json!({
-                "create": self.input_schema_from,
-                "create-document-form": "metadata.object_schema:result.requestSchemas.create-document-form"
+            descriptor["discoveryFromByOperation"] = json!({
+                "create-document-form": DOCUMENT_FORM_DISCOVERY,
+                "create-module": "metadata.object_schema:result.moduleRoles"
             });
         }
         workflow::describe(self.name, &mut descriptor);
@@ -400,8 +400,41 @@ impl Tool {
         Ok((flags, payload))
     }
 
+    // Select only fixed commands. The component parses the typed request and rechecks
+    // the role and both snapshots under its write guard.
+    fn backend_argv(&self, input: &Value) -> Result<&'static [&'static str], Value> {
+        if self.name == workflow::CREATE.preview
+            && input["request"]["request"]["operation"] == "create-module"
+        {
+            return Ok(&[
+                "metadata",
+                "create-module",
+                "--input=-",
+                "--dry-run",
+                "--no-input",
+            ]);
+        }
+        if self.name == workflow::CREATE.apply {
+            let result = &input["plan"]["result"];
+            let request = &result["prepared"]["request"];
+            if result["operation"] == "create-module" || request["operation"] == "create-module" {
+                if result["operation"] != request["operation"]
+                    || result["objectId"] != request["owner"]
+                {
+                    return Err(error(
+                        "object_input_invalid",
+                        json!({"field":"plan","reason":"invalid_result"}),
+                    ));
+                }
+                return Ok(&["metadata", "create-module", "--plan=-", "--no-input"]);
+            }
+        }
+        Ok(self.argv)
+    }
+
     fn execute(&self, project_dir: &Path, input: &Value) -> Result<Value, Value> {
         let (flags, payload) = self.arguments(input)?;
+        let argv = self.backend_argv(input)?;
         let component = Component::Project;
         let binary = resolve(component)
             .map_err(|e| error(e.code(), json!({"component":component.name()})))?;
@@ -410,7 +443,7 @@ impl Tool {
         let mut command = Command::new(binary);
         command
             .arg(location)
-            .args(self.argv)
+            .args(argv)
             .arg("--format=json")
             .args(flags);
         let output = capture_input(

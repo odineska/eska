@@ -1677,7 +1677,7 @@ metadata-external-html-template-create-preview-about = Preview creating an HTML 
 metadata-external-html-template-create-apply-about = Create an HTML template in an external data processor or report from the reviewed plan
 
 tools-about = Start with eska tools list for JSON automation
-tools-discovery = Start with eska tools list. Check inputSchema and effect. Follow workflow and outcomes for preview and apply pairs. For object creation and form edits, pass the full preview response in plan. For properties, keep the original request and snapshots. Get approval before --allow-write. If writeOutcomeUnknown=true, inspect the files. An error ending in _committed_refresh_required means the write succeeded. Refresh the project. Never retry writes automatically.
+tools-discovery = Start with eska tools list. Check inputSchema and effect. Follow workflow and outcomes for preview and apply pairs. For create-module pass the owner ID as parent to metadata.object_schema. Use the same ID as owner and select role from moduleRoles. Review metadata.create_preview. For objects and modules pass its full response with snapshots as plan to metadata.create_apply. Form edits also require the full plan. For properties, keep the original request and snapshots. Get approval before --allow-write. If writeOutcomeUnknown=true, inspect the files. An error ending in _committed_refresh_required means the write succeeded. Refresh the project. Never retry writes automatically.
 tools-list-about = List schemas, effects (read, preview, write), workflow pairs, limits and outcomes without opening a project
 tools-call-about = Send one JSON object on stdin and receive the response on stdout
 tools-name-help = Name from result.tools[].name in eska tools list

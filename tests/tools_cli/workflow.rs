@@ -291,3 +291,157 @@ pub fn apply_reviewed(
     assert_eq!(outcome(apply, &stale)["nextAction"], "refreshAndReview");
     call(root, &command, Some(&payload), true)
 }
+
+#[test]
+fn module_creation_uses_the_owners_discovery_and_only_the_reviewed_plan() {
+    let dir = super::property_sample::fixture();
+    let root = &dir.0;
+    let before = super::property_sample::files(root);
+    let list = discovery("en");
+    let name = "metadata.create_preview";
+    let preview = tool(&list, name);
+    let source = &preview["workflow"]["previewInput"]["schemaFromByOperation"]["create-module"];
+    assert_eq!(
+        source,
+        &json!({"tool":"metadata.object_schema","pointer":"/result/requestSchemas/create-module"})
+    );
+    assert_eq!(
+        preview["inputSchemaFromByOperation"]["create-module"],
+        "metadata.object_schema:result.requestSchemas.create-module"
+    );
+    assert_eq!(
+        preview["discoveryFromByOperation"]["create-module"],
+        "metadata.object_schema:result.moduleRoles"
+    );
+    let schema_args = json!({"parent":"document:Sale"});
+    let schema = || {
+        call(
+            root,
+            &["call", source["tool"].as_str().unwrap()],
+            Some(&schema_args),
+            true,
+        )
+    };
+    let live = schema();
+    let contract = &live.pointer(source["pointer"].as_str().unwrap()).unwrap()["properties"];
+    let role = &live["result"]["moduleRoles"][0];
+    assert_eq!(role, "object");
+    let input = json!({"request":{
+        "schemaVersion":contract["schemaVersion"]["const"],
+        "request":{"operation":contract["request"]["properties"]["operation"]["const"],
+                   "owner":schema_args["parent"],"role":role}
+    }});
+    let plan = call(root, &["call", name], Some(&input), true);
+    assert_eq!(plan["result"]["operation"], "create-module");
+    assert_eq!(plan["result"]["objectId"], schema_args["parent"]);
+    assert_eq!(
+        plan["result"]["prepared"]["request"],
+        input["request"]["request"]
+    );
+    assert_eq!(plan["result"]["prepared"]["identities"], json!({}));
+    let variants = &preview["outputSchema"]["properties"]["result"]["properties"]["prepared"]["properties"]
+        ["request"]["oneOf"];
+    assert!(variants.as_array().unwrap().contains(&contract["request"]));
+    assert_eq!(super::property_sample::files(root), before);
+    let applied = apply_reviewed(root, &list, name, &input, &plan);
+    assert_eq!(applied["result"]["objectId"], schema_args["parent"]);
+    assert_eq!(
+        applied["result"]["snapshot"],
+        plan["result"]["prepared"]["expectedOutputSnapshot"]
+    );
+    assert_eq!(schema()["result"]["moduleRoles"], json!(["manager"]));
+    let after = super::property_sample::files(root);
+    let mut expected = before;
+    expected.push(("src/Documents/Sale/Ext/ObjectModule.bsl".into(), Vec::new()));
+    expected.sort();
+    assert!(
+        after
+            .iter()
+            .filter(|(path, _)| !path.starts_with(".eska"))
+            .eq(&expected)
+    );
+    let replay = call(
+        root,
+        &["call", "metadata.create_apply", "--allow-write"],
+        Some(&json!({"plan":plan})),
+        false,
+    );
+    assert_eq!(replay["error"]["details"]["reason"], "module_unavailable");
+    assert_eq!(super::property_sample::files(root), after);
+}
+
+#[test]
+fn module_creation_rejects_wrong_owners_roles_and_stale_plans() {
+    let dir = super::property_sample::fixture();
+    let root = &dir.0;
+    let src = root.join("src");
+    let before = super::property_sample::files(root);
+    let request = json!({"request":{"schemaVersion":1,"request":{
+        "operation":"create-module","owner":"document:Sale","role":"object"
+    }}});
+    let preview = ["call", "metadata.create_preview"];
+    let plan = call(root, &preview, Some(&request), true);
+    for (field, value, kind) in [
+        ("owner", "document:Missing", "unknown_object"),
+        ("role", "record-set", "object_invalid"),
+        ("role", "arbitrary", "object_input_invalid"),
+        ("name", "Sale", "object_input_invalid"),
+        ("snapshot", "extra", "object_input_invalid"),
+    ] {
+        let mut wrong = request.clone();
+        wrong["request"]["request"][field] = json!(value);
+        let error = call(root, &preview, Some(&wrong), false);
+        assert_eq!(error["error"]["kind"], kind, "{error}");
+    }
+    assert_eq!(super::property_sample::files(root), before);
+    let reject = |plan: &Value| {
+        let original = super::property_sample::files(&src);
+        let error = call(
+            root,
+            &["call", "metadata.create_apply", "--allow-write"],
+            Some(&json!({"plan":plan})),
+            false,
+        );
+        assert_eq!(super::property_sample::files(&src), original);
+        error
+    };
+    for (pointer, value, kind) in [
+        ("/result/operation", "create", "object_input_invalid"),
+        (
+            "/result/prepared/request/operation",
+            "create",
+            "object_input_invalid",
+        ),
+        ("/result/objectId", "document:Other", "object_input_invalid"),
+        (
+            "/result/prepared/request/owner",
+            "document:Other",
+            "object_input_invalid",
+        ),
+        (
+            "/result/prepared/request/role",
+            "manager",
+            "property_conflict",
+        ),
+        (
+            "/result/prepared/request/role",
+            "record-set",
+            "object_invalid",
+        ),
+        (
+            "/result/prepared/expectedOutputSnapshot",
+            "wrong",
+            "property_conflict",
+        ),
+    ] {
+        let mut changed = plan.clone();
+        *changed.pointer_mut(pointer).unwrap() = json!(value);
+        assert_eq!(reject(&changed)["error"]["kind"], kind, "{pointer}");
+    }
+    let path = src.join("Documents/Sale.xml");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(reject(&plan)["error"]["kind"], "property_conflict");
+    assert!(!src.join("Documents/Sale").exists());
+}

@@ -1042,6 +1042,63 @@ fn module_authoring_discovers_roles_and_creates_each_only_once_in_both_locales()
 }
 
 #[test]
+fn module_input_matches_flag_preview_and_replays_the_exact_cli_plan() {
+    for locale in ["ru-RU", "en-US"] {
+        let root = field_fixture();
+        let schema = call(
+            &root,
+            locale,
+            &["object-schema", "--parent", "document:Order"],
+            None,
+            true,
+        );
+        let data = &schema["result"];
+        let contract = &data["requestSchemas"]["create-module"]["properties"];
+        assert_eq!(
+            contract["request"]["required"],
+            json!(["operation", "owner", "role"])
+        );
+        assert_eq!(contract["request"]["additionalProperties"], false);
+        let request = json!({
+            "schemaVersion":contract["schemaVersion"]["const"],
+            "request":{"operation":contract["request"]["properties"]["operation"]["const"],
+                "owner":data["parent"],"role":data["moduleRoles"][0]}
+        });
+        let plan = call(
+            &root,
+            locale,
+            &["create-module", "--input", "-", "--dry-run"],
+            Some(&request),
+            true,
+        );
+        let flags = [
+            "create-module",
+            "--owner",
+            "document:Order",
+            "--role",
+            "object",
+            "--dry-run",
+        ];
+        assert_eq!(plan, call(&root, locale, &flags, None, true));
+        assert_eq!(plan["result"]["prepared"]["request"], request["request"]);
+        let path = root.0.join("src/Documents/Order/Ext/ObjectModule.bsl");
+        assert!(!path.exists());
+        let applied = call(
+            &root,
+            locale,
+            &["create-module", "--plan", "-"],
+            Some(&plan),
+            true,
+        );
+        assert_eq!(
+            applied["result"]["snapshot"],
+            plan["result"]["prepared"]["expectedOutputSnapshot"]
+        );
+        assert_eq!(fs::read(path).unwrap(), b"");
+    }
+}
+
+#[test]
 fn attribute_creation_preserves_local_xml_layout() {
     for unit in ["\t", "    "] {
         for eol in ["\n", "\r\n"] {

@@ -1677,7 +1677,7 @@ metadata-external-html-template-create-preview-about = Проверить соз
 metadata-external-html-template-create-apply-about = Создать HTML-макет внешней обработки или отчёта по плану
 
 tools-about = Начните с eska tools list для автоматизации через JSON
-tools-discovery = Начните с eska tools list. Проверьте inputSchema и effect. Для пар preview и apply следуйте workflow и outcomes. При создании объекта и правке формы передайте весь ответ preview в plan, для свойства сохраните исходный request со снимками. Согласуйте запись перед --allow-write. При writeOutcomeUnknown=true проверьте файлы. При ошибке с суффиксом _committed_refresh_required запись уже состоялась, перечитайте проект. Не повторяйте запись автоматически.
+tools-discovery = Начните с eska tools list. Проверьте inputSchema и effect. Для пар preview и apply следуйте workflow и outcomes. Для create-module передайте ID владельца в parent инструмента metadata.object_schema. Укажите тот же ID в owner и роль из moduleRoles в role. Проверьте план metadata.create_preview. Для объекта или модуля передайте весь ответ со снимками в plan инструмента metadata.create_apply. Для правки формы также нужен полный план, для свойства сохраните исходный request со снимками. Согласуйте запись перед --allow-write. При writeOutcomeUnknown=true проверьте файлы. При ошибке с суффиксом _committed_refresh_required запись уже состоялась, перечитайте проект. Не повторяйте запись автоматически.
 tools-list-about = Вывести схемы, эффекты read, preview и write, связи workflow, лимиты и исходы без открытия проекта
 tools-call-about = Передать один JSON-объект через stdin и получить ответ в stdout
 tools-name-help = Имя из result.tools[].name команды eska tools list

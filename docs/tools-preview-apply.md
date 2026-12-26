@@ -20,6 +20,7 @@
 | --- | --- | --- | --- |
 | `metadata.create_preview` | `metadata.object_schema` → `/result/requestSchemas/create` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.create_preview` для `create-document-form` | `metadata.object_schema` → `/result/requestSchemas/create-document-form` | `metadata.create_apply` | `plan` со всем ответом preview |
+| `metadata.create_preview` для `create-module` | `metadata.object_schema` → `/result/requestSchemas/create-module` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.form_preview` | `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
 | `metadata.property_preview` | `metadata.inspect` → `/result/editing/requestSchemas/change` | `metadata.property_apply` | `request` из исходных аргументов preview |
 
@@ -33,6 +34,10 @@
    его ключи полей. При `makeDefault: true` скопируйте `defaultForm` в
    `expectedDefault`, включая `null`. Если схема мастера отсутствует,
    остановитесь. Обычная схема `create` подходит только для обычного создания.
+   Для [модуля](metadata-authoring.md#добавить-модуль) передайте ID владельца в
+   `parent`. В `discoveryFromByOperation.create-module` указан источник ролей
+   `result.moduleRoles`. Проверьте роль там, даже если в `operations` нет
+   `create-module`. При отсутствии схемы или роли остановитесь.
    Здесь и далее пути вида `/result/…` — JSON Pointer. Проверьте доступность
    операции в этом проекте. Для формы и свойства проверьте `writable`, для
    [поля свойства](metadata-editing.md#как-собрать-запрос-из-discovery) также

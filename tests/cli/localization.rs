@@ -83,6 +83,16 @@ fn discovery_help_is_localized_and_needs_no_project() {
         for token in [
             "workflow",
             "outcomes",
+            "create-module",
+            "metadata.object_schema",
+            "moduleRoles",
+            "metadata.create_preview",
+            "metadata.create_apply",
+            if locale == "ru" {
+                "ID владельца"
+            } else {
+                "owner ID"
+            },
             "writeOutcomeUnknown",
             "_committed_refresh_required",
         ] {
