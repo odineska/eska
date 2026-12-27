@@ -6,10 +6,14 @@ use std::{
 
 #[path = "tools_cli/accumulation_attribute.rs"]
 mod accumulation_attribute;
+#[path = "tools_cli/form_event.rs"]
+mod form_event;
 #[path = "tools_cli/form_properties.rs"]
 mod form_properties;
 #[path = "tools_cli/form_schema.rs"]
 mod form_schema;
+#[path = "tools_cli/project_new.rs"]
+mod project_new;
 #[path = "tools_cli/role_rights.rs"]
 mod role_rights;
 #[path = "tools_cli/workflow.rs"]
@@ -529,6 +533,13 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
 
 #[test]
 fn tools_visible_batch_preview_and_apply_keep_distant_xml() {
+    let dir = card_form_fixture();
+    let root = &dir.0;
+    let path = root.join("src/Documents/Sale/Forms/Card/Ext/Form.xml");
+    check_independent_visible_batches(root, &path, "document:Sale/form:Card");
+}
+
+fn card_form_fixture() -> support::TestDir {
     let dir = property_sample::fixture();
     let root = &dir.0;
     let create = json!({"request":{"schemaVersion":1,"request":{
@@ -546,8 +557,7 @@ fn tools_visible_batch_preview_and_apply_keep_distant_xml() {
         Some(&json!({"plan":plan})),
         true,
     );
-    let path = root.join("src/Documents/Sale/Forms/Card/Ext/Form.xml");
-    check_independent_visible_batches(root, &path, "document:Sale/form:Card");
+    dir
 }
 
 fn check_independent_visible_batches(root: &std::path::Path, path: &std::path::Path, form: &str) {
@@ -614,13 +624,13 @@ fn check_independent_visible_batches(root: &std::path::Path, path: &std::path::P
 
         std::fs::write(path, format!("{xml}\n")).unwrap();
         let stale = property_sample::files(root);
-        let conflict = apply_visible_plan(root, &preview, "en", false);
+        let conflict = apply_form_plan(root, &preview, "en", false);
         assert_eq!(conflict["error"]["kind"], "property_conflict");
         assert_eq!(property_sample::files(root), stale);
-        assert_eq!(apply_visible_plan(root, &preview, "ru", false), conflict);
+        assert_eq!(apply_form_plan(root, &preview, "ru", false), conflict);
         assert_eq!(property_sample::files(root), stale);
         std::fs::write(path, &xml).unwrap();
-        let applied = apply_visible_plan(root, &preview, "en", true);
+        let applied = apply_form_plan(root, &preview, "en", true);
         assert!(!applied.to_string().contains("KEEP_"));
         assert_eq!(applied["result"]["changed"], true);
         assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
@@ -642,7 +652,7 @@ fn check_independent_visible_batches(root: &std::path::Path, path: &std::path::P
     }
 }
 
-fn apply_visible_plan(root: &std::path::Path, plan: &Value, lang: &str, success: bool) -> Value {
+fn apply_form_plan(root: &std::path::Path, plan: &Value, lang: &str, success: bool) -> Value {
     call(
         root,
         &[
@@ -668,7 +678,7 @@ fn check_visible_no_op(root: &std::path::Path, request: &mut Value, snapshot: &V
     );
     assert_eq!(plan["result"]["changed"], false);
     assert_eq!(plan["result"]["changes"], json!([]));
-    let result = apply_visible_plan(root, &plan, "ru", true);
+    let result = apply_form_plan(root, &plan, "ru", true);
     assert_eq!(result["result"]["changed"], false);
     assert_eq!(&result["result"]["snapshot"], snapshot);
     assert_eq!(property_sample::files(root), before);
@@ -688,7 +698,7 @@ fn check_legacy_visible_plan(
     for field in ["sourceSnapshot", "expectedOutputSnapshot"] {
         let mut forged = preview.clone();
         forged["result"]["prepared"][field] = json!("0".repeat(64));
-        let rejected = apply_visible_plan(root, &forged, "en", false);
+        let rejected = apply_form_plan(root, &forged, "en", false);
         assert_eq!(rejected["error"]["kind"], "property_conflict");
         assert_eq!(property_sample::files(root), before);
     }
@@ -698,7 +708,7 @@ fn check_legacy_visible_plan(
         "range":{"start":first,"end":second + 4},
         "replacement":&expected[first..second + 4]
     }]);
-    let applied = apply_visible_plan(root, &legacy, "ru", true);
+    let applied = apply_form_plan(root, &legacy, "ru", true);
     assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
     assert_eq!(
         applied["result"]["snapshot"],
@@ -1074,6 +1084,9 @@ fn tools_monthly_attribute_offers_only_the_document_with_all_three_flags_off() {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), document);
     }
 }
+
+#[path = "tools_cli/document_number.rs"]
+mod document_number;
 
 #[test]
 fn document_form_wizard_routes_contextual_schemas_to_the_existing_reviewed_plan() {

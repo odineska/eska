@@ -173,6 +173,8 @@ pub enum FormOperation {
         target: FormTarget,
         event: String,
         handler: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_existing: bool,
     },
     AddElement {
         parent: FormTarget,
@@ -252,6 +254,20 @@ pub struct FormEditRequest {
     pub form: ObjectId,
     pub snapshot: String,
     pub operations: Vec<FormOperation>,
+}
+
+impl FormEditRequest {
+    pub(crate) fn requires_existing_handler(&self) -> bool {
+        self.operations.iter().any(|operation| {
+            matches!(
+                operation,
+                FormOperation::SetEvent {
+                    require_existing: true,
+                    ..
+                }
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

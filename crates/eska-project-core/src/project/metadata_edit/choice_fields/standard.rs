@@ -2,6 +2,7 @@
 
 use super::child;
 use crate::project::{
+    metadata_edit::{lengths, numbering},
     metadata_model::{MetadataProperty, MetadataValue},
     metadata_parser::ParsedObject,
 };
@@ -79,12 +80,32 @@ pub fn fields(owner: Node<'_, '_>, compatibility: &str) -> Vec<&'static str> {
     };
     let owners = child(properties, "Owners")
         .is_some_and(|owners| owners.children().any(|node| node.is_element()));
-    fields_for(
+    let mut fields = fields_for(
         owner.tag_name().name(),
         compatibility,
         &|name| text(properties, name),
         owners,
-    )
+    );
+    // A missing scalar and an unreadable one both look like None to Node::text.
+    // Only a genuinely omitted length may acquire the native document default.
+    if owner.has_tag_name((super::MD, "Document")) && !document_numbering_is_scalar(properties) {
+        fields.retain(|name| *name != "Number");
+    }
+    fields
+}
+
+fn document_numbering_is_scalar(properties: Node<'_, '_>) -> bool {
+    ["NumberLength", "Numerator", "NumberType"]
+        .into_iter()
+        .all(|name| match numbering::optional_field(properties, name) {
+            Ok(None) => true,
+            Ok(Some(node)) => {
+                node.attributes().len() == 0
+                    && node.children().all(|child| child.is_text())
+                    && (name == "Numerator" || node.text().is_some())
+            }
+            Err(_) => false,
+        })
 }
 
 /// Shared availability rules for parsed XML and composed form metadata.
@@ -238,9 +259,8 @@ fn available<'a>(
         "Code" | "Description" if kind != "ExchangePlan" => {
             positive(value, &format!("{name}Length"))
         }
-        "Number" if kind != "DocumentJournal" => {
-            positive(value, "NumberLength") || default_document_number_length(kind, value).is_some()
-        }
+        "Number" if kind == "Document" => document_number_available(value),
+        "Number" if kind != "DocumentJournal" => positive(value, "NumberLength"),
         "Parent" if kind != "ChartOfAccounts" => enabled(value, "Hierarchical"),
         "IsFolder" => {
             enabled(value, "Hierarchical")
@@ -268,6 +288,18 @@ fn available<'a>(
         "Type" if kind == "DocumentJournal" => false,
         _ => true,
     }
+}
+
+fn document_number_available<'a>(value: &dyn Fn(&str) -> Option<&'a str>) -> bool {
+    // The form inspector treats omitted NumberType as String. An explicit unknown type has no range.
+    let Some(max) = lengths::max_number_length(value("NumberType").unwrap_or("String")) else {
+        return false;
+    };
+    let length = value("NumberLength").map_or_else(
+        || default_document_number_length("Document", value),
+        |text| text.parse::<u32>().ok(),
+    );
+    length.is_some_and(|length| (1..=max).contains(&i64::from(length)))
 }
 
 /// Unknown compatibility modes do not enable version-dependent fields.

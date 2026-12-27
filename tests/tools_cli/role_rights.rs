@@ -148,10 +148,10 @@ fn expected_pre_role_tools() -> String {
 }
 
 #[test]
-fn discovery_preserves_every_legacy_descriptor_and_publishes_the_contract_in_both_locales() {
+fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales() {
     let root = Path::new("not-a-project");
     let baseline = expected_pre_role_tools();
-    let legacy: Value = serde_json::from_str(&baseline).unwrap();
+    let mut legacy: Value = serde_json::from_str(&baseline).unwrap();
     // The frozen proposal adds the actual common object publication error to apply outcomes.
     let contract: Value = serde_json::from_str(include_str!(
         "../fixtures/role-rights-discovery/contract.json"
@@ -162,6 +162,16 @@ fn discovery_preserves_every_legacy_descriptor_and_publishes_the_contract_in_bot
         current,
         call(root, &["list", "--lang", "ru-RU"], None, true)
     );
+    // Keep the audited bytes intact. Only these project.new fields have a newer contract.
+    let standalone: Value =
+        serde_json::from_str(include_str!("../fixtures/project-new.json")).unwrap();
+    let project = &mut legacy["result"]["tools"][0];
+    assert_eq!(project["name"], "project.new");
+    let original = project.to_string();
+    for field in ["description", "outputSchema", "errorSchema", "outcomes"] {
+        project[field] = standalone[field].clone();
+    }
+    let baseline = baseline.replacen(&original, &project.to_string(), 1);
     let (prefix, suffix) = baseline.rsplit_once("],\"transport\"").unwrap();
     for locale in ["ru-RU", "en-US"] {
         let output = Command::new(env!("CARGO_BIN_EXE_eska"))
@@ -200,6 +210,141 @@ fn discovery_preserves_every_legacy_descriptor_and_publishes_the_contract_in_bot
                 .unwrap(),
             expected
         );
+    }
+}
+
+fn source_failure(reason: &str) -> Value {
+    json!({"schema_version":1,"error":{
+        "kind":"object_invalid","details":{"field":"rights","reason":reason}
+    }})
+}
+
+fn assert_source_refusal(root: &Path, input: &Value, apply: &Value, expected: &Value) {
+    let before = source_files(root);
+    let select = json!({"objectId":"catalog:Items","roleId":"role:Operator"});
+    for lang in ["ru-RU", "en-US"] {
+        for (tool, body) in [(READ, &select), (PREVIEW, input), (APPLY, apply)] {
+            let mut cmd = command(root, tool, lang);
+            if tool == APPLY {
+                cmd.arg("--allow-write");
+            }
+            assert_eq!(invoke(&mut cmd, Some(body), false), *expected);
+            assert_eq!(source_files(root), before);
+        }
+    }
+}
+
+#[test]
+fn fresh_configuration_role_is_discoverable_but_has_no_rights_source() {
+    let dir = TestDir::new();
+    let root = &dir.0;
+    fs::write(root.join("eska.toml"), "[project]\ntype='configuration'\n").unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    for (kind, name) in [
+        ("Configuration", "Sample"),
+        ("Catalog", "Items"),
+        ("Role", "Operator"),
+    ] {
+        let request = json!({"request":{"schemaVersion":1,"request":{
+            "operation":"create","kind":kind,"name":name
+        }}});
+        let plan = call(
+            root,
+            &["call", "metadata.create_preview"],
+            Some(&request),
+            true,
+        );
+        if kind == "Role" {
+            assert_eq!(plan["result"]["objectId"], "role:Operator");
+            assert_eq!(plan["result"]["files"].as_array().unwrap().len(), 2);
+            assert!(!root.join("src/Roles/Operator.xml").exists());
+        }
+        call(
+            root,
+            &["call", "metadata.create_apply", "--allow-write"],
+            Some(&json!({"plan":plan})),
+            true,
+        );
+    }
+    let roles = call(
+        root,
+        &["call", "metadata.list"],
+        Some(&json!({"kind":"role","search":"Operator"})),
+        true,
+    );
+    assert_eq!(
+        roles["result"]["objects"][0]["id"]["objectId"],
+        "role:Operator"
+    );
+    assert!(root.join("src/Roles/Operator.xml").is_file());
+    assert!(!root.join("src/Roles/Operator").exists());
+    // Even syntactically valid requests with invented proofs cannot create the file.
+    assert_source_refusal(
+        root,
+        &stub_input(false),
+        &stub_input(true),
+        &source_failure("role_rights_source_missing"),
+    );
+    assert!(!root.join("src/Roles/Operator").exists());
+}
+
+#[test]
+fn reviewed_edits_do_not_recreate_lost_rights_or_bypass_version_checks() {
+    let dir = fixture();
+    let root = &dir.0;
+    let state = read(root, "catalog:Items", "en-US");
+    let input = request(&state, json!([{"name":"Edit","enabled":false}]));
+    let preview = call(root, &["call", PREVIEW], Some(&input), true);
+    let apply = reviewed_apply(root, &input, &preview);
+    let rights = root.join(RIGHTS);
+    let initial = fs::read_to_string(&rights).unwrap();
+    fs::remove_file(&rights).unwrap();
+    assert_source_refusal(
+        root,
+        &input,
+        &apply,
+        &source_failure("role_rights_source_missing"),
+    );
+    assert!(!rights.exists());
+    fs::write(&rights, &initial).unwrap();
+    let descriptor = root.join("src/Roles/Operator.xml");
+    let role = fs::read_to_string(&descriptor).unwrap();
+    fs::write(&descriptor, role.replace("2.20", "2.22")).unwrap();
+    assert_source_refusal(
+        root,
+        &input,
+        &apply,
+        &source_failure("role_rights_descriptor_version_mismatch"),
+    );
+
+    fs::write(&descriptor, role).unwrap();
+    for (xml, expected) in [
+        (
+            initial.replace("2.20", "2.22"),
+            source_failure("role_rights_source_version_mismatch"),
+        ),
+        (
+            "<Rights>".to_owned(),
+            json!({"schema_version":1,"error":{"kind":"xml_invalid","details":{}}}),
+        ),
+    ] {
+        fs::write(&rights, xml).unwrap();
+        let before = source_files(root);
+        let select = json!({"objectId":"catalog:Items","roleId":"role:Operator"});
+        for lang in ["ru-RU", "en-US"] {
+            assert_eq!(
+                invoke(&mut command(root, READ, lang), Some(&select), false),
+                expected
+            );
+        }
+        // A changed payload invalidates a real proof before the edit path parses it.
+        let failed = call(root, &["call", APPLY, "--allow-write"], Some(&apply), false);
+        assert_eq!(failed["error"]["kind"], "property_conflict");
+        assert_eq!(
+            failed["error"]["details"]["reason"],
+            "role_rights_review_required"
+        );
+        assert_eq!(source_files(root), before);
     }
 }
 
@@ -734,6 +879,21 @@ fn an_unreadable_supplier_policy_blocks_a_previously_reviewed_write() {
 
 #[cfg(unix)]
 #[test]
+fn inaccessible_rights_path_preserves_io_failure_instead_of_reporting_absence() {
+    let dir = fixture();
+    let path = dir.0.join(RIGHTS);
+    let ext = path.parent().unwrap();
+    fs::rename(ext, ext.with_file_name("Saved")).unwrap();
+    // A regular file in the parent path forces ENOTDIR even for privileged users.
+    fs::write(ext, b"blocked").unwrap();
+    let expected = json!({"schema_version":1,"error":{"kind":"object_io","details":{
+        "reason":"NotADirectory","path":{"value":"Roles/Operator/Ext/Rights.xml","encoding":"utf-8"}
+    }}});
+    assert_source_refusal(&dir.0, &stub_input(false), &stub_input(true), &expected);
+}
+
+#[cfg(unix)]
+#[test]
 fn selected_files_cannot_be_supplied_through_aliases_even_with_identical_bytes() {
     for name in ["src/Catalogs/Items.xml", "src/Roles/Operator.xml", RIGHTS] {
         let dir = fixture();
@@ -944,7 +1104,6 @@ fn lost_or_legacy_backend_response_cannot_be_reported_as_success() {
     }
 }
 
-#[cfg(unix)]
 fn stub_input(apply: bool) -> Value {
     let mut input = json!({"request":{
         "schemaVersion":1,"objectId":"catalog:Items","roleId":"role:Operator",
@@ -1104,7 +1263,7 @@ fn byte_limits_accept_the_exact_boundary_and_reject_one_byte_more() {
 #[test]
 fn new_workflow_outcomes_never_retry_and_unknown_write_takes_priority() {
     let list = call(Path::new("not-a-project"), &["list"], None, true);
-    for (tool, write) in [(PREVIEW, false), (APPLY, true)] {
+    for (tool, write) in [(READ, false), (PREVIEW, false), (APPLY, true)] {
         let descriptor = list["result"]["tools"]
             .as_array()
             .unwrap()
@@ -1128,6 +1287,27 @@ fn new_workflow_outcomes_never_retry_and_unknown_write_takes_priority() {
                 .unwrap_or_else(|| &outcomes["fallback"])
                 .clone()
         };
+        let schema = &descriptor["errorSchema"]["properties"]["error"];
+        let details = &schema["oneOf"][0]["properties"]["details"];
+        assert_eq!(details["type"], "object");
+        assert_ne!(details["additionalProperties"], false);
+        assert_eq!(
+            schema["allOf"][0]["if"]["properties"]["details"]["properties"]["reason"]["const"],
+            "role_right_dependencies"
+        );
+        for reason in [
+            "unsupported_role_rights",
+            "role_rights_source_missing",
+            "role_rights_descriptor_version_mismatch",
+            "role_rights_source_version_mismatch",
+        ] {
+            let failure = source_failure(reason);
+            assert_eq!(outcome(&failure)["nextAction"], "stop");
+            assert_eq!(
+                outcome(&failure)["writeOutcome"],
+                if write { "rejected" } else { "notWritten" }
+            );
+        }
         let unknown = json!({"schema_version":1,"error":{
             "kind":"property_conflict","details":{"writeOutcomeUnknown":true}
         }});

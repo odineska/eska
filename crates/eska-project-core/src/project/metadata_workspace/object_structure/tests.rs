@@ -5825,6 +5825,141 @@ fn document_form_presets_match_wizard_and_hash_exact_bom_bytes() {
     }
 }
 
+fn wizard_numbering(stand: &Stand, shared: bool, length: &str) -> String {
+    let mut settings = format!(
+        "<NumberType>String</NumberType>{length}<NumberAllowedLength>Variable</NumberAllowedLength>\
+         <NumberPeriodicity>Year</NumberPeriodicity><CheckUnique>false</CheckUnique>"
+    );
+    if shared {
+        let config = stand.source().join("Configuration.xml");
+        let source = fs::read_to_string(&config).unwrap();
+        fs::write(
+            config,
+            source.replace(
+                "<Document>Origin",
+                "<DocumentNumerator>Shared</DocumentNumerator><Document>Origin",
+            ),
+        )
+        .unwrap();
+        stand.write(
+            "DocumentNumerators/Shared.xml",
+            &descriptor("DocumentNumerator", "Shared", 30, &settings, ""),
+        );
+        settings.push_str("<Numerator>DocumentNumerator.Shared</Numerator>");
+    }
+    settings.push_str("<Autonumbering>false</Autonumbering><InputByString/>");
+    settings
+}
+
+#[test]
+fn document_form_number_follows_the_owner_in_discovery_and_live_plans() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    for (shared, length, numbered) in [
+        (false, "", true),
+        (false, "<NumberLength>9</NumberLength>", true),
+        (false, "<NumberLength>0</NumberLength>", false),
+        (true, "<NumberLength>12</NumberLength>", true),
+        (true, "<NumberLength>0</NumberLength>", false),
+        (true, "", false),
+        (false, "<NumberLength/>", false),
+        (false, "<NumberLength>bad</NumberLength>", false),
+    ] {
+        let stand = Stand::new();
+        let properties = wizard_numbering(&stand, shared, length);
+        let path = stand.source().join("Documents/Origin.xml");
+        let original = fs::read_to_string(&path).unwrap();
+        let xml = original.replacen("</Properties>", &format!("{properties}</Properties>"), 1);
+        fs::write(&path, &xml).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let owner = id(MetadataKind::Document, "Origin", None);
+        let discovery = project.document_form_presets(&owner, true).unwrap();
+        assert_eq!(discovery.presets.len(), 2);
+        for (preset, state) in discovery.presets {
+            let direct = project.document_form_wizard(&owner, preset, false).unwrap();
+            let expected = match (numbered, preset) {
+                (false, _) => vec!["Date", "Self"],
+                (true, DocumentFormPreset::Card) => vec!["Number", "Date", "Self"],
+                (true, DocumentFormPreset::List) => vec!["Date", "Number", "Self"],
+            };
+            for wizard in [&state, &direct] {
+                let keys: Vec<_> = wizard.fields.iter().map(|f| f.key.as_str()).collect();
+                assert_eq!(keys, expected, "{properties} {preset:?}");
+            }
+            let preview = project.preview_object(&ObjectRequest::CreateDocumentForm {
+                owner: owner.clone(),
+                name: "Probe".into(),
+                preset,
+                fields: vec!["Date".into(), "Number".into()],
+                make_default: false,
+                expected_default: None,
+            });
+            if numbered {
+                let plan = preview.unwrap();
+                let payload = plan
+                    .files
+                    .iter()
+                    .find(|file| file.path.ends_with("Ext/Form.xml"))
+                    .unwrap();
+                let content = std::str::from_utf8(payload.after.as_deref().unwrap()).unwrap();
+                let form = xml::document(content).unwrap();
+                let path = match preset {
+                    DocumentFormPreset::Card => "Object.Number",
+                    DocumentFormPreset::List => "List.Number",
+                };
+                assert!(
+                    form.descendants()
+                        .any(|node| node.has_tag_name("DataPath") && node.text() == Some(path))
+                );
+            } else {
+                assert!(
+                    matches!(
+                        preview,
+                        Err(ObjectError::Invalid {
+                            field: "fields",
+                            reason: "unknown_field"
+                        })
+                    ),
+                    "{properties} {preset:?}"
+                );
+            }
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), xml);
+        assert!(
+            !stand
+                .source()
+                .join("Documents/Origin/Forms/Probe.xml")
+                .exists()
+        );
+        assert!(!stand.source().join("Documents/Origin/Forms/Probe").exists());
+    }
+}
+
+#[test]
+fn disabled_document_number_cannot_be_reintroduced_by_a_colliding_attribute() {
+    for name in ["Number", "number", "Номер"] {
+        let stand = Stand::new();
+        let path = stand.source().join("Documents/Origin.xml");
+        let xml = fs::read_to_string(&path)
+            .unwrap()
+            .replacen(
+                "</Properties>",
+                "<NumberLength>0</NumberLength></Properties>",
+                1,
+            )
+            .replace("<Name>Self</Name>", &format!("<Name>{name}</Name>"));
+        fs::write(path, xml).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let owner = id(MetadataKind::Document, "Origin", None);
+        assert!(
+            project.document_form_presets(&owner, true).is_none(),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn document_form_presets_keep_list_when_card_default_is_ambiguous() {
     use crate::project::metadata_objects::DocumentFormPreset;

@@ -1135,6 +1135,70 @@ fn property_source_and_identity_control_authoring() {
 }
 
 #[test]
+fn checked_event_requires_a_real_root_event_and_a_project_module() {
+    use serde_json::json;
+
+    let operation = json!({
+        "kind":"setEvent","target":{"kind":"root"},"event":"OnOpen",
+        "handler":"OpenCard","requireExisting":true
+    });
+    let input = source("<Events><Event name='OnOpen'>OpenCard</Event></Events>");
+    let decode = |op| serde_json::from_value::<FormOperation>(op).unwrap();
+    let strict = request(&input, vec![decode(operation.clone())]);
+    assert!(matches!(
+        plan(&input, &strict),
+        Err(FormEditError::Invalid {
+            reason: "module_required",
+            ..
+        })
+    ));
+    let verify =
+        |xml: &str, op| document::plan_with_steps(xml, &request(xml, vec![decode(op)]), &[]);
+    for handler in [
+        None,
+        Some(json!(null)),
+        Some(json!("")),
+        Some(json!("Mod.OpenCard")),
+    ] {
+        let mut op = operation.clone();
+        if let Some(handler) = handler {
+            op["handler"] = handler;
+        } else {
+            op.as_object_mut().unwrap().remove("handler");
+        }
+        assert!(verify(&input, op).is_err());
+    }
+    for (field, value) in [
+        ("module", json!("../Module.bsl")),
+        ("path", json!("Other/Module.bsl")),
+        ("requireExisting", json!("true")),
+        ("requireExisting", json!(null)),
+    ] {
+        let mut op = operation.clone();
+        op[field] = value;
+        assert!(serde_json::from_value::<FormOperation>(op).is_err());
+    }
+    let mut unknown = operation.clone();
+    unknown["event"] = json!("Imaginary");
+    let existing = input.replace("OnOpen", "Imaginary");
+    assert!(verify(&existing, unknown.clone()).is_err());
+    unknown.as_object_mut().unwrap().remove("requireExisting");
+    assert!(verify(&existing, unknown).unwrap().edit.is_empty());
+    for body in [
+        "<Events><Event name='OnOpen' callType='After'>OpenCard</Event></Events>",
+        "<Events><Event name='OnOpen'>A</Event><Event name='OnOpen'>B</Event></Events>",
+        "<Events/><Events><Event name='OnOpen'>OpenCard</Event></Events>",
+    ] {
+        assert!(verify(&source(body), operation.clone()).is_err());
+    }
+    let mut element = operation;
+    element["target"] = json!({"kind":"element","id":1});
+    element["event"] = json!("OnChange");
+    let field = source("<ChildItems><InputField name='Value' id='1'/></ChildItems>");
+    assert!(verify(&field, element).is_err());
+}
+
+#[test]
 fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
     let input = source(
         "<ChildItems><InputField name='Value' id='1'><Visible>true</Visible><Events><Event name='OnChange'>OldHandler</Event></Events></InputField></ChildItems>",
@@ -1152,6 +1216,7 @@ fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
                     target: FormTarget::Element { id: 1 },
                     event: "OnChange".into(),
                     handler: Some("NewHandler".into()),
+                    require_existing: false,
                 },
             ],
         ),
@@ -1172,6 +1237,7 @@ fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
             target: FormTarget::Element { id: 1 },
             event: "ImaginaryEvent".into(),
             handler: Some("Handler".into()),
+            require_existing: false,
         },
         FormOperation::SetProperty {
             target: FormTarget::Element { id: 1 },
@@ -2035,6 +2101,7 @@ fn new_definitions_and_events_use_the_destination_container_namespace() {
                     target: FormTarget::Root {},
                     event: "OnOpen".into(),
                     handler: Some("Open".into()),
+                    require_existing: false,
                 },
             ],
         ),

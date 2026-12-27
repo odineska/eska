@@ -9,7 +9,9 @@ use super::{ProjectSession, WorkspaceError, creating::CreationData};
 use crate::project::{
     ProjectType,
     forms::FORM_NAMESPACE as FORM,
-    metadata_edit::{self, EditError, EditingDocument, EditingProfile, PropertyChange},
+    metadata_edit::{
+        self, EditError, EditingDocument, EditingProfile, PropertyChange, choice_fields::standard,
+    },
     metadata_form_edit::{
         self, FormDefinitionKind, FormEditRequest, FormElementSpec, FormOperation, FormTarget,
     },
@@ -197,8 +199,6 @@ impl ProjectSession {
     }
 
     fn wizard_language(&self, input: &str) -> Result<Option<bool>, ObjectError> {
-        use crate::project::metadata_edit::choice_fields::standard;
-
         // The root was projected with full properties. Use its scalar only
         // when normalization preserved the writer's first XML text node.
         if let Some(root) = self.cache.peek(self.source.descriptor())
@@ -516,19 +516,36 @@ fn discover_fields<'a>(
     preset: DocumentFormPreset,
     russian: bool,
 ) -> Result<(Vec<Field>, Vec<&'a str>), ObjectError> {
-    let standard = |stable: &str, ru: &str, en: &str, table: Option<&str>| Field {
+    let standard_field = |stable: &str, ru: &str, en: &str, table: Option<&str>| Field {
         stable: table.map_or_else(|| stable.to_owned(), |table| format!("{table}.{stable}")),
         native: if russian { ru } else { stable }.to_owned(),
         ru: table.map_or_else(|| ru.to_owned(), |table| format!("{table}: {ru}")),
         en: table.map_or_else(|| en.to_owned(), |table| format!("{table}: {en}")),
         table: table.map(str::to_owned),
     };
-    let date = || standard("Date", "Дата", "Date", None);
-    let number = || standard("Number", "Номер", "Number", None);
-    let mut fields = match preset {
-        DocumentFormPreset::List => vec![date(), number()],
-        DocumentFormPreset::Card => vec![number(), date()],
+    // The wizard controls ordering, while the owner determines which data paths exist.
+    let available = standard::fields(node, "");
+    let date = ("Date", "Дата");
+    let number = ("Number", "Номер");
+    let order = match preset {
+        DocumentFormPreset::List => [date, number],
+        DocumentFormPreset::Card => [number, date],
     };
+    // A disabled standard name is still reserved in both script variants.
+    let check_name = |name: &str| {
+        if order
+            .iter()
+            .any(|(key, ru)| same_name(name, key) || same_name(name, ru))
+        {
+            return Err(invalid("fields", "too_many_or_ambiguous"));
+        }
+        Ok(())
+    };
+    let mut fields: Vec<_> = order
+        .into_iter()
+        .filter(|(key, _)| available.contains(key))
+        .map(|(key, ru)| standard_field(key, ru, key, None))
+        .collect();
     let children = node
         .children()
         .find(|n| n.has_tag_name((xml::MD, "ChildObjects")));
@@ -536,7 +553,10 @@ fn discover_fields<'a>(
     if let Some(children) = children {
         for child in children.children().filter(roxmltree::Node::is_element) {
             if child.has_tag_name((xml::MD, "Attribute")) {
-                fields.extend(attribute(child, None)?);
+                if let Some(field) = attribute(child, None)? {
+                    check_name(&field.stable)?;
+                    fields.push(field);
+                }
             } else if child.has_tag_name((xml::MD, "Form")) {
                 if let Some(name) = child.text() {
                     occupied.push(name);
@@ -546,7 +566,8 @@ fn discover_fields<'a>(
             {
                 let table = xml::name(child)?.text().ok_or(EditError::InvalidXml)?;
                 validate_name(table).map_err(ObjectError::Name)?;
-                fields.push(standard(
+                check_name(table)?;
+                fields.push(standard_field(
                     "LineNumber",
                     "НомерСтроки",
                     "Line number",

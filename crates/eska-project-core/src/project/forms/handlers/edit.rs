@@ -1,8 +1,14 @@
 //! Insert one checked event procedure without rewriting the surrounding module or its line endings.
 
-use super::{FormHandlerEditSource, HandlerLookupError, authoring::HandlerTemplate, handler_range};
+use super::{
+    Declaration, FormHandlerEditSource, HandlerLookupError,
+    authoring::{HandlerTemplate, directive},
+    declaration, signatures,
+};
 use crate::project::{
+    forms::ElementKind,
     metadata_edit::Replacement,
+    metadata_rename::{same_name, validate_name},
     query::{self, bsl},
 };
 use std::{fmt::Write, ops::Range};
@@ -28,20 +34,20 @@ pub fn handler_edit_plan(
     input: &str,
     source: &FormHandlerEditSource,
 ) -> Result<HandlerEditPlan, HandlerEditError> {
-    if let Some(range) =
-        handler_range(input, &source.source.name).map_err(HandlerEditError::Lookup)?
+    if let Some(found) =
+        declaration(input, &source.source.name).map_err(HandlerEditError::Lookup)?
     {
         if !source.bound {
             let template = source
                 .template
                 .as_ref()
                 .ok_or(HandlerEditError::Unavailable)?;
-            if !compatible_handler(input, &range, template.parameters) {
+            if !compatible_handler(input, &found, template.parameters) {
                 return Err(HandlerEditError::Unavailable);
             }
         }
         return Ok(HandlerEditPlan {
-            range,
+            range: found.range(),
             change: None,
         });
     }
@@ -55,13 +61,9 @@ pub fn handler_edit_plan(
     insert(input, template)
 }
 
-fn compatible_handler(input: &str, range: &Range<usize>, parameters: &str) -> bool {
-    let Ok(tokens) = bsl::tokens(input) else {
-        return false;
-    };
-    let Some(index) = tokens.iter().position(|token| &token.range == range) else {
-        return false;
-    };
+fn compatible_handler(input: &str, found: &Declaration, parameters: &str) -> bool {
+    let tokens = &found.tokens;
+    let index = found.name;
     if index == 0
         || !matches!(
             input[tokens[index - 1].range.clone()]
@@ -95,6 +97,122 @@ fn compatible_handler(input: &str, range: &Range<usize>, parameters: &str) -> bo
         parameters.split(',').count()
     };
     count + usize::from(has_parameter) == expected
+}
+
+/// Check an explicit binding even when the XML already names this procedure.
+/// Neither the generated procedure name nor the spelling of its parameters is mandatory.
+pub fn check_existing_form_handler(
+    input: &str,
+    name: &str,
+    event: &str,
+) -> Result<(), &'static str> {
+    let signature =
+        signatures::signature(Some(ElementKind::Form), event).ok_or("unsupported_event_binding")?;
+    let found = declaration(input, name)
+        .map_err(|error| match error {
+            HandlerLookupError::Ambiguous => "ambiguous_handler",
+            HandlerLookupError::TooLarge | HandlerLookupError::InvalidModule => "invalid_module",
+        })?
+        .ok_or("unknown_handler")?;
+    let context = explicit_context(input, &found).ok_or("unsupported_handler_context")?;
+    let parameters = if same_name(context, directive(event, true)) {
+        signature.english_parameters
+    } else if same_name(context, directive(event, false)) {
+        signature.russian_parameters
+    } else {
+        return Err("wrong_handler_context");
+    };
+    if !binding_identifier(name)
+        || !compatible_handler(input, &found, parameters)
+        || !plain_parameters(input, &found)
+    {
+        return Err("invalid_handler_signature");
+    }
+    Ok(())
+}
+
+// Do not choose a preprocessor branch or interpret extension annotations. Only ordinary
+// regions and explicit execution directives are understood by this binding check.
+fn explicit_context<'a>(input: &'a str, found: &Declaration) -> Option<&'a str> {
+    let mut regions = 0usize;
+    let mut context = None;
+    let mut pending = false;
+    for (index, token) in found.tokens.iter().enumerate() {
+        let text = &input[token.range.clone()];
+        if token.kind != bsl::Kind::Other || !text.starts_with(['#', '&']) {
+            pending = false;
+            continue;
+        }
+        let prefix = &input[line_start(input, token.range.start)..token.range.start];
+        if pending || !prefix.trim().is_empty() {
+            return None;
+        }
+        let code = text.split_once("//").map_or(text, |(code, _)| code).trim();
+        let mut words = code.split_whitespace();
+        match words.next()?.to_lowercase().as_str() {
+            "#region" | "#область" if super::identifier(words.next()?) => regions += 1,
+            "#endregion" | "#конецобласти" => regions = regions.checked_sub(1)?,
+            "&atclient"
+            | "&наклиенте"
+            | "&atserver"
+            | "&насервере"
+            | "&atservernocontext"
+            | "&насерверебезконтекста" => {
+                pending = true;
+                if index + 2 == found.name {
+                    context = Some(code);
+                }
+            }
+            _ => return None,
+        }
+        if words.next().is_some() {
+            return None;
+        }
+    }
+    if pending || regions != 0 {
+        return None;
+    }
+    context
+}
+
+// The scanner classifies keywords as words too. Exclude the reserved spellings from
+// eska-fmt's BSL grammar here without depending on the formatter (which uses core).
+fn binding_identifier(name: &str) -> bool {
+    const RESERVED: &str = "If Then ElsIf Else EndIf For Each In To While Do EndDo Procedure \
+        EndProcedure Function EndFunction Export Var Return Break Continue Try Except EndTry \
+        Raise New Execute Goto And Or Not True False Undefined Null Async Await Val AddHandler \
+        RemoveHandler Если Тогда ИначеЕсли Иначе КонецЕсли Для Каждого Из По Пока Цикл КонецЦикла \
+        Процедура КонецПроцедуры Функция КонецФункции Экспорт Перем Возврат Прервать Продолжить \
+        Попытка Исключение КонецПопытки ВызватьИсключение Новый Выполнить Перейти И Или Не Истина \
+        Ложь Неопределено Асинх Ждать Знач ДобавитьОбработчик УдалитьОбработчик";
+    validate_name(name).is_ok()
+        && !RESERVED
+            .split_ascii_whitespace()
+            .any(|word| same_name(word, name))
+}
+
+// A comma count alone cannot distinguish a missing argument or an expression from a name.
+fn plain_parameters(input: &str, found: &Declaration) -> bool {
+    let args = &found.tokens[found.name + 2..];
+    let Some(end) = args
+        .iter()
+        .position(|token| token.kind == bsl::Kind::Punctuation(b')'))
+    else {
+        return false;
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for arg in args[..end].split(|token| token.kind == bsl::Kind::Punctuation(b',')) {
+        let [token] = arg else { return false };
+        let name = &input[token.range.clone()];
+        if token.kind != bsl::Kind::Word
+            || !binding_identifier(name)
+            || names.iter().any(|other| same_name(other, name))
+        {
+            return false;
+        }
+        names.push(name);
+    }
+    true
 }
 
 fn insert(input: &str, template: &HandlerTemplate) -> Result<HandlerEditPlan, HandlerEditError> {
@@ -355,8 +473,8 @@ mod tests {
             ("Function Open(Cancel) EndFunction", false),
             ("Procedure Open(Arg = F(1, 2), Second) EndProcedure", false),
         ] {
-            let range = handler_range(source, "Open").unwrap().unwrap();
-            assert_eq!(compatible_handler(source, &range, "Cancel"), compatible);
+            let found = declaration(source, "Open").unwrap().unwrap();
+            assert_eq!(compatible_handler(source, &found, "Cancel"), compatible);
         }
     }
     #[test]

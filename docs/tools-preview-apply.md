@@ -102,6 +102,38 @@ printf '%s\n' '{"objectId":"catalog:Items","roleId":"role:Operator"}' |
   eska tools call metadata.role_rights
 ```
 
+### Если содержимое прав недоступно
+
+В основной конфигурации создание роли регистрирует её в `Configuration.xml`
+и добавляет дескриптор. Роль уже видна в `metadata.list`, хотя файла
+`Roles/<Имя>/Ext/Rights.xml` может ещё не быть. Тогда чтение проверенной
+пары возвращает ошибку без снимка и схем для записи.
+
+```json
+{"schema_version":1,"error":{"kind":"object_invalid","details":{"field":"rights","reason":"role_rights_source_missing"}}}
+```
+
+Для `object_invalid` с `details.field = "rights"` учитывайте `details.reason`.
+
+| Причина в discovery v1 | Что делать |
+| --- | --- |
+| `role_rights_source_missing` | Нет самого `Ext/Rights.xml`. Проверьте полноту выгрузки. Для новой роли запросите штатную выгрузку содержимого прав из 1С. Не создавайте файл по шаблону расширения. |
+| `role_rights_descriptor_version_mismatch` | Версия XML дескриптора роли или выбранного объекта отличается от версии `Configuration.xml`. Сверьте дескрипторы одной выгрузки. |
+| `role_rights_source_version_mismatch` | Дескрипторы согласованы, но версия XML в `Rights.xml` отличается от корневой. Проверьте, из какой выгрузки взят файл. |
+| `unsupported_role_rights` | Другой неподдержанный случай, например неподдерживаемая версия корня. Старый компонент может вернуть эту общую причину и для трёх случаев выше. |
+
+Дескрипторы проверяются до чтения прав. Отсутствующий или некорректный
+атрибут версии сам по себе не доказывает расхождение. Ошибки чтения пути
+и разбора XML не означают, что файла нет. При отказе остановитесь
+(`automaticRetry: false`). Отсутствие файла не позволяет судить об эффективных
+правах или подставлять пустой список. Preview и apply не создают файл.
+Если после чтения изменились байты `Rights.xml`, старый снимок может вызвать
+`property_conflict` с причиной `role_rights_review_required` ещё до разбора
+содержимого. После устранения причины заново прочитайте пару и согласуйте
+новый preview.
+
+### Если чтение успешно
+
 1. Проверьте все три инструмента в каталоге, одинаковый `workflow` версии 2
    у preview и apply, затем фактические ID, `result.discovery.version: 1` и
    `directOnly: true`. Версия JSON-конверта остаётся 1. При несовместимом
@@ -191,6 +223,29 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
 Проекция и `writable: true` не разрешают запись. Для следующего изменения
 получите свежую полную схему без `sections` либо используйте следующий путь для
 `setProperty` с известной целью и достаточным описанием значения.
+
+### Как проверить обработчик перед привязкой события
+
+1. Вызовите `metadata.form_schema` без `sections`. Найдите в
+   `result.requestSchemas["form-edit"].$defs.formOperation.oneOf` ветку с
+   `properties.kind.const == "setEvent"`. Проверьте наличие
+   `properties.requireExisting` типа `boolean`. Если компонент не объявляет
+   поле, остановитесь. Каталог `tools list` не подтверждает версию компонента.
+2. Для [поддержанных событий корня](metadata-authoring.md#привязка-события-к-существующей-процедуре)
+   укажите имя процедуры и `requireExisting: true`. Замените `S` свежим
+   `result.snapshot` формы. Пример входа `metadata.form_preview` для одного проекта
+
+   ```json
+   {"request":{"schemaVersion":1,"request":{"form":"document:Order/form:Main","snapshot":"S","operations":[{"kind":"setEvent","target":{"kind":"root"},"event":"OnOpen","handler":"OpenCard","requireExisting":true}]}}}
+   ```
+
+3. В `result.inputs` проверьте пути формы и её `Ext/Form/Module.bsl`, в
+   `result.prepared.request.operations` сверяйте имя и `requireExisting: true`.
+   Передайте полный согласованный ответ в `plan` для `metadata.form_apply`
+   с `--allow-write`. Проверяется снимок всего модуля, записывается только XML.
+   При `property_conflict` перечитайте форму и получите новый preview.
+   Не повторяйте запрос без флага. Обычный `setEvent` допускает отсутствующую
+   процедуру, а пропуск `handler` или `null` снимает привязку.
 
 ### Как подготовить setProperty без полной схемы формы
 

@@ -1,20 +1,26 @@
 //! CLI and IDE authoring share the same ownership, source protections and checked publication.
 
-use std::{collections::BTreeMap, fmt::Write, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt::Write,
+    path::{Path, PathBuf},
+};
 
 use super::{
     ProjectSession, RefreshReport, WorkspaceError,
     editing_history::{EditedSource, HistoryStep},
 };
 use crate::project::{
+    ProjectType,
     designer_source::SourceRole,
+    forms,
     metadata_edit::{EditError, EditPlan, SavedEdit, snapshot},
     metadata_form_edit::{
         self, FormChanges, FormClipboardFragment, FormEditError, FormEditHistory, FormEditPlan,
         FormEditRequest, FormEditResult, FormEditSchema, FormOperation, FormTarget, FormTypeOption,
         FormTypeOptionView, PreparedFormEdit, RemovedFormTarget,
     },
-    metadata_model::{MetadataKind, ObjectId},
+    metadata_model::{MetadataKind, ModuleRole, ObjectId},
     metadata_rename::{
         inventory::{MAX_TEXT_BYTES, read_text},
         transaction::Guard,
@@ -22,6 +28,9 @@ use crate::project::{
     query::bsl,
     source_lock::SourceLease,
 };
+
+#[cfg(test)]
+mod tests;
 
 impl ProjectSession {
     /// Inspect owned managed-form settings and structural choices without writing any source.
@@ -159,13 +168,15 @@ impl ProjectSession {
         &self,
         request: &FormEditRequest,
     ) -> Result<FormEditPlan, FormEditError> {
-        self.preview_form_steps(request, &[]).map(|(plan, _)| plan)
+        self.preview_form_steps(request, &[], None)
+            .map(|(plan, _)| plan)
     }
 
     fn preview_form_steps(
         &self,
         request: &FormEditRequest,
         boundaries: &[usize],
+        reviewed: Option<&PreparedFormEdit>,
     ) -> Result<(FormEditPlan, Vec<SavedEdit>), FormEditError> {
         let mut current = self.form_authoring_current()?;
         let (path, input) = current.form_authoring_source(&request.form)?;
@@ -184,14 +195,28 @@ impl ProjectSession {
         current.check_form_choice_links(request, &input, edit.output(), &mut inputs)?;
         current.check_form_choice_link_addition(request, &input, edit.output(), &mut inputs)?;
         current.form_removed_references(&request.form, &removed, &mut inputs)?;
-        current.form_paste_handlers(request, &mut inputs)?;
+        let module =
+            current.form_handler_module(request, &path, &mut inputs, reviewed.is_some())?;
+        let source_snapshot = inputs_snapshot(&inputs);
+        let expected_output_snapshot = snapshot(edit.output());
+        // Compare the reviewed bytes before resolving names. A rename or deletion is a
+        // stale plan just like a comment-only edit, even if lookup would now fail.
+        if let Some(reviewed) = reviewed
+            && (source_snapshot != reviewed.source_snapshot
+                || expected_output_snapshot != reviewed.expected_output_snapshot)
+        {
+            return Err(EditError::Conflict.into());
+        }
+        if let Some(module) = module {
+            check_form_handlers(request, &module)?;
+        }
         let plan = FormEditPlan {
             path,
             inputs: inputs.keys().cloned().collect(),
             prepared: PreparedFormEdit {
                 request: request.clone(),
-                source_snapshot: inputs_snapshot(&inputs),
-                expected_output_snapshot: snapshot(edit.output()),
+                source_snapshot,
+                expected_output_snapshot,
             },
             assigned_ids,
             edit,
@@ -208,13 +233,8 @@ impl ProjectSession {
         &self,
         prepared: &PreparedFormEdit,
     ) -> Result<FormEditPlan, FormEditError> {
-        let plan = self.preview_form_edit(&prepared.request)?;
-        if plan.prepared.expected_output_snapshot != prepared.expected_output_snapshot
-            || plan.prepared.source_snapshot != prepared.source_snapshot
-        {
-            return Err(EditError::Conflict.into());
-        }
-        Ok(plan)
+        self.preview_form_steps(&prepared.request, &[], Some(prepared))
+            .map(|(plan, _)| plan)
     }
 
     /// Publish exactly one reviewed managed-form payload under the shared metadata write guard.
@@ -240,12 +260,8 @@ impl ProjectSession {
     ) -> Result<FormEditResult, FormEditError> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
-        let (plan, mut steps) = self.preview_form_steps(&prepared.request, boundaries)?;
-        if plan.prepared.expected_output_snapshot != prepared.expected_output_snapshot
-            || plan.prepared.source_snapshot != prepared.source_snapshot
-        {
-            return Err(EditError::Conflict.into());
-        }
+        let (plan, mut steps) =
+            self.preview_form_steps(&prepared.request, boundaries, Some(prepared))?;
         if plan.is_empty() {
             return Ok(FormEditResult {
                 form: prepared.request.form.clone(),
@@ -258,7 +274,12 @@ impl ProjectSession {
         if boundaries.is_empty() {
             steps.push(plan.edit.history());
         }
-        let refresh = self.publish_form_plan(&plan.path, &plan.input_snapshots, &plan.edit);
+        let refresh = self.publish_form_plan(
+            &plan.path,
+            &plan.input_snapshots,
+            &plan.edit,
+            prepared.request.requires_existing_handler(),
+        );
         if refresh.is_ok() || matches!(&refresh, Err(FormEditError::Committed(_))) {
             for step in steps {
                 self.record_edit(
@@ -328,7 +349,7 @@ impl ProjectSession {
         let mut inputs = BTreeMap::from([(path.clone(), expected.to_owned())]);
         current.form_removed_references(form, &removals, &mut inputs)?;
         let after = snapshot(edit.output());
-        let refresh = self.publish_form_plan(&path, &inputs, &edit);
+        let refresh = self.publish_form_plan(&path, &inputs, &edit, false);
         if refresh.is_ok() || matches!(&refresh, Err(FormEditError::Committed(_))) {
             self.advance_edit(&source, step, undo);
         }
@@ -345,8 +366,9 @@ impl ProjectSession {
         path: &PathBuf,
         inputs: &BTreeMap<PathBuf, String>,
         edit: &EditPlan,
+        strict: bool,
     ) -> Result<RefreshReport, FormEditError> {
-        let _lease = SourceLease::acquire(
+        let lease = SourceLease::acquire(
             self.project().root(),
             &inputs
                 .keys()
@@ -361,6 +383,14 @@ impl ProjectSession {
                 .checked_file(path)
                 .map_err(WorkspaceError::Source)?
                 .ok_or(EditError::Conflict)?;
+            if strict
+                && (absolute != self.project().source().join(path)
+                    || !lease
+                        .owns(self.project().root(), &absolute)
+                        .map_err(lock_error)?)
+            {
+                return Err(EditError::Conflict.into());
+            }
             let input = read_text(&absolute, MAX_TEXT_BYTES).map_err(EditError::Io)?;
             if snapshot(&input) != *expected {
                 return Err(EditError::Conflict.into());
@@ -906,21 +936,12 @@ impl ProjectSession {
         }
         let path = self
             .source
-            .sources(form)
+            .managed_form_payload(form)
             .map_err(WorkspaceError::Source)?
-            .into_iter()
-            .find(|location| {
-                location.role == SourceRole::Payload
-                    && location
-                        .path
-                        .file_name()
-                        .is_some_and(|name| name == "Form.xml")
-            })
             .ok_or(FormEditError::Invalid {
                 field: "form",
                 reason: "not_managed_form",
-            })?
-            .path;
+            })?;
         let input = self
             .source
             .read_xml(&path)
@@ -948,55 +969,75 @@ impl ProjectSession {
                 .readonly())
     }
 
-    fn form_paste_handlers(
+    fn form_handler_module(
         &self,
         request: &FormEditRequest,
+        form_path: &Path,
         inputs: &mut BTreeMap<PathBuf, String>,
-    ) -> Result<(), FormEditError> {
-        let mut names = request
-            .operations
-            .iter()
-            .filter_map(|operation| match operation {
-                FormOperation::PasteElements { bindings, .. } => Some(bindings.handlers.values()),
-                _ => None,
-            })
-            .flatten()
-            .peekable();
-        if names.peek().is_none() {
-            return Ok(());
+        reviewed: bool,
+    ) -> Result<Option<String>, FormEditError> {
+        let strict = request.requires_existing_handler();
+        if !strict && !request.operations.iter().any(|operation| {
+            matches!(operation, FormOperation::PasteElements { bindings, .. } if !bindings.handlers.is_empty())
+        }) {
+            return Ok(None);
         }
-        let unavailable = FormEditError::Invalid {
-            field: "bindings",
-            reason: "unknown_handler",
+        if strict && self.project().configuration().project_type() == ProjectType::Extension {
+            return Err(FormEditError::Invalid {
+                field: "form",
+                reason: "extension_handler_unsupported",
+            });
+        }
+        let path = if strict {
+            let Some(module) = self
+                .source
+                .module(&request.form, ModuleRole::Module)
+                .map_err(WorkspaceError::Source)?
+            else {
+                return Err(if reviewed {
+                    EditError::Conflict.into()
+                } else {
+                    FormEditError::Invalid {
+                        field: "module",
+                        reason: "missing_module",
+                    }
+                });
+            };
+            if module.path != form_path.with_extension("").join("Module.bsl") {
+                return Err(EditError::UnsafePath.into());
+            }
+            if self.source_protections.blocks(&module.path, None) {
+                return Err(EditError::ReadOnly.into());
+            }
+            module.path
+        } else {
+            self.source
+                .sources(&request.form)
+                .map_err(WorkspaceError::Source)?
+                .into_iter()
+                .find(|source| matches!(source.role, SourceRole::Module(_)))
+                .ok_or(FormEditError::Invalid {
+                    field: "bindings",
+                    reason: "unknown_handler",
+                })?
+                .path
         };
-        let path = self
-            .source
-            .sources(&request.form)
-            .map_err(WorkspaceError::Source)?
-            .into_iter()
-            .find(|source| matches!(source.role, SourceRole::Module(_)))
-            .ok_or(unavailable)?
-            .path;
         let absolute = self
             .source
             .checked_file(&path)
             .map_err(WorkspaceError::Source)?
             .ok_or(EditError::Conflict)?;
+        if strict && absolute != self.project().source().join(&path) {
+            return Err(EditError::UnsafePath.into());
+        }
         SourceLease::check(self.project().root(), &absolute).map_err(lock_error)?;
         let module = read_text(&absolute, MAX_TEXT_BYTES).map_err(EditError::Io)?;
-        for name in names {
-            if !matches!(
-                crate::project::forms::handler_range(&module, name),
-                Ok(Some(_))
-            ) {
-                return Err(FormEditError::Invalid {
-                    field: "bindings",
-                    reason: "unknown_handler",
-                });
-            }
+        let hash = snapshot(&module);
+        if inputs.get(&path).is_some_and(|previous| *previous != hash) {
+            return Err(EditError::Conflict.into());
         }
-        inputs.insert(path, snapshot(&module));
-        Ok(())
+        inputs.insert(path, hash);
+        Ok(Some(module))
     }
 
     /// Identifier and string references are review candidates; dynamic BSL cannot be proven unused.
@@ -1059,6 +1100,42 @@ impl ProjectSession {
         }
         Ok(())
     }
+}
+
+fn check_form_handlers(request: &FormEditRequest, module: &str) -> Result<(), FormEditError> {
+    for operation in &request.operations {
+        match operation {
+            FormOperation::SetEvent {
+                event,
+                handler,
+                require_existing: true,
+                ..
+            } => {
+                let name = handler.as_deref().ok_or(FormEditError::Invalid {
+                    field: "handler",
+                    reason: "handler_required",
+                })?;
+                forms::check_existing_form_handler(module, name, event).map_err(|reason| {
+                    FormEditError::Invalid {
+                        field: "handler",
+                        reason,
+                    }
+                })?;
+            }
+            FormOperation::PasteElements { bindings, .. } => {
+                for name in bindings.handlers.values() {
+                    if !matches!(forms::handler_range(module, name), Ok(Some(_))) {
+                        return Err(FormEditError::Invalid {
+                            field: "bindings",
+                            reason: "unknown_handler",
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn inputs_snapshot(inputs: &BTreeMap<PathBuf, String>) -> String {

@@ -7,6 +7,7 @@ use crate::project::metadata_model::{NodeId, ProjectScope};
 use crate::project::metadata_objects::xml::{
     ignorable_profile_node, profile_scalar, variable_string_type,
 };
+use crate::project::metadata_workspace::XmlVersion;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -459,6 +460,7 @@ struct Source {
     snapshot: String,
     object_name: String,
     version: String,
+    diagnostics: SourceDiagnostics,
     writable: bool,
     explicit_only: bool,
     restrictions_profile: Option<RestrictionProfile>,
@@ -467,6 +469,37 @@ struct Source {
 const fn bad() -> ObjectError {
     invalid("rights", "unsupported_role_rights")
 }
+
+// Only the opt-in configuration workflow distinguishes source failures.
+// Legacy CLI, RPC and extension profiles keep the original short error.
+#[derive(Clone, Copy)]
+enum SourceDiagnostics {
+    Legacy,
+    Discovery,
+}
+
+impl SourceDiagnostics {
+    const fn failure(self, reason: &'static str) -> ObjectError {
+        match self {
+            Self::Legacy => bad(),
+            Self::Discovery => invalid("rights", reason),
+        }
+    }
+
+    fn check_version(
+        self,
+        root: Node<'_, '_>,
+        expected: &str,
+        mismatch: &'static str,
+    ) -> Result<(), ObjectError> {
+        match root.attribute("version") {
+            Some(actual) if actual == expected => Ok(()),
+            Some(actual) if XmlVersion::is_well_formed(actual) => Err(self.failure(mismatch)),
+            _ => Err(bad()),
+        }
+    }
+}
+
 const fn kind_tag(kind: MetadataKind) -> Option<&'static str> {
     match kind {
         MetadataKind::Configuration => Some("Configuration"),
@@ -554,11 +587,14 @@ fn canonical_default_off(root: Node<'_, '_>) -> Result<bool, ObjectError> {
     Ok(scalar(default)? == "false" && !foreign && default.attributes().len() == 0)
 }
 fn parse<'a, 'i>(root: Node<'a, 'i>, source: &Source) -> Result<Parsed<'a, 'i>, ObjectError> {
-    if !root.has_tag_name((NS, "Rights"))
-        || root.attribute("version") != Some(source.version.as_str())
-    {
+    if !root.has_tag_name((NS, "Rights")) {
         return Err(bad());
     }
+    source.diagnostics.check_version(
+        root,
+        &source.version,
+        "role_rights_source_version_mismatch",
+    )?;
     let explicit_defaults = canonical_default_off(root)? && !source.explicit_only;
     let mut object = None;
     for node in children(root, "object") {
@@ -1222,20 +1258,19 @@ impl ProjectSession {
         current: &mut Self,
         (object, role): Pair<'_>,
         include_restrictions: bool,
-        captured: Option<(Inputs, &discovery::Documents<'_>)>,
+        discovery_inputs: Option<(Inputs, &discovery::Documents<'_>)>,
     ) -> Result<Source, ObjectError> {
-        let (mut inputs, documents) = match captured {
+        let scoped = discovery_inputs.is_some();
+        let (mut inputs, documents) = match discovery_inputs {
             Some((inputs, documents)) => (inputs, Some(documents)),
             None => (Inputs::default(), None),
         };
-        let project_type = current.project().configuration().project_type();
-        let extension = project_type == ProjectType::Extension;
-        if !matches!(
-            project_type,
-            ProjectType::Configuration | ProjectType::Extension
-        ) {
-            return Err(bad());
-        }
+        let (extension, diagnostics) = match current.project().configuration().project_type() {
+            ProjectType::Configuration if scoped => (false, SourceDiagnostics::Discovery),
+            ProjectType::Configuration => (false, SourceDiagnostics::Legacy),
+            ProjectType::Extension => (true, SourceDiagnostics::Legacy),
+            _ => return Err(bad()),
+        };
         let configuration = current.root() == &NodeId::Object(object.clone());
         if extension && configuration {
             return Err(EditError::ReadOnly.into());
@@ -1280,7 +1315,7 @@ impl ProjectSession {
             documents,
             root,
             root_node,
-            version,
+            (version, diagnostics),
             (&role_desc, &role_entry.name),
             (&object_desc, tag, &object_entry.name),
         )?;
@@ -1296,14 +1331,8 @@ impl ProjectSession {
         )?;
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
-            .ok_or_else(bad)?;
-        let writable = rights_writable(
-            current,
-            root,
-            role,
-            (&role_desc, &path),
-            documents.is_some(),
-        )?;
+            .ok_or_else(|| diagnostics.failure("role_rights_source_missing"))?;
+        let writable = rights_writable(current, root, role, (&role_desc, &path), scoped)?;
         let snapshot = role_revision(current, &inputs, (object, role))?;
         Ok(Source {
             inputs,
@@ -1318,6 +1347,7 @@ impl ProjectSession {
             snapshot,
             object_name: format!("{tag}.{}", object_entry.name),
             version: version.to_owned(),
+            diagnostics,
             writable,
             explicit_only: extension,
             restrictions_profile: restriction_read_profile(want_restrictions, root_node, version),
@@ -1453,7 +1483,7 @@ fn verify_targets(
     documents: Option<&discovery::Documents<'_>>,
     root: &std::path::Path,
     root_node: Node<'_, '_>,
-    version: &str,
+    (version, diagnostics): (&str, SourceDiagnostics),
     (role, role_name): (&std::path::Path, &str),
     (object, tag, name): (&std::path::Path, &str, &str),
 ) -> Result<DescriptorProfile, ObjectError> {
@@ -1461,7 +1491,7 @@ fn verify_targets(
         if let Some(documents) = documents {
             let bytes = read_rights_descriptor(inputs, root, path, tag)?;
             let document = documents.get(path).ok_or_else(bad)?;
-            verify_descriptor_xml(document, tag, name, version, bytes.len())
+            verify_descriptor_xml(document, tag, name, version, bytes.len(), diagnostics)
         } else {
             verify_descriptor(inputs, root, path, tag, name, version)
         }
@@ -1831,7 +1861,14 @@ fn verify_descriptor(
 ) -> Result<DescriptorProfile, ObjectError> {
     let bytes = read_rights_descriptor(inputs, root, path, tag)?;
     let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
-    verify_descriptor_xml(&doc, tag, name, version, bytes.len())
+    verify_descriptor_xml(
+        &doc,
+        tag,
+        name,
+        version,
+        bytes.len(),
+        SourceDiagnostics::Legacy,
+    )
 }
 
 fn verify_descriptor_xml(
@@ -1840,10 +1877,13 @@ fn verify_descriptor_xml(
     name: &str,
     version: &str,
     size: usize,
+    diagnostics: SourceDiagnostics,
 ) -> Result<DescriptorProfile, ObjectError> {
-    if doc.root_element().attribute("version") != Some(version) {
-        return Err(bad());
-    }
+    diagnostics.check_version(
+        doc.root_element(),
+        version,
+        "role_rights_descriptor_version_mismatch",
+    )?;
     let node = sole_object(doc.root_element(), tag)?;
     if !exact_property(node, "Name", name)? {
         return Err(EditError::Conflict.into());

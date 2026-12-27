@@ -300,6 +300,7 @@ new-created = Project scaffold created: { $path }.
 new-member-created = Workspace project scaffold created and added to members: { $path }.
 new-destination-invalid = Specify a new project directory without "..": { $path }.
 new-destination-exists = The path already exists and will not be changed: { $path }.
+new-workspace-enrollment-required = Creating the project here would register { $path } as a workspace member. No files were changed.
 new-io-error = Could not create the project or write files at { $path }. Check the parent directory and access permissions.
 new-template-error = Could not render the project template.
 new-rollback-error = { $reason } Rollback did not finish; inspect remaining files at { $path }.
@@ -1093,7 +1094,7 @@ metadata-create-date-fractions-help = Date, time, or both
 metadata-create-synonym-help = Localized synonym as LANGUAGE=TEXT; repeat for multiple languages
 metadata-create-comment-help = Developer comment
 metadata-create-snapshot-help = Require the owner snapshot returned by create-schema; exact preview replay uses --plan
-metadata-form-edit-input-help = JSON file matching form-schema → result.requestSchemas["form-edit"], or - for stdin
+metadata-form-edit-input-help = JSON file matching form-schema → result.requestSchemas["form-edit"], or - for stdin. setEvent edits only the XML binding. Omit handler or pass null to remove it. requireExisting=true requires a name and checks the BSL procedure.
 metadata-request-help = JSON file with schemaVersion and request, or - for stdin
 metadata-add-plan-help = Full response from metadata add --dry-run --format json, from a file or - for stdin
 metadata-create-plan-help = Full response from metadata create --dry-run --format json, from a file or - for stdin

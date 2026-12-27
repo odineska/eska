@@ -36,6 +36,7 @@ pub use context::{
     FormContextError, FormDependency, FormDependencyRole, FormOverlay, FormPreview,
     FormPreviewInput, load, validate_expanded_data,
 };
+pub(crate) use handlers::check_existing_form_handler;
 pub use handlers::{
     FormHandler, FormHandlerEditSource, FormHandlerOwner, FormHandlerSource, HandlerEditError,
     HandlerEditPlan, HandlerLookupError, handler_edit_plan, handler_edit_source, handler_range,

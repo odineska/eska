@@ -132,6 +132,49 @@ Tools возвращает `invalid_backend_response`, при превышени
 укажите `kind` и проверьте наличие `result.requestSchemas.add`. Для остальных дочерних элементов используйте
 `metadata add` в CLI. Команды `copy` и `delete` также доступны через CLI. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
 
+#### Создание самостоятельного проекта
+
+`project.new` принимает `name` (одно имя каталога) и необязательную
+`platformVersion`. Укажите существующий родительский каталог в `--project-dir`
+(по умолчанию текущий). Повтор одного ключа во входном JSON даёт
+`invalid_json`. После согласования пути вызовите инструмент один раз.
+
+```sh
+printf '%s\n' '{"name":"demo"}' |
+  eska --project-dir ./scratch tools call project.new --allow-write
+```
+
+При успехе (код 0) каркас конфигурации находится в `./scratch/demo`.
+Поля `result.root` и `result.source` содержат пути проекта и исходников,
+`result.project_type` равно `configuration`. Для следующего вызова используйте
+путь из `result.root`. Схемы полных ответов опубликованы в `outputSchema` и
+`errorSchema` каталога.
+
+Если [обычный `eska-project new`](project-cli.md) выбрал бы создание участника,
+Tools отклоняет готовый план **до записи** (код 1,
+`error.kind: "workspace_enrollment_required"`). В `error.details` есть три пути.
+
+| Поле | Значение для `--project-dir W/scratch` внутри workspace `W` |
+| --- | --- |
+| `requestedDestination` | Запрошенный дочерний путь `W/scratch/demo`, с сохранением переданного родителя |
+| `workspaceRoot` | Канонический корень найденного workspace `W` |
+| `memberDestination` | Предполагаемое назначение участника из плана, обычно `W/src/demo`. Учитывает разрешение симлинка `src` |
+
+Каждый путь представлен объектом `{encoding, value}` с кодировкой `utf-8`,
+`percent` или `utf-16-percent`. Даже если назначения совпадают, регистрация
+изменила бы workspace. Флаг `--allow-write` её не разрешает. Остановитесь
+и согласуйте другой родительский каталог. Не повторяйте вызов автоматически
+и не переходите на прямой CLI для обхода отказа.
+
+Ошибки поиска, проверки имени участника и занятого назначения могут возникнуть
+до получения плана (`project_discovery`, `member_name`, `destination_exists`).
+Например, `Demo` допустимо как имя самостоятельного каталога, но не участника.
+
+Обновляйте `eska` и `eska-project` вместе. Старая оболочка может вызвать
+обычный `new` с регистрацией участника. Новая оболочка не повторяет команду
+без ограничения, даже если компонент не поддерживает его или вернул некорректный
+ответ. При неизвестном исходе следуйте `outcomes.fallback` и проверьте файлы.
+
 ### Обычные команды
 
 `eska init` подключает выгрузку Designer XML, `eska new` создаёт проект.
@@ -394,6 +437,15 @@ eska metadata role-rights --object catalog:Items --role role:Operator --discover
 версии сохраняется прежний протокол, включая краткие ошибки зависимости.
 Возможности RPC и `role-direct-relations` не меняются.
 
+Для основной конфигурации discovery v1 различает отсутствие `Ext/Rights.xml`
+(`role_rights_source_missing`), несовпадение версии дескриптора роли или
+объекта с корнем (`role_rights_descriptor_version_mismatch`) и несовпадение
+версии самого файла прав с корнем (`role_rights_source_version_mismatch`).
+Читайте `error.details.reason` при `error.kind = "object_invalid"` и
+`error.details.field = "rights"`. Без `--discovery-version 1` и в RPC для
+этих отказов сохраняется `unsupported_role_rights`. Команды прав роли
+не создают отсутствующий файл.
+
 В Tools версия уже выбрана адаптером. Для чтения передайте два точных ID,
 для preview и apply оберните запрос в `{"request":…}`. Поле `project` во всех
 трёх случаях задаётся снаружи. Только в Tools нужен флаг `--allow-write`
@@ -596,7 +648,7 @@ Options:
 Usage: eska metadata form-edit [OPTIONS]
 
 Options:
-      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin
+      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin. setEvent меняет только привязку XML. Пропуск handler или null снимает её. requireExisting=true требует имя и проверяет процедуру в BSL.
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --plan <PLAN>            Полный ответ metadata form-edit --dry-run --format json из файла или - для stdin
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
@@ -2460,7 +2512,7 @@ Options:
 Usage: eska-project metadata form-edit [OPTIONS]
 
 Options:
-      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin
+      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin. setEvent меняет только привязку XML. Пропуск handler или null снимает её. requireExisting=true требует имя и проверяет процедуру в BSL.
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --plan <PLAN>            Полный ответ metadata form-edit --dry-run --format json из файла или - для stdin
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]

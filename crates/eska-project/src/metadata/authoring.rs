@@ -19,7 +19,7 @@ use eska_project_core::project::{
     metadata_objects::{ObjectError, bootstrap},
     metadata_workspace::{MetadataWorkspace, ProjectSession, XmlContext},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::failure;
 use crate::ide::{API_MINOR, authoring as shared, dto, editing};
@@ -54,7 +54,14 @@ pub(super) fn run(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> 
     } else {
         OutputFormat::Json
     });
-    let result = execute(args, directory, locale, format);
+    let mut result = execute(args, directory, locale, format);
+    if matches!(
+        args.command,
+        MetadataCommand::ObjectSchema(_) | MetadataCommand::FormSchema(_)
+    ) && let Ok(schema) = &mut result
+    {
+        cli_event_schema(schema);
+    }
     if format == OutputFormat::Json {
         return super::json_result(result);
     }
@@ -68,6 +75,39 @@ pub(super) fn run(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> 
             ExitCode::FAILURE
         }
     }
+}
+
+/// Both CLI discovery commands publish this opt-in. Negotiated IDE schemas stay unchanged.
+fn cli_event_schema(schema: &mut Value) {
+    let Some(event) = schema
+        .pointer_mut("/requestSchemas/form-edit/$defs/formOperation/oneOf")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| {
+            items
+                .iter_mut()
+                .find(|item| item["properties"]["kind"]["const"] == "setEvent")
+        })
+    else {
+        return;
+    };
+    event["description"] = json!(concat!(
+        "Edit the XML binding only. Omit handler or pass null to unbind. ",
+        "requireExisting checks a unique procedure in the form module and pins its bytes. ",
+        "OnOpen requires one client parameter, OnCreateAtServer two server parameters. ",
+        "BSL is never written."
+    ));
+    event["properties"]["requireExisting"] = json!({"type":"boolean","default":false});
+    event["if"] = json!({
+        "required":["requireExisting"],"properties":{"requireExisting":{"const":true}}
+    });
+    event["then"] = json!({
+        "required":["handler"],
+        "properties":{
+            "handler":{"type":"string","minLength":1},
+            "target":{"properties":{"kind":{"const":"root"}}},
+            "event":{"enum":["OnOpen","OnCreateAtServer"]}
+        }
+    });
 }
 
 fn execute(

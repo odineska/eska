@@ -496,7 +496,7 @@ fn discovery_rights(parsed: &Parsed<'_, '_>, pair: Pair<'_>) -> Vec<DiscoveryRig
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Scope, update, validate_dependencies};
+    use super::super::{Scope, SourceDiagnostics, update, validate_dependencies};
     use super::*;
     use crate::test_support::TestDir;
     use std::fs;
@@ -511,6 +511,7 @@ mod tests {
             snapshot: "reviewed".to_owned(),
             object_name: "Catalog.Items".to_owned(),
             version: "2.20".to_owned(),
+            diagnostics: SourceDiagnostics::Discovery,
             writable: true,
             explicit_only: false,
             restrictions_profile: None,
@@ -534,8 +535,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scoped_operation_reads_each_selected_descriptor_once_and_skips_other_branches() {
+    fn pair_fixture() -> TestDir {
         let files: Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/role-rights-discovery/synthetic.json"
@@ -547,6 +547,99 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content.as_str().unwrap()).unwrap();
         }
+        dir
+    }
+
+    #[test]
+    fn missing_rights_requires_a_declared_pair_with_matching_descriptors() {
+        let dir = pair_fixture();
+        let (object, role) = pair();
+        let read = || MetadataWorkspace::role_rights_discovery(&dir.0, &[], &object, &role);
+        assert!(matches!(read(), Ok(Some(_))));
+        let rights = dir.0.join("src/Roles/Operator/Ext/Rights.xml");
+        fs::remove_file(&rights).unwrap();
+        assert!(matches!(
+            read(),
+            Err(ObjectError::Invalid {
+                field: "rights",
+                reason: "role_rights_source_missing"
+            })
+        ));
+        for path in ["src/Roles/Operator.xml", "src/Catalogs/Items.xml"] {
+            let path = dir.0.join(path);
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(&path, original.replace("2.20", "2.22")).unwrap();
+            assert!(matches!(
+                read(),
+                Err(ObjectError::Invalid {
+                    field: "rights",
+                    reason: "role_rights_descriptor_version_mismatch"
+                })
+            ));
+            fs::remove_file(&path).unwrap();
+            assert!(matches!(
+                read(),
+                Err(ObjectError::Invalid {
+                    field: "rights",
+                    reason: "unsupported_role_rights"
+                })
+            ));
+            fs::write(&path, original).unwrap();
+        }
+        let root = dir.0.join("src/Configuration.xml");
+        let xml = fs::read_to_string(&root).unwrap();
+        fs::write(&root, xml.replace("2.20", "2.21")).unwrap();
+        assert!(matches!(
+            read(),
+            Err(ObjectError::Invalid {
+                field: "rights",
+                reason: "unsupported_role_rights"
+            })
+        ));
+        assert!(!rights.exists());
+    }
+
+    #[test]
+    fn invalid_rights_are_neither_missing_nor_evidence_of_a_version_mismatch() {
+        let dir = pair_fixture();
+        let (object, role) = pair();
+        let read = || MetadataWorkspace::role_rights_discovery(&dir.0, &[], &object, &role);
+        let rights = dir.0.join("src/Roles/Operator/Ext/Rights.xml");
+        for input in [
+            RIGHTS.replace("version='2.20'", "").into_bytes(),
+            RIGHTS.replace("2.20", "broken").into_bytes(),
+            RIGHTS
+                .replace("http://v8.1c.ru/8.2/roles", "urn:other")
+                .into_bytes(),
+            vec![0xff, 0xfe],
+        ] {
+            fs::write(&rights, &input).unwrap();
+            assert!(matches!(
+                read(),
+                Err(ObjectError::Invalid {
+                    field: "rights",
+                    reason: "unsupported_role_rights"
+                })
+            ));
+            assert_eq!(fs::read(&rights).unwrap(), input);
+        }
+        fs::write(&rights, "<Rights>").unwrap();
+        assert!(matches!(
+            read(),
+            Err(ObjectError::Edit(EditError::InvalidXml))
+        ));
+        fs::remove_file(&rights).unwrap();
+        fs::create_dir(&rights).unwrap();
+        assert!(matches!(
+            read(),
+            Err(ObjectError::Edit(EditError::UnsafePath) | ObjectError::Io { .. })
+        ));
+        assert!(rights.is_dir());
+    }
+
+    #[test]
+    fn scoped_operation_reads_each_selected_descriptor_once_and_skips_other_branches() {
+        let dir = pair_fixture();
         let root = dir.0.join("src/Configuration.xml");
         let xml = fs::read_to_string(&root).unwrap().replace(
             "</ChildObjects>",

@@ -2,6 +2,7 @@
 
 mod form_properties;
 mod form_schema;
+mod project_new;
 mod role_rights;
 mod workflow;
 
@@ -142,10 +143,10 @@ const DOCUMENT_FORM_DISCOVERY: &str = "metadata.object_schema:result.documentFor
 
 const TOOLS: &[Tool] = &[
     Tool {
-        name: "project.new",
-        description: "Create a configuration scaffold in a new child directory of --project-dir. Reuse that child as --project-dir for metadata tools; create Configuration before other objects.",
+        name: project_new::NAME,
+        description: "Create a standalone configuration scaffold in a new child directory of --project-dir. Workspace enrollment is refused before writing. Never retry automatically. On success use result.root as --project-dir and create Configuration first.",
         effect: "write",
-        argv: &["new", "--type=configuration"],
+        argv: &["new", "--type=configuration", "--standalone-only"],
         fields: &[
             Field {
                 key: "name",
@@ -423,6 +424,9 @@ impl Tool {
             });
         }
         workflow::describe(self.name, &mut descriptor);
+        if self.name == project_new::NAME {
+            project_new::describe(&mut descriptor);
+        }
         if self.name == form_schema::NAME {
             form_schema::describe(&mut descriptor);
         }
@@ -588,26 +592,15 @@ impl Tool {
             )
         };
         let rights = role_rights::handles(self.name);
-        let response: Value = if self.name == form_properties::NAME || rights {
+        let unique = self.name == form_properties::NAME || self.name == project_new::NAME || rights;
+        let response: Value = if unique {
             eska_presentation::json::parse_unique(&output.stdout)
         } else {
             serde_json::from_slice(&output.stdout)
         }
         .map_err(|_| invalid())?;
-        if self.name == "project.new" && response["schema_version"] == 1 {
-            if output.status.success()
-                && response["kind"] == "project-new"
-                && response["status"] == "created"
-                && response["project"].is_object()
-            {
-                return Ok(json!({"schema_version":1,"result":response["project"]}));
-            }
-            if !output.status.success()
-                && let Some(code) = response["error"]["code"].as_str()
-            {
-                return Ok(error(code, response["error"]["data"].clone()));
-            }
-            return Err(invalid());
+        if self.name == project_new::NAME {
+            return project_new::reply(&response, output.status.code()).ok_or_else(invalid);
         }
         if response["schema_version"] != 1
             || output.status.success() != response.get("result").is_some()
@@ -680,7 +673,7 @@ fn input(tool: &str) -> Result<Value, Value> {
         return eska_presentation::arguments::project::metadata::form_properties::decode(&bytes)
             .map_err(form_properties::envelope);
     }
-    let parsed = if role_rights::handles(tool) {
+    let parsed = if role_rights::handles(tool) || tool == project_new::NAME {
         eska_presentation::json::parse_unique(&bytes)
     } else if tool == form_schema::NAME && bytes.trim_ascii_start().starts_with(b"{") {
         form_schema::parse_fields(&bytes)

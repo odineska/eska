@@ -300,6 +300,7 @@ new-created = Каркас проекта создан: { $path }.
 new-member-created = Каркас workspace-проекта создан и добавлен в members: { $path }.
 new-destination-invalid = Укажите новый каталог проекта без «..»: { $path }.
 new-destination-exists = Путь уже существует и не будет изменён: { $path }.
+new-workspace-enrollment-required = Создание проекта здесь потребовало бы зарегистрировать { $path } в workspace. Файлы не изменены.
 new-io-error = Не удалось создать проект или записать файлы по пути { $path }. Проверьте родительский каталог и права доступа.
 new-template-error = Не удалось сформировать шаблон проекта.
 new-rollback-error = { $reason } Откат не завершён; проверьте оставшиеся файлы в { $path }.
@@ -1093,7 +1094,7 @@ metadata-create-date-fractions-help = Дата, время или дата и в
 metadata-create-synonym-help = Локализованный синоним в виде LANGUAGE=TEXT; можно повторить для нескольких языков
 metadata-create-comment-help = Комментарий разработчика
 metadata-create-snapshot-help = Требовать снимок владельца из create-schema; для точного применения предпросмотра используйте --plan
-metadata-form-edit-input-help = Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin
+metadata-form-edit-input-help = Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin. setEvent меняет только привязку XML. Пропуск handler или null снимает её. requireExisting=true требует имя и проверяет процедуру в BSL.
 metadata-request-help = Файл JSON с полями schemaVersion и request или - для stdin
 metadata-add-plan-help = Полный ответ metadata add --dry-run --format json из файла или - для stdin
 metadata-create-plan-help = Полный ответ metadata create --dry-run --format json из файла или - для stdin

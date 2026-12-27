@@ -119,6 +119,22 @@ printf '%s\n' '{"parent":"document:Заявка","kind":"form"}' |
 | `card` | Карточка документа, включая доступные колонки табличных частей | `DefaultObjectForm` |
 | `list` | Динамический список без колонок табличных частей | `DefaultListForm` |
 
+При `NumberLength=0` оба варианта сохраняют `Date` и остальные доступные поля.
+Стандартного ключа `Number` нет ни в `fields`, ни в `items.enum`. Если передать
+его явно, предпросмотр вернёт `object_invalid` с `field: "fields"` и
+`reason: "unknown_field"` без записи. При общем нумераторе мастер использует
+длину из дескриптора документа. Если длина пропущена, значение по умолчанию
+9 действует только без назначенного нумератора. Пустой элемент `NumberLength`
+или некорректное значение не дают права выбрать `Number`.
+
+**English.** With `NumberLength=0`, both presets keep `Date` and other available
+fields. They omit the standard `Number` key from `fields` and `items.enum`.
+Requesting it explicitly fails preview with `object_invalid`, `field: "fields"`
+and `reason: "unknown_field"` before any write. For a shared numerator, the
+wizard uses the length stored in the document descriptor. An omitted length
+defaults to 9 only when no numerator is assigned. An empty or invalid
+`NumberLength` does not enable `Number`.
+
 Используйте точные `fields[].key` выбранного варианта. Подписи `caption`
 даны на двух языках. `selected` определяет начальный выбор. Передавайте
 от одного до 256 разных ключей в пределах `items.enum` и `maxItems` своей
@@ -747,9 +763,12 @@ SHA-256; `inputs` — прочитанные зависимости; `references
 повторять. Ошибка `object_committed_refresh_required` означает, что запись уже
 произошла и требуется обновление сессии.
 
-Полный сценарий создания исходников можно выполнить через `eska tools`:
-`project.new` создаёт пустой проект типа «Конфигурация» в новой дочерней папке.
-Далее указывайте эту папку в `--project-dir` и создайте корневую метаданную
+Полный сценарий создания исходников можно выполнить через `eska tools`.
+[`project.new`](cli-reference.md#создание-самостоятельного-проекта) создаёт
+самостоятельный проект типа «Конфигурация» в новой дочерней папке выбранного
+родителя. При `workspace_enrollment_required` запись не начиналась. Сверьте
+запрошенное и предполагаемое размещение в `error.details` и остановитесь.
+При успехе указывайте путь из `result.root` в `--project-dir` и создайте корневую метаданную
 `Configuration` через `metadata.create_preview` и `metadata.create_apply`.
 `metadata.property_preview` проверяет запрос из `metadata.inspect`;
 `metadata.property_apply` принимает тот же запрос и его снимок.
@@ -920,6 +939,45 @@ eska metadata form-schema --form 'document:Order/form:Main' --format json |
   jq '.result.nodes[] | .target as $target | .properties[] |
       select(.reason == "unverified_property") | {target: $target, key: .property.key}'
 ```
+
+### Привязка события к существующей процедуре
+
+По умолчанию `setEvent` меняет только привязку в XML. Можно поставить имя
+процедуры, которую напишут позже. Если пропустить `handler` или передать
+`null`, команда снимет привязку. Повторное снятие ничего не записывает.
+Обычный `setEvent` сам по себе не читает BSL.
+
+Для проверки существующего обработчика найдите ветку `setEvent` в
+`result.requestSchemas["form-edit"].$defs.formOperation.oneOf` полной схемы
+CLI. Если в её `properties` нет `requireExisting`, остановитесь. Эта проверка
+доступна через CLI и Tools. Схема согласованной версии RPC не изменилась.
+
+Пример одной операции в `request.operations` для формы с процедурой `OpenCard`.
+
+```json
+{"kind":"setEvent","target":{"kind":"root"},"event":"OnOpen","handler":"OpenCard","requireExisting":true}
+```
+
+| Событие корня формы | Директива процедуры | Число параметров |
+| --- | --- | --- |
+| `OnOpen` | `&НаКлиенте` или `&AtClient` | 1 |
+| `OnCreateAtServer` | `&НаСервере` или `&AtServer` | 2 |
+
+При `requireExisting: true` обязательно простое имя. CLI ищет единственное
+завершённое объявление процедуры без учёта регистра в `Ext/Form/Module.bsl`
+владельца формы. Путь передать нельзя. Имена процедуры и параметров могут
+отличаться от шаблонных. Поддержаны простые параметры без `Знач` / `Val`
+и значений по умолчанию. Допускаются обычные области. Модули с условной
+компиляцией, аннотациями расширения и неподдержанными директивами, проекты
+расширений и привязки с `callType` отклоняются. Проверка объявления не
+подтверждает компилируемость тела процедуры или её поведение в клиенте.
+
+План включает путь модуля в `inputs` и его точные байты в расчёт
+`prepared.sourceSnapshot`. Изменение даже одного комментария требует нового
+предпросмотра. Перед записью команда повторно проверяет входы под блокировкой
+и изменяет только `Form.xml`. Даже при уже установленной привязке проверка
+процедуры остаётся обязательной. Значение `false` равносильно пропуску поля
+и в подготовленный план не попадает.
 
 ### Операции над элементами и данными формы
 

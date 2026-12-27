@@ -28,20 +28,20 @@ pub struct XmlVersion {
 }
 
 impl XmlVersion {
+    pub(super) fn is_well_formed(text: &str) -> bool {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        text.len() <= 32
+            && text
+                .split_once('.')
+                .is_some_and(|(a, b)| digits(a) && digits(b))
+    }
+
     /// Bound untrusted XML tokens before retaining or publishing them.
     pub(crate) fn observed(value: Option<&str>) -> Self {
-        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         let status = match value {
             None => XmlStatus::Missing,
             Some("2.20" | "2.21" | "2.22") => XmlStatus::Known,
-            Some(text)
-                if text.len() <= 32
-                    && text
-                        .split_once('.')
-                        .is_some_and(|(a, b)| digits(a) && digits(b)) =>
-            {
-                XmlStatus::Unsupported
-            }
+            Some(text) if Self::is_well_formed(text) => XmlStatus::Unsupported,
             Some(_) => XmlStatus::Malformed,
         };
         Self {

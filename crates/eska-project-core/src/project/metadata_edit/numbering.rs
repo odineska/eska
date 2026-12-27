@@ -42,11 +42,10 @@ impl Numbering {
             })
             .collect::<Result<Vec<_>, EditError>>()?;
         let result = Self { values };
-        let max = if result.value("NumberType") == Some("Number") {
-            38
-        } else {
-            50
-        };
+        let max = result
+            .value("NumberType")
+            .and_then(super::lengths::max_number_length)
+            .ok_or(EditError::UnsupportedValue)?;
         ScalarSchema::Integer { min: 0, max }.validate(
             result
                 .value("NumberLength")
@@ -124,15 +123,9 @@ pub fn document_numerator(input: &str) -> Result<Option<String>, EditError> {
     metadata_parser::check_envelope(input).map_err(|_| EditError::InvalidXml)?;
     let document = Document::parse(input).map_err(|_| EditError::InvalidXml)?;
     let properties = properties(&document, "Document")?;
-    let mut nodes = properties
-        .children()
-        .filter(|node| node.has_tag_name((schema::MD, "Numerator")));
-    let Some(node) = nodes.next() else {
+    let Some(node) = optional_field(properties, "Numerator")? else {
         return Ok(None);
     };
-    if nodes.next().is_some() {
-        return Err(EditError::UnsupportedValue);
-    }
     let value = scalar_text(node)?;
     Ok((!value.trim().is_empty()).then(|| value.to_owned()))
 }
@@ -151,12 +144,19 @@ fn properties<'a>(document: &'a Document<'_>, tag: &str) -> Result<Node<'a, 'a>,
     field(owner, "Properties")
 }
 
-/// Duplicate properties are ambiguous even when they contain the same text.
 fn field<'a>(properties: Node<'a, 'a>, name: &str) -> Result<Node<'a, 'a>, EditError> {
+    optional_field(properties, name)?.ok_or(EditError::UnsupportedValue)
+}
+
+/// Duplicate properties are ambiguous even when they contain the same text.
+pub(super) fn optional_field<'a>(
+    properties: Node<'a, 'a>,
+    name: &str,
+) -> Result<Option<Node<'a, 'a>>, EditError> {
     let mut nodes = properties
         .children()
         .filter(|node| node.has_tag_name((schema::MD, name)));
-    let result = nodes.next().ok_or(EditError::UnsupportedValue)?;
+    let result = nodes.next();
     if nodes.next().is_some() {
         return Err(EditError::UnsupportedValue);
     }

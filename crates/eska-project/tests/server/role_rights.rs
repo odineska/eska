@@ -7695,32 +7695,37 @@ fn assert_extension_creation_rpc(purpose: &str) {
     client.finish();
 }
 
+fn legacy_role_session(root: &Path, locale: &str) -> (Client, Value) {
+    let mut client = Client::new(root, locale);
+    let hello = client.request(
+        "initialize",
+        &json!({
+            "apiVersion":{"major":1,"minor":86},
+            "client":{"name":"legacy-role-client","version":"1"},
+            "allowPropertyEdits":true
+        }),
+    );
+    assert_eq!(hello["capabilities"]["roleRightsEditor"], true);
+    let open = client.request(
+        "workspace/open",
+        &json!({
+            "start":{"value":root,"encoding":"utf-8"},
+            "selection":{"kind":"current"},"diskCache":false
+        }),
+    );
+    let project = &open["projects"][0];
+    let request = json!({
+        "sessionId":open["sessionId"],"projectId":project["projectId"],
+        "generation":project["generation"],"objectId":"catalog:People","roleId":"role:Operator"
+    });
+    (client, request)
+}
+
 #[test]
 fn role_rights_rpc_keeps_legacy_contract_for_old_clients_and_ignores_cli_negotiation() {
     for locale in ["ru", "en"] {
         let (_dir, root, rights, _object, _xml, initial) = role_review_fixture("2.22");
-        let mut client = Client::new(&root, locale);
-        let hello = client.request(
-            "initialize",
-            &json!({
-                "apiVersion":{"major":1,"minor":86},
-                "client":{"name":"legacy-role-client","version":"1"},
-                "allowPropertyEdits":true
-            }),
-        );
-        assert_eq!(hello["capabilities"]["roleRightsEditor"], true);
-        let open = client.request(
-            "workspace/open",
-            &json!({
-                "start":{"value":root,"encoding":"utf-8"},
-                "selection":{"kind":"current"},"diskCache":false
-            }),
-        );
-        let project = &open["projects"][0];
-        let mut request = json!({
-            "sessionId":open["sessionId"],"projectId":project["projectId"],
-            "generation":project["generation"],"objectId":"catalog:People","roleId":"role:Operator"
-        });
+        let (mut client, mut request) = legacy_role_session(&root, locale);
         let old = client.request("metadata/roleRights", &request);
         assert!(old.get("discovery").is_none());
         assert!(old["paths"].is_array());
@@ -7741,6 +7746,43 @@ fn role_rights_rpc_keeps_legacy_contract_for_old_clients_and_ignores_cli_negotia
         );
         assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
         client.finish();
+    }
+}
+
+#[test]
+fn legacy_role_rights_rpc_keeps_short_source_errors() {
+    for locale in ["ru", "en"] {
+        for missing in [true, false] {
+            let (_dir, root, rights, _, _, initial) = role_review_fixture("2.20");
+            let descriptor = root.join("src/Roles/Operator.xml");
+            let mut role = fs::read_to_string(&descriptor).unwrap();
+            if missing {
+                fs::remove_file(&rights).unwrap();
+            } else {
+                role = role.replace("2.20", "2.22");
+                fs::write(&descriptor, &role).unwrap();
+            }
+            let (mut client, request) = legacy_role_session(&root, locale);
+            let reply = client.response("metadata/roleRights", &request);
+            assert_eq!(
+                reply["error"],
+                json!({
+                    "code":-32000,"message":"Request failed",
+                    "data":{
+                        "sessionId":request["sessionId"],"projectId":request["projectId"],
+                        "generation":request["generation"],"kind":"object_invalid",
+                        "details":{"field":"rights","reason":"unsupported_role_rights"}
+                    }
+                })
+            );
+            client.finish();
+            assert_eq!(fs::read_to_string(descriptor).unwrap(), role);
+            if missing {
+                assert!(!rights.exists());
+            } else {
+                assert_eq!(fs::read_to_string(rights).unwrap(), initial);
+            }
+        }
     }
 }
 

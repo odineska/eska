@@ -68,11 +68,14 @@ pub(super) fn apply(
             target,
             event,
             handler,
+            require_existing,
         } => properties::event(
             input,
-            document::target(xml, target)?,
+            xml,
+            target,
             event,
             handler.as_deref(),
+            *require_existing,
         ),
         FormOperation::AddElement {
             parent,

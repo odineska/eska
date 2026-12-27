@@ -42,17 +42,17 @@ pub fn empty_form_for_script_variant(
 /// Compute semantic changes without writing files or allocating nondeterministic identities.
 ///
 /// # Errors
-/// Rejects stale snapshots, ambiguous source identities and unsupported semantic changes.
+/// Rejects stale snapshots, ambiguous identities and operations requiring a project module.
 pub fn plan(
     input: &str,
     request: &FormEditRequest,
 ) -> Result<(EditPlan, Vec<AssignedFormId>), FormEditError> {
-    let changes = plan_complete(input, request)?;
+    // Only the workspace can resolve the module and retain it as a checked plan input.
+    if request.requires_existing_handler() {
+        return Err(invalid("requireExisting", "module_required"));
+    }
+    let changes = plan_with_steps(input, request, &[])?;
     Ok((changes.edit, changes.assigned_ids))
-}
-
-pub fn plan_complete(input: &str, request: &FormEditRequest) -> Result<FormChanges, FormEditError> {
-    plan_with_steps(input, request, &[])
 }
 
 pub fn plan_with_steps(

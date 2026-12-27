@@ -21,24 +21,35 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Catalogs/F_Catalog.xml"), xml(r#"<Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>F_Catalog</Name></Properties></Catalog>"#)).unwrap();
     fs::write(src.join("Roles/F_Role.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>F_Role</Name></Properties></Role>"#)).unwrap();
-    let read = || {
-        command(root, "en")
-            .args([
-                "metadata",
-                "role-rights",
-                "--object",
-                "catalog:F_Catalog",
-                "--role",
-                "role:F_Role",
-            ])
-            .output()
-            .unwrap()
+    let read = |discovery: bool| {
+        let mut cmd = command(root, "en");
+        cmd.args([
+            "metadata",
+            "role-rights",
+            "--object",
+            "catalog:F_Catalog",
+            "--role",
+            "role:F_Role",
+        ]);
+        if discovery {
+            cmd.arg("--discovery-version=1");
+        }
+        cmd.output().unwrap()
     };
-    assert!(!read().status.success());
+    for discovery in [false, true] {
+        let output = read(discovery);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stderr, [] as [u8; 0]);
+        let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            failure["error"]["details"]["reason"],
+            "unsupported_role_rights"
+        );
+    }
     assert!(!rights.exists());
     let old = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.F_Catalog</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right></object></Rights>"#;
     fs::write(&rights, old).unwrap();
-    let state = success(&read());
+    let state = success(&read(false));
     assert!(
         state["result"]["rights"]
             .as_array()
@@ -767,6 +778,39 @@ fn discovery_read(root: &std::path::Path, locale: &str, discovery: bool) -> std:
         cmd.args(["--discovery-version", "1"]);
     }
     cmd.output().unwrap()
+}
+
+#[test]
+fn discovery_cli_refines_only_the_opt_in_source_errors_on_xml_222() {
+    let (stand, rights, initial) = discovery_fixture();
+    let role = stand.0.join("src/Roles/Operator.xml");
+    let descriptor = fs::read_to_string(&role).unwrap();
+    let check = |reason: &str| {
+        for locale in ["ru", "en"] {
+            for (opt_in, expected) in [(false, "unsupported_role_rights"), (true, reason)] {
+                let output = discovery_read(&stand.0, locale, opt_in);
+                assert_eq!(output.status.code(), Some(1));
+                assert_eq!(output.stderr, [] as [u8; 0]);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+                    json!({"schema_version":1,"error":{"kind":"object_invalid",
+                        "details":{"field":"rights","reason":expected}}})
+                );
+            }
+        }
+    };
+    fs::remove_file(&rights).unwrap();
+    check("role_rights_source_missing");
+    assert!(!rights.exists());
+    fs::write(&role, descriptor.replace("2.22", "2.20")).unwrap();
+    check("role_rights_descriptor_version_mismatch");
+    assert!(!rights.exists());
+    fs::write(&role, &descriptor).unwrap();
+    let wrong_version = initial.replace("2.22", "2.20");
+    fs::write(&rights, &wrong_version).unwrap();
+    check("role_rights_source_version_mismatch");
+    assert_eq!(fs::read_to_string(&rights).unwrap(), wrong_version);
+    assert_eq!(fs::read_to_string(&role).unwrap(), descriptor);
 }
 
 #[test]

@@ -89,10 +89,13 @@ pub fn new(start: &Path, args: &NewArgs, localizer: &Localizer) -> ExitCode {
             .emit(args.format);
         }
     };
-    let manifest = cli::command_path(start, &args.path).join(FILE_NAME);
+    let destination = cli::command_path(start, &args.path);
     let config = match ProjectConfig::new(project_type).with_source(args.source.clone()) {
         Ok(config) => config,
-        Err(error) => return response::config(error, &manifest, localizer).emit(args.format),
+        Err(error) => {
+            return response::config(error, &destination.join(FILE_NAME), localizer)
+                .emit(args.format);
+        }
     };
     let config = match build_settings(args.platform_version.as_deref(), localizer) {
         Ok(Some(settings)) => config.with_build_settings(settings),
@@ -108,9 +111,29 @@ pub fn new(start: &Path, args: &NewArgs, localizer: &Localizer) -> ExitCode {
             Ok(name) => name,
             Err(error) => return error.emit(args.format),
         };
-        create::inspect_workspace_member::<Infallible>(workspace, name)
-            .map(|plan| plan.with_application(args.application.as_deref()))
-            .and_then(|plan| create::create_member_configured(&plan, &config, None, || Ok(())))
+        let plan = match create::inspect_workspace_member::<Infallible>(workspace, name) {
+            Ok(plan) => plan,
+            Err(error) => return response::creation(error, localizer).emit(args.format),
+        };
+        // The read-only plan resolves src symlinks. Even coincident paths require enrollment.
+        if args.standalone_only {
+            return Failure::new(
+                "workspace_enrollment_required",
+                json!({
+                    "workspaceRoot":response::path(workspace.root()),
+                    "requestedDestination":response::path(&destination),
+                    "memberDestination":response::path(plan.destination())
+                }),
+                response::path_message(
+                    localizer,
+                    "new-workspace-enrollment-required",
+                    plan.destination(),
+                ),
+            )
+            .emit(args.format);
+        }
+        let plan = plan.with_application(args.application.as_deref());
+        create::create_member_configured(&plan, &config, None, || Ok(()))
     } else {
         if args.application.is_some() {
             return Failure::new(
@@ -120,7 +143,7 @@ pub fn new(start: &Path, args: &NewArgs, localizer: &Localizer) -> ExitCode {
             )
             .emit(args.format);
         }
-        create::create(&cli::command_path(start, &args.path), &config)
+        create::create(&destination, &config)
     };
     match result {
         Ok(project) => success(
