@@ -525,6 +525,185 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
     check_opaque_form_property(root, &path, form);
 }
 
+#[test]
+fn tools_visible_batch_preview_and_apply_keep_distant_xml() {
+    let dir = property_sample::fixture();
+    let root = &dir.0;
+    let create = json!({"request":{"schemaVersion":1,"request":{
+        "operation":"create","kind":"Form","name":"Card","parent":"document:Sale"
+    }}});
+    let plan = call(
+        root,
+        &["call", "metadata.create_preview"],
+        Some(&create),
+        true,
+    );
+    call(
+        root,
+        &["call", "metadata.create_apply", "--allow-write"],
+        Some(&json!({"plan":plan})),
+        true,
+    );
+    let path = root.join("src/Documents/Sale/Forms/Card/Ext/Form.xml");
+    check_independent_visible_batches(root, &path, "document:Sale/form:Card");
+}
+
+fn check_independent_visible_batches(root: &std::path::Path, path: &std::path::Path, form: &str) {
+    for (marker, legacy) in [
+        ("KEEP_Кириллица".to_owned(), true),
+        (format!("KEEP_{}", "x".repeat(8 * 1024 * 1024)), false),
+    ] {
+        let xml = format!(
+            "<Form xmlns='http://v8.1c.ru/8.3/xcf/logform' version='2.20'><ChildItems>\
+             <InputField name='Первое' id='1'><Visible>true</Visible></InputField>\
+             <!--{marker}-->\
+             <InputField name='Второе' id='2'><Visible>false</Visible></InputField>\
+             </ChildItems></Form>"
+        );
+        std::fs::write(path, &xml).unwrap();
+        let schema = call(
+            root,
+            &["call", "metadata.form_schema", "--lang", "en"],
+            Some(&json!({"formId":form,"sections":["nodes"]})),
+            true,
+        );
+        let operation = |id: i64, value: &str| {
+            json!({
+                "kind":"setProperty","target":{"kind":"element","id":id},
+                "property":{"key":{"namespace":"http://v8.1c.ru/8.3/xcf/logform","name":"Visible"},
+                    "qualifiers":[],"value":{"Text":value}}
+            })
+        };
+        let mut request = json!({"request":{"schemaVersion":1,"request":{
+            "form":form,"snapshot":schema["result"]["snapshot"],
+            "operations":[operation(1, "false"),operation(2, "true")]
+        }}});
+        let before = property_sample::files(root);
+        let preview_in = |lang: &str| {
+            call(
+                root,
+                &["call", "metadata.form_preview", "--lang", lang],
+                Some(&request),
+                true,
+            )
+        };
+        let preview = preview_in("en");
+        assert_eq!(preview, preview_in("ru"));
+        assert_eq!(property_sample::files(root), before);
+        assert_eq!(preview["result"]["valid"], true);
+        assert_eq!(preview["result"]["changed"], true);
+        assert_eq!(
+            preview["result"]["inputs"],
+            json!([preview["result"]["source"]])
+        );
+        let first = xml.find("<Visible>true</Visible>").unwrap() + "<Visible>".len();
+        let second = xml.find("<Visible>false</Visible>").unwrap() + "<Visible>".len();
+        assert_eq!(
+            preview["result"]["changes"],
+            json!([
+                {"range":{"start":first,"end":first + 4},"replacement":"false"},
+                {"range":{"start":second,"end":second + 5},"replacement":"true"}
+            ])
+        );
+        assert!(!preview.to_string().contains("KEEP_"));
+        let mut expected = xml.clone();
+        expected.replace_range(second..second + 5, "true");
+        expected.replace_range(first..first + 4, "false");
+
+        std::fs::write(path, format!("{xml}\n")).unwrap();
+        let stale = property_sample::files(root);
+        let conflict = apply_visible_plan(root, &preview, "en", false);
+        assert_eq!(conflict["error"]["kind"], "property_conflict");
+        assert_eq!(property_sample::files(root), stale);
+        assert_eq!(apply_visible_plan(root, &preview, "ru", false), conflict);
+        assert_eq!(property_sample::files(root), stale);
+        std::fs::write(path, &xml).unwrap();
+        let applied = apply_visible_plan(root, &preview, "en", true);
+        assert!(!applied.to_string().contains("KEEP_"));
+        assert_eq!(applied["result"]["changed"], true);
+        assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
+        assert_eq!(
+            applied["result"]["snapshot"],
+            preview["result"]["prepared"]["expectedOutputSnapshot"]
+        );
+        let read = call(
+            root,
+            &["call", "metadata.form_schema"],
+            Some(&json!({"formId":form,"sections":["nodes"]})),
+            true,
+        );
+        assert_eq!(read["result"]["snapshot"], applied["result"]["snapshot"]);
+        if legacy {
+            check_visible_no_op(root, &mut request, &read["result"]["snapshot"]);
+            check_legacy_visible_plan(root, path, &xml, &expected, &preview, first, second);
+        }
+    }
+}
+
+fn apply_visible_plan(root: &std::path::Path, plan: &Value, lang: &str, success: bool) -> Value {
+    call(
+        root,
+        &[
+            "call",
+            "metadata.form_apply",
+            "--allow-write",
+            "--lang",
+            lang,
+        ],
+        Some(&json!({"plan":plan})),
+        success,
+    )
+}
+
+fn check_visible_no_op(root: &std::path::Path, request: &mut Value, snapshot: &Value) {
+    let before = property_sample::files(root);
+    request["request"]["request"]["snapshot"].clone_from(snapshot);
+    let plan = call(
+        root,
+        &["call", "metadata.form_preview"],
+        Some(request),
+        true,
+    );
+    assert_eq!(plan["result"]["changed"], false);
+    assert_eq!(plan["result"]["changes"], json!([]));
+    let result = apply_visible_plan(root, &plan, "ru", true);
+    assert_eq!(result["result"]["changed"], false);
+    assert_eq!(&result["result"]["snapshot"], snapshot);
+    assert_eq!(property_sample::files(root), before);
+}
+
+fn check_legacy_visible_plan(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    xml: &str,
+    expected: &str,
+    preview: &Value,
+    first: usize,
+    second: usize,
+) {
+    std::fs::write(path, xml).unwrap();
+    let before = property_sample::files(root);
+    for field in ["sourceSnapshot", "expectedOutputSnapshot"] {
+        let mut forged = preview.clone();
+        forged["result"]["prepared"][field] = json!("0".repeat(64));
+        let rejected = apply_visible_plan(root, &forged, "en", false);
+        assert_eq!(rejected["error"]["kind"], "property_conflict");
+        assert_eq!(property_sample::files(root), before);
+    }
+    let mut legacy = preview.clone();
+    // The old difference also trimmed the common trailing "e" in false/true.
+    legacy["result"]["changes"] = json!([{
+        "range":{"start":first,"end":second + 4},
+        "replacement":&expected[first..second + 4]
+    }]);
+    let applied = apply_visible_plan(root, &legacy, "ru", true);
+    assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
+    assert_eq!(
+        applied["result"]["snapshot"],
+        preview["result"]["prepared"]["expectedOutputSnapshot"]
+    );
+}
+
 fn check_opaque_form_property(root: &std::path::Path, path: &std::path::Path, form: &str) {
     let xml = include_str!("../crates/eska-project/tests/fixtures/form-properties.xml");
     std::fs::write(path, xml).unwrap();

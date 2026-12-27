@@ -10,6 +10,7 @@ mod transfer;
 pub(super) use elements::layout_kind;
 pub(super) use elements::{missing_table_parts, table_part};
 pub(super) use layout::can_ungroup;
+pub(super) use properties::visible_batch;
 pub use rename_attribute::identifier_parts;
 pub(super) use rename_attribute::{can_rename_attribute, rename_reference_check};
 pub use transfer::export_elements;
