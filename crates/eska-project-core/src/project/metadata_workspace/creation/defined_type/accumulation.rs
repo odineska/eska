@@ -6,15 +6,18 @@ use quick_xml::{Reader, events::Event};
 use roxmltree::Node;
 
 use super::{
-    DefinedTypeProfile, ProjectSession, TargetInput, accumulation_owner, has_borrowed_identity,
-    one, plain_children, reference_descriptor, scalar,
+    DefinedTypeProfile, ProjectSession, ReferenceMember, TargetInput, accumulation_owner,
+    has_borrowed_identity, one, plain_children, reference_descriptor, scalar,
 };
 use crate::project::{
     ProjectType,
-    metadata_create::{CORE, CreationError, CreationKind, MD, RegisterCreationSchema, XS},
+    metadata_create::{
+        CORE, CreationError, CreationIdentity, CreationKind, MD, RegisterCreationSchema, XS,
+    },
     metadata_edit::{snapshot, snapshot_digest, types},
     metadata_model::MetadataKind,
     metadata_objects::xml::{XR, valid_uuid},
+    metadata_parser::simple_text,
     metadata_rename::{same_name, validate_name},
     metadata_workspace::{
         ObjectSummary, WorkspaceError, creation::ProfileSources,
@@ -24,6 +27,7 @@ use crate::project::{
 
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const APP: &str = "http://v8.1c.ru/8.2/managed-application/core";
+pub(super) const DIMENSION_TARGETS: &[MetadataKind] = &[MetadataKind::Catalog, MetadataKind::Enum];
 
 // The r1 writer reuses bindings visible at ChildObjects. Only the canonical
 // Designer prefixes were verified, including in the three supporting files.
@@ -43,7 +47,12 @@ fn dimension_namespaces(root: Node<'_, '_>) -> bool {
                 Some("app") => ns.uri() == APP,
                 _ => !matches!(ns.uri(), MD | types::CFG | CORE | XS | XSI | XR | APP),
             }) && node.attributes().all(|attr| match attr.name() {
-                "nil" => attr.namespace() == Some(XSI),
+                "nil" => {
+                    attr.namespace() == Some(XSI)
+                        && matches!(attr.value(), "true" | "1")
+                        && !node.has_children()
+                        && !node.has_attribute((XSI, "type"))
+                }
                 "type" => attr.namespace() == Some(XSI) && instance_type(node, attr.value()),
                 _ => true,
             })
@@ -51,6 +60,24 @@ fn dimension_namespaces(root: Node<'_, '_>) -> bool {
 }
 
 fn instance_type(node: Node<'_, '_>, value: &str) -> bool {
+    // Only values may carry a runtime type. A structural node cannot
+    // masquerade as a scalar even with a correctly bound xsi prefix.
+    if node.has_attribute("uuid")
+        || matches!(
+            node.tag_name().name(),
+            "MetaDataObject" | "InternalInfo" | "Properties" | "ChildObjects" | "RegisterRecords"
+        )
+    {
+        return false;
+    }
+    if node.has_tag_name((CORE, "Value"))
+        && node
+            .parent()
+            .is_some_and(|parent| parent.has_tag_name((MD, "UsePurposes")))
+    {
+        return value == "app:ApplicationUsePurpose"
+            && node.lookup_namespace_uri(Some("app")) == Some(APP);
+    }
     let Some((prefix, local)) = value.split_once(':') else {
         return false;
     };
@@ -90,6 +117,7 @@ pub(super) fn profile(
             (PROFILES.contains(&(value("RegisterType")?, value("DataLockControlMode")?))
                 && value("UseStandardCommands") == Some("true")
                 && value("IncludeHelpInContents") == Some("false")
+                && !has_borrowed_identity(item)
                 && dimension_namespaces(item.document().root_element())
                 && existing_fields(children, "Resource", &mut ids)
                 && existing_fields(children, "Dimension", &mut ids))
@@ -110,7 +138,8 @@ fn existing_fields(children: Node<'_, '_>, tag: &str, ids: &mut BTreeSet<String>
         let Some(properties) = one(field, MD, "Properties") else {
             return false;
         };
-        if !identity(field).is_some_and(|id| ids.insert(id.to_ascii_lowercase()))
+        if has_borrowed_identity(field)
+            || !identity(field).is_some_and(|id| ids.insert(id.to_ascii_lowercase()))
             || has_borrowed_identity(properties)
             || one(properties, MD, "Name")
                 .and_then(scalar)
@@ -196,26 +225,68 @@ fn identity<'a>(item: Node<'a, '_>) -> Option<&'a str> {
 // The native target was an unowned folder tree. Other hierarchies and
 // subordinate catalogs occur in the survey but were not part of the migration.
 pub(super) fn catalog(item: Node<'_, '_>, properties: Node<'_, '_>, name: &str) -> Option<()> {
-    let id = identity(item)?;
     if scalar(one(properties, MD, "Hierarchical")?)? != "true"
         || scalar(one(properties, MD, "HierarchyType")?)? != "HierarchyFoldersAndItems"
         || !plain_children(one(properties, MD, "Owners")?, 0)
-        || !dimension_namespaces(item.document().root_element())
     {
         return None;
     }
-    let expected = format!("CatalogRef.{name}");
-    let mut generated = one(item, MD, "InternalInfo")?.children().filter(|node| {
-        node.has_tag_name((XR, "GeneratedType"))
+    reference_ids(item, &format!("CatalogRef.{name}"))?;
+    Some(())
+}
+
+pub(super) fn enumeration(item: Node<'_, '_>, name: &str) -> Option<()> {
+    let ids = reference_ids(item, &format!("EnumRef.{name}"))?;
+    let mut ids = BTreeSet::from(ids.map(str::to_ascii_lowercase));
+    let mut names = BTreeSet::new();
+    let children = one(item, MD, "ChildObjects")?;
+    for value in item
+        .descendants()
+        .filter(|node| node.tag_name().name() == "EnumValue")
+    {
+        let properties = one(value, MD, "Properties")?;
+        let name = scalar(one(properties, MD, "Name")?)?;
+        if !value.has_tag_name((MD, "EnumValue"))
+            || value.parent() != Some(children)
+            || value.attributes().len() != 1
+            || has_borrowed_identity(value)
+            || has_borrowed_identity(properties)
+            || validate_name(name).is_err()
+            || !names.insert(name.to_lowercase())
+            || !ids.insert(identity(value)?.to_ascii_lowercase())
+        {
+            return None;
+        }
+    }
+    (!names.is_empty()).then_some(())
+}
+
+// A second declaration claiming either the name or the Ref category makes
+// the type ambiguous. Other generated families (Manager, List) are independent.
+fn reference_ids<'a>(item: Node<'a, '_>, expected: &str) -> Option<[&'a str; 3]> {
+    let id = identity(item)?;
+    if has_borrowed_identity(item) || !dimension_namespaces(item.document().root_element()) {
+        return None;
+    }
+    let info = one(item, MD, "InternalInfo")?;
+    let mut generated = item.descendants().filter(|node| {
+        node.tag_name().name() == "GeneratedType"
             && (node.attribute("category") == Some("Ref")
-                || node.attribute("name") == Some(&expected))
+                || node
+                    .attribute("name")
+                    .is_some_and(|name| same_name(name, expected)))
     });
     let reference = generated.next()?;
     if generated.next().is_some()
+        || reference.parent() != Some(info)
+        || !reference.has_tag_name((XR, "GeneratedType"))
         || reference.attribute("category") != Some("Ref")
-        || reference.attribute("name") != Some(&expected)
+        || reference.attribute("name") != Some(expected)
         || reference.attributes().len() != 2
         || reference.children().filter(Node::is_element).count() != 2
+        || reference
+            .children()
+            .any(|child| child.is_text() && child.text().is_some_and(|s| !s.trim().is_empty()))
     {
         return None;
     }
@@ -226,12 +297,45 @@ pub(super) fn catalog(item: Node<'_, '_>, properties: Node<'_, '_>, name: &str) 
         && !ty.eq_ignore_ascii_case(value)
         && !id.eq_ignore_ascii_case(ty)
         && !id.eq_ignore_ascii_case(value))
-    .then_some(())
+    .then_some([id, ty, value])
 }
 
 struct Context {
     sources: ProfileSources,
-    catalogs: BTreeSet<String>,
+    targets: BTreeSet<ReferenceMember>,
+}
+
+// Only direct declarations participate. Duplicate spellings invalidate the
+// whole case-insensitive group within its kind, never a namesake of another kind.
+fn dimension_targets(children: Node<'_, '_>) -> BTreeSet<ReferenceMember> {
+    let mut unique = BTreeMap::new();
+    for node in children.children().filter(Node::is_element) {
+        let Some(&kind) = DIMENSION_TARGETS
+            .iter()
+            .find(|kind| node.has_tag_name((MD, kind.designer_tag())))
+        else {
+            continue;
+        };
+        let Some(name) = scalar(node) else {
+            // Keep the original first-text check even for malformed children.
+            // The root parser also joins text separated by comments.
+            if let Some(first) = node.text() {
+                unique.insert((kind, first.trim().to_lowercase()), None);
+            }
+            if let Some(joined) = simple_text(node) {
+                unique.insert((kind, joined.trim().to_lowercase()), None);
+            }
+            continue;
+        };
+        unique
+            .entry((kind, name.trim().to_lowercase()))
+            .and_modify(|entry| *entry = None)
+            .or_insert_with(|| validate_name(name).is_ok().then_some(name));
+    }
+    unique
+        .into_iter()
+        .filter_map(|((kind, _), name)| Some((kind, name?.to_owned())))
+        .collect()
 }
 
 impl ProjectSession {
@@ -240,6 +344,7 @@ impl ProjectSession {
         object: &ObjectSummary,
         kinds: &[CreationKind],
         enumerate: bool,
+        proposed: Option<&CreationIdentity>,
     ) -> Result<(RegisterCreationSchema, ProfileSources), CreationError> {
         if object.parent.is_some()
             || self.project().configuration().project_type() != ProjectType::Configuration
@@ -271,13 +376,15 @@ impl ProjectSession {
             .collect();
         let dimension = profiles
             .iter()
-            .any(|(kind, profile)| *kind == CreationKind::Dimension && profile.is_some());
+            .any(|(kind, profile)| *kind == CreationKind::Dimension && profile.is_some())
+            && self.exact_descriptor(&location.path);
         // A protected register cannot expose choices. Avoid looking for recorders
-        // or loading catalog descriptors when the access policy already denies it.
+        // or loading target descriptors when the access policy already denies it.
         let supported = profiles.iter().any(|(_, profile)| profile.is_some());
         let writable = self.creation_access(owner, &location.path, supported)?;
         let context = if writable {
-            self.accumulation_sources(&object.name, dimension)
+            self.accumulation_sources(&object.name, dimension, proposed)
+                .transpose()?
         } else {
             None
         };
@@ -296,25 +403,22 @@ impl ProjectSession {
             if field.kind == CreationKind::Dimension
                 && let Some(context) = &context
             {
-                field
-                    .references
-                    .retain(|r| context.catalogs.contains(&r.name));
-                // Explicit requests below validate just the selected descriptor.
-                if enumerate {
-                    let members: Vec<_> = field
-                        .references
-                        .iter()
-                        .map(|r| (r.kind, r.name.clone()))
-                        .collect();
-                    let valid = self.resolve_reference_targets(
-                        &members,
+                // Explicit requests validate only the selected descriptor in
+                // direct_creation_sources, using the bytes retained for apply.
+                let valid = enumerate.then(|| {
+                    self.resolve_reference_targets(
+                        &context.targets,
                         DefinedTypeProfile::AccumulationDimension220,
                         TargetInput::checked,
-                    );
-                    field
-                        .references
-                        .retain(|r| valid.contains_key(&(r.kind, r.name.clone())));
-                }
+                    )
+                });
+                field.references.retain(|reference| {
+                    let member = (reference.kind, reference.name.clone());
+                    valid.as_ref().map_or_else(
+                        || context.targets.contains(&member),
+                        |checked| checked.contains_key(&member),
+                    )
+                });
                 field.writable &= !field.references.is_empty();
             }
         }
@@ -334,7 +438,12 @@ impl ProjectSession {
 
     // Only the first live posting-enabled recorder is required. Its exact identity
     // and bytes travel with a dimension preview, even if another recorder exists.
-    fn accumulation_sources(&self, name: &str, dimension: bool) -> Option<Context> {
+    fn accumulation_sources(
+        &self,
+        name: &str,
+        dimension: bool,
+        proposed: Option<&CreationIdentity>,
+    ) -> Option<Result<Context, CreationError>> {
         let path = self.source.descriptor();
         let input = self.source.read_xml(path).ok()??;
         let document = reference_descriptor(&input, path, self.source.root().id()).ok()?;
@@ -352,14 +461,18 @@ impl ProjectSession {
         if !declared_once(children, "AccumulationRegister", name) {
             return None;
         }
-        let mut dimension = dimension && identity(config).is_some() && dimension_namespaces(root);
+        let mut dimension = dimension
+            && identity(config).is_some()
+            && !has_borrowed_identity(config)
+            && dimension_namespaces(root)
+            && self.exact_descriptor(path);
         let target = format!("AccumulationRegister.{name}");
-        let recorder = children
+        let (recorder, checked) = children
             .children()
             .filter(|node| node.has_tag_name((MD, "Document")))
             .filter_map(scalar)
             .find_map(|name| {
-                let source = self.read_reference_target(MetadataKind::Document, name)?;
+                let source = self.read_reference_target(MetadataKind::Document, name, None)?;
                 if !may_record(&source.input, &target) {
                     return None;
                 }
@@ -370,6 +483,10 @@ impl ProjectSession {
                 let item = one(doc.root_element(), MD, "Document")?;
                 let properties = one(item, MD, "Properties")?;
                 let records = document_records_register(&doc, name, &target);
+                let valid = records
+                    && !has_borrowed_identity(properties)
+                    && identity(item).is_some()
+                    && declared_once(children, "Document", name);
                 // Only a correctly qualified Deny makes this link irrelevant.
                 // A shadowed Posting or RegisterRecords must not let a second
                 // recorder hide the invalid first one.
@@ -382,31 +499,29 @@ impl ProjectSession {
                                 .any(|entry| entry.is_element() && entry.text() == Some(&target))
                     })
                 {
-                    dimension = records && dimension_namespaces(doc.root_element());
+                    dimension = valid
+                        && !has_borrowed_identity(item)
+                        && dimension_namespaces(doc.root_element())
+                        && self.exact_descriptor(&source.path);
                 }
-                (!has_borrowed_identity(properties)
-                    && records
-                    && declared_once(children, "Document", name)
-                    && identity(item).is_some())
-                .then(|| (source.id, (source.path, snapshot(&source.input))))
-            })?;
-        let mut catalogs = BTreeSet::new();
-        if dimension {
-            let mut unique = BTreeMap::new();
-            for declaration in children
-                .children()
-                .filter(|n| n.has_tag_name((MD, "Catalog")))
-            {
-                let Some(name) = declaration.text() else {
-                    continue;
+                if !valid {
+                    return None;
+                }
+                // Use the parsed dependencies that supplied the snapshots.
+                // A collision must fail the plan, never select the next recorder.
+                let checked = match proposed {
+                    Some(id) if dimension => id
+                        .validate(CreationKind::Dimension, &document)
+                        .and_then(|()| id.validate(CreationKind::Dimension, &doc)),
+                    _ => Ok(()),
                 };
-                unique
-                    .entry(name.to_lowercase())
-                    .and_modify(|entry| *entry = None)
-                    .or_insert_with(|| scalar(declaration));
-            }
-            catalogs.extend(unique.into_values().flatten().map(str::to_owned));
-        }
+                Some(((source.id, (source.path, snapshot(&source.input))), checked))
+            })?;
+        let targets = if dimension {
+            dimension_targets(children)
+        } else {
+            BTreeSet::new()
+        };
         let sources = BTreeMap::from([
             (
                 self.source.root().id().clone(),
@@ -414,7 +529,15 @@ impl ProjectSession {
             ),
             recorder,
         ]);
-        Some(Context { sources, catalogs })
+        Some(checked.map(|()| Context { sources, targets }))
+    }
+
+    fn exact_descriptor(&self, path: &std::path::Path) -> bool {
+        self.source
+            .checked_file(path)
+            .ok()
+            .flatten()
+            .is_some_and(|real| real.strip_prefix(self.project().source()).ok() == Some(path))
     }
 }
 
@@ -430,7 +553,10 @@ fn may_record(input: &str, target: &str) -> bool {
             }
             Ok(Event::Text(value)) if records && value.as_ref() == target => return true,
             Ok(Event::GeneralRef(_) | Event::CData(_)) if records => return true,
-            Ok(Event::End(tag)) if tag.local_name().as_ref() == "RegisterRecords" => return false,
+            // A second list may name this register and make the first candidate ambiguous.
+            Ok(Event::End(tag)) if tag.local_name().as_ref() == "RegisterRecords" => {
+                records = false;
+            }
             Ok(Event::Start(tag)) if tag.local_name().as_ref() == "ChildObjects" => return false,
             Ok(Event::Eof) | Err(_) => return false,
             _ => (),
@@ -444,6 +570,9 @@ fn declared_once(children: Node<'_, '_>, tag: &str, name: &str) -> bool {
     });
     declarations.next().and_then(scalar) == Some(name) && declarations.next().is_none()
 }
+
+#[cfg(test)]
+mod enum_tests;
 
 #[cfg(test)]
 mod tests {
@@ -556,13 +685,23 @@ mod tests {
     }
 
     #[test]
-    fn accumulation_dimension_only_accepts_one_direct_catalog() {
+    fn accumulation_dimension_only_accepts_one_direct_catalog_or_enum() {
         let dimension = DefinedTypeProfile::AccumulationDimension220;
-        assert_eq!(dimension.direct_reference_kinds(), &[MetadataKind::Catalog]);
-        assert!(!dimension.has_named_types());
         assert_eq!(
-            dimension.same_family_reference_limit(MetadataKind::Catalog),
-            None
+            dimension.direct_reference_kinds(),
+            &[MetadataKind::Catalog, MetadataKind::Enum]
+        );
+        assert!(!dimension.has_named_types());
+        for &kind in dimension.direct_reference_kinds() {
+            assert_eq!(dimension.same_family_reference_limit(kind), None);
+        }
+        assert_eq!(
+            DefinedTypeProfile::AccumulationResource220.direct_reference_kinds(),
+            []
+        );
+        assert_eq!(
+            DefinedTypeProfile::DirectRecorderDimension220.direct_reference_kinds(),
+            &[MetadataKind::Catalog]
         );
         for value in [
             CreateType::Boolean {},

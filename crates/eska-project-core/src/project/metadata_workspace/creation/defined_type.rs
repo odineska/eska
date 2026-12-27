@@ -358,8 +358,8 @@ impl DefinedTypeProfile {
                 MetadataKind::ExchangePlan,
             ],
             Self::PeriodicAttribute220(types) => types.direct_references,
-            Self::AccumulationDimension220
-            | Self::RecorderDimension220(_, true)
+            Self::AccumulationDimension220 => accumulation::DIMENSION_TARGETS,
+            Self::RecorderDimension220(_, true)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
@@ -778,7 +778,7 @@ impl ProjectSession {
         let mut batch = Vec::new();
         let mut bytes = 0;
         for (kind, name) in members {
-            let Some(target) = self.read_reference_target(*kind, name) else {
+            let Some(target) = self.read_reference_target(*kind, name, Some(profile)) else {
                 continue;
             };
             if !batch.is_empty()
@@ -851,17 +851,22 @@ impl ProjectSession {
         Some(specs)
     }
 
-    fn read_reference_target(&self, kind: MetadataKind, name: &str) -> Option<TargetInput> {
+    fn read_reference_target(
+        &self,
+        kind: MetadataKind,
+        name: &str,
+        profile: Option<DefinedTypeProfile>,
+    ) -> Option<TargetInput> {
         let id = ObjectId::from_parts(None, kind.as_str(), name);
         let target = self.objects.get(&id)?;
         if target.kind != kind || target.parent.is_some() || target.name != name {
             return None;
         }
-        let (location, input) = metadata_parser::descriptor_source(&self.source, &id).ok()?;
+        let (path, input) = self.creation_target_source(&id, profile).ok()?;
         Some(TargetInput {
             member: (kind, name.to_owned()),
             id,
-            path: location.path,
+            path,
             input,
         })
     }
@@ -929,7 +934,11 @@ fn checked_target(
         return None;
     }
     if profile == DefinedTypeProfile::AccumulationDimension220 {
-        accumulation::catalog(item, properties, name)?;
+        match kind {
+            MetadataKind::Catalog => accumulation::catalog(item, properties, name)?,
+            MetadataKind::Enum => accumulation::enumeration(item, name)?,
+            _ => return None,
+        }
     }
     Some(())
 }

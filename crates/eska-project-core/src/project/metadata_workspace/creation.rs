@@ -68,6 +68,7 @@ impl ProjectSession {
                 &object,
                 metadata_create::kinds_for_owner(object.kind),
                 true,
+                None,
             )?;
             let context = current.creation_xml_context(owner, &schema.snapshot);
             return Ok((schema, context));
@@ -212,7 +213,12 @@ impl ProjectSession {
         }
         .map_err(creation_lock_error)?;
         for (path, expected) in &plan.reference_sources {
-            let current = self.source.read_xml(path).map_err(WorkspaceError::Source)?;
+            let current = if plan.prepared.project_snapshot.is_some() {
+                self.source.read_exact_xml(path)
+            } else {
+                self.source.read_xml(path)
+            }
+            .map_err(WorkspaceError::Source)?;
             if current.as_deref().map(snapshot).as_ref() != Some(expected) {
                 return Err(EditError::Conflict.into());
             }
@@ -251,7 +257,7 @@ impl ProjectSession {
         include_defined_types: bool,
         requested_kind: Option<CreationKind>,
     ) -> Result<CreationSchema, CreationError> {
-        self.creation_discovery(owner, include_defined_types, requested_kind)
+        self.creation_discovery(owner, include_defined_types, requested_kind, None)
             .map(|discovery| discovery.schema)
     }
 
@@ -260,6 +266,7 @@ impl ProjectSession {
         owner: &ObjectId,
         include_defined_types: bool,
         requested_kind: Option<CreationKind>,
+        proposed: Option<&CreationIdentity>,
     ) -> Result<CreationDiscovery, CreationError> {
         let object = self.reveal_declared_object(owner)?;
         let accumulation = object.kind == MetadataKind::AccumulationRegister;
@@ -278,7 +285,7 @@ impl ProjectSession {
         }
         if accumulation {
             let (mut schema, profile_sources) =
-                self.accumulation_schema(&object, &kinds, include_defined_types)?;
+                self.accumulation_schema(&object, &kinds, include_defined_types, proposed)?;
             let field = schema
                 .fields
                 .pop()
@@ -518,7 +525,12 @@ impl ProjectSession {
         let CreationDiscovery {
             mut schema,
             profile_sources,
-        } = current.creation_discovery(&request.owner, false, Some(request.kind))?;
+        } = current.creation_discovery(
+            &request.owner,
+            false,
+            Some(request.kind),
+            Some(&identity),
+        )?;
         if !schema.writable {
             return Err(EditError::ReadOnly.into());
         }
@@ -607,6 +619,35 @@ impl ProjectSession {
                 .is_some_and(|owner| owner.kind == MetadataKind::InformationRegister))
     }
 
+    fn creation_target_source(
+        &self,
+        id: &ObjectId,
+        profile: Option<defined_type::DefinedTypeProfile>,
+    ) -> Result<(PathBuf, String), LoadError> {
+        if profile != Some(defined_type::DefinedTypeProfile::AccumulationDimension220) {
+            return metadata_parser::descriptor_source(&self.source, id)
+                .map(|(location, input)| (location.path, input));
+        }
+        // A direct target has a single top-level spelling. Resolve it without
+        // probing payloads or opening aliases before the checked read.
+        let (owner, paths) = self
+            .source
+            .descriptor_candidates(id)
+            .map_err(LoadError::Source)?;
+        let [path] = paths.as_slice() else {
+            return Err(LoadError::MissingDescriptor(id.clone()));
+        };
+        if owner != *id {
+            return Err(LoadError::ObjectNotFound(id.clone()));
+        }
+        let input = self
+            .source
+            .read_exact_xml(path)
+            .map_err(LoadError::Source)?
+            .ok_or_else(|| LoadError::MissingDescriptor(id.clone()))?;
+        Ok((path.clone(), input))
+    }
+
     fn direct_creation_sources(
         &self,
         owner_input: &str,
@@ -642,10 +683,10 @@ impl ProjectSession {
                 }
                 other => CreationError::from(other),
             };
-            let (location, input) = metadata_parser::descriptor_source(&self.source, object)
+            let (path, input) = self
+                .creation_target_source(object, profile)
                 .map_err(|error| target_error(WorkspaceError::Load(error)))?;
-            let document =
-                reference_descriptor(&input, &location.path, object).map_err(target_error)?;
+            let document = reference_descriptor(&input, &path, object).map_err(target_error)?;
             if register_field
                 && !references
                     .iter()
@@ -660,11 +701,15 @@ impl ProjectSession {
             {
                 return Err(unknown_reference());
             }
+            if profile == Some(defined_type::DefinedTypeProfile::AccumulationDimension220) {
+                // A rebound plan must not give the new field an existing target UUID.
+                prepared.identity.validate(request.kind, &document)?;
+            }
             let hash = snapshot(&input);
             prepared
                 .reference_snapshots
                 .insert(object.clone(), hash.clone());
-            sources.push((location.path, hash));
+            sources.push((path, hash));
         }
         Ok(sources)
     }

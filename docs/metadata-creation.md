@@ -298,9 +298,13 @@ eska metadata add resource --owner 'accumulation-register:Продажи' \
 
 Для [регистров «Остатки» и «Обороты»](metadata-coverage.md#измерение-регистра-накопления)
 допустимы режимы блокировок `Automatic` и `Managed` при `Managed` у корня.
-Выберите `dimension` и один справочник из `references[].object`. В общей схеме
-проверьте `availableKinds` и возьмите ID из `referenceIds` набора измерения.
-По умолчанию команда по-прежнему показывает только ресурс.
+Выберите `dimension` и одну ссылку из `references[].object` на справочник
+или перечисление. В общей схеме проверьте, что в `availableKinds` есть
+`dimension`. По индексу `kindOptions[].typeSet` найдите набор измерения,
+затем сопоставьте его `referenceIds` с `referencesById`. По умолчанию команда
+показывает только ресурс.
+
+Если схема предлагает справочник `catalog:F_Slices`, план можно получить так.
 
 ```sh
 eska metadata create-schema --owner 'accumulation-register:F_AccumBalance' --kind dimension
@@ -309,8 +313,20 @@ eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
   --dry-run --format json --no-input > dimension-plan.json
 ```
 
-Проверьте единственную вставку после последнего измерения, имя поля,
-тип и UUID. Для записи в том же проекте выполните
+Если в схеме есть перечисление `enum:СостоянияПроверки`, для того же поля
+можно выбрать его вместо справочника.
+
+```sh
+eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
+  --name SliceKey --type reference --reference 'enum:СостоянияПроверки' \
+  --dry-run --format json --no-input > enum-dimension-plan.json
+```
+
+Проверьте путь, единственную вставку после последнего измерения, имя поля,
+тип и UUID. Для второго примера ожидается `cfg:EnumRef.СостоянияПроверки`.
+Согласуйте один план. Для перечисления в том же проекте выполните
+`eska metadata add --plan enum-dimension-plan.json --no-input --format json`,
+для справочника —
 `eska metadata add --plan dimension-plan.json --no-input --format json`.
 Неинтерактивная запись этого измерения требует плана. В мастере требуется
 подтверждение. Изменение состава измерений влияет на группировку итогов.
@@ -321,15 +337,17 @@ eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
 `result.requestSchemas.add` при доступной операции. Передайте объект по этой
 схеме в поле `request` инструмента `metadata.add_preview`. Внутри конверта
 `schemaVersion: 1` укажите `request.owner`, `request.snapshot`, `request.kind`,
-`request.name` и `request.types`. Для примера выше массив типов равен
-`[{"kind":"reference","object":"catalog:F_Slices"}]`. После согласования
+`request.name` и `request.types`. Для справочника массив типов равен
+`[{"kind":"reference","object":"catalog:F_Slices"}]`, для перечисления —
+`[{"kind":"reference","object":"enum:СостоянияПроверки"}]`. После согласования
 передайте весь ответ preview в `plan` инструмента
 `metadata.add_apply --allow-write`.
 
 В `prepared.referenceSnapshots` закреплены XML корня, выбранного документа
-и справочника по их ID. Снимок владельца находится в `prepared.request.snapshot`,
+и цели ссылки по их ID. Снимок владельца находится в `prepared.request.snapshot`,
 а `prepared.projectSnapshot` привязывает план к каталогу исходников.
 После правки любого из этих файлов или переноса проекта получите новый план.
+Это относится и к изменению текста или порядка значений перечисления.
 При применении CLI также сверяет весь результат с заново построенным
 предпросмотром, включая отображаемые путь, диапазон и текст.
 

@@ -101,9 +101,29 @@ impl DesignerSource {
         &self,
         relative: &std::path::Path,
     ) -> Result<Option<String>, SourceError> {
+        self.read_xml_file(relative, false)
+    }
+
+    /// A dependency pinned to a declared path cannot be supplied by a different
+    /// file through an alias, even when the alias stays inside the source root.
+    pub(crate) fn read_exact_xml(
+        &self,
+        relative: &std::path::Path,
+    ) -> Result<Option<String>, SourceError> {
+        self.read_xml_file(relative, true)
+    }
+
+    fn read_xml_file(
+        &self,
+        relative: &std::path::Path,
+        exact: bool,
+    ) -> Result<Option<String>, SourceError> {
         let Some(path) = self.checked_file(relative)? else {
             return Ok(None);
         };
+        if exact && path.strip_prefix(self.project.source()).ok() != Some(relative) {
+            return Ok(None);
+        }
         let mut stats = self.io_stats.get();
         stats.xml_reads += 1;
         self.io_stats.set(stats);

@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 const TURNOVERS: &str = "src/AccumulationRegisters/F_AccumTurnovers.xml";
+pub const ENUM_TARGET: &str = "enum:СостоянияПроверки";
+pub const ENUM_FILE: &str = "src/Enums/СостоянияПроверки.xml";
 pub const TARGET: &str = "catalog:F_Slices";
 pub const REGISTER: &str = "src/AccumulationRegisters/F_AccumBalance.xml";
 pub const CATALOG: &str = "src/Catalogs/F_Slices.xml";
@@ -14,6 +16,10 @@ pub const TWO: &str = "src/Documents/F_RecorderTwo.xml";
 pub struct Profile {
     pub owner: &'static str,
     pub register: &'static str,
+    pub target: &'static str,
+    pub target_file: &'static str,
+    configuration: &'static [u8],
+    native_offset: Option<usize>,
     balance: &'static [u8],
     turnovers: &'static [u8],
     probe: &'static [u8],
@@ -24,6 +30,10 @@ pub struct Profile {
 pub const BALANCE_AUTOMATIC: Profile = Profile {
     owner: "accumulation-register:F_AccumBalance",
     register: REGISTER,
+    target: TARGET,
+    target_file: CATALOG,
+    configuration: include_bytes!("Configuration.xml"),
+    native_offset: None,
     balance: include_bytes!("F_AccumBalance.xml"),
     turnovers: include_bytes!("F_AccumTurnovers.xml"),
     probe: include_bytes!("F_DimensionProbe.Balance.bsl"),
@@ -55,11 +65,49 @@ pub const PROFILES: [Profile; 4] = [
     },
 ];
 
+const ENUM_BALANCE_AUTOMATIC: Profile = Profile {
+    target: ENUM_TARGET,
+    target_file: ENUM_FILE,
+    configuration: include_bytes!("Enum.Configuration.xml"),
+    probe: include_bytes!("Enum.F_DimensionProbe.Balance.bsl"),
+    native_v2: include_str!("Enum.Balance-Automatic.v2.xml"),
+    native_uuid: "7138aa29-cad8-5106-8ad9-479ae6a755d9",
+    native_offset: Some(5210),
+    ..BALANCE_AUTOMATIC
+};
+
+const ENUM_TURNOVERS_MANAGED: Profile = Profile {
+    owner: "accumulation-register:F_AccumTurnovers",
+    register: TURNOVERS,
+    probe: include_bytes!("Enum.F_DimensionProbe.Turnovers.bsl"),
+    native_v2: include_str!("Enum.Turnovers-Managed.v2.xml"),
+    native_uuid: "6855394e-61fd-56b3-827e-cc5def339c06",
+    native_offset: Some(5224),
+    ..ENUM_BALANCE_AUTOMATIC
+};
+
+pub const ENUM_PROFILES: [Profile; 4] = [
+    ENUM_BALANCE_AUTOMATIC,
+    Profile {
+        turnovers: include_bytes!("F_AccumTurnovers.Automatic.xml"),
+        native_v2: include_str!("Enum.Turnovers-Automatic.v2.xml"),
+        native_offset: Some(5226),
+        ..ENUM_TURNOVERS_MANAGED
+    },
+    Profile {
+        balance: include_bytes!("F_AccumBalance.Managed.xml"),
+        native_v2: include_str!("Enum.Balance-Managed.v2.xml"),
+        native_offset: Some(5208),
+        ..ENUM_BALANCE_AUTOMATIC
+    },
+    ENUM_TURNOVERS_MANAGED,
+];
+
 impl Profile {
-    const fn files(&self) -> [(&'static str, &'static [u8]); 12] {
-        [
+    fn files(&self) -> impl Iterator<Item = (&'static str, &'static [u8])> {
+        let common: [(&str, &[u8]); 12] = [
             ("eska.toml", include_bytes!("eska.toml")),
-            (CONFIG, include_bytes!("Configuration.xml")),
+            (CONFIG, self.configuration),
             (ONE, include_bytes!("F_RecorderOne.xml")),
             (TWO, include_bytes!("F_RecorderTwo.xml")),
             (REGISTER, self.balance),
@@ -82,7 +130,21 @@ impl Profile {
                 "src/Ext/ManagedApplicationModule.bsl",
                 include_bytes!("ManagedApplicationModule.bsl"),
             ),
-        ]
+        ];
+        let enumeration = (self.target == ENUM_TARGET).then_some((
+            ENUM_FILE,
+            include_bytes!("СостоянияПроверки.xml").as_slice(),
+        ));
+        common.into_iter().chain(enumeration)
+    }
+
+    pub fn assert_schema(&self, single: &Value, all: &Value) {
+        let ids: &[&str] = if self.target == ENUM_TARGET {
+            &[TARGET, ENUM_TARGET]
+        } else {
+            &[TARGET]
+        };
+        assert_references(single, all, ids);
     }
 
     pub fn populate(&self, root: &Path) {
@@ -95,12 +157,22 @@ impl Profile {
 
     pub fn request(&self, snapshot: &Value) -> Value {
         json!({"schemaVersion":1,"request":{"owner":self.owner,"snapshot":snapshot,
-            "kind":"dimension","name":"SliceKey","types":[{"kind":"reference","object":TARGET}]}})
+            "kind":"dimension","name":"SliceKey","types":[{"kind":"reference","object":self.target}]}})
+    }
+
+    pub fn native_output(&self, uuid: &str) -> String {
+        assert_eq!(self.native_v2.matches(self.native_uuid).count(), 1);
+        self.native_v2.replacen(self.native_uuid, uuid, 1)
     }
 
     // Derive the sole permitted byte difference from the first preview, before apply.
     pub fn expected_output(&self, root: &Path, plan: &Value) -> String {
         self.assert_files(root, None);
+        assert_eq!(file_count(&root.join("src")), self.files().count() - 1);
+        assert_eq!(
+            Path::new(plan["source"]["value"].as_str().unwrap()),
+            Path::new(self.register).strip_prefix("src").unwrap()
+        );
         let prepared = &plan["prepared"];
         let uuid = prepared["identity"]["uuid"].as_str().unwrap();
         assert_eq!(uuid.len(), 36);
@@ -113,17 +185,21 @@ impl Profile {
                 byte.is_ascii_hexdigit()
             }
         }));
-        assert_eq!(self.native_v2.matches(self.native_uuid).count(), 1);
-        let expected = self.native_v2.replacen(self.native_uuid, uuid, 1);
+        let expected = self.native_output(uuid);
         let mut before = fs::read_to_string(root.join(self.register)).unwrap();
-        assert_eq!(expected.len(), before.len() + 1057);
+        let insertion_size = if self.target == ENUM_TARGET {
+            1080
+        } else {
+            1057
+        };
+        assert_eq!(expected.len(), before.len() + insertion_size);
         assert_eq!(plan["snapshot"], snapshot(&before));
         assert_eq!(prepared["request"]["snapshot"], plan["snapshot"]);
         assert_eq!(prepared["request"]["owner"], self.owner);
         assert_eq!(prepared["request"]["kind"], "dimension");
         assert_eq!(
             prepared["request"]["types"],
-            json!([{"kind":"reference","object":TARGET}])
+            json!([{"kind":"reference","object":self.target}])
         );
         let source = fs::canonicalize(root.join("src")).unwrap();
         assert_eq!(
@@ -137,7 +213,7 @@ impl Profile {
         let refs = &prepared["referenceSnapshots"];
         assert_eq!(refs.as_object().unwrap().len(), 3);
         for (key, file) in [
-            (TARGET, CATALOG),
+            (self.target, self.target_file),
             ("document:F_RecorderOne", ONE),
             ("configuration:F_DimensionControl", CONFIG),
         ] {
@@ -148,7 +224,15 @@ impl Profile {
         }
         let changes = plan["changes"].as_array().unwrap();
         assert_eq!(changes.len(), 1);
-        let offset = before.find("</Dimension>").unwrap() + "</Dimension>".len();
+        let offset = before.rfind("</Dimension>").unwrap() + "</Dimension>".len();
+        if let Some(native_offset) = self.native_offset {
+            assert_eq!(offset, native_offset);
+            let replacement = changes[0]["replacement"].as_str().unwrap();
+            assert_eq!(replacement.len(), 1080);
+            assert_eq!(replacement.matches("\r\n").count(), 33);
+            assert!(replacement.starts_with("\r\n\t\t\t<Dimension "));
+            assert_eq!(replacement.matches("<v8:Type>").count(), 1);
+        }
         assert_eq!(changes[0]["range"], json!({"start":offset,"end":offset}));
         before.insert_str(offset, changes[0]["replacement"].as_str().unwrap());
         assert_eq!(before, expected);
@@ -169,7 +253,7 @@ impl Profile {
         }
         assert!(!root.join("src/ConfigDumpInfo.xml").exists());
         if output.is_some() {
-            assert_eq!(file_count(&root.join("src")), 11);
+            assert_eq!(file_count(&root.join("src")), self.files().count() - 1);
         }
     }
 }
@@ -188,6 +272,82 @@ fn file_count(dir: &Path) -> usize {
             }
         })
         .sum()
+}
+
+/// Compare explicit and aggregate dimension discovery, including read-only RPC.
+pub fn assert_references(single: &Value, all: &Value, ids: &[&str]) {
+    assert_ne!(ids, &[] as &[&str]);
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    for key in [
+        "schemaVersion",
+        "owner",
+        "snapshot",
+        "languages",
+        "xmlContext",
+    ] {
+        assert_eq!(single[key], all[key], "{key}");
+    }
+    assert_eq!(single["kinds"], json!(["dimension"]));
+    assert_eq!(all["defaultKind"], "resource");
+    assert_eq!(all["kindRequired"], true);
+    assert_eq!(single["writable"], all["writable"]);
+    assert_eq!(all["kindOptions"][1]["value"], "dimension");
+    assert_eq!(all["kindOptions"][1]["writable"], single["writable"]);
+    assert_eq!(all["kindOptions"][1]["typeSet"], 1);
+    assert_eq!(all["typeSets"][0]["referenceIds"], json!([]));
+    assert_eq!(all["typeSets"][1]["referenceIds"], json!(ids));
+    assert_eq!(single["references"].as_array().unwrap().len(), ids.len());
+    assert_eq!(all["referencesById"].as_object().unwrap().len(), ids.len());
+    for (reference, id) in single["references"].as_array().unwrap().iter().zip(ids) {
+        assert_eq!(reference["object"], *id);
+        assert_eq!(reference, &all["referencesById"][*id]);
+        let (family, name) = id.split_once(':').unwrap();
+        let kind = match family {
+            "catalog" => "Catalog",
+            "enum" => "Enum",
+            _ => unreachable!(),
+        };
+        assert_eq!(reference["kind"], kind);
+        assert_eq!(reference["name"], name);
+        for locale in ["ru-RU", "en-US"] {
+            assert!(
+                reference["caption"][locale]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+            );
+        }
+        assert_eq!(
+            reference["key"],
+            json!({"namespace":"http://v8.1c.ru/8.1/data/enterprise/current-config",
+                "name":format!("{kind}Ref.{name}")})
+        );
+    }
+    let mut capabilities = single["capabilities"].as_object().unwrap().clone();
+    for key in [
+        "ownerKinds",
+        "kinds",
+        "kindOptions",
+        "ownerOptions",
+        "fieldCaptions",
+    ] {
+        capabilities.remove(key);
+    }
+    assert_eq!(json!(capabilities), all["typeSets"][1]["capabilities"]);
+    assert_eq!(single.get("requestSchemas"), all.get("requestSchemas"));
+    if single["writable"] == true {
+        assert_eq!(all["availableKinds"], json!(["resource", "dimension"]));
+        let types =
+            &single["requestSchemas"]["add"]["properties"]["request"]["properties"]["types"];
+        assert_eq!(types["minItems"], 1);
+        assert_eq!(types["maxItems"], 1);
+        assert_eq!(types["items"]["properties"]["kind"]["const"], "reference");
+        assert_eq!(types["items"]["properties"]["object"]["enum"], json!(ids));
+    } else {
+        assert_eq!(single["writable"], false);
+        assert_eq!(all["availableKinds"], json!([]));
+        assert!(single.get("requestSchemas").is_none());
+        assert!(all.get("requestSchemas").is_none());
+    }
 }
 
 pub fn assert_blocked(single: &Value, all: &Value) {
@@ -284,6 +444,10 @@ pub fn invalid_namespaces(
 ) {
     let register = profile.register;
     for (file, from, to) in namespace_probes(register) {
+        if file == CATALOG && profile.target != TARGET {
+            // A malformed alternative does not block a valid enum request.
+            continue;
+        }
         let path = root.join(file);
         let original = fs::read_to_string(&path).unwrap();
         // RegisterRecords lists Balance first and Turnovers last.

@@ -1055,7 +1055,10 @@ mod dimension_sample;
 
 #[test]
 fn tools_accumulation_dimension_uses_only_the_typed_reviewed_plan() {
-    for profile in &dimension_sample::PROFILES {
+    for profile in dimension_sample::PROFILES
+        .iter()
+        .chain(&dimension_sample::ENUM_PROFILES)
+    {
         check_accumulation_dimension(profile);
     }
 }
@@ -1067,46 +1070,42 @@ fn check_accumulation_dimension(profile: &dimension_sample::Profile) {
     let root = &dir.0;
     profile.populate(root);
     let list = call(root, &["list"], None, true);
-    let discover = |input: Value| {
+    let discover = |lang: &str, input: &Value| {
         call(
             root,
-            &["call", "metadata.create_schema"],
-            Some(&input),
+            &["call", "metadata.create_schema", "--lang", lang],
+            Some(input),
             true,
         )
     };
-    let single = discover(json!({"owner":owner,"kind":"dimension"}));
-    let all = discover(json!({"owner":owner,"allKinds":true}));
-    assert_eq!(
-        all["result"]["availableKinds"],
-        json!(["resource", "dimension"])
-    );
-    assert_eq!(
-        all["result"]["referencesById"][TARGET],
-        single["result"]["references"][0]
-    );
-    assert_eq!(
-        single["result"]["requestSchemas"],
-        all["result"]["requestSchemas"]
-    );
+    let narrow = json!({"owner":owner,"kind":"dimension"});
+    let full = json!({"owner":owner,"allKinds":true});
+    let single = discover("en", &narrow);
+    let all = discover("ru", &full);
+    assert_eq!(single, discover("ru", &narrow));
+    assert_eq!(all, discover("en", &full));
+    assert_eq!(single["result"]["writable"], true);
+    profile.assert_schema(&single["result"], &all["result"]);
     let name = "metadata.add_preview";
     let args = json!({"request":profile.request(&single["result"]["snapshot"])});
-    let preview = call(root, &["call", name], Some(&args), true);
+    let preview = call(root, &["call", name, "--lang", "ru"], Some(&args), true);
     let expected = profile.expected_output(root, &preview["result"]);
-    dimension_sample::invalid_namespaces(profile, root, &preview["result"], |forged, kind| {
-        let single = discover(json!({"owner":owner,"kind":"dimension"}));
-        let all = discover(json!({"owner":owner,"allKinds":true}));
-        dimension_sample::assert_blocked(&single["result"], &all["result"]);
-        assert_eq!(all["result"]["availableKinds"], json!(["resource"]));
-        let current = json!({"request":profile.request(&single["result"]["snapshot"])});
-        let error = call(root, &["call", name], Some(&current), false);
-        assert_eq!(error["error"]["kind"], kind);
-        let apply = ["call", "metadata.add_apply", "--allow-write"];
-        let stale = call(root, &apply, Some(&json!({"plan":preview})), false);
-        assert_eq!(stale["error"]["kind"], kind);
-        let rebound = json!({"plan":{"schema_version":1,"result":forged}});
-        assert_eq!(call(root, &apply, Some(&rebound), false), error);
-    });
+    if profile.target == TARGET {
+        dimension_sample::invalid_namespaces(profile, root, &preview["result"], |forged, kind| {
+            let single = discover("en", &narrow);
+            let all = discover("ru", &full);
+            dimension_sample::assert_blocked(&single["result"], &all["result"]);
+            assert_eq!(all["result"]["availableKinds"], json!(["resource"]));
+            let current = json!({"request":profile.request(&single["result"]["snapshot"])});
+            let error = call(root, &["call", name], Some(&current), false);
+            assert_eq!(error["error"]["kind"], kind);
+            let apply = ["call", "metadata.add_apply", "--allow-write"];
+            let stale = call(root, &apply, Some(&json!({"plan":preview})), false);
+            assert_eq!(stale["error"]["kind"], kind);
+            let rebound = json!({"plan":{"schema_version":1,"result":forged}});
+            assert_eq!(call(root, &apply, Some(&rebound), false), error);
+        });
+    }
     let mut wrong = args.clone();
     wrong["request"]["request"]["kind"] = json!("resource");
     call(root, &["call", name], Some(&wrong), false);
@@ -1117,6 +1116,9 @@ fn check_accumulation_dimension(profile: &dimension_sample::Profile) {
         false,
     );
     assert_eq!(object["error"]["kind"], "object_input_invalid");
+    if profile.target == dimension_sample::ENUM_TARGET {
+        check_stale_enum_plan(root, profile, &preview);
+    }
     let mut forged = preview.clone();
     forged["result"]["changes"][0]["replacement"] = json!("unreviewed");
     call(
@@ -1140,4 +1142,36 @@ fn check_accumulation_dimension(profile: &dimension_sample::Profile) {
     );
     assert_eq!(replay["error"]["kind"], "property_conflict");
     profile.assert_files(root, Some(&expected));
+}
+
+fn check_stale_enum_plan(
+    root: &std::path::Path,
+    profile: &dimension_sample::Profile,
+    preview: &Value,
+) {
+    let path = root.join(profile.target_file);
+    let original = std::fs::read_to_string(&path).unwrap();
+    let changed = original.replace("<Name>Второе</Name>", "<Name>Третье</Name>");
+    assert_ne!(changed, original);
+    std::fs::write(&path, &changed).unwrap();
+    let stale = |lang: &str| {
+        call(
+            root,
+            &[
+                "call",
+                "metadata.add_apply",
+                "--allow-write",
+                "--lang",
+                lang,
+            ],
+            Some(&json!({"plan":preview})),
+            false,
+        )
+    };
+    let refusal = stale("en");
+    assert_eq!(refusal["error"]["kind"], "property_conflict");
+    assert_eq!(refusal, stale("ru"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+    std::fs::write(path, original).unwrap();
+    profile.assert_files(root, None);
 }

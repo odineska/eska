@@ -307,7 +307,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.preview,
-        description: "Preview a new accumulation register dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one of the catalog IDs of that dimension. Stop if the schema is missing.",
+        description: "Preview a new accumulation register dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one reference ID offered by that dimension's schema. Stop if the schema is missing.",
         effect: "preview",
         argv: &["metadata", "add", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],

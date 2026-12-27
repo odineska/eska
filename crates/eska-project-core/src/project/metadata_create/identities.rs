@@ -25,7 +25,7 @@ impl CreationIdentity {
     }
 
     /// Saved plans cannot reuse an existing descriptor identity or alias their own generated types.
-    pub(super) fn validate(
+    pub(in crate::project) fn validate(
         &self,
         kind: CreationKind,
         input: &roxmltree::Document<'_>,

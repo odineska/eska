@@ -1,8 +1,12 @@
+#[path = "accumulation_dimension/enum_reference.rs"]
+mod enum_reference;
+
 use super::{TestDir, Value, fs, json, json_output, output};
 #[path = "../../../../tests/fixtures/accumulation-dimension/mod.rs"]
 mod sample;
 use sample::{
-    BALANCE_AUTOMATIC as BASE, CATALOG, CONFIG, ONE, PROFILES, Profile, REGISTER, TARGET, TWO,
+    BALANCE_AUTOMATIC as BASE, CATALOG, CONFIG, ENUM_PROFILES, ONE, PROFILES, Profile, REGISTER,
+    TARGET, TWO,
 };
 
 const PREVIEW: &[&str] = &[
@@ -61,7 +65,7 @@ impl Profile {
 
 #[test]
 fn accumulation_dimension_schema_preview_and_exact_native_bytes() {
-    for profile in &PROFILES {
+    for profile in PROFILES.iter().chain(&ENUM_PROFILES) {
         check_creation(profile);
     }
 }
@@ -78,22 +82,7 @@ fn check_creation(profile: &Profile) {
     let single = &single["result"];
     let all = &all["result"];
     assert_eq!(single["writable"], true, "{single}");
-    assert_eq!(single["snapshot"], all["snapshot"]);
-    assert_eq!(single["kinds"], json!(["dimension"]));
-    assert_eq!(single["references"].as_array().unwrap().len(), 1);
-    assert_eq!(single["references"][0]["object"], TARGET);
-    assert_eq!(single["references"][0], all["referencesById"][TARGET]);
-    assert_eq!(all["availableKinds"], json!(["resource", "dimension"]));
-    assert_eq!(all["defaultKind"], "resource");
-    assert_eq!(all["typeSets"][0]["referenceIds"], json!([]));
-    assert_eq!(all["typeSets"][1]["referenceIds"], json!([TARGET]));
-    assert_eq!(all["kindOptions"][1]["typeSet"], 1);
-    assert_eq!(single["requestSchemas"], all["requestSchemas"]);
-    assert_eq!(
-        single["requestSchemas"]["add"]["properties"]["request"]["properties"]["types"]["items"]["properties"]
-            ["object"]["enum"],
-        json!([TARGET])
-    );
+    profile.assert_schema(single, all);
     check_default_resource(&stand, owner);
     check_dimensions(single, all);
     let input = profile.request(&single["snapshot"]);
@@ -113,7 +102,7 @@ fn check_creation(profile: &Profile) {
             "--type",
             "reference",
             "--reference",
-            TARGET,
+            profile.target,
             "--dry-run",
             "--no-input",
             "--format",
@@ -128,6 +117,29 @@ fn check_creation(profile: &Profile) {
         prepared["request"]
     );
     profile.expected_output(&explicit_stand.0, &explicit["result"]);
+    let structural = json!({"schemaVersion":1,"request":{
+        "operation":"create","kind":"Dimension","name":"SliceKey","parent":owner
+    }});
+    let create = &[
+        "create",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let rejected = json_output(&stand, "en", create, Some(&structural), false);
+    assert!(rejected["error"]["kind"].is_string());
+    assert_eq!(
+        rejected,
+        json_output(&stand, "ru", create, Some(&structural), false)
+    );
+    if profile.target != TARGET {
+        check_implicit_write(&stand, &input);
+    }
+    let reviewed = json_output(&stand, "en", REVIEW, Some(&plan), true);
+    assert_eq!(reviewed, plan);
     profile.assert_files(&stand.0, None);
     let applied = json_output(&stand, "ru", APPLY, Some(&plan), true);
     assert_eq!(applied["result"]["uuid"], prepared["identity"]["uuid"]);
@@ -251,9 +263,15 @@ fn accumulation_dimension_uses_decoded_xml_values_and_keeps_the_first_recorder()
     assert!(refs.get("document:F_RecorderOne").is_none());
 }
 
+// Retain every original control and exercise the shared guards with both
+// reference families present, without repeating the full matrix per mutation.
+fn guard_profiles() -> impl Iterator<Item = &'static Profile> {
+    PROFILES.iter().chain(ENUM_PROFILES.iter().take(1))
+}
+
 #[test]
 fn accumulation_dimension_namespace_errors_block_current_requests_and_rebound_plans() {
-    for profile in &PROFILES {
+    for profile in guard_profiles() {
         let stand = profile.fixture();
         let saved = profile.plan(&stand);
         sample::invalid_namespaces(profile, &stand.0, &saved["result"], |forged, kind| {
@@ -281,7 +299,7 @@ fn accumulation_dimension_namespace_errors_block_current_requests_and_rebound_pl
 
 #[test]
 fn accumulation_dimension_rejects_unsupported_profile_and_target_in_both_selectors() {
-    for profile in &PROFILES {
+    for profile in guard_profiles() {
         check_unsupported(profile);
     }
 }
@@ -339,6 +357,11 @@ fn check_unsupported(profile: &Profile) {
             to,
         );
     }
+    if profile.target == TARGET {
+        for &(file, from, to) in UNSUPPORTED_CATALOG {
+            reject(file, from, to);
+        }
+    }
 }
 
 #[test]
@@ -383,6 +406,22 @@ fn accumulation_dimension_changed_supported_profile_still_invalidates_the_plan()
 }
 
 const UNSUPPORTED: &[(&str, &str, &str)] = &[
+    (CONFIG, "app:ApplicationUsePurpose", "xs:string"),
+    (
+        ONE,
+        "<RegisterRecords>",
+        r#"<RegisterRecords><xr:Item xsi:type="xr:MDObjectRef">AccumulationRegister.Other</xr:Item></RegisterRecords><RegisterRecords>"#,
+    ),
+    (
+        ONE,
+        "<RegisterRecords>",
+        r#"<RegisterRecords xsi:nil="true">"#,
+    ),
+    (
+        ONE,
+        "<Document uuid=",
+        r#"<Document xsi:type="xs:string" uuid="#,
+    ),
     (REGISTER, "version=\"2.20\"", "version=\"2.21\""),
     (CONFIG, "version=\"2.20\"", "version=\"2.21\""),
     (
@@ -412,6 +451,19 @@ const UNSUPPORTED: &[(&str, &str, &str)] = &[
         ">Version8_3_26</CompatibilityMode>",
     ),
     (CONFIG, "version=\"2.20\"", "version=\"2.22\""),
+    (
+        CONFIG,
+        "<CompatibilityMode>",
+        "<ExtendedConfigurationObject/><CompatibilityMode>",
+    ),
+    (
+        CONFIG,
+        "<DataLockControlMode>",
+        "<DataLockControlMode>Managed</DataLockControlMode><DataLockControlMode>",
+    ),
+];
+
+const UNSUPPORTED_CATALOG: &[(&str, &str, &str)] = &[
     (CONFIG, "<Catalog>F_Slices</Catalog>", ""),
     (CATALOG, "version=\"2.20\"", "version=\"2.22\""),
     (
@@ -444,16 +496,6 @@ const UNSUPPORTED: &[(&str, &str, &str)] = &[
         "<HierarchyType>",
         "<Hierarchical>true</Hierarchical><HierarchyType>",
     ),
-    (
-        CONFIG,
-        "<CompatibilityMode>",
-        "<ExtendedConfigurationObject/><CompatibilityMode>",
-    ),
-    (
-        CONFIG,
-        "<DataLockControlMode>",
-        "<DataLockControlMode>Managed</DataLockControlMode><DataLockControlMode>",
-    ),
     (CATALOG, "CatalogRef.F_Slices", "CatalogRef.F_Buckets"),
     (CATALOG, "category=\"Ref\"", "category=\"Object\""),
     (CATALOG, "category=\"List\"", "category=\"Ref\""),
@@ -463,7 +505,7 @@ const UNSUPPORTED: &[(&str, &str, &str)] = &[
 
 #[test]
 fn accumulation_dimension_requires_both_existing_field_groups() {
-    for profile in &PROFILES {
+    for profile in guard_profiles() {
         check_peers(profile);
     }
 }
@@ -486,9 +528,36 @@ fn check_peers(profile: &Profile) {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn accumulation_dimension_disallows_aliased_sources_before_preview() {
+    let profile = &ENUM_PROFILES[0];
+    let stand = profile.fixture();
+    let saved = profile.plan(&stand);
+    let input = profile.request(&saved["result"]["snapshot"]);
+    for file in [profile.register, CONFIG, ONE] {
+        let path = stand.0.join(file);
+        let other = path.with_extension("other");
+        let before = fs::read(&path).unwrap();
+        fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        let single = json_output(&stand, "en", &profile.single(), None, true);
+        let all = json_output(&stand, "ru", &profile.all(), None, true);
+        sample::assert_blocked(&single["result"], &all["result"]);
+        for (args, value) in [(PREVIEW, &input), (APPLY, &saved)] {
+            json_output(&stand, "ru", args, Some(value), false);
+            assert!(path.is_symlink());
+            assert_eq!(fs::read(&other).unwrap(), before);
+        }
+        fs::remove_file(&path).unwrap();
+        fs::rename(other, path).unwrap();
+        profile.assert_files(&stand.0, None);
+    }
+}
+
 #[test]
 fn accumulation_dimension_requires_exact_project_and_all_reviewed_sources() {
-    for profile in &PROFILES {
+    for profile in guard_profiles() {
         check_sources(profile);
     }
 }
@@ -499,7 +568,7 @@ fn check_sources(profile: &Profile) {
     let foreign = profile.fixture();
     json_output(&foreign, "ru", APPLY, Some(&saved), false);
     profile.assert_files(&foreign.0, None);
-    for name in [ONE, CONFIG, profile.register, CATALOG] {
+    for name in [ONE, CONFIG, profile.register, profile.target_file] {
         let path = stand.0.join(name);
         let original = fs::read_to_string(&path).unwrap();
         for suffix in ["<!-- changed -->", "\r\n"] {
@@ -549,7 +618,7 @@ fn check_sources(profile: &Profile) {
 
 #[test]
 fn accumulation_dimension_rejects_changed_target_identity_and_forged_plans() {
-    for profile in &PROFILES {
+    for profile in guard_profiles() {
         check_forged_plans(profile);
     }
 }
@@ -557,20 +626,24 @@ fn accumulation_dimension_rejects_changed_target_identity_and_forged_plans() {
 fn check_forged_plans(profile: &Profile) {
     let stand = profile.fixture();
     let saved = profile.plan(&stand);
-    let catalog = stand.0.join(CATALOG);
-    let original = fs::read_to_string(&catalog).unwrap();
-    let changed = original.replace(
-        "94a04f57-1993-58c3-89f7-9b5ca51691d3",
-        "c460dfc8-e812-46a7-b9a5-9545b16466c2",
-    );
+    let target = stand.0.join(profile.target_file);
+    let original = fs::read_to_string(&target).unwrap();
+    let uuid = original
+        .split_once("uuid=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let changed = original.replacen(uuid, "c460dfc8-e812-46a7-b9a5-9545b16466c2", 1);
     assert_ne!(changed, original);
-    fs::write(&catalog, &changed).unwrap();
+    fs::write(&target, &changed).unwrap();
     for args in [REVIEW, APPLY] {
         let err = json_output(&stand, "en", args, Some(&saved), false);
         assert_eq!(err["error"]["kind"], "property_conflict");
-        assert_eq!(fs::read_to_string(&catalog).unwrap(), changed);
+        assert_eq!(fs::read_to_string(&target).unwrap(), changed);
     }
-    fs::write(catalog, original).unwrap();
+    fs::write(target, original).unwrap();
     profile.assert_files(&stand.0, None);
     let mut forged = saved.clone();
     forged["result"]["prepared"]["identity"]["uuid"] = json!(profile.native_uuid);
@@ -589,7 +662,7 @@ fn check_forged_plans(profile: &Profile) {
     forged["result"]["prepared"]["request"]["useInTotals"] = json!(false);
     reject_plan(profile, &stand, &forged);
     for id in [
-        TARGET,
+        profile.target,
         "document:F_RecorderOne",
         "configuration:F_DimensionControl",
     ] {
@@ -760,7 +833,7 @@ fn accumulation_dimension_rechecks_permissions_and_leases_on_every_profile() {
         support::{Reason, State, Support},
     };
 
-    for profile in &PROFILES {
+    for profile in guard_profiles() {
         let stand = profile.fixture();
         let root = &stand.0;
         let path = root.join(profile.register);
@@ -788,7 +861,7 @@ fn accumulation_dimension_rechecks_permissions_and_leases_on_every_profile() {
         let lease = SourceLease::acquire(root, std::slice::from_ref(&path)).unwrap();
         blocked();
         drop(lease);
-        for dependency in [CONFIG, ONE, CATALOG] {
+        for dependency in [CONFIG, ONE, profile.target_file] {
             let _lease = SourceLease::acquire(root, &[root.join(dependency)]).unwrap();
             let error = json_output(&stand, "en", APPLY, Some(&saved), false);
             assert_eq!(error["error"]["kind"], "property_edit_busy");
@@ -819,7 +892,7 @@ fn accumulation_dimension_rechecks_permissions_and_leases_on_every_profile() {
 
 #[test]
 fn accumulation_dimension_rejects_extensions_adopted_roots_and_other_owners() {
-    for profile in &PROFILES {
+    for profile in guard_profiles() {
         check_ownership(profile);
     }
 }
