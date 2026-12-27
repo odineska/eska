@@ -1,0 +1,27 @@
+{
+  "rights.read": {
+    "stdin": "",
+    "stdout": "{\"result\":{\"objects\":[{\"id\":\"catalog:Items\",\"kind\":\"Catalog\",\"name\":\"Items\",\"scope\":\"object\"}],\"paths\":[\"Configuration.xml\",\"Catalogs/Items.xml\",\"Roles/Operator.xml\",\"Roles/Operator/Ext/Rights.xml\"],\"rights\":[{\"declared\":true,\"editable\":true,\"enabled\":false,\"name\":\"Delete\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":true,\"editable\":true,\"enabled\":true,\"name\":\"Edit\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":false,\"editable\":true,\"enabled\":false,\"name\":\"Insert\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":false,\"editable\":true,\"enabled\":false,\"name\":\"InteractiveClearDeletionMark\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":false,\"editable\":true,\"enabled\":false,\"name\":\"InteractiveDelete\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":false,\"editable\":true,\"enabled\":false,\"name\":\"InteractiveDeleteMarked\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":false,\"editable\":true,\"enabled\":false,\"name\":\"InteractiveInsert\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":false,\"editable\":true,\"enabled\":false,\"name\":\"InteractiveSetDeletionMark\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":true,\"editable\":true,\"enabled\":true,\"name\":\"Read\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":true,\"editable\":true,\"enabled\":true,\"name\":\"Update\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"},{\"declared\":true,\"editable\":true,\"enabled\":true,\"name\":\"View\",\"objectId\":\"catalog:Items\",\"restricted\":false,\"roleId\":\"role:Operator\"}],\"roles\":[{\"id\":\"role:Operator\",\"name\":\"Operator\"}],\"scope\":\"object\",\"snapshot\":\"a4a264754ea408a276e6e0945fbc2a43856de8546eec375a28a29db6ceb0ac5f\",\"writable\":true},\"schema_version\":1}\n",
+    "exit": 0
+  },
+  "rights.both": {
+    "stdin": "{\"schemaVersion\":1,\"objectId\":\"catalog:Items\",\"roleId\":\"role:Operator\",\"snapshot\":\"a4a264754ea408a276e6e0945fbc2a43856de8546eec375a28a29db6ceb0ac5f\",\"changes\":[{\"name\":\"Update\",\"enabled\":false},{\"name\":\"Edit\",\"enabled\":false}]}",
+    "stdout": "{\"result\":{\"changed\":true,\"changes\":[{\"after\":false,\"before\":true,\"name\":\"Edit\"},{\"after\":false,\"before\":true,\"name\":\"Update\"}],\"outputSnapshot\":\"b2c92433044633c0c2da227725cd19f4113b45e0dd2009e5faf4cee2359d5608\",\"paths\":[\"Roles/Operator/Ext/Rights.xml\"],\"snapshot\":\"a4a264754ea408a276e6e0945fbc2a43856de8546eec375a28a29db6ceb0ac5f\"},\"schema_version\":1}\n",
+    "exit": 0
+  },
+  "rights.apply": {
+    "stdin": "{\"schemaVersion\":1,\"objectId\":\"catalog:Items\",\"roleId\":\"role:Operator\",\"snapshot\":\"a4a264754ea408a276e6e0945fbc2a43856de8546eec375a28a29db6ceb0ac5f\",\"changes\":[{\"name\":\"Update\",\"enabled\":false},{\"name\":\"Edit\",\"enabled\":false}],\"outputSnapshot\":\"b2c92433044633c0c2da227725cd19f4113b45e0dd2009e5faf4cee2359d5608\"}",
+    "stdout": "{\"result\":{\"changed\":true,\"changes\":[{\"after\":false,\"before\":true,\"name\":\"Edit\"},{\"after\":false,\"before\":true,\"name\":\"Update\"}],\"outputSnapshot\":\"b2c92433044633c0c2da227725cd19f4113b45e0dd2009e5faf4cee2359d5608\",\"paths\":[\"Roles/Operator/Ext/Rights.xml\"],\"snapshot\":\"a4a264754ea408a276e6e0945fbc2a43856de8546eec375a28a29db6ceb0ac5f\"},\"schema_version\":1}\n",
+    "exit": 0
+  },
+  "rights.control": {
+    "stdin": "{\"schemaVersion\":1,\"objectId\":\"catalog:Items\",\"roleId\":\"role:Operator\",\"snapshot\":\"a4a264754ea408a276e6e0945fbc2a43856de8546eec375a28a29db6ceb0ac5f\",\"changes\":[{\"name\":\"InteractiveDelete\",\"enabled\":true}]}",
+    "stdout": "{\"error\":{\"details\":{\"field\":\"rights\",\"missing\":[\"Delete\"],\"reason\":\"role_right_dependencies\",\"right\":\"InteractiveDelete\"},\"kind\":\"object_invalid\"},\"schema_version\":1}\n",
+    "exit": 1
+  },
+  "rights.updateOnly": {
+    "stdin": "{\"schemaVersion\":1,\"objectId\":\"catalog:Items\",\"roleId\":\"role:Operator\",\"snapshot\":\"a4a264754ea408a276e6e0945fbc2a43856de8546eec375a28a29db6ceb0ac5f\",\"changes\":[{\"name\":\"Update\",\"enabled\":false}]}",
+    "stdout": "{\"error\":{\"details\":{\"field\":\"rights\",\"reason\":\"role_right_dependencies\"},\"kind\":\"object_invalid\"},\"schema_version\":1}\n",
+    "exit": 1
+  }
+}

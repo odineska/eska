@@ -22,7 +22,9 @@ pub(crate) use opening::existing_file;
 pub use opening::open_projects;
 pub(crate) use opening::open_projects_cached;
 pub(crate) use opening::{open_analysis_project, open_snapshot_project};
-pub(crate) use opening::{open_form_properties_project, open_project};
+pub(crate) use opening::{
+    open_form_properties_project, open_project, open_role_root, select_scoped_project,
+};
 pub use picture::{Picture, PictureError, PictureInput, PicturePreview};
 pub(crate) use snapshot::SnapshotFiles;
 
@@ -36,6 +38,9 @@ pub struct DesignerSource {
     pub(crate) disk_cache: Option<DiskCache>,
     io_stats: Cell<SourceIoStats>,
     files: Option<std::sync::Arc<SnapshotFiles>>,
+    // Only a one-shot scoped operation may supply captured XML. Interactive sessions
+    // and publication checks must continue to read live files.
+    scoped_xml: Option<std::collections::BTreeMap<PathBuf, String>>,
 }
 
 /// Source operations only; cache-file IO is reported separately.
@@ -96,6 +101,15 @@ impl DesignerSource {
         &self.descriptor
     }
 
+    /// Keep navigation, support checks and the operation on the same captured inputs.
+    /// Unlisted descriptors are unavailable until the operation drops this snapshot.
+    pub(crate) fn set_scoped_xml(
+        &mut self,
+        snapshot: Option<std::collections::BTreeMap<PathBuf, String>>,
+    ) {
+        self.scoped_xml = snapshot;
+    }
+
     /// Read one bounded descriptor after checking containment again at the read boundary.
     pub(crate) fn read_xml(
         &self,
@@ -123,6 +137,9 @@ impl DesignerSource {
         };
         if exact && path.strip_prefix(self.project.source()).ok() != Some(relative) {
             return Ok(None);
+        }
+        if let Some(snapshot) = &self.scoped_xml {
+            return Ok(snapshot.get(relative).cloned());
         }
         let mut stats = self.io_stats.get();
         stats.xml_reads += 1;

@@ -1,14 +1,16 @@
 # Как применять изменения через ESKA Tools
 
 Вызовите [`eska tools list`](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
-В `result.tools[]` у каждого из восьми инструментов ниже есть `workflow`,
+В `result.tools[]` у каждой пары preview и apply есть `workflow`,
 `outputSchema`, `errorSchema`, `limits` и `outcomes`. Это дополнительные поля
 каталога. Формат вызова, `inputSchema`, `inputSchemaFrom`, версия конверта
 `schema_version: 1` и ответы `tools call` сохранены.
 
 ## Как собрать запрос
 
-Один и тот же `workflow.version: 1` связывает `previewTool` и `applyTool`.
+У создания, измерения, формы и свойства действует `workflow.version: 1`.
+У [прямых прав роли](#прямые-права-одной-роли) действует `workflow.version: 2`.
+Клиент с поддержкой только версии 1 пропускает новую пару.
 Используйте обе записи с одинаковым `workflow`, эффектами `preview` и `write`
 и тем же выбором проекта (`sameProject`, включая `--project-dir` и `project`).
 Каталог описывает локальный `eska`. При `backendNegotiated: false` версия
@@ -24,6 +26,7 @@
 | `metadata.add_preview` для [измерения регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.form_preview` | `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
 | `metadata.property_preview` | `metadata.inspect` → `/result/editing/requestSchemas/change` | `metadata.property_apply` | `request` из исходных аргументов preview |
+| `metadata.role_rights_preview` | `metadata.role_rights` → `/result/discovery/requestSchemas/preview` | `metadata.role_rights_apply` | Исходный `request` с добавленным `outputSnapshot` |
 
 1. Возьмите источник схемы из `workflow.previewInput.schemaFrom`. Для `metadata.create_preview`
    выберите запись в `workflow.previewInput.schemaFromByOperation` по значению
@@ -47,7 +50,7 @@
    В `previewInput.snapshots[]` путь `from` отсчитывается от полного ответа
    источника, `to` — от значения поля `request`. Для создания список пуст.
    Для формы и измерения скопируйте `/result/snapshot` в `/request/snapshot`. Для свойства
-   нужен `/snapshot`. Условие `requiredWhenField` вычисляется относительно
+   и прав роли нужен `/snapshot`. У свойства условие `requiredWhenField` вычисляется относительно
    выбранного элемента массива по `previewInput.fieldsFrom`
    (`/result/editing/fields`). При `true` сохраните также
    `contextSnapshot` из того же ответа. Отсутствие данных о зависимости
@@ -57,7 +60,9 @@
    Если `changed: false`, запись не требуется. Для `applyInput.source`
    выберите `fullPreviewResponse` (весь ответ, пустой `pointer`) или
    `originalPreviewInput` (аргументы preview, `pointer: "/request"`).
-   Перенесите выбранное значение без изменений в поле `applyInput.field`.
+   Перенесите выбранное значение в поле `applyInput.field`. В версии 1
+   оставьте его без изменений. В версии 2 выполните перенос по
+   `applyInput.copyFromPreviewResponse`, описанный ниже.
 4. Проверьте внешний объект по `inputSchema` выбранного apply. У него
    `requiresAllowWrite: true`. Аргумент `applyGuard.flag` (`--allow-write`)
    передаётся в командной строке. CLI проверяет флаг до чтения stdin.
@@ -75,6 +80,88 @@ Backend заново строит план из `prepared` и проверяет
 замены не служат инструкциями на запись. Для свойства backend заново
 проверяет **исходный запрос** со снимками. Поля `changes`, `files` и
 возможный `impact` из preview предназначены для просмотра.
+
+## Прямые права одной роли
+
+Инструмент `metadata.role_rights` показывает прямые записи роли для одного
+объекта или конфигурации (`scope: "object"` или `"configuration"`). Если ID
+известны, достаточно одного чтения. Иначе найдите каждый ID через
+`metadata.list` по `kind` и `search`, учитывая `nextAfter`. Проверьте точное
+совпадение и однозначность `objects[].id.objectId`. Файловые пути не подходят.
+
+```sh
+printf '%s\n' '{"objectId":"catalog:Items","roleId":"role:Operator"}' |
+  eska tools call metadata.role_rights
+```
+
+1. Проверьте все три инструмента в каталоге, одинаковый `workflow` версии 2
+   у preview и apply, затем фактические ID, `result.discovery.version: 1` и
+   `directOnly: true`. Версия JSON-конверта остаётся 1. При несовместимом
+   компоненте, отказе парсера или отсутствии схем остановитесь. Tools не
+   повторяет команду без `--discovery-version 1`.
+2. В `result.rights[]` поле `declared` отличает отсутствие записи от явного
+   запрета. `enabled` показывает записанное значение. `editable` относится
+   к строке, `writable` к источнику и профилю. Строки с `restricted:true`
+   менять нельзя. В ответе нет условий и шаблонов RLS. По этим данным нельзя
+   определить эффективные права пользователя.
+3. `requires` перечисляет прямые предпосылки. Пустой массив означает, что
+   правило не требует других прав, `null` означает неизвестное правило.
+   `enabledDependents` перечисляет известные включённые права, которым
+   сейчас нужна эта строка. При `discovery.unmodeledEnabled:true` модель
+   неполна. Не подбирайте отключения автоматически. Отказ
+   `role_right_dependencies_unknown` не указывает конкретного зависимого права.
+4. Возьмите **обе** схемы Draft 2020-12 из `result.discovery.requestSchemas`
+   по `previewInput.schemaFrom` и `applyInput.schemaFrom`. Они описывают
+   внутренний `request`. При `writable:false` или отсутствии редактируемых
+   имён получаются схемы `{"not":{}}`. Остановитесь. Иначе сохраните
+   `schemaVersion:1`, оба ID и `snapshot` по `const` из чтения. Для `changes`
+   задайте от одной до `maxItems` записей с разными именами из `enum` и
+   логическим `enabled`. Лишние поля и повторяющиеся ключи на любой глубине
+   отклоняются. Снимок из `metadata.inspect` не подходит.
+
+Например, если включены `Read`, `View`, `Update` и `Edit`, попытка снять только
+`Update` оставляет включённый `Edit` без обязательного права. Ответ preview
+содержит подробности первого отказа в порядке правил.
+
+```json
+{"schema_version":1,"error":{"kind":"object_invalid","details":{"field":"rights","reason":"role_right_dependencies","right":"Edit","missing":["Update"],"blockers":[{"prerequisite":"Update","state":"disabled"}]}}}
+```
+
+`right` указывает зависимое право. Для каждого имени в `missing` соответствующий
+элемент `blockers` поясняет причину в предложенном итоге. Значение `disabled`
+означает выключение, `absent` — отсутствие записи, `restricted` — включённое
+основание с ограничением при новой выдаче, `unavailable` — состояние, которое
+не удалось определить. При несогласии на снятие `Edit` остановитесь. Изменять
+другие права или снимать условия автоматически нельзя.
+
+Если согласована проверка обоих отключений, отправьте в
+`eska tools call metadata.role_rights_preview` следующий объект, подставив
+снимок чтения вместо строки в угловых скобках.
+
+```json
+{"request":{"schemaVersion":1,"objectId":"catalog:Items","roleId":"role:Operator","snapshot":"<result.snapshot>","changes":[{"name":"Update","enabled":false},{"name":"Edit","enabled":false}]}}
+```
+
+- В **запросе** preview поле `outputSnapshot` запрещено. Сверьте в ответе
+  исходный `snapshot`, путь к единственному `Rights.xml` выбранной роли и
+  каждое изменение по имени, `before` и `after`. Значение `before:null`
+  означает создание записи. Отключение отсутствующего права ничего не
+  добавляет. При неожиданной дельте или `changed:false` не вызывайте apply.
+- После согласования дельты скопируйте `/request` исходных аргументов preview.
+  Перенесите в копию только `/result/outputSnapshot` из полного ответа preview
+  по пути `/outputSnapshot`. Проверьте копию по схеме `apply` и передайте её
+  в поле `request` вызова `eska tools call metadata.role_rights_apply --allow-write`.
+  Сохраните те же `--project-dir` и `project`. Флаг проверяется до чтения stdin.
+- Backend под блокировкой проверит пару, текущие исходники, допустимость всего
+  набора, снимок и доказательство результата. Доказательство связано с парой,
+  исходным снимком и итоговым XML. Оно не хранит историю согласований или
+  порядок строк запроса. Запись без изменений отклоняется с
+  `role_rights_no_changes`.
+- После успеха один раз перечитайте ту же пару и сверьте значения.
+  `outputSnapshot` не служит новым снимком состояния. При конфликте нужна
+  новая проверка и новое согласование. При потере ответа, неизвестном
+  результате или `writeOutcomeUnknown:true` ограничьтесь чтением. Повторять
+  запись автоматически нельзя.
 
 ## Как перечитать форму после apply
 
@@ -143,11 +230,12 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
 | Сигнал после apply | Исход и действие |
 | --- | --- |
 | `error.details.writeOutcomeUnknown: true`, в том числе при потере ответа компонента | `unknown` → `inspectState`. Остановитесь и сверьте исходники с просмотренным изменением. Этот признак имеет приоритет над кодом. |
-| `creation_committed_refresh_required` для измерения, `object_committed_refresh_required` для создания, `form_committed_refresh_required` для формы, `property_committed_refresh_required` для свойства | `committed` → `refreshState`. Запись состоялась, обновление состояния не удалось. Перечитайте проект. Не отправляйте apply снова. |
+| `creation_committed_refresh_required` для измерения, `object_committed_refresh_required` для создания или прав роли, `form_committed_refresh_required` для формы, `property_committed_refresh_required` для свойства | `committed` → `refreshState`. Запись состоялась, обновление состояния не удалось. Перечитайте проект. Не отправляйте apply снова. |
 | `property_conflict` в любом семействе или `property_context_required` у свойства | `rejected` → `refreshAndReview`. Получите актуальные данные и снимки. Новый preview требует нового рассмотрения. |
 | `object_input_invalid` или `creation_input_invalid` с `details.field: "plan"` | `rejected` → `discardPlan`. Чужое семейство может дать `invalid_result`, отсутствие снимка в `prepared` — `invalid_prepared_request`. Не исправляйте план вручную. |
 | `invalid_request`, в том числе при передаче ответа preview вместо запроса свойства | `rejected` → `checkInput`. Проверьте схему, уровень вложенности и источник запроса. |
-| `object_invalid`, `form_invalid` или `property_invalid` в соответствующем семействе | `rejected` → `checkInput`. Проверьте данные операции и подробности ошибки. |
+| `object_invalid` у прав роли | `rejected` → `stop`. Разберите причину и согласуйте любые дополнительные изменения. |
+| `object_invalid` у создания, `form_invalid` или `property_invalid` в соответствующем семействе | `rejected` → `checkInput`. Проверьте данные операции и подробности ошибки. |
 | `component_missing`, `component_invalid`, `component_incompatible` при выборе компонента | `rejected` → `checkComponent`. Проверьте установку и совместимость `eska-project`. |
 | `property_read_only` | `rejected` → `stop`. Учитывайте ограничения проекта и источника. |
 | `write_flag_required` | `rejected` → `obtainApproval`. Запись заблокирована. Не добавляйте флаг автоматически. |

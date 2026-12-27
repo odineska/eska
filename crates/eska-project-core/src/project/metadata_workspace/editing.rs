@@ -852,7 +852,21 @@ impl ProjectSession {
         id: &ObjectId,
         path: &std::path::Path,
     ) -> Result<bool, WorkspaceError> {
-        if self.source_protections.blocks(path, None) {
+        self.can_edit_paths(id, &[path.to_path_buf()])
+    }
+
+    /// Check a descriptor and its payload against one supplier policy. Every file
+    /// must independently belong to the requested object, even in a mixed batch.
+    pub(super) fn can_edit_paths(
+        &mut self,
+        id: &ObjectId,
+        paths: &[PathBuf],
+    ) -> Result<bool, WorkspaceError> {
+        if paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| self.source_protections.blocks(path, None))
+        {
             return Ok(false);
         }
         if id.as_str().starts_with("queue:")
@@ -865,7 +879,13 @@ impl ProjectSession {
         {
             return Ok(false);
         }
-        let policy = self.support_files(&[path.to_path_buf()])?;
+        let policy = self.support_files(paths)?;
+        if paths.len() > 1
+            && (policy.files.len() != paths.len()
+                || policy.files.iter().any(|file| !file.objects.contains(id)))
+        {
+            return Ok(false);
+        }
         let editable = |id: &ObjectId| {
             policy.objects.iter().any(|object| {
                 &object.object_id == id

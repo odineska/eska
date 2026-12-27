@@ -44,10 +44,11 @@ pub use common_text_template::{
     CommonTextTemplateEdit, CommonTextTemplateState, DirectRelations, HtmlPageAddEdit,
     HtmlPageAddState, MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES,
     MAX_COMMON_TEMPLATE_TEXT_BYTES, RestrictionConditionChange, RestrictionConditionEdit,
-    RoleChange, RoleRights, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
+    RoleChange, RoleRightDependencyDetails, RoleRights, RoleRightsDiscovery,
+    RoleRightsDiscoveryError, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
     SpreadsheetCellPage, SpreadsheetCellState, StyleColorEdit, StyleColorOverride,
     StyleOverrideKind, StyleOverrideRow, TemplateBinary, TemplateFinalEol, TemplateLineEndings,
-    TemplateText,
+    TemplateText, role_rights_request_schemas,
 };
 pub use editing::{
     EditingSnapshot, PropertyEditError, PropertyFailure, PropertyTypeChoice,

@@ -15,6 +15,12 @@ use std::{
     path::PathBuf,
 };
 
+mod discovery;
+pub use discovery::{
+    RoleRightDependencyDetails, RoleRightsDiscovery, RoleRightsDiscoveryError,
+    role_rights_request_schemas,
+};
+
 mod direct_relations;
 pub use direct_relations::DirectRelations;
 mod condition_edit;
@@ -836,17 +842,18 @@ fn display(p: &Parsed<'_, '_>, (object, role): Pair<'_>) -> Vec<Right> {
         })
         .collect()
 }
+
+fn unmodeled_enabled(p: &Parsed<'_, '_>) -> bool {
+    p.facts
+        .iter()
+        .any(|(name, fact)| fact.enabled && !rules(p).any(|(known, _)| known == *name))
+}
+
 fn validate_dependencies(
     p: &Parsed<'_, '_>,
     overrides: &BTreeMap<&str, bool>,
-) -> Result<(), ObjectError> {
-    let enabled = |name: &str| {
-        overrides
-            .get(name)
-            .copied()
-            .or_else(|| p.facts.get(name).map(|f| f.enabled))
-            .unwrap_or(false)
-    };
+) -> Result<(), RoleRightsDiscoveryError> {
+    let enabled = |name: &str| discovery::effective_enabled(p, overrides, name);
     for (name, deps) in rules(p) {
         if !enabled(name) {
             continue;
@@ -865,27 +872,16 @@ fn validate_dependencies(
                 | Scope::VerifiedJournal
                 | Scope::VerifiedExchangePlan { .. }
         ) || !ALLOWED.iter().any(|(right, _)| *right == name);
-        if !verified && deps.iter().any(|dep| !enabled(dep)) {
-            return Err(invalid("rights", "role_right_dependencies"));
-        }
         let granting =
             overrides.get(name) == Some(&true) && !p.facts.get(name).is_some_and(|f| f.enabled);
+        let details = discovery::dependency_details(p, overrides, name, deps, granting);
+        if !verified && details.has_disabled() {
+            return Err(details.failure(true));
+        }
         let affected =
             overrides.contains_key(name) || deps.iter().any(|dep| overrides.contains_key(dep));
-        if granting || (verified && affected) {
-            let missing = deps
-                .iter()
-                .copied()
-                .filter(|dep| {
-                    !enabled(dep) || (granting && p.facts.get(dep).is_some_and(|f| f.restricted))
-                })
-                .collect::<Vec<_>>();
-            if !missing.is_empty() {
-                return Err(ObjectError::RoleRightDependencies {
-                    right: name,
-                    missing,
-                });
-            }
+        if (granting || (verified && affected)) && !details.is_empty() {
+            return Err(details.failure(false));
         }
     }
     // Do not remove base grants while native dependencies outside our known set are enabled.
@@ -902,12 +898,9 @@ fn validate_dependencies(
                     p.scope,
                     Scope::PostingDocument | Scope::InputByStringDocument
                 ) && ["Posting", "UndoPosting", "InteractivePosting"].contains(name)))
-    }) && p
-        .facts
-        .iter()
-        .any(|(name, f)| f.enabled && !rules(p).any(|(known, _)| known == *name))
+    }) && unmodeled_enabled(p)
     {
-        return Err(invalid("rights", "role_right_dependencies_unknown"));
+        return Err(invalid("rights", "role_right_dependencies_unknown").into());
     }
     Ok(())
 }
@@ -918,9 +911,9 @@ fn update(
     p: &Parsed<'_, '_>,
     source: &Source,
     changes: &[RoleChange],
-) -> Result<(String, Vec<RightDelta>), ObjectError> {
+) -> Result<(String, Vec<RightDelta>), RoleRightsDiscoveryError> {
     if changes.is_empty() || changes.len() > rules(p).count() {
-        return Err(bad());
+        return Err(bad().into());
     }
     let mut overrides = BTreeMap::new();
     for change in changes {
@@ -929,7 +922,7 @@ fn update(
                 .insert(change.name.as_str(), change.enabled)
                 .is_some()
         {
-            return Err(bad());
+            return Err(bad().into());
         }
     }
     validate_dependencies(p, &overrides)?;
@@ -945,7 +938,7 @@ fn update(
             let start = span.start + text[span.clone()].find('>').ok_or_else(bad)? + 1;
             let end = span.start + text[span].rfind('<').ok_or_else(bad)?;
             if text.get(start..end) != Some(if f.enabled { "true" } else { "false" }) {
-                return Err(bad());
+                return Err(bad().into());
             }
             edits.push((start, end, enabled.to_string()));
             delta.push(RightDelta {
@@ -970,7 +963,7 @@ fn update(
         let owner = p.object.unwrap_or(root);
         // Insert only into explicit unprefixed 1C blocks; do not normalize other layouts.
         if owner.lookup_namespace_uri(None) != Some(NS) {
-            return Err(bad());
+            return Err(bad().into());
         }
         let span = owner.range();
         let tag = if p.object.is_some() {
@@ -980,7 +973,7 @@ fn update(
         };
         let at = span.end.checked_sub(tag.len()).ok_or_else(bad)?;
         if text.get(at..span.end) != Some(tag) {
-            return Err(bad());
+            return Err(bad().into());
         }
         if p.object.is_none() {
             if source
@@ -988,7 +981,7 @@ fn update(
                 .chars()
                 .any(|c| matches!(c, '&' | '<' | '>'))
             {
-                return Err(bad());
+                return Err(bad().into());
             }
             added = format!(
                 "<object><name>{}</name>{added}</object>",
@@ -1003,7 +996,7 @@ fn update(
         out.replace_range(start..end, &new);
     }
     if out.len() as u64 > LIMIT {
-        return Err(bad());
+        return Err(bad().into());
     }
     Ok((out, delta))
 }
@@ -1129,15 +1122,37 @@ impl ProjectSession {
         requested: &[RoleChange],
         output: Option<&str>,
     ) -> Result<RoleEdit, ObjectError> {
-        let guard = output
-            .map(|_| Guard::acquire(self.project().root()))
-            .transpose()?;
-        if let Some(guard) = &guard {
-            guard.check_clear(self.project().source())?;
-        }
+        let guard = edit_guard(self.project(), output.is_some())?;
         let source = self.role_source((object, role), false)?;
+        self.finish_role_edit(
+            (object, role),
+            source,
+            Review {
+                snapshot,
+                requested,
+                output,
+                reject_noop: false,
+            },
+            guard.as_ref(),
+        )
+        .map_err(RoleRightsDiscoveryError::into_object_error)
+    }
+
+    fn finish_role_edit(
+        &mut self,
+        (object, role): Pair<'_>,
+        source: Source,
+        review: Review<'_>,
+        guard: Option<&Guard>,
+    ) -> Result<RoleEdit, RoleRightsDiscoveryError> {
+        let Review {
+            snapshot,
+            requested,
+            output,
+            reject_noop,
+        } = review;
         if snapshot != source.snapshot {
-            return Err(ObjectError::RoleRightsReviewRequired);
+            return Err(ObjectError::RoleRightsReviewRequired.into());
         }
         if !source.writable {
             return Err(EditError::ReadOnly.into());
@@ -1161,14 +1176,17 @@ impl ProjectSession {
             .map_err(|_| EditError::InvalidValue)?,
         );
         if output.is_some_and(|output| output != out) {
-            return Err(ObjectError::RoleRightsReviewRequired);
+            return Err(ObjectError::RoleRightsReviewRequired.into());
         }
         let changed = next != text;
+        if reject_noop && output.is_some() && !changed {
+            return Err(invalid("rights", "role_rights_no_changes").into());
+        }
         if let Some(guard) = guard
             && changed
         {
             self.publish_template_body(
-                &guard,
+                guard,
                 &source.inputs,
                 FileChange {
                     path: source.paths.last().ok_or_else(bad)?.clone(),
@@ -1197,6 +1215,19 @@ impl ProjectSession {
     ) -> Result<Source, ObjectError> {
         let mut current = Self::open(self.source.reopen().map_err(WorkspaceError::Source)?)?;
         current.source_protections = self.source_protections.clone();
+        Self::role_source_in(&mut current, (object, role), include_restrictions, None)
+    }
+
+    fn role_source_in(
+        current: &mut Self,
+        (object, role): Pair<'_>,
+        include_restrictions: bool,
+        captured: Option<(Inputs, &discovery::Documents<'_>)>,
+    ) -> Result<Source, ObjectError> {
+        let (mut inputs, documents) = match captured {
+            Some((inputs, documents)) => (inputs, Some(documents)),
+            None => (Inputs::default(), None),
+        };
         let project_type = current.project().configuration().project_type();
         let extension = project_type == ProjectType::Extension;
         if !matches!(
@@ -1223,56 +1254,57 @@ impl ProjectSession {
         {
             return Err(bad());
         }
-        let object_desc = declared_descriptor(&current, object)?;
-        let role_desc = declared_descriptor(&current, role)?;
+        let object_desc = declared_descriptor(current, object)?;
+        let role_desc = declared_descriptor(current, role)?;
         let root_desc = current.source.descriptor().to_owned();
         let path = role_desc.with_extension("").join("Ext/Rights.xml");
         let root_path = current.project().source().to_owned();
         let root = root_path.as_path();
-        let mut inputs = Inputs::default();
         if extension {
-            let prefix = current
-                .extension_authoring_prefix_220(&mut inputs)?
-                .ok_or_else(bad)?;
-            if object_entry.kind != MetadataKind::Catalog
-                || !own_name(&object_entry.name, &prefix)
-                || !own_name(&role_entry.name, &prefix)
-                || !current.extension_owns_role_target_220(object, &mut inputs)?
-                || !current.extension_owns_role_target_220(role, &mut inputs)?
-            {
-                return Err(EditError::ReadOnly.into());
-            }
+            verify_extension(current, &mut inputs, documents, &object_entry, &role_entry)?;
         }
         let root_xml = inputs.required(root, &root_desc)?;
-        let root_document = xml::document(std::str::from_utf8(&root_xml).map_err(|_| bad())?)?;
-        let root_node = root_document.root_element();
+        let root_document;
+        let root_node = if let Some(documents) = documents {
+            documents.get(&root_desc).ok_or_else(bad)?.root_element()
+        } else {
+            root_document = xml::document(std::str::from_utf8(&root_xml).map_err(|_| bad())?)?;
+            root_document.root_element()
+        };
         let version = root_node
             .attribute("version")
             .filter(|version| matches!(*version, "2.20" | "2.22"))
             .ok_or_else(bad)?;
         let evidence = verify_targets(
             &mut inputs,
+            documents,
             root,
             root_node,
             version,
             (&role_desc, &role_entry.name),
             (&object_desc, tag, &object_entry.name),
         )?;
-        let verified = !extension && verified_platform(&current, root_node, (version, tag))?;
+        let verified = !extension && verified_platform(current, root_node, (version, tag))?;
         let want_restrictions = include_restrictions && verified && tag == "Document";
         let (scope, profile_path) = select_scope(
             evidence,
             verified,
             root_node,
-            &current,
+            current,
             &mut inputs,
             (root, tag, version, &object_desc),
         )?;
         let bytes = inputs
             .read_with_limit(root, &path, LIMIT)?
             .ok_or_else(bad)?;
-        let writable = rights_writable(&mut current, root, role, (&role_desc, &path))?;
-        let snapshot = role_revision(&current, &inputs, (object, role))?;
+        let writable = rights_writable(
+            current,
+            root,
+            role,
+            (&role_desc, &path),
+            documents.is_some(),
+        )?;
+        let snapshot = role_revision(current, &inputs, (object, role))?;
         Ok(Source {
             inputs,
             paths: source_paths(
@@ -1292,6 +1324,25 @@ impl ProjectSession {
             scope,
         })
     }
+}
+
+#[derive(Clone, Copy)]
+struct Review<'a> {
+    snapshot: &'a str,
+    requested: &'a [RoleChange],
+    output: Option<&'a str>,
+    reject_noop: bool,
+}
+
+fn edit_guard(
+    project: &crate::project::Project,
+    apply: bool,
+) -> Result<Option<Guard>, ObjectError> {
+    let guard = apply.then(|| Guard::acquire(project.root())).transpose()?;
+    if let Some(guard) = &guard {
+        guard.check_clear(project.source())?;
+    }
+    Ok(guard)
 }
 
 // This local proof is intentionally checkout-bound but shared by CLI and RPC.
@@ -1329,14 +1380,55 @@ fn declared_descriptor(current: &ProjectSession, id: &ObjectId) -> Result<PathBu
         .ok_or_else(bad)
 }
 
+fn verify_extension(
+    current: &mut ProjectSession,
+    inputs: &mut Inputs,
+    documents: Option<&discovery::Documents<'_>>,
+    object: &crate::project::metadata_workspace::ObjectSummary,
+    role: &crate::project::metadata_workspace::ObjectSummary,
+) -> Result<(), ObjectError> {
+    let prefix = if let Some(documents) = documents {
+        let document = |id| {
+            documents
+                .get(&declared_descriptor(current, id)?)
+                .ok_or_else(bad)
+        };
+        current.scoped_role_extension_prefix(
+            documents.get(current.source.descriptor()).ok_or_else(bad)?,
+            [
+                (&object.id, document(&object.id)?),
+                (&role.id, document(&role.id)?),
+            ],
+        )?
+    } else {
+        current.extension_authoring_prefix_220(inputs)?
+    }
+    .ok_or_else(bad)?;
+    if object.kind != MetadataKind::Catalog
+        || !own_name(&object.name, &prefix)
+        || !own_name(&role.name, &prefix)
+        || (documents.is_none()
+            && (!current.extension_owns_role_target_220(&object.id, inputs)?
+                || !current.extension_owns_role_target_220(&role.id, inputs)?))
+    {
+        return Err(EditError::ReadOnly.into());
+    }
+    Ok(())
+}
+
 fn rights_writable(
     current: &mut ProjectSession,
     root: &std::path::Path,
     role: &ObjectId,
     (role_desc, path): (&std::path::Path, &std::path::Path),
+    scoped: bool,
 ) -> Result<bool, ObjectError> {
-    Ok(current.can_edit(role, role_desc)?
-        && current.can_edit(role, path)?
+    let editable = if scoped {
+        current.can_edit_paths(role, &[role_desc.to_owned(), path.to_owned()])?
+    } else {
+        current.can_edit(role, role_desc)? && current.can_edit(role, path)?
+    };
+    Ok(editable
         && !std::fs::metadata(root.join(path))
             .map_err(EditError::Io)?
             .permissions()
@@ -1358,14 +1450,24 @@ fn source_paths(
 
 fn verify_targets(
     inputs: &mut Inputs,
+    documents: Option<&discovery::Documents<'_>>,
     root: &std::path::Path,
     root_node: Node<'_, '_>,
     version: &str,
     (role, role_name): (&std::path::Path, &str),
     (object, tag, name): (&std::path::Path, &str, &str),
 ) -> Result<DescriptorProfile, ObjectError> {
+    let mut verify = |path: &std::path::Path, tag: &str, name: &str| {
+        if let Some(documents) = documents {
+            let bytes = read_rights_descriptor(inputs, root, path, tag)?;
+            let document = documents.get(path).ok_or_else(bad)?;
+            verify_descriptor_xml(document, tag, name, version, bytes.len())
+        } else {
+            verify_descriptor(inputs, root, path, tag, name, version)
+        }
+    };
     verify_registration(root_node, "Configuration", "Role", role_name)?;
-    verify_descriptor(inputs, root, role, "Role", role_name, version)?;
+    verify(role, "Role", role_name)?;
     if tag == "Configuration" {
         let node = sole_object(root_node, "Configuration")?;
         if !exact_property(node, "Name", name)? {
@@ -1375,7 +1477,7 @@ fn verify_targets(
         Ok(DescriptorProfile::Simple(false))
     } else {
         verify_registration(root_node, "Configuration", tag, name)?;
-        verify_descriptor(inputs, root, object, tag, name, version)
+        verify(object, tag, name)
     }
 }
 
@@ -1729,6 +1831,16 @@ fn verify_descriptor(
 ) -> Result<DescriptorProfile, ObjectError> {
     let bytes = read_rights_descriptor(inputs, root, path, tag)?;
     let doc = xml::document(std::str::from_utf8(&bytes).map_err(|_| bad())?)?;
+    verify_descriptor_xml(&doc, tag, name, version, bytes.len())
+}
+
+fn verify_descriptor_xml(
+    doc: &roxmltree::Document<'_>,
+    tag: &str,
+    name: &str,
+    version: &str,
+    size: usize,
+) -> Result<DescriptorProfile, ObjectError> {
     if doc.root_element().attribute("version") != Some(version) {
         return Err(bad());
     }
@@ -1750,18 +1862,16 @@ fn verify_descriptor(
     {
         return Ok(DescriptorProfile::ExchangeContent);
     }
-    if let Some(profile) =
-        ordinary_document_or_catalog_profile(node, tag, name, (version, bytes.len()))?
-    {
+    if let Some(profile) = ordinary_document_or_catalog_profile(node, tag, name, (version, size))? {
         return Ok(profile);
     }
     if tag == "InformationRegister"
-        && let Some(profile) = explicit_information_register_profile(node, version, bytes.len())?
+        && let Some(profile) = explicit_information_register_profile(node, version, size)?
     {
         return Ok(profile);
     }
     if tag == "AccumulationRegister"
-        && let Some(profile) = accumulation_register_profile(node, version, bytes.len())?
+        && let Some(profile) = accumulation_register_profile(node, version, size)?
     {
         return Ok(profile);
     }
@@ -1792,7 +1902,7 @@ fn verify_descriptor(
     if matches!(tag, "Constant" | "CommonForm" | "CommonCommand") {
         return constant_or_common_item_profile(node, tag, version);
     }
-    linked_or_legacy_profile(node, tag, (version, bytes.len()))
+    linked_or_legacy_profile(node, tag, (version, size))
 }
 
 fn accumulation_register_profile(

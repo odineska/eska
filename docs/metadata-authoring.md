@@ -1176,8 +1176,8 @@ eska metadata common-picture-apply request.json --png ./logo.png
 Вызов читает один JSON-объект из stdin и возвращает один JSON-ответ в stdout.
 Проект выбирается стандартным `--project-dir`, участник workspace — полем
 `project`. При успехе ответ содержит `result`, при ошибке — `error` и ненулевой
-код процесса. Версия конверта — `schema_version: 1`. Для создания, правки формы
-и изменения свойства каталог описывает [переход от preview к apply](tools-preview-apply.md),
+код процесса. Версия конверта — `schema_version: 1`. Для создания, правки формы,
+изменения свойства и прямых прав роли каталог описывает [переход от preview к apply](tools-preview-apply.md),
 включая схемы ответов, лимиты и действия при ошибках. При
 `error.details.writeOutcomeUnknown: true` остановитесь и проверьте состояние
 проекта. Если запись уже подтверждена, повторять её нельзя.
@@ -1197,6 +1197,12 @@ printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata
 и варианты типизированного значения. Оба принимают `request` с точным
 путём поля. Для типизированной ссылки добавьте `request.key`.
 Проверку выполняет `metadata.property_preview`.
+
+Для [прямых прав одной роли](tools-preview-apply.md#прямые-права-одной-роли)
+передайте `objectId` и `roleId` в `metadata.role_rights`. Используйте схемы
+из `result.discovery.requestSchemas`. Только у этой пары preview и apply
+версия workflow равна 2. Сохраните исходный запрос и после согласования
+добавьте в него `outputSnapshot` из preview.
 
 Четыре операции чтения возвращают [контекст XML](#контекст-designer-xml).
 У `metadata.object_schema` необязательны поля `parent` и `kind`.

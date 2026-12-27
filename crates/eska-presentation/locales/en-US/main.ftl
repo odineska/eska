@@ -1556,6 +1556,7 @@ metadata-common-html-page-add-apply-about = Add the reviewed language page to th
 metadata-role-direct-relations-about = List directly declared rights for one role or object without calculating access.
 metadata-role-rights-about = Show roles, objects and explicit rights for the selected pair.
 metadata-role-restrictions-help = Show stored restrictions and templates for the selected pair without writing or evaluating access.
+metadata-role-discovery-version-help = Select version 1 of direct rights discovery and strict requests for an exact object and role pair.
 metadata-role-rights-preview-about = Preview editing explicit rights without writing.
 metadata-role-restriction-preview-about = Preview replacing one supported literal role restriction without writing.
 metadata-role-restriction-apply-about = Apply a reviewed literal role restriction replacement.

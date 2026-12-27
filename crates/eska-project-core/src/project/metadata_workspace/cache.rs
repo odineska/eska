@@ -123,10 +123,21 @@ impl ProjectSession {
         if location.path != path {
             return Err(WorkspaceError::SourceChanged(path));
         }
+        self.admit_opened_descriptor(&id, path, parsed, input, PropertiesMode::All)
+    }
+
+    pub(super) fn admit_opened_descriptor(
+        &mut self,
+        id: &ObjectId,
+        path: PathBuf,
+        parsed: ParsedDescriptor,
+        input: &str,
+        mode: PropertiesMode,
+    ) -> Result<Arc<ParsedDescriptor>, WorkspaceError> {
         self.cache.stats.parses += 1;
         self.cache.stats.last_parsed = Some(path.clone());
         let hash = self.hash_descriptor(input);
-        self.admit_descriptor(path, input, hash, parsed, PropertiesMode::All, Some(&id))
+        self.admit_descriptor(path, input, hash, parsed, mode, Some(id))
     }
 
     fn hash_descriptor(&mut self, input: &str) -> [u8; 32] {

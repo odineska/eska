@@ -458,6 +458,54 @@ impl ProjectSession {
         Ok(profile.own_resources_220.then_some(profile.prefix))
     }
 
+    /// Reuse the checked descriptor ranges and trees from the one-shot role read.
+    pub(in crate::project::metadata_workspace) fn scoped_role_extension_prefix(
+        &mut self,
+        root: &roxmltree::Document<'_>,
+        targets: [(&ObjectId, &roxmltree::Document<'_>); 2],
+    ) -> Result<Option<String>, ObjectError> {
+        let root_id = self.source.root().id().clone();
+        let node = self.scoped_role_node(&root_id, root)?;
+        let platform = self
+            .project()
+            .configuration()
+            .build_settings()
+            .platform_version();
+        let profile = extension_profile_at(root, node, platform)?;
+        if !profile.own_resources_220 {
+            return Ok(None);
+        }
+        for (id, document) in targets {
+            let node = self.scoped_role_node(id, document)?;
+            if document.root_element().attribute("version") != Some("2.20")
+                || !owns_properties(xml::properties(node)?)
+            {
+                return Err(EditError::ReadOnly.into());
+            }
+        }
+        Ok(Some(profile.prefix))
+    }
+
+    fn scoped_role_node<'a, 'i>(
+        &mut self,
+        id: &ObjectId,
+        document: &'a roxmltree::Document<'i>,
+    ) -> Result<roxmltree::Node<'a, 'i>, ObjectError> {
+        self.reveal_declared_object(id)?;
+        let parsed = self.load(id, crate::project::metadata_parser::PropertiesMode::Summary)?;
+        let target = parsed
+            .objects
+            .iter()
+            .find(|object| object.metadata.id() == id)
+            .ok_or(EditError::Conflict)?;
+        let node = document
+            .descendants()
+            .find(|node| node.is_element() && node.range() == target.range)
+            .ok_or(EditError::Conflict)?;
+        xml::name(node)?;
+        Ok(node)
+    }
+
     pub(in crate::project::metadata_workspace) fn extension_owns_role_target_220(
         &mut self,
         owner: &ObjectId,
@@ -875,6 +923,14 @@ fn extension_profile(
         .descendants()
         .find(|node| node.is_element() && node.range() == configuration.range)
         .ok_or(EditError::InvalidXml)?;
+    extension_profile_at(document, node, platform)
+}
+
+fn extension_profile_at(
+    document: &roxmltree::Document<'_>,
+    node: roxmltree::Node<'_, '_>,
+    platform: Option<&crate::project::build::PlatformVersion>,
+) -> Result<ExtensionProfile, ObjectError> {
     let properties = xml::properties(node)?;
     let single = |key| {
         let mut found = properties

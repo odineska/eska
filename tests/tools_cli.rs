@@ -8,6 +8,8 @@ use std::{
 mod form_properties;
 #[path = "tools_cli/form_schema.rs"]
 mod form_schema;
+#[path = "tools_cli/role_rights.rs"]
+mod role_rights;
 #[path = "tools_cli/workflow.rs"]
 mod workflow;
 
@@ -60,7 +62,7 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     let list_ru = call(root, &["list", "--lang", "ru"], None, true);
     assert_eq!(list, list_ru);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 20);
     for (name, schema, effect) in [
         ("metadata.property_types", "types", "read"),
         ("metadata.property_choices", "choices", "read"),

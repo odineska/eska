@@ -7694,3 +7694,205 @@ fn assert_extension_creation_rpc(purpose: &str) {
     assert!(client.response("metadata/applyObject", &ctx)["error"].is_object());
     client.finish();
 }
+
+#[test]
+fn role_rights_rpc_keeps_legacy_contract_for_old_clients_and_ignores_cli_negotiation() {
+    for locale in ["ru", "en"] {
+        let (_dir, root, rights, _object, _xml, initial) = role_review_fixture("2.22");
+        let mut client = Client::new(&root, locale);
+        let hello = client.request(
+            "initialize",
+            &json!({
+                "apiVersion":{"major":1,"minor":86},
+                "client":{"name":"legacy-role-client","version":"1"},
+                "allowPropertyEdits":true
+            }),
+        );
+        assert_eq!(hello["capabilities"]["roleRightsEditor"], true);
+        let open = client.request(
+            "workspace/open",
+            &json!({
+                "start":{"value":root,"encoding":"utf-8"},
+                "selection":{"kind":"current"},"diskCache":false
+            }),
+        );
+        let project = &open["projects"][0];
+        let mut request = json!({
+            "sessionId":open["sessionId"],"projectId":project["projectId"],
+            "generation":project["generation"],"objectId":"catalog:People","roleId":"role:Operator"
+        });
+        let old = client.request("metadata/roleRights", &request);
+        assert!(old.get("discovery").is_none());
+        assert!(old["paths"].is_array());
+        assert!(old["rights"].as_array().unwrap().iter().all(|row| {
+            row.get("requires").is_none() && row.get("enabledDependents").is_none()
+        }));
+        request["discoveryVersion"] = json!(1);
+        assert_eq!(client.request("metadata/roleRights", &request), old);
+        request["snapshot"] = old["snapshot"].clone();
+        request["changes"] = json!([{"name":"View","enabled":true},{"name":"Edit","enabled":true}]);
+        let error = client.response("metadata/roleRightsPreview", &request);
+        assert_eq!(error["error"]["data"]["kind"], "object_invalid");
+        assert_eq!(
+            error["error"]["data"]["details"],
+            json!({
+                "field":"rights","reason":"role_right_dependencies","right":"Edit","missing":["Update"]
+            })
+        );
+        assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
+        client.finish();
+    }
+}
+
+#[test]
+fn legacy_role_rights_rpc_matches_frozen_audit_read_and_short_error_data() {
+    for locale in ["ru", "en"] {
+        let stand = support::TestDir::new();
+        legacy_rpc_bodies(
+            &stand.0,
+            locale,
+            Path::new(env!("CARGO_BIN_EXE_eska-project")),
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the independently verified project binary from the discovery audit"]
+fn legacy_rpc_binary_matrix_matches_original_bodies_on_the_same_checkout() {
+    let baseline = PathBuf::from(std::env::var_os("ESKA_BASELINE_PROJECT").unwrap());
+    let current = Path::new(env!("CARGO_BIN_EXE_eska-project"));
+    for locale in ["ru", "en"] {
+        let stand = support::TestDir::new();
+        let old = legacy_rpc_bodies(&stand.0, locale, &baseline);
+        let new = legacy_rpc_bodies(&stand.0, locale, current);
+        assert_eq!(old, new);
+    }
+}
+
+fn legacy_rpc_bodies(root: &Path, locale: &str, binary: &Path) -> [Vec<u8>; 3] {
+    let files: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/role-rights-discovery/synthetic.json"
+    ))
+    .unwrap();
+    let frozen: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/role-rights-discovery/legacy-responses.json"
+    ))
+    .unwrap();
+    let old_read: Value =
+        serde_json::from_str(frozen["rights.read"]["stdout"].as_str().unwrap()).unwrap();
+    let old_error: Value =
+        serde_json::from_str(frozen["rights.updateOnly"]["stdout"].as_str().unwrap()).unwrap();
+    for (path, content) in files.as_object().unwrap() {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content.as_str().unwrap()).unwrap();
+    }
+    let (send, received) = mpsc::channel();
+    let mut client = Client::launch(root, locale, None, binary, Some(send));
+    // The reader sends the raw body first. Ignore notifications and earlier replies.
+    let body = |id: u32| {
+        received
+            .try_iter()
+            .find(|bytes| {
+                let value: Value = serde_json::from_slice(bytes).unwrap();
+                value["id"] == id && value.get("method").is_none()
+            })
+            .unwrap()
+    };
+    client.request(
+        "initialize",
+        &json!({
+            "apiVersion":{"major":1,"minor":86},
+            "client":{"name":"frozen-legacy-role-client","version":"1"},
+            "allowPropertyEdits":true
+        }),
+    );
+    let open = client.request(
+        "workspace/open",
+        &json!({
+            "start":{"value":root,"encoding":"utf-8"},
+            "selection":{"kind":"current"},"diskCache":false
+        }),
+    );
+    let project = &open["projects"][0];
+    let mut request = json!({
+        "sessionId":open["sessionId"],"projectId":project["projectId"],
+        "generation":project["generation"],"objectId":"catalog:Items","roleId":"role:Operator"
+    });
+    let read = client.request("metadata/roleRights", &request);
+    let mut expected = old_read["result"].clone();
+    expected["snapshot"] = read["snapshot"].clone();
+    // RPC uses its existing typed path DTO instead of the CLI's path strings.
+    expected["paths"] = json!(
+        old_read["result"]["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| {
+                let path = match path.as_str().unwrap() {
+                    "Catalogs/Items.xml" => Path::new("Catalogs").join("Items.xml"),
+                    "Roles/Operator.xml" => Path::new("Roles").join("Operator.xml"),
+                    "Roles/Operator/Ext/Rights.xml" => {
+                        Path::new("Roles").join("Operator").join("Ext/Rights.xml")
+                    }
+                    other => PathBuf::from(other),
+                };
+                json!({"encoding":"utf-8","value":path})
+            })
+            .collect::<Vec<_>>()
+    );
+    // RPC adds the current session envelope to the legacy CLI payload.
+    for key in ["sessionId", "projectId", "generation"] {
+        expected[key] = request[key].clone();
+    }
+    expected["eventSequence"] = project["eventSequence"].clone();
+    let read_body = body(client.serial);
+    let envelope = json!({"id":client.serial,"jsonrpc":"2.0","result":expected});
+    assert_eq!(read_body, serde_json::to_vec(&envelope).unwrap());
+    request["snapshot"] = read["snapshot"].clone();
+    request["changes"] = json!([{"name":"Update","enabled":false}]);
+    let error = client.response("metadata/roleRightsPreview", &request);
+    let error_body = body(client.serial);
+    check_legacy_rpc_error(client.serial, &request, &old_error, &error, &error_body);
+    for (path, content) in files.as_object().unwrap() {
+        assert_eq!(
+            fs::read(root.join(path)).unwrap(),
+            content.as_str().unwrap().as_bytes()
+        );
+    }
+    request["changes"] = json!([{"name":"Update","enabled":false},{"name":"Edit","enabled":false}]);
+    let preview = client.response("metadata/roleRightsPreview", &request);
+    assert_eq!(preview["result"]["changed"], true);
+    let preview_body = body(client.serial);
+    assert_eq!(preview_body, serde_json::to_vec(&preview).unwrap());
+    client.finish();
+    [read_body, error_body, preview_body]
+}
+
+fn check_legacy_rpc_error(
+    serial: u32,
+    request: &Value,
+    old_error: &Value,
+    error: &Value,
+    error_body: &[u8],
+) {
+    let mut data = old_error["error"].clone();
+    for key in ["sessionId", "projectId", "generation"] {
+        data[key] = request[key].clone();
+    }
+    let envelope = json!({
+        "id":serial, "jsonrpc":"2.0",
+        "error":{"code":-32000, "message":"Request failed", "data":data}
+    });
+    assert_eq!(error_body, serde_json::to_vec(&envelope).unwrap());
+    let mut domain = error["error"]["data"].clone();
+    for key in ["sessionId", "projectId", "generation"] {
+        assert_eq!(
+            domain.as_object_mut().unwrap().remove(key).as_ref(),
+            Some(&request[key])
+        );
+    }
+    let actual = serde_json::to_vec(&domain).unwrap();
+    assert_eq!(actual, serde_json::to_vec(&old_error["error"]).unwrap());
+    assert_eq!(actual, b"{\"details\":{\"field\":\"rights\",\"reason\":\"role_right_dependencies\"},\"kind\":\"object_invalid\"}");
+}

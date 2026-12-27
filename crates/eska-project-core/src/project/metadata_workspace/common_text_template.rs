@@ -4,7 +4,9 @@ mod html_page_add;
 pub use html_page_add::{HtmlPageAddEdit, HtmlPageAddState};
 mod role_rights;
 pub use role_rights::{
-    DirectRelations, RestrictionConditionChange, RestrictionConditionEdit, RoleChange, RoleRights,
+    DirectRelations, RestrictionConditionChange, RestrictionConditionEdit, RoleChange,
+    RoleRightDependencyDetails, RoleRights, RoleRightsDiscovery, RoleRightsDiscoveryError,
+    role_rights_request_schemas,
 };
 mod style_color;
 pub use style_color::{StyleColorEdit, StyleColorOverride, StyleOverrideKind, StyleOverrideRow};

@@ -1,17 +1,20 @@
 //! Shared project command options and help; metadata and transactions stay with their owner.
 
 use crate::localization::{LocalizationValue, Localizer};
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum, builder::TypedValueParser};
 use std::path::PathBuf;
 
 mod authoring;
 mod creation;
 pub mod form_properties;
+mod role_rights_discovery;
 pub use authoring::{
     AuthoringInput, FormSchemaArgs, FormSchemaSection, MetadataListArgs, ModuleCreateArgs,
     ObjectCopyArgs, ObjectCreateArgs, ObjectDeleteArgs, ObjectSchemaArgs,
 };
 pub use creation::{AddArgs, CreationKind, CreationSchemaArgs, CreationTypeArgs, DateFractions};
+pub use eska_project_core::project::metadata_workspace::role_rights_request_schemas;
+pub use role_rights_discovery::{valid_role_rights_pair, valid_role_rights_request};
 
 /// Bounds for the JSON body read by the metadata CLI, after Tools removes its arguments.
 pub const REQUEST_LIMIT_BYTES: u64 = 1024 * 1024;
@@ -73,9 +76,9 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     RoleDirectRelations(RoleDirectRelationsArgs),
     #[command(disable_help_flag = true)]
-    RoleRightsPreview(InputArgs),
+    RoleRightsPreview(RoleRightsInputArgs),
     #[command(disable_help_flag = true)]
-    RoleRightsApply(InputArgs),
+    RoleRightsApply(RoleRightsInputArgs),
     #[command(disable_help_flag = true)]
     RoleRestrictionPreview(InputArgs),
     #[command(disable_help_flag = true)]
@@ -380,6 +383,23 @@ pub struct RoleRightsArgs {
     pub role: Option<String>,
     #[arg(long, requires_all = ["object", "role"])]
     pub restrictions: bool,
+    #[arg(
+        long,
+        value_parser = clap::builder::PossibleValuesParser::new(["1"]).map(|_| 1_u8),
+        requires_all = ["object", "role"],
+        conflicts_with = "restrictions"
+    )]
+    pub discovery_version: Option<u8>,
+    #[arg(short, long, action = clap::ArgAction::Help)]
+    pub help: Option<bool>,
+}
+
+/// The new response contract is negotiated only for ordinary role rights.
+#[derive(Debug, Args)]
+pub struct RoleRightsInputArgs {
+    pub input: PathBuf,
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(["1"]).map(|_| 1_u8))]
+    pub discovery_version: Option<u8>,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
 }
@@ -517,6 +537,7 @@ fn argument_help(locale: &Localizer, name: &str, arg: &clap::Arg) -> String {
         "object" => "metadata-object-help",
         "role" if name.starts_with("role-") => "metadata-role-help",
         "restrictions" => "metadata-role-restrictions-help",
+        "discovery_version" => "metadata-role-discovery-version-help",
         "style" => "metadata-style-id-help",
         "item" => "metadata-style-item-id-help",
         "language" => "metadata-template-language-help",

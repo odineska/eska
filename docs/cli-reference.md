@@ -48,11 +48,12 @@ eska tools list
 printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 ```
 
-Каталог покрывает часть CLI. В таблице перечислены инструменты проверенной реализации.
+Каталог покрывает часть CLI. Доступные операции зависят от версии обоих компонентов.
 
 | Задача | Чтение (`read`) | Проверка (`preview`) | Запись (`write`) |
 | --- | --- | --- | --- |
 | Найти объекты | `metadata.list` | — | — |
+| Изменить [прямые права одной роли](tools-preview-apply.md#прямые-права-одной-роли) | `metadata.role_rights` | `metadata.role_rights_preview` | `metadata.role_rights_apply` |
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
 | Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
 | Изменить форму | `metadata.form_schema`, `metadata.form_properties` | `metadata.form_preview` | `metadata.form_apply` |
@@ -86,7 +87,9 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
    `effect: "write"` нужен `--allow-write`. Без флага Tools вернёт
    `write_flag_required`. Для добавления измерения, создания объекта, модуля и правки формы
    положите **весь неизменённый ответ** предпросмотра в `plan`. Для свойства
-   повторите исходный `request` с прежними снимками. У `project.new` нет отдельного
+   повторите исходный `request` с прежними снимками. Для прямых прав добавьте
+   в исходный `request` только `outputSnapshot` из согласованного preview с
+   `changed:true`. У `project.new` нет отдельного
    предпросмотра, заранее согласуйте имя и каталог нового проекта.
 4. Не повторяйте запись автоматически. Если `error.details.writeOutcomeUnknown`
    равно `true`, остановитесь и проверьте файлы, даже если код ошибки знаком.
@@ -372,6 +375,31 @@ printf '%s\n' '{"owner":"information-register:Codes","allKinds":true}' | eska to
 | WS-ссылка | `ws-reference`, `ws-reference-preview`, `ws-reference-apply` |
 | Общая картинка | `common-picture`, `common-picture-preview`, `common-picture-apply` |
 | Добавление языка общего HTML-макета | `common-html-page-add`, `common-html-page-add-preview`, `common-html-page-add-apply` |
+
+**Прямые права одной роли.** Если оба ID известны, сразу прочитайте пару.
+В Tools и в прямом CLI эти вызовы запрашивают один и тот же формат discovery.
+
+```sh
+printf '%s\n' '{"objectId":"catalog:Items","roleId":"role:Operator"}' |
+  eska tools call metadata.role_rights
+eska metadata role-rights --object catalog:Items --role role:Operator --discovery-version 1 --format json
+```
+
+У `eska metadata` и `eska-project metadata` версию `1` выбирают явно для
+каждой из трёх команд. Для чтения обязательны `--object` и `--role`,
+`--restrictions` несовместим с этим режимом. Команды
+`role-rights-preview FILE --discovery-version 1 --format json` и
+`role-rights-apply FILE --discovery-version 1 --format json` принимают
+**внутренний** запрос из файла или stdin (`-`), до 1 МиБ. Без параметра
+версии сохраняется прежний протокол, включая краткие ошибки зависимости.
+Возможности RPC и `role-direct-relations` не меняются.
+
+В Tools версия уже выбрана адаптером. Для чтения передайте два точных ID,
+для preview и apply оберните запрос в `{"request":…}`. Поле `project` во всех
+трёх случаях задаётся снаружи. Только в Tools нужен флаг `--allow-write`
+для apply. См. [схемы и пример отказа](tools-preview-apply.md#прямые-права-одной-роли).
+Операции работают с прямыми записями Designer XML. Они не вычисляют доступ
+пользователя и не редактируют ограничения RLS.
 
 В таблице ниже указаны команды для чтения, замены и создания макетов.
 Для ячеек доступны поиск, чтение и правка обычного текста.

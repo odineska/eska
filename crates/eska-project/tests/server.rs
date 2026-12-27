@@ -79,7 +79,24 @@ impl Client {
 
     /// Each server owns its environment; catalog tests never change the test runner's globals.
     fn with_config(root: &Path, locale: &str, config: Option<&Path>) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_eska-project"));
+        Self::launch(
+            root,
+            locale,
+            config,
+            Path::new(env!("CARGO_BIN_EXE_eska-project")),
+            None,
+        )
+    }
+
+    /// Compatibility tests can compare the original UTF-8 bodies before JSON decoding.
+    fn launch(
+        root: &Path,
+        locale: &str,
+        config: Option<&Path>,
+        executable: &Path,
+        raw: Option<mpsc::Sender<Vec<u8>>>,
+    ) -> Self {
+        let mut command = Command::new(executable);
         if let Some(config) = config {
             command.env("ESKA_CONFIG_DIR", config);
         }
@@ -114,6 +131,9 @@ impl Client {
                 assert_eq!(separator, *b"\r\n");
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
+                if let Some(raw) = &raw {
+                    raw.send(body.clone()).unwrap();
+                }
                 if send.send(serde_json::from_slice(&body).unwrap()).is_err() {
                     return;
                 }

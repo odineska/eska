@@ -21,6 +21,7 @@ fn record(properties: Value) -> Value {
 
 pub(super) fn success(family: Family, apply: bool) -> Value {
     let mut result = match (family, apply) {
+        (Family::RoleRights, _) => return super::role_rights::schema::success(false),
         (Family::Add, false) => record(json!({
             "schemaVersion":{"const":1},"valid":{"const":true},"changed":{"const":true},
             "objectId":{"type":"string"},"source":path(),"snapshot":{"type":"string"},"changes":changes(),

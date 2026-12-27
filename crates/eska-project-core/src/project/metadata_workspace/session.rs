@@ -75,16 +75,47 @@ impl ProjectSession {
         source: DesignerSource,
         prepared: Option<(ParsedDescriptor, String)>,
     ) -> Result<Self, WorkspaceError> {
+        let mut session = Self::unexpanded(source, prepared.is_none());
+        let id = session.source.root().id().clone();
+        if let Some((parsed, input)) = prepared {
+            let parsed = session.admit_opened_root(parsed, &input)?;
+            session.expand_parsed(&id, &parsed)?;
+        } else {
+            session.expand(&id)?;
+        }
+        Ok(session)
+    }
+
+    /// Only the root and the two selected declarations are needed by a one-shot role
+    /// operation. A navigation tree would also probe unrelated configuration modules.
+    pub(super) fn open_role_pair(
+        source: DesignerSource,
+        parsed: ParsedDescriptor,
+        input: &str,
+        captured_bytes: usize,
+    ) -> Result<Self, WorkspaceError> {
+        let mut session = Self::unexpanded(source, false);
+        // This short-lived session retains at most three already bounded inputs.
+        session.set_cache_limits(super::CacheLimits {
+            descriptors: 3,
+            source_bytes: captured_bytes,
+        });
+        let parsed = session.admit_opened_root(parsed, input)?;
+        session.retain_objects(&parsed)?;
+        Ok(session)
+    }
+
+    fn unexpanded(source: DesignerSource, probe_unopened_leaves: bool) -> Self {
         let schema = ConfiguratorSchema::for_source(&source);
         let root = NodeId::Object(source.root().id().clone());
-        let mut session = Self {
+        Self {
             source,
             schema,
             root,
             nodes: BTreeMap::new(),
             objects: BTreeMap::new(),
             expanded: BTreeSet::new(),
-            probe_unopened_leaves: prepared.is_none(),
+            probe_unopened_leaves,
             cache: DescriptorCache::default(),
             search_index: super::search::SearchIndex::default(),
             by_path: BTreeMap::new(),
@@ -98,15 +129,7 @@ impl ProjectSession {
             fingerprints: BTreeMap::new(),
             edit_history: BTreeMap::new(),
             source_protections: super::source_protection::SourceProtections::default(),
-        };
-        let id = session.source.root().id().clone();
-        if let Some((parsed, input)) = prepared {
-            let parsed = session.admit_opened_root(parsed, &input)?;
-            session.expand_parsed(&id, &parsed)?;
-        } else {
-            session.expand(&id)?;
         }
-        Ok(session)
     }
 
     /// Return checked project paths and manifest settings.

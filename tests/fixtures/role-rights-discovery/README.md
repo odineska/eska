@@ -1,0 +1,26 @@
+# Synthetic direct-role-rights acceptance data
+
+`synthetic.json` contains the six relevant self-authored Designer XML audit inputs
+from `ai-cli-role-query-discovery-audit/evidence.json`, baseline HEAD `6de355ff`.
+The unrelated DCS descriptor and payload are omitted, with the matching child removed
+from Configuration.xml. The runtime fixture writes them only into its own `TestDir`.
+
+`legacy-tools.json` is the exact captured `calls.tools.stdout`, including its LF.
+The regression test compares each of the seventeen descriptors after the same JSON
+serialization, preserving every key, value and array order.
+
+`contract.json` freezes the proposed three descriptors and examples. The apply
+outcomes additionally classify `object_committed_refresh_required` immediately after
+`property_committed_refresh_required`, because the existing shared publication path
+reports the former after a committed XML write whose refresh failed.
+
+These inputs contain no production access rules or platform observations. They do
+not establish effective user access or native Designer validity. Tests use no 1C
+runtime, native worker or database. The backend transport stubs are Unix-only.
+
+`legacy-responses.json` keeps stdin, stdout and exit code for five historical
+role operations from the audit. The CLI byte oracle substitutes the checkout's
+snapshot and preview proof. On Windows the oracle also uses the native separator
+between path components. The Tools list test compares the full byte prefix
+through descriptor 17. The ignored mixed-version test additionally needs
+`ESKA_BASELINE_CLI` and `ESKA_BASELINE_PROJECT` pointing to the audited pair.

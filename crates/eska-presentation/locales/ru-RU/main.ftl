@@ -1556,6 +1556,7 @@ metadata-common-html-page-add-apply-about = Добавить проверенн�
 metadata-role-direct-relations-about = Показать прямые записи прав выбранной роли или объекта, без вычисления доступа.
 metadata-role-rights-about = Показать роли, объекты и явные права выбранной пары.
 metadata-role-restrictions-help = Показать записанные ограничения и шаблоны для выбранной пары, без записи и вычисления доступа.
+metadata-role-discovery-version-help = Выбрать версию 1 описания прямых прав и строгого запроса для точной пары объекта и роли.
 metadata-role-rights-preview-about = Подготовить изменение явных прав без записи.
 metadata-role-restriction-preview-about = Подготовить замену одного подтверждённого литерального условия роли без записи.
 metadata-role-restriction-apply-about = Применить проверенную замену литерального условия роли.

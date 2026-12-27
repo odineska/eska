@@ -8,7 +8,7 @@ use eska_presentation::arguments::project::metadata::{
 };
 use serde_json::{Value, json};
 
-use super::{LIMIT, POLICY};
+use super::{LIMIT, POLICY, role_rights};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -16,6 +16,7 @@ enum Family {
     Create,
     Form,
     Property,
+    RoleRights,
 }
 
 pub(super) struct Pair {
@@ -45,16 +46,30 @@ pub(super) const PROPERTY: Pair = Pair {
     apply: "metadata.property_apply",
     family: Family::Property,
 };
+pub(super) const ROLE_RIGHTS: Pair = Pair {
+    preview: "metadata.role_rights_preview",
+    apply: "metadata.role_rights_apply",
+    family: Family::RoleRights,
+};
 
 pub(super) fn describe(name: &str, descriptor: &mut Value) {
-    let Some(pair) = [CREATE, FORM, PROPERTY, ADD]
+    if name == role_rights::READ {
+        descriptor["limits"] = limits();
+        descriptor["outputSchema"] = role_rights::schema::success(true);
+        descriptor["errorSchema"] = role_rights::schema::error();
+        descriptor["outcomes"] = outcomes(Family::RoleRights, false);
+        descriptor["outcomes"]["success"]["nextAction"] = json!("reviewState");
+        return;
+    }
+    let Some(pair) = [CREATE, FORM, PROPERTY, ADD, ROLE_RIGHTS]
         .into_iter()
         .find(|pair| name == pair.preview || name == pair.apply)
     else {
         return;
     };
     let apply = name == pair.apply;
-    let plan = apply && pair.family != Family::Property;
+    let plan = apply && pair.family.uses_plan();
+    let rights = pair.family == Family::RoleRights;
     if name == CREATE.preview {
         for operation in CREATE_OPERATIONS {
             descriptor["inputSchemaFromByOperation"][operation] = json!(format!(
@@ -63,26 +78,46 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
         }
     }
     descriptor["workflow"] = json!({
-        "version":1, "backendNegotiated":false,
+        "version":if rights {2} else {1}, "backendNegotiated":false,
         "previewTool":pair.preview, "applyTool":pair.apply, "sameProject":true,
         "previewInput":pair.family.preview_input(),
         "applyInput":pair.family.apply_input(),
         "applyGuard":{"flag":"--allow-write","approval":"callerRequired"}
     });
-    descriptor["limits"] = json!({
-        "stdinBytes":LIMIT,
-        "backendInputField":if plan {"plan"} else {"request"},
-        "backendInputBytes":if plan && pair.family != Family::Add {AUTHORING_PLAN_LIMIT_BYTES} else {REQUEST_LIMIT_BYTES},
-        "backendOutputBytesPerStream":POLICY.output_limit,
-        "backendTimeoutSeconds":POLICY.timeout.as_secs(),
-        "backendCancellationGraceSeconds":POLICY.cancellation_grace.as_secs()
+    if rights {
+        descriptor["workflow"]["applyGuard"]["requireChanged"] = json!(true);
+    }
+    let mut bounds = limits();
+    bounds["backendInputField"] = json!(if plan { "plan" } else { "request" });
+    bounds["backendInputBytes"] = json!(if plan && pair.family != Family::Add {
+        AUTHORING_PLAN_LIMIT_BYTES
+    } else {
+        REQUEST_LIMIT_BYTES
     });
+    descriptor["limits"] = bounds;
     descriptor["outputSchema"] = schema::success(pair.family, apply);
-    descriptor["errorSchema"] = schema::error();
+    descriptor["errorSchema"] = if rights {
+        role_rights::schema::error()
+    } else {
+        schema::error()
+    };
     descriptor["outcomes"] = outcomes(pair.family, apply);
 }
 
+fn limits() -> Value {
+    json!({
+        "stdinBytes":LIMIT,
+        "backendOutputBytesPerStream":POLICY.output_limit,
+        "backendTimeoutSeconds":POLICY.timeout.as_secs(),
+        "backendCancellationGraceSeconds":POLICY.cancellation_grace.as_secs()
+    })
+}
+
 impl Family {
+    const fn uses_plan(self) -> bool {
+        matches!(self, Self::Add | Self::Create | Self::Form)
+    }
+
     fn preview_input(self) -> Value {
         let (tool, pointer, snapshots) = match self {
             Self::Add => (
@@ -111,6 +146,11 @@ impl Family {
                      "requiredWhenField":"/discovery/contextSnapshotRequired"}
                 ]),
             ),
+            Self::RoleRights => (
+                role_rights::READ,
+                "/result/discovery/requestSchemas/preview",
+                json!([{"from":"/result/snapshot","to":"/snapshot"}]),
+            ),
         };
         let mut input = json!({"field":"request","schemaFrom":{"tool":tool,"pointer":pointer},"snapshots":snapshots});
         if self == Self::Create {
@@ -126,10 +166,20 @@ impl Family {
     }
 
     fn apply_input(self) -> Value {
-        if self == Self::Property {
-            return json!({"field":"request","source":"originalPreviewInput","pointer":"/request"});
+        if self.uses_plan() {
+            return json!({"field":"plan","source":"fullPreviewResponse","pointer":""});
         }
-        json!({"field":"plan","source":"fullPreviewResponse","pointer":""})
+        let mut input =
+            json!({"field":"request","source":"originalPreviewInput","pointer":"/request"});
+        if self == Self::RoleRights {
+            input["schemaFrom"] = json!({
+                "tool":role_rights::READ,"pointer":"/result/discovery/requestSchemas/apply"
+            });
+            input["copyFromPreviewResponse"] = json!([
+                {"from":"/result/outputSnapshot","to":"/outputSnapshot"}
+            ]);
+        }
+        input
     }
 
     const fn committed_error(self) -> &'static str {
@@ -137,7 +187,7 @@ impl Family {
             Self::Add => "creation_committed_refresh_required",
             Self::Create => "object_committed_refresh_required",
             Self::Form => "form_committed_refresh_required",
-            Self::Property => "property_committed_refresh_required",
+            Self::Property | Self::RoleRights => "property_committed_refresh_required",
         }
     }
 
@@ -146,7 +196,7 @@ impl Family {
             Self::Add => "creation_invalid",
             Self::Create => "object_invalid",
             Self::Form => "form_invalid",
-            Self::Property => "property_invalid",
+            Self::Property | Self::RoleRights => "property_invalid",
         }
     }
 }
@@ -175,6 +225,13 @@ fn outcomes(family: Family, apply: bool) -> Value {
             "when":{"/error/kind":family.committed_error()},
             "writeOutcome":"committed","nextAction":"refreshState"
         }));
+        // Publishing Rights.xml can succeed before the project session fails to refresh.
+        if family == Family::RoleRights {
+            errors.push(json!({
+                "when":{"/error/kind":"object_committed_refresh_required"},
+                "writeOutcome":"committed","nextAction":"refreshState"
+            }));
+        }
         errors.push(json!({
             "when":{"/error/kind":"write_flag_required"},
             "writeOutcome":"rejected","nextAction":"obtainApproval"
@@ -183,7 +240,7 @@ fn outcomes(family: Family, apply: bool) -> Value {
             "when":{"/error/kind":"property_recovery_required"},
             "writeOutcome":"unknown","nextAction":"inspectRecovery"
         }));
-        if family != Family::Property {
+        if family.uses_plan() {
             errors.push(json!({
                 "when":{"/error/kind":input_error,"/error/details/field":"plan"},
                 "writeOutcome":"rejected","nextAction":"discardPlan"
@@ -218,7 +275,10 @@ fn outcomes(family: Family, apply: bool) -> Value {
             errors.push(json!({"when":{"/error/kind":kind},"writeOutcome":rejected,"nextAction":"checkInput"}));
         }
     }
-    if family == Family::Property {
+    if family == Family::RoleRights {
+        errors.push(json!({"when":{"/error/kind":"object_invalid"},
+            "writeOutcome":rejected,"nextAction":"stop"}));
+    } else if family == Family::Property {
         errors.push(json!({"when":{"/error/kind":"property_context_required"},
             "writeOutcome":rejected,"nextAction":"refreshAndReview"}));
     } else {

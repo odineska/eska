@@ -2,6 +2,7 @@
 
 mod form_properties;
 mod form_schema;
+mod role_rights;
 mod workflow;
 
 use std::{
@@ -350,6 +351,47 @@ const TOOLS: &[Tool] = &[
         input_schema_from: None,
         discovery_from: None,
     },
+    Tool {
+        name: role_rights::READ,
+        description: "Read one role/object pair, direct rights and dependency rules. Use both IDs from metadata.list. No effective access or RLS text.",
+        effect: "read",
+        argv: &["metadata", "role-rights", "--discovery-version=1"],
+        fields: &[
+            text("project", "project", false),
+            text("objectId", "object", true),
+            text("roleId", "role", true),
+        ],
+        input_schema_from: None,
+        discovery_from: None,
+    },
+    Tool {
+        name: workflow::ROLE_RIGHTS.preview,
+        description: "Preview explicit changes for that pair. No automatic grants or revocations. Restricted rights cannot be changed.",
+        effect: "preview",
+        argv: &[
+            "metadata",
+            "role-rights-preview",
+            "-",
+            "--discovery-version=1",
+        ],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.role_rights:result.discovery.requestSchemas.preview"),
+        discovery_from: None,
+    },
+    Tool {
+        name: workflow::ROLE_RIGHTS.apply,
+        description: "After approval send the original preview request plus its outputSnapshot. Re-read the pair after success. Never retry automatically.",
+        effect: "write",
+        argv: &[
+            "metadata",
+            "role-rights-apply",
+            "-",
+            "--discovery-version=1",
+        ],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.role_rights:result.discovery.requestSchemas.apply"),
+        discovery_from: None,
+    },
 ];
 
 impl Tool {
@@ -451,6 +493,9 @@ impl Tool {
         if self.name == "metadata.create_schema" && input["allKinds"] == true {
             validate_register_request(input)?;
         }
+        if role_rights::handles(self.name) {
+            role_rights::validate_input(self.name, input, payload.len())?;
+        }
         Ok((flags, payload))
     }
 
@@ -542,7 +587,8 @@ impl Tool {
                 json!({"writeOutcomeUnknown":self.effect=="write"}),
             )
         };
-        let response: Value = if self.name == form_properties::NAME {
+        let rights = role_rights::handles(self.name);
+        let response: Value = if self.name == form_properties::NAME || rights {
             eska_presentation::json::parse_unique(&output.stdout)
         } else {
             serde_json::from_slice(&output.stdout)
@@ -577,6 +623,12 @@ impl Tool {
             return Err(invalid());
         }
         if self.name == form_properties::NAME && !form_properties::valid_response(&response, &input)
+        {
+            return Err(invalid());
+        }
+        if rights
+            && (!matches!(output.status.code(), Some(0 | 1))
+                || !role_rights::valid_response(self.name, &response, &input))
         {
             return Err(invalid());
         }
@@ -628,7 +680,9 @@ fn input(tool: &str) -> Result<Value, Value> {
         return eska_presentation::arguments::project::metadata::form_properties::decode(&bytes)
             .map_err(form_properties::envelope);
     }
-    let parsed = if tool == form_schema::NAME && bytes.trim_ascii_start().starts_with(b"{") {
+    let parsed = if role_rights::handles(tool) {
+        eska_presentation::json::parse_unique(&bytes)
+    } else if tool == form_schema::NAME && bytes.trim_ascii_start().starts_with(b"{") {
         form_schema::parse_fields(&bytes)
     } else {
         serde_json::from_slice(&bytes)

@@ -10,6 +10,7 @@ use std::{io::Read, path::Path, process::ExitCode};
 mod authoring;
 mod creation;
 mod renaming;
+mod role_rights_discovery;
 
 use serde_json::{Value, json};
 
@@ -53,6 +54,25 @@ impl MetadataHandler<'_> {
     /// Each process selects exactly one manifest-backed project, including workspace members.
     fn execute(&self, project_dir: &Path) -> Result<Value, Value> {
         let selected: Vec<_> = self.args.project.iter().cloned().collect();
+        match &self.args.command {
+            MetadataCommand::RoleRights(args) if args.discovery_version.is_some() => {
+                return role_rights_discovery::read(project_dir, &selected, args);
+            }
+            MetadataCommand::RoleRightsPreview(args) | MetadataCommand::RoleRightsApply(args)
+                if args.discovery_version.is_some() =>
+            {
+                if args.discovery_version != Some(1) {
+                    return Err(failure("invalid_request"));
+                }
+                return role_rights_discovery::edit(
+                    project_dir,
+                    &selected,
+                    &args.input,
+                    matches!(self.args.command, MetadataCommand::RoleRightsApply(_)),
+                );
+            }
+            _ => {}
+        }
         let mut workspace = MetadataWorkspace::open(project_dir, &selected, false)
             .map_err(|error| editing::failure(error.into()))?;
         if workspace.projects().len() != 1 {
