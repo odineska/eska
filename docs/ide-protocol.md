@@ -252,6 +252,12 @@ JavaScript не округлял большие значения. Они лок�
 | `metadata/index` | `action:"start"|"cancel"|"resume"|"status"` | `progress:Progress` |
 | `metadata/indexErrors` | `offset?:number,limit?:1..500` | `errors:[{objectId,code,details}],nextOffset:number|null` |
 
+`metadata/properties` с вложенным `objectId` можно вызвать сразу после
+`metadata/refresh` с возвращённым поколением. Сервер сам раскрывает цепочку
+объявлений в выбранном проекте. Предварительные запросы `metadata/children`,
+`metadata/reveal` или `metadata/propertyEditing` не требуются. Если из XML
+владельца удалён сам объект, запрос возвращает `unknown_object`.
+
 С API 1.4 capability `picturePreview:true` означает, что `metadata/properties`
 добавляет `picture` для `common-picture`. У других типов поле отсутствует.
 `PicturePreview` — `{status:"ready",mimeType:string,data:string,fileName:string,isTemplate?:true,glyph?:{width:number,height:number}}`

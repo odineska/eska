@@ -1,4 +1,4 @@
-use super::{Client, Value, json, support};
+use super::{Client, Value, fs, json, support};
 #[path = "../../../../tests/fixtures/accumulation-attribute/mod.rs"]
 mod sample;
 use eska_project_core::project::metadata_edit::snapshot;
@@ -163,6 +163,144 @@ fn payload(mut schema: Value, context: &Value) -> Value {
             .is_some()
     );
     schema
+}
+
+fn refresh_root(client: &mut Client, target: &mut Value) -> Value {
+    let refresh = client.request(
+        "metadata/refresh",
+        &json!({
+            "sessionId":target["sessionId"], "projectId":target["projectId"],
+            "generation":target["generation"],
+            "node":{"kind":"object","objectId":"configuration:F_DimensionControl"}
+        }),
+    );
+    assert_ne!(refresh["generation"], target["generation"]);
+    target["generation"] = refresh["generation"].clone();
+    refresh
+}
+
+fn property<'a>(sheet: &'a Value, key: &str) -> &'a Value {
+    sheet["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["key"]["name"] == key)
+        .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+#[test]
+fn lazy_properties_after_refresh_of_created_attribute() {
+    check_created_properties("attribute", "ProbeState", 25);
+}
+
+#[test]
+fn lazy_properties_after_refresh_of_created_dimension() {
+    check_created_properties("dimension", "SliceKey", 27);
+}
+
+fn check_created_properties(kind: &str, name: &str, count: usize) {
+    let profile = &PROFILES[0];
+    let stand = support::TestDir::new();
+    profile.populate(&stand.0);
+    let path = stand.0.join(profile.register);
+    let original = fs::read_to_string(&path).unwrap();
+    let (mut client, mut target) = open(&stand, "en", true, 135);
+    let mut args = target.clone();
+    args["request"] = json!({
+        "owner":profile.owner, "snapshot":snapshot(&original), "kind":kind, "name":name,
+        "types":[{"kind":"reference","object":sample::ENUM}]
+    });
+    let preview = client.request("metadata/previewCreate", &args);
+    args["prepared"] = preview["prepared"].clone();
+    let created = client.request("metadata/create", &args);
+    let current = fs::read_to_string(&path).unwrap();
+    assert_eq!(created["uuid"], preview["prepared"]["identity"]["uuid"]);
+    assert_eq!(created["snapshot"], snapshot(&current));
+    assert_eq!(
+        created["objectId"],
+        format!("{}/{kind}:{name}", profile.owner)
+    );
+    target["objectId"] = created["objectId"].clone();
+    target["generation"] = created["generation"].clone();
+    let before = client.request("metadata/properties", &target);
+    let stale = target.clone();
+
+    // The first request must work without children, support, reveal or propertyEditing.
+    let refresh = refresh_root(&mut client, &mut target);
+    let sheet = client.request("metadata/properties", &target);
+    for key in ["sessionId", "projectId", "generation", "eventSequence"] {
+        assert_eq!(sheet[key], refresh[key]);
+    }
+    assert_eq!(sheet["properties"], before["properties"]);
+    assert_eq!(sheet["properties"].as_array().unwrap().len(), count);
+    assert_eq!(property(&sheet, "Name")["value"]["text"], name);
+    let reference = &property(&sheet, "Type")["presentation"]["items"][0];
+    assert_eq!(reference["status"], "resolved");
+    assert_eq!(reference["target"], sample::ENUM);
+    assert_eq!(
+        client.response("metadata/properties", &stale)["error"]["data"]["kind"],
+        "stale_generation"
+    );
+    let object = client.request("metadata/get", &target);
+    assert_eq!(object["object"]["uuid"], created["uuid"]);
+    let editing = client.request("metadata/propertyEditing", &target);
+    assert_eq!(editing["snapshot"], created["snapshot"]);
+    profile.assert_files(&stand.0, Some(&current));
+
+    // Restore the original, valid owner with its other fields but without the new one.
+    fs::write(&path, original).unwrap();
+    refresh_root(&mut client, &mut target);
+    let missing = client.response("metadata/properties", &target);
+    assert_eq!(missing["error"]["data"]["kind"], "unknown_object");
+    assert_eq!(
+        missing["error"]["data"]["details"]["objectId"],
+        target["objectId"]
+    );
+    profile.assert_files(&stand.0, None);
+    client.finish();
+}
+
+#[test]
+fn lazy_properties_follow_external_changes_and_distinguish_source_errors() {
+    let profile = &PROFILES[0];
+    let stand = support::TestDir::new();
+    profile.populate(&stand.0);
+    let path = stand.0.join(profile.register);
+    let (mut client, mut target) = open(&stand, "ru", false, 135);
+    let mut owner = target.clone();
+    owner["node"] = json!({"kind":"object","objectId":profile.owner});
+    client.request("metadata/children", &owner);
+    target["objectId"] = json!(format!("{}/attribute:PriorState", profile.owner));
+    let before = client.request("metadata/properties", &target);
+    assert_eq!(property(&before, "Comment")["value"]["text"], "");
+    let mut xml = fs::read_to_string(&path).unwrap();
+    let range = attribute_range(&xml, "PriorState");
+    let changed = xml[range.clone()].replace("<Comment/>", "<Comment>External</Comment>");
+    xml.replace_range(range, &changed);
+    fs::write(&path, &xml).unwrap();
+    assert_eq!(
+        client.response("metadata/properties", &target)["error"]["data"]["kind"],
+        "source_changed"
+    );
+    refresh_root(&mut client, &mut target);
+    let sheet = client.request("metadata/properties", &target);
+    assert_eq!(property(&sheet, "Comment")["value"]["text"], "External");
+    let editing = client.request("metadata/propertyEditing", &target);
+    assert_eq!(editing["snapshot"], snapshot(&xml));
+    profile.assert_files(&stand.0, Some(&xml));
+
+    fs::write(&path, "<broken>").unwrap();
+    refresh_root(&mut client, &mut target);
+    let broken = client.response("metadata/properties", &target);
+    assert_eq!(broken["error"]["data"]["kind"], "xml_invalid");
+    assert_eq!(broken["error"]["data"]["details"]["reason"], "malformed");
+    profile.assert_files(&stand.0, Some("<broken>"));
+    fs::remove_file(&path).unwrap();
+    refresh_root(&mut client, &mut target);
+    let missing = client.response("metadata/properties", &target);
+    assert_eq!(missing["error"]["data"]["kind"], "source_missing");
+    assert!(!path.exists());
+    client.finish();
 }
 
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";

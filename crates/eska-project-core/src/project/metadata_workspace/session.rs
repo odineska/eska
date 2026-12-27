@@ -326,7 +326,7 @@ impl ProjectSession {
         Ok(path)
     }
 
-    /// Read existing properties from just this object's owning XML, including inline objects.
+    /// Read properties from the owning XML, resolving unloaded descendants by declaration.
     ///
     /// Repeated requests use the bounded descriptor cache until invalidation or eviction.
     /// Before publishing a snapshot, reject source changes even without a delivered file event.
@@ -334,7 +334,14 @@ impl ProjectSession {
     /// # Errors
     /// Returns unknown objects, absent descriptors, containment or parser failures.
     pub fn properties(&mut self, id: &ObjectId) -> Result<Vec<LocatedProperty>, WorkspaceError> {
-        self.object(id)?;
+        // Refresh and structural edits can leave only the top-level declaration visible.
+        match self.object(id) {
+            Ok(_) => {}
+            Err(WorkspaceError::UnknownObject(_)) if id.parent().is_some() => {
+                self.reveal_declared_object(id)?;
+            }
+            Err(error) => return Err(error),
+        }
         let parsed = self.load(id, PropertiesMode::All)?;
         self.verify_source(id)?;
         parsed

@@ -1474,12 +1474,6 @@ pub(super) fn edited_properties(
             json!({"cause":failure["data"]}),
         )
     };
-    // A structural rename reopens a lazy tree; the new nested identity is not yet materialized.
-    if project.object(id).is_err() {
-        project
-            .reveal_declared_object(id)
-            .map_err(|failure| committed(errors::workspace(&failure)))?;
-    }
     let mut result = properties(labels, project, &json!({"objectId":id})).map_err(committed)?;
     result["editing"] = super::editing::describe(labels, project, id, false).map_err(committed)?;
     Ok(result)
@@ -1523,13 +1517,14 @@ fn properties(
         return Ok(json!({"properties": values, "readOnly":true, "sourceAvailable":false}));
     }
     let id: ObjectId = params::decode(&args["objectId"])?;
+    // Reading the sheet may materialize a nested ID absent from the current tree.
+    let properties = project
+        .properties(&id)
+        .map_err(|failure| errors::workspace(&failure))?;
     let owner = project
         .object(&id)
         .map_err(|failure| errors::workspace(&failure))?
         .kind;
-    let properties = project
-        .properties(&id)
-        .map_err(|failure| errors::workspace(&failure))?;
     let mut presentation = super::property_presentation::Presenter::new(labels, project, owner);
     let values: Vec<_> = properties
         .iter()
