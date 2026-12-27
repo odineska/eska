@@ -145,6 +145,23 @@ impl Profile {
             &[TARGET]
         };
         assert_references(single, all, ids);
+        if single["writable"] == true {
+            let attribute = self.target == ENUM_TARGET
+                && self.register == TURNOVERS
+                && self.turnovers == include_bytes!("F_AccumTurnovers.Automatic.xml");
+            assert_eq!(
+                all["requestSchemas"].get("addAttribute").is_some(),
+                attribute
+            );
+            assert_eq!(
+                all["availableKinds"],
+                if attribute {
+                    json!(["resource", "dimension", "attribute"])
+                } else {
+                    json!(["resource", "dimension"])
+                }
+            );
+        }
     }
 
     pub fn populate(&self, root: &Path) {
@@ -333,9 +350,18 @@ pub fn assert_references(single: &Value, all: &Value, ids: &[&str]) {
         capabilities.remove(key);
     }
     assert_eq!(json!(capabilities), all["typeSets"][1]["capabilities"]);
-    assert_eq!(single.get("requestSchemas"), all.get("requestSchemas"));
+    let mut schemas = all.get("requestSchemas").cloned();
+    if let Some(schemas) = &mut schemas {
+        schemas.as_object_mut().unwrap().remove("addAttribute");
+    }
+    assert_eq!(single.get("requestSchemas"), schemas.as_ref());
     if single["writable"] == true {
-        assert_eq!(all["availableKinds"], json!(["resource", "dimension"]));
+        let expected = if all["requestSchemas"].get("addAttribute").is_some() {
+            json!(["resource", "dimension", "attribute"])
+        } else {
+            json!(["resource", "dimension"])
+        };
+        assert_eq!(all["availableKinds"], expected);
         let types =
             &single["requestSchemas"]["add"]["properties"]["request"]["properties"]["types"];
         assert_eq!(types["minItems"], 1);

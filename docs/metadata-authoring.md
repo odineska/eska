@@ -1231,8 +1231,10 @@ printf '%s\n' '{"owner":"information-register:ИсторияЦен","allKinds":t
 описывает локальный CLI. Для работы со старой парой запрашивайте каждый
 вид отдельно через `kind`. Для общего ответа проверяйте наличие
 `kindRequired: true`, `kindOptions` и `typeSets` у самого результата.
-Поля создаёт `metadata add`. Для [измерения регистра накопления](metadata-creation.md#измерение-регистра-накопления)
+Поля создаёт `metadata add`. Для [измерения](metadata-creation.md#измерение-регистра-накопления)
+и [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления)
 доступны также `metadata.add_preview` по схеме `result.requestSchemas.add`
+из запроса с явным `kind`
 и `metadata.add_apply` с полным планом и `--allow-write`.
 Инструмент `metadata.create_preview` относится к другой
 операции, структурному созданию объектов через `metadata.object_schema`.

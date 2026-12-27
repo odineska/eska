@@ -351,6 +351,60 @@ eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
 При применении CLI также сверяет весь результат с заново построенным
 предпросмотром, включая отображаемые путь, диапазон и текст.
 
+## Реквизит регистра накопления
+
+Для `attribute` выберите одну прямую ссылку на собственное перечисление
+с двумя значениями. В основной конфигурации Designer XML 2.20 с
+`CompatibilityMode=Version8_3_27` и блокировками `Managed` у корня допустимы
+только следующие сочетания.
+
+| Регистр | Блокировки регистра | Реквизиты до добавления | Место вставки |
+| --- | --- | --- | --- |
+| Turnovers | Automatic | Нет | После ресурса |
+| Balance | Managed | Один `PriorState` с тем же EnumRef | После `PriorState` |
+| Turnovers | Managed | Один `PriorState` с тем же EnumRef | После `PriorState` |
+
+Во всех строках перед реквизитами нужен один ресурс `decimal(10,0,Any)`,
+после них одно измерение со ссылкой на неиерархический справочник без
+владельцев. У регистра обязательны `EnableTotalsSplitting=true`,
+`FullTextSearch=DontUse`, `UseStandardCommands=true` и
+`IncludeHelpInContents=false`. В корне должны быть объявлены ровно два
+документа. Оба должны разрешать проведение и прямо ссылаться на этот
+регистр в `RegisterRecords`. Защищённые и заимствованные объекты, расширения,
+`Balance/Automatic` и XML 2.22 для этой операции недоступны.
+
+Запросите отдельную схему. Только при `writable: true` и наличии нужного
+ID в `references` сохраните первый план в новом файле.
+
+```sh
+eska metadata create-schema --owner 'accumulation-register:F_AccumTurnovers' --kind attribute
+eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
+  --name ProbeState --type reference --reference 'enum:СостоянияПроверки' \
+  --dry-run --no-input --format json > attribute-plan.json
+```
+
+Проверьте путь и единственную вставку перед измерением. В реквизите
+`FillChecking=DontCheck`, за `ChoiceHistoryOnInput=Auto` идут
+`Indexing=DontIndex` и `FullTextSearch=Use`. После согласования выполните
+`eska metadata add --plan attribute-plan.json --no-input --format json`.
+При конфликте запись отменяется. Проверьте изменения вручную до нового
+планирования. Меняется только дескриптор регистра. Загрузка в базу и проверка
+сохранности движений и итогов выполняются отдельно.
+
+У существующего реквизита можно [изменить в XML](metadata-editing.md#поддерживаемая-область)
+`Indexing` и `FillChecking`. Применение этих изменений к заполненной базе 1С
+не проверено. Тип существующего реквизита доступен только для чтения.
+Для добавления реквизита в обоих профилях `Managed` у `PriorState` по-прежнему
+требуются `Indexing=DontIndex` и `FillChecking=DontCheck`.
+
+Для Tools берите `result.requestSchemas.add` из ответа `metadata.create_schema`
+с `kind: "attribute"`. В общей схеме этому виду соответствует
+`result.requestSchemas.addAttribute`, а `add` сохраняется за измерением.
+В `metadata.add_preview` передайте полный конверт в поле `request`,
+затем в `metadata.add_apply --allow-write` весь ответ preview в поле `plan`.
+Снимки включают каталог проекта, владельца, корень, оба документа,
+справочник измерения и выбранное перечисление.
+
 ## Виды полей регистра за один запрос
 
 Для регистра сведений или накопления основной конфигурации можно получить все варианты сразу.
@@ -371,7 +425,14 @@ eska metadata create-schema --owner 'information-register:ИсторияЦен' 
    Остановитесь, даже если в описании вида видны типы.
 2. Найдите вид в `kindOptions[]` по `value` (`resource`, `dimension` или
    `attribute`). Здесь же даны `metadataKind`, подписи на обоих языках,
-   `writable` и индекс `typeSet` с нуля. В списке остаются и недоступные виды.
+   `writable` и индекс `typeSet` с нуля. В списке могут оставаться недоступные виды.
+   Реквизит накопления появляется только при выполнении условий его профиля.
+   Когда доступна схема `addAttribute`, у каждого вида со схемой добавления
+   есть необязательный `requestSchemaPointer`. Это JSON Pointer от корня
+   полного ответа. Для реквизита он равен `/result/requestSchemas/addAttribute`,
+   для доступного измерения — `/result/requestSchemas/add`. Если есть только
+   `add`, сохраняется прежний ответ без указателей. В сеансе IDE без права
+   записи отсутствуют и схемы добавления, и указатели.
 3. В `typeSets[typeSet].capabilities` действуют те же ограничения, что и
    при явном `--kind`. Выбирайте тип из `primitiveTypes` с его `default`,
    пределами и квалификаторами либо ссылку из `typeSets[typeSet].referenceIds`.

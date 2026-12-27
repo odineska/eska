@@ -60,7 +60,21 @@ pub(in crate::metadata) fn error(error: &Value, locale: &Localizer) {
         return;
     }
     let key = match code {
+        "creation_plan_required" if error["details"]["kind"] == "attribute" => {
+            "metadata-create-attribute-plan-required"
+        }
         "creation_plan_required" => "metadata-create-plan-required",
+        "creation_invalid" if error["details"]["reason"] == "accumulation_attribute_profile" => {
+            "metadata-create-attribute-profile"
+        }
+        "creation_invalid"
+            if error["details"]["reason"] == "accumulation_attribute_dependencies" =>
+        {
+            "metadata-create-attribute-dependencies"
+        }
+        "creation_invalid" if error["details"]["reason"] == "accumulation_attribute_reference" => {
+            "metadata-create-attribute-reference"
+        }
         "creation_cancelled" => "metadata-create-cancelled",
         "creation_terminal_required" => "metadata-create-terminal-required",
         "creation_no_owners" => "metadata-create-no-owners",

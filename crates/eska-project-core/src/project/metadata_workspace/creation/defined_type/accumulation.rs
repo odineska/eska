@@ -1,4 +1,6 @@
-//! Native 2.20 accumulation fields. A register's resource profile does not grant dimensions.
+//! Native 2.20 accumulation fields with independent admission for each kind.
+
+pub(super) mod attribute;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,16 +8,17 @@ use quick_xml::{Reader, events::Event};
 use roxmltree::Node;
 
 use super::{
-    DefinedTypeProfile, ProjectSession, ReferenceMember, TargetInput, accumulation_owner,
-    has_borrowed_identity, one, plain_children, reference_descriptor, scalar,
+    DefinedTypeProfile, ProjectSession, ReferenceMember, TargetInput, TargetSnapshot,
+    accumulation_owner, has_borrowed_identity, one, plain_children, reference_descriptor, scalar,
 };
 use crate::project::{
     ProjectType,
     metadata_create::{
-        CORE, CreationError, CreationIdentity, CreationKind, MD, RegisterCreationSchema, XS,
+        CORE, CreationError, CreationIdentity, CreationKind, MD, RegisterCreationSchema,
+        RegisterFieldSchema, XS,
     },
-    metadata_edit::{snapshot, snapshot_digest, types},
-    metadata_model::MetadataKind,
+    metadata_edit::{EditError, snapshot, snapshot_digest, types},
+    metadata_model::{MetadataKind, ObjectId},
     metadata_objects::xml::{XR, valid_uuid},
     metadata_parser::simple_text,
     metadata_rename::{same_name, validate_name},
@@ -97,6 +100,9 @@ pub(super) fn profile(
     name: &str,
     kind: CreationKind,
 ) -> Option<DefinedTypeProfile> {
+    if kind == CreationKind::Attribute {
+        return attribute::peers(item, name).map(|_| DefinedTypeProfile::AccumulationAttribute220);
+    }
     if !accumulation_owner(item, name) {
         return None;
     }
@@ -222,10 +228,16 @@ fn identity<'a>(item: Node<'a, '_>) -> Option<&'a str> {
     item.attribute("uuid").filter(|id| nonzero_uuid(id))
 }
 
-// The native target was an unowned folder tree. Other hierarchies and
-// subordinate catalogs occur in the survey but were not part of the migration.
-pub(super) fn catalog(item: Node<'_, '_>, properties: Node<'_, '_>, name: &str) -> Option<()> {
-    if scalar(one(properties, MD, "Hierarchical")?)? != "true"
+// A new dimension points to a folder tree. The existing key of the
+// attribute controls points to a flat catalog. Neither permits owners.
+pub(super) fn catalog(
+    item: Node<'_, '_>,
+    properties: Node<'_, '_>,
+    name: &str,
+    hierarchical: bool,
+) -> Option<()> {
+    let expected = if hierarchical { "true" } else { "false" };
+    if scalar(one(properties, MD, "Hierarchical")?)? != expected
         || scalar(one(properties, MD, "HierarchyType")?)? != "HierarchyFoldersAndItems"
         || !plain_children(one(properties, MD, "Owners")?, 0)
     {
@@ -300,9 +312,62 @@ fn reference_ids<'a>(item: Node<'a, '_>, expected: &str) -> Option<[&'a str; 3]>
     .then_some([id, ty, value])
 }
 
+struct Recorder {
+    source: TargetInput,
+    attribute_ids: Option<BTreeSet<String>>,
+}
+
+#[derive(Default)]
 struct Context {
     sources: ProfileSources,
     targets: BTreeSet<ReferenceMember>,
+    attributes: BTreeSet<ReferenceMember>,
+}
+
+impl TargetInput {
+    fn checked_key(
+        &self,
+        proposed: Option<&CreationIdentity>,
+        dimension: bool,
+        context: &mut Context,
+    ) -> Result<bool, CreationError> {
+        let Ok(doc) = reference_descriptor(&self.input, &self.path, &self.id) else {
+            return Ok(false);
+        };
+        let root = doc.root_element();
+        let Some(ids) = attribute::key_catalog(root, &self.member.1) else {
+            if dimension
+                && super::checked_target(
+                    root,
+                    self.member.0,
+                    &self.member.1,
+                    DefinedTypeProfile::AccumulationDimension220,
+                    &BTreeSet::new(),
+                )
+                .is_some()
+            {
+                context.targets.insert(self.member.clone());
+            }
+            return Ok(false);
+        };
+        if let Some(id) = proposed {
+            id.validate(CreationKind::Attribute, &doc)?;
+        }
+        Ok(ids
+            .into_iter()
+            .all(|id| context.sources.attribute_ids.insert(id)))
+    }
+
+    fn into_source(self) -> (ObjectId, TargetSnapshot) {
+        (self.id, (self.path, snapshot(&self.input)))
+    }
+}
+
+impl Context {
+    fn retain_source(&mut self, source: TargetInput) {
+        let (id, reviewed) = source.into_source();
+        self.sources.files.insert(id, reviewed);
+    }
 }
 
 // Only direct declarations participate. Duplicate spellings invalidate the
@@ -338,13 +403,34 @@ fn dimension_targets(children: Node<'_, '_>) -> BTreeSet<ReferenceMember> {
         .collect()
 }
 
+fn configure_fields(fields: &mut [RegisterFieldSchema], context: Option<&Context>) {
+    for field in fields {
+        let capabilities = &mut field.capabilities;
+        capabilities.owner_kinds = vec![MetadataKind::AccumulationRegister];
+        capabilities.kinds = vec![field.kind];
+        capabilities.date_fractions = &[];
+        capabilities.string_fixed_supported = false;
+        if let Some(context) = context {
+            let choices = match field.kind {
+                CreationKind::Dimension => &context.targets,
+                CreationKind::Attribute => &context.attributes,
+                _ => continue,
+            };
+            field
+                .references
+                .retain(|reference| choices.contains(&(reference.kind, reference.name.clone())));
+            field.writable &= !field.references.is_empty();
+        }
+    }
+}
+
 impl ProjectSession {
     pub(in crate::project::metadata_workspace::creation) fn accumulation_schema(
         &mut self,
         object: &ObjectSummary,
         kinds: &[CreationKind],
         enumerate: bool,
-        proposed: Option<&CreationIdentity>,
+        proposed: Option<(&CreationIdentity, &str)>,
     ) -> Result<(RegisterCreationSchema, ProfileSources), CreationError> {
         if object.parent.is_some()
             || self.project().configuration().project_type() != ProjectType::Configuration
@@ -361,66 +447,75 @@ impl ProjectSession {
         {
             return Err(WorkspaceError::SourceChanged(location.path).into());
         }
+        let attribute_plan = kinds == [CreationKind::Attribute] && proposed.is_some();
+        if attribute_plan && proposed.is_some_and(|(_, expected)| expected != snapshot) {
+            return Err(EditError::Conflict.into());
+        }
+        let proposed = proposed.map(|(identity, _)| identity);
         let document = reference_descriptor(&input, &location.path, owner)?;
         let root = document.root_element();
         let item = one(root, MD, "AccumulationRegister")
             .filter(|_| root.attribute("version") == Some("2.20"));
+        let peers = item
+            .filter(|_| kinds.contains(&CreationKind::Attribute))
+            .and_then(|node| attribute::peers(node, &object.name));
+        if attribute_plan && peers.is_none() {
+            return Err(CreationError::Invalid {
+                field: "owner",
+                reason: "accumulation_attribute_profile",
+            });
+        }
         let mut profiles: Vec<_> = kinds
             .iter()
             .map(|&kind| {
-                (
-                    kind,
-                    item.and_then(|node| profile(node, &object.name, kind)),
-                )
+                let profile = if kind == CreationKind::Attribute {
+                    peers
+                        .as_ref()
+                        .map(|_| DefinedTypeProfile::AccumulationAttribute220)
+                } else {
+                    item.and_then(|node| profile(node, &object.name, kind))
+                };
+                (kind, profile)
             })
             .collect();
-        let dimension = profiles
-            .iter()
-            .any(|(kind, profile)| *kind == CreationKind::Dimension && profile.is_some())
-            && self.exact_descriptor(&location.path);
-        // A protected register cannot expose choices. Avoid looking for recorders
-        // or loading target descriptors when the access policy already denies it.
+        // Do not probe recorders or targets for a protected register.
         let supported = profiles.iter().any(|(_, profile)| profile.is_some());
         let writable = self.creation_access(owner, &location.path, supported)?;
         let context = if writable {
-            self.accumulation_sources(&object.name, dimension, proposed)
-                .transpose()?
+            let dimension = profiles
+                .iter()
+                .any(|(kind, profile)| *kind == CreationKind::Dimension && profile.is_some());
+            let exact = (dimension || peers.is_some()) && self.exact_descriptor(&location.path);
+            self.accumulation_sources(
+                &object.name,
+                dimension && exact,
+                peers.filter(|_| exact),
+                enumerate,
+                proposed,
+            )
+            .transpose()?
         } else {
             None
         };
+        if attribute_plan
+            && writable
+            && context.as_ref().is_none_or(|ctx| ctx.attributes.is_empty())
+        {
+            return Err(CreationError::Invalid {
+                field: "owner",
+                reason: "accumulation_attribute_dependencies",
+            });
+        }
         if writable && context.is_none() {
             for (_, profile) in &mut profiles {
                 *profile = None;
             }
         }
         let mut fields = self.register_fields(&profiles, writable, false);
-        for field in &mut fields {
-            let capabilities = &mut field.capabilities;
-            capabilities.owner_kinds = vec![object.kind];
-            capabilities.kinds = vec![field.kind];
-            capabilities.date_fractions = &[];
-            capabilities.string_fixed_supported = false;
-            if field.kind == CreationKind::Dimension
-                && let Some(context) = &context
-            {
-                // Explicit requests validate only the selected descriptor in
-                // direct_creation_sources, using the bytes retained for apply.
-                let valid = enumerate.then(|| {
-                    self.resolve_reference_targets(
-                        &context.targets,
-                        DefinedTypeProfile::AccumulationDimension220,
-                        TargetInput::checked,
-                    )
-                });
-                field.references.retain(|reference| {
-                    let member = (reference.kind, reference.name.clone());
-                    valid.as_ref().map_or_else(
-                        || context.targets.contains(&member),
-                        |checked| checked.contains_key(&member),
-                    )
-                });
-                field.writable &= !field.references.is_empty();
-            }
+        configure_fields(&mut fields, context.as_ref());
+        // An unsupported additional kind must not change existing register replies.
+        if kinds.len() > 1 {
+            fields.retain(|field| field.kind != CreationKind::Attribute || field.writable);
         }
         let languages = self.creation_languages()?;
         self.verify_source(&self.source.root().id().clone())?;
@@ -436,12 +531,12 @@ impl ProjectSession {
         ))
     }
 
-    // Only the first live posting-enabled recorder is required. Its exact identity
-    // and bytes travel with a dimension preview, even if another recorder exists.
     fn accumulation_sources(
         &self,
         name: &str,
         dimension: bool,
+        peers: Option<attribute::Peers<'_>>,
+        enumerate: bool,
         proposed: Option<&CreationIdentity>,
     ) -> Option<Result<Context, CreationError>> {
         let path = self.source.descriptor();
@@ -461,45 +556,122 @@ impl ProjectSession {
         if !declared_once(children, "AccumulationRegister", name) {
             return None;
         }
-        let mut dimension = dimension
+        let mut qualified = (dimension || peers.is_some())
             && identity(config).is_some()
             && !has_borrowed_identity(config)
             && dimension_namespaces(root)
             && self.exact_descriptor(path);
         let target = format!("AccumulationRegister.{name}");
-        let (recorder, checked) = children
+        let kind = if peers.is_some() {
+            CreationKind::Attribute
+        } else {
+            CreationKind::Dimension
+        };
+        let first = self.first_recorder(children, &target, &mut qualified, proposed, kind)?;
+        let first = match first {
+            Ok(recorder) => recorder,
+            Err(error) => return Some(Err(error)),
+        };
+        if qualified
+            && let Some(id) = proposed
+            && let Err(error) = id.validate(kind, &document)
+        {
+            return Some(Err(error));
+        }
+        let pair = peers
+            .filter(|_| {
+                qualified
+                    && one(properties, MD, "Name").and_then(scalar)
+                        == Some(self.source.root().name())
+                    && attribute::declarations(children)
+            })
+            .and_then(|mut peers| {
+                let second = attribute::second_name(children, &first.source.member.1)?;
+                let mut ids = first
+                    .attribute_ids?
+                    .into_iter()
+                    .chain(attribute::descriptor(config)?);
+                ids.all(|id| peers.ids.insert(id))
+                    .then_some((peers, second))
+            });
+        let declarations = if qualified {
+            dimension_targets(children)
+        } else {
+            BTreeSet::new()
+        };
+        let mut context = Context::default();
+        context.sources.files.insert(
+            self.source.root().id().clone(),
+            (path.to_owned(), snapshot(&input)),
+        );
+        context.retain_source(first.source);
+        let mut eligible = None;
+        if let Some((mut peers, second)) = pair
+            && declarations.iter().any(|(kind, name)| {
+                *kind == MetadataKind::Enum && peers.prior.is_none_or(|prior| name == prior)
+            })
+        {
+            match self.second_recorder(second, &target, &mut peers.ids, proposed) {
+                Some(Ok(source)) => {
+                    context.retain_source(source);
+                    eligible = Some(peers);
+                }
+                Some(Err(error)) => return Some(Err(error)),
+                None => (),
+            }
+        }
+        if let Err(error) = self.accumulation_choices(
+            &mut context,
+            declarations,
+            dimension,
+            eligible,
+            enumerate,
+            proposed,
+        ) {
+            return Some(Err(error));
+        }
+        Some(Ok(context))
+    }
+
+    // The first live link remains sufficient for the legacy fields. A second
+    // document must never hide a malformed link or a collision in the first.
+    fn first_recorder(
+        &self,
+        children: Node<'_, '_>,
+        target: &str,
+        qualified: &mut bool,
+        proposed: Option<&CreationIdentity>,
+        kind: CreationKind,
+    ) -> Option<Result<Recorder, CreationError>> {
+        children
             .children()
             .filter(|node| node.has_tag_name((MD, "Document")))
             .filter_map(scalar)
             .find_map(|name| {
                 let source = self.read_reference_target(MetadataKind::Document, name, None)?;
-                if !may_record(&source.input, &target) {
+                if !may_record(&source.input, target) {
                     return None;
                 }
                 let Ok(doc) = reference_descriptor(&source.input, &source.path, &source.id) else {
-                    dimension = false;
+                    *qualified = false;
                     return None;
                 };
                 let item = one(doc.root_element(), MD, "Document")?;
                 let properties = one(item, MD, "Properties")?;
-                let records = document_records_register(&doc, name, &target);
-                let valid = records
+                let valid = document_records_register(&doc, name, target)
                     && !has_borrowed_identity(properties)
                     && identity(item).is_some()
                     && declared_once(children, "Document", name);
-                // Only a correctly qualified Deny makes this link irrelevant.
-                // A shadowed Posting or RegisterRecords must not let a second
-                // recorder hide the invalid first one.
-                if dimension
+                if *qualified
                     && one(properties, MD, "Posting").and_then(scalar) != Some("Deny")
                     && properties.children().any(|list| {
                         list.has_tag_name("RegisterRecords")
                             && list
                                 .children()
-                                .any(|entry| entry.is_element() && entry.text() == Some(&target))
+                                .any(|entry| entry.is_element() && entry.text() == Some(target))
                     })
                 {
-                    dimension = valid
+                    *qualified = valid
                         && !has_borrowed_identity(item)
                         && dimension_namespaces(doc.root_element())
                         && self.exact_descriptor(&source.path);
@@ -507,29 +679,127 @@ impl ProjectSession {
                 if !valid {
                     return None;
                 }
-                // Use the parsed dependencies that supplied the snapshots.
-                // A collision must fail the plan, never select the next recorder.
-                let checked = match proposed {
-                    Some(id) if dimension => id
-                        .validate(CreationKind::Dimension, &document)
-                        .and_then(|()| id.validate(CreationKind::Dimension, &doc)),
-                    _ => Ok(()),
+                if *qualified
+                    && let Some(id) = proposed
+                    && let Err(error) = id.validate(kind, &doc)
+                {
+                    return Some(Err(error));
+                }
+                let attribute_ids = if *qualified && kind == CreationKind::Attribute {
+                    attribute::recorder(item)
+                } else {
+                    None
                 };
-                Some(((source.id, (source.path, snapshot(&source.input))), checked))
-            })?;
-        let targets = if dimension {
-            dimension_targets(children)
+                Some(Ok(Recorder {
+                    source,
+                    attribute_ids,
+                }))
+            })
+    }
+
+    fn second_recorder(
+        &self,
+        name: &str,
+        target: &str,
+        reserved: &mut BTreeSet<String>,
+        proposed: Option<&CreationIdentity>,
+    ) -> Option<Result<TargetInput, CreationError>> {
+        let source = self.read_reference_target(
+            MetadataKind::Document,
+            name,
+            Some(DefinedTypeProfile::AccumulationAttribute220),
+        )?;
+        let doc = reference_descriptor(&source.input, &source.path, &source.id).ok()?;
+        let item = one(doc.root_element(), MD, "Document")?;
+        if !document_records_register(&doc, name, target)
+            || !attribute::recorder(item)?
+                .into_iter()
+                .all(|id| reserved.insert(id))
+        {
+            return None;
+        }
+        if let Some(id) = proposed
+            && let Err(error) = id.validate(CreationKind::Attribute, &doc)
+        {
+            return Some(Err(error));
+        }
+        Some(Ok(source))
+    }
+
+    fn accumulation_choices(
+        &self,
+        context: &mut Context,
+        mut declarations: BTreeSet<ReferenceMember>,
+        dimension: bool,
+        peers: Option<attribute::Peers<'_>>,
+        enumerate: bool,
+        proposed: Option<&CreationIdentity>,
+    ) -> Result<(), CreationError> {
+        if let Some(peers) = peers {
+            context.sources.attribute_ids = peers.ids;
+            context.attributes.extend(
+                declarations
+                    .iter()
+                    .filter(|(kind, name)| {
+                        *kind == MetadataKind::Enum && peers.prior.is_none_or(|prior| name == prior)
+                    })
+                    .cloned(),
+            );
+            let key = (MetadataKind::Catalog, peers.catalog.to_owned());
+            // The key may also be a dimension candidate. Inspect its bytes
+            // once, then omit that descriptor from the discovery batch.
+            if !context.attributes.is_empty()
+                && declarations.remove(&key)
+                && let Some(source) = self.read_reference_target(
+                    key.0,
+                    &key.1,
+                    Some(DefinedTypeProfile::AccumulationAttribute220),
+                )
+                && source.checked_key(proposed, dimension, context)?
+            {
+                context.retain_source(source);
+            } else {
+                context.attributes.clear();
+            }
+        }
+        if !dimension && context.attributes.is_empty() {
+            return Ok(());
+        }
+        if !enumerate {
+            // Direct plans validate just the selected enum using the bytes
+            // retained by direct_creation_sources.
+            if dimension {
+                context.targets.extend(declarations);
+            }
+            return Ok(());
+        }
+        let candidates = if dimension {
+            &declarations
         } else {
-            BTreeSet::new()
+            &context.attributes
         };
-        let sources = BTreeMap::from([
-            (
-                self.source.root().id().clone(),
-                (path.to_owned(), snapshot(&input)),
-            ),
-            recorder,
-        ]);
-        Some(checked.map(|()| Context { sources, targets }))
+        let profile = DefinedTypeProfile::AccumulationDimension220;
+        let valid = self.resolve_reference_targets(candidates, profile, |target, profile| {
+            let doc = reference_descriptor(&target.input, &target.path, &target.id).ok()?;
+            let root = doc.root_element();
+            let (kind, name) = &target.member;
+            super::checked_target(root, *kind, name, profile, &context.sources.attribute_ids)?;
+            Some(
+                context.attributes.contains(&target.member)
+                    && one(root, MD, "Enum")
+                        .and_then(|item| {
+                            attribute::enum_shape(item, &context.sources.attribute_ids)
+                        })
+                        .is_some(),
+            )
+        });
+        context
+            .attributes
+            .retain(|key| valid.get(key) == Some(&true));
+        if dimension {
+            context.targets.extend(valid.into_keys());
+        }
+        Ok(())
     }
 
     fn exact_descriptor(&self, path: &std::path::Path) -> bool {
@@ -571,6 +841,8 @@ fn declared_once(children: Node<'_, '_>, tag: &str, name: &str) -> bool {
     declarations.next().and_then(scalar) == Some(name) && declarations.next().is_none()
 }
 
+#[cfg(test)]
+mod attribute_tests;
 #[cfg(test)]
 mod enum_tests;
 

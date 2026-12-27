@@ -2,7 +2,7 @@
 
 mod defined_type;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -21,7 +21,12 @@ use crate::project::{
     source_lock::SourceLease,
 };
 
-type ProfileSources = BTreeMap<ObjectId, (PathBuf, String)>;
+#[derive(Default)]
+struct ProfileSources {
+    files: BTreeMap<ObjectId, (PathBuf, String)>,
+    // Only accumulation attributes require distinct identities across descriptors.
+    attribute_ids: BTreeSet<String>,
+}
 
 struct CreationDiscovery {
     schema: CreationSchema,
@@ -266,7 +271,7 @@ impl ProjectSession {
         owner: &ObjectId,
         include_defined_types: bool,
         requested_kind: Option<CreationKind>,
-        proposed: Option<&CreationIdentity>,
+        proposed: Option<(&CreationIdentity, &str)>,
     ) -> Result<CreationDiscovery, CreationError> {
         let object = self.reveal_declared_object(owner)?;
         let accumulation = object.kind == MetadataKind::AccumulationRegister;
@@ -360,7 +365,7 @@ impl ProjectSession {
         };
         Ok(CreationDiscovery {
             schema,
-            profile_sources: BTreeMap::new(),
+            profile_sources: ProfileSources::default(),
         })
     }
 
@@ -529,7 +534,7 @@ impl ProjectSession {
             &request.owner,
             false,
             Some(request.kind),
-            Some(&identity),
+            Some((&identity, &request.snapshot)),
         )?;
         if !schema.writable {
             return Err(EditError::ReadOnly.into());
@@ -584,21 +589,30 @@ impl ProjectSession {
             sources.extend(choice.targets.into_values());
             sources
         } else {
-            current.direct_creation_sources(&input, &schema.references, &mut prepared)?
+            current.direct_creation_sources(
+                &input,
+                &schema.references,
+                &mut prepared,
+                &profile_sources.attribute_ids,
+            )?
         };
-        if request.kind == CreationKind::Dimension && !profile_sources.is_empty() {
+        if matches!(
+            request.kind,
+            CreationKind::Dimension | CreationKind::Attribute
+        ) && !profile_sources.files.is_empty()
+        {
             let source =
                 std::fs::canonicalize(current.project().source()).map_err(EditError::Io)?;
             prepared.project_snapshot = Some(crate::project::metadata_edit::snapshot_bytes(
                 source.as_os_str().as_encoded_bytes(),
             ));
-            for (id, (_, hash)) in &profile_sources {
+            for (id, (_, hash)) in &profile_sources.files {
                 prepared
                     .reference_snapshots
                     .insert(id.clone(), hash.clone());
             }
         }
-        reference_sources.extend(profile_sources.into_values());
+        reference_sources.extend(profile_sources.files.into_values());
         Ok(CreationPlan {
             prepared,
             object_id,
@@ -613,10 +627,12 @@ impl ProjectSession {
             request.kind,
             CreationKind::Resource | CreationKind::Dimension
         ) || (request.kind == CreationKind::Attribute
-            && self
-                .objects
-                .get(&request.owner)
-                .is_some_and(|owner| owner.kind == MetadataKind::InformationRegister))
+            && self.objects.get(&request.owner).is_some_and(|owner| {
+                matches!(
+                    owner.kind,
+                    MetadataKind::InformationRegister | MetadataKind::AccumulationRegister
+                )
+            }))
     }
 
     fn creation_target_source(
@@ -624,7 +640,7 @@ impl ProjectSession {
         id: &ObjectId,
         profile: Option<defined_type::DefinedTypeProfile>,
     ) -> Result<(PathBuf, String), LoadError> {
-        if profile != Some(defined_type::DefinedTypeProfile::AccumulationDimension220) {
+        if !profile.is_some_and(defined_type::DefinedTypeProfile::exact_reference) {
             return metadata_parser::descriptor_source(&self.source, id)
                 .map(|(location, input)| (location.path, input));
         }
@@ -653,6 +669,7 @@ impl ProjectSession {
         owner_input: &str,
         references: &[CreationReference],
         prepared: &mut PreparedCreate,
+        attribute_ids: &BTreeSet<String>,
     ) -> Result<Vec<(PathBuf, String)>, CreationError> {
         let request = &prepared.request;
         let register_field = self.is_register_field_creation(request);
@@ -669,16 +686,20 @@ impl ProjectSession {
             };
             let unknown_reference = || CreationError::Invalid {
                 field: "types",
-                reason: "unknown_reference",
+                reason: if profile
+                    == Some(defined_type::DefinedTypeProfile::AccumulationAttribute220)
+                {
+                    "accumulation_attribute_reference"
+                } else {
+                    "unknown_reference"
+                },
             };
-            // Explicit dimension requests skip enumeration. Both an absent
+            // Explicit reference requests skip enumeration. Both an absent
             // descriptor and a different identity invalidate the chosen reference.
             let target_error = |error| match error {
                 WorkspaceError::Load(
                     LoadError::MissingDescriptor(_) | LoadError::ObjectNotFound(_),
-                ) if profile
-                    == Some(defined_type::DefinedTypeProfile::AccumulationDimension220) =>
-                {
+                ) if profile.is_some_and(defined_type::DefinedTypeProfile::exact_reference) => {
                     unknown_reference()
                 }
                 other => CreationError::from(other),
@@ -696,12 +717,13 @@ impl ProjectSession {
                             document.root_element(),
                             reference,
                             profile,
+                            attribute_ids,
                         )
                     })
             {
                 return Err(unknown_reference());
             }
-            if profile == Some(defined_type::DefinedTypeProfile::AccumulationDimension220) {
+            if profile.is_some_and(defined_type::DefinedTypeProfile::exact_reference) {
                 // A rebound plan must not give the new field an existing target UUID.
                 prepared.identity.validate(request.kind, &document)?;
             }

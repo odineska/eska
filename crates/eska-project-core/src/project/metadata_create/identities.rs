@@ -56,7 +56,9 @@ impl CreationIdentity {
         for node in input.descendants().filter(roxmltree::Node::is_element) {
             let existing = node.attribute("uuid").or_else(|| {
                 (node.tag_name().namespace() == Some(super::schema::XR)
-                    && matches!(node.tag_name().name(), "TypeId" | "ValueId"))
+                    && (matches!(node.tag_name().name(), "TypeId" | "ValueId")
+                        || (kind == CreationKind::Attribute
+                            && matches!(node.tag_name().name(), "ObjectId" | "ClassId"))))
                 .then(|| node.text())
                 .flatten()
             });

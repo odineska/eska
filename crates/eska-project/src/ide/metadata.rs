@@ -520,9 +520,10 @@ fn check_named_creation_versions(minor: u32, method: &str, args: &Value) -> Resu
     if minor < 132 {
         let register_attribute = |request: &Value| {
             request["kind"] == "attribute"
-                && request["owner"]
-                    .as_str()
-                    .is_some_and(|owner| owner.starts_with("information-register:"))
+                && request["owner"].as_str().is_some_and(|owner| {
+                    owner.starts_with("information-register:")
+                        || owner.starts_with("accumulation-register:")
+                })
         };
         if (method == "metadata/creationSchema" && register_attribute(args))
             || (matches!(method, "metadata/previewCreate" | "metadata/create")
@@ -704,6 +705,9 @@ fn constrain_creation_schema(result: &mut Value, minor: u32, writable: bool) {
         if let Some(options) = result["kindOptions"].as_array_mut() {
             for option in options {
                 option["writable"] = json!(false);
+                if let Some(fields) = option.as_object_mut() {
+                    fields.remove("requestSchemaPointer");
+                }
             }
         }
     }

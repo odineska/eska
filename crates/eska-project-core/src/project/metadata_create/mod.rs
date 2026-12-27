@@ -16,7 +16,7 @@ use super::{
 };
 
 pub(crate) use identities::allocate_uuid;
-pub(crate) use schema::{CORE, MD, XS};
+pub(crate) use schema::{CORE, MD, XS, accumulation_controls};
 pub use schema::{capabilities, kinds_for_owner, supported_owner_kinds};
 pub(crate) use xml::plan;
 
@@ -163,7 +163,7 @@ pub struct PreparedCreate {
     pub defined_type_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_type_target_snapshot: Option<String>,
-    /// A reviewed accumulation dimension may only be applied in the same source tree.
+    /// A reviewed accumulation reference field may only be applied in the same source tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_snapshot: Option<String>,
     /// Direct references, composite members and reviewed profile dependencies by logical ID.

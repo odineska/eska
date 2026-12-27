@@ -31,10 +31,20 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result["fieldCaptions"] = field_captions(
         labels,
         value.owner_kinds == [MetadataKind::AccumulationRegister],
-        value.kinds == [CreationKind::Dimension]
-            && value.owner_kinds == [MetadataKind::AccumulationRegister],
+        accumulation_reference(value).is_some(),
     );
     result
+}
+
+fn accumulation_reference(value: &CreationCapabilities) -> Option<CreationKind> {
+    match value.kinds.as_slice() {
+        [kind @ (CreationKind::Attribute | CreationKind::Dimension)]
+            if value.owner_kinds == [MetadataKind::AccumulationRegister] =>
+        {
+            Some(*kind)
+        }
+        _ => None,
+    }
 }
 
 fn field_captions(labels: &Labels, accumulation: bool, reference_only: bool) -> Value {
@@ -144,17 +154,22 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
         }
     }
     if value.writable
-        && value.capabilities.owner_kinds == [MetadataKind::AccumulationRegister]
-        && value.kinds == [CreationKind::Dimension]
+        && let Some(kind) = accumulation_reference(&value.capabilities)
     {
         let ids: Vec<_> = value.references.iter().map(|r| &r.object).collect();
-        result["requestSchemas"]["add"] = dimension_request(&value.owner, &value.snapshot, &ids);
+        result["requestSchemas"]["add"] =
+            reference_request(kind, &value.owner, &value.snapshot, &ids);
     }
     result
 }
 
 // Only live reference IDs from this field's type set enter the request schema.
-fn dimension_request(owner: &ObjectId, snapshot: &str, ids: &[&ObjectId]) -> Value {
+fn reference_request(
+    kind: CreationKind,
+    owner: &ObjectId,
+    snapshot: &str,
+    ids: &[&ObjectId],
+) -> Value {
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "type":"object","additionalProperties":false,"required":["schemaVersion","request"],
@@ -163,7 +178,7 @@ fn dimension_request(owner: &ObjectId, snapshot: &str, ids: &[&ObjectId]) -> Val
             "required":["owner","snapshot","kind","name","types"],
             "properties":{
                 "owner":{"const":owner},"snapshot":{"const":snapshot},
-                "kind":{"const":CreationKind::Dimension},"name":{"type":"string","minLength":1},
+                "kind":{"const":kind},"name":{"type":"string","minLength":1},
                 "comment":{"type":"string"},
                 "synonyms":{"type":"array","items":{"type":"object","additionalProperties":false,
                     "required":["language","content"],"properties":{"language":{"type":"string"},"content":{"type":"string"}}}},
@@ -208,7 +223,8 @@ pub fn register_schema(
     let accumulation = schema.fields.first().is_some_and(|field| {
         field.capabilities.owner_kinds == [MetadataKind::AccumulationRegister]
     });
-    let mut add = None;
+    let mut requests = serde_json::Map::new();
+    let mut links = Vec::new();
     for field in schema.fields {
         let mut ids = Vec::with_capacity(field.references.len());
         for reference in field.references {
@@ -221,12 +237,21 @@ pub fn register_schema(
                 });
             ids.push(reference.object);
         }
-        if accumulation && field.kind == CreationKind::Dimension && field.writable {
-            add = Some(dimension_request(
-                &schema.owner,
-                &schema.snapshot,
-                &ids.iter().collect::<Vec<_>>(),
-            ));
+        if field.writable
+            && let Some(kind) = accumulation_reference(&field.capabilities)
+        {
+            // Preserve the dimension contract at its original pointer.
+            let key = if kind == CreationKind::Attribute {
+                "addAttribute"
+            } else {
+                "add"
+            };
+            let choices: Vec<_> = ids.iter().collect();
+            requests.insert(
+                key.to_owned(),
+                reference_request(kind, &schema.owner, &schema.snapshot, &choices),
+            );
+            links.push((options.len(), key));
         }
         let mut types = labeled_capabilities(labels, &field.capabilities);
         if let Some(fields) = types.as_object_mut() {
@@ -249,6 +274,12 @@ pub fn register_schema(
         option["typeSet"] = json!(index);
         options.push(option);
     }
+    // Preserve the legacy response when add is the only possible route.
+    if requests.keys().any(|key| key != "add") {
+        for (index, key) in links {
+            options[index]["requestSchemaPointer"] = format!("/result/requestSchemas/{key}").into();
+        }
+    }
     let mut result = json!({
         "schemaVersion":1, "owner":schema.owner, "snapshot":schema.snapshot,
         "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels, accumulation, false),
@@ -256,8 +287,8 @@ pub fn register_schema(
         "writable":!available.is_empty(), "availableKinds":available,
         "kindOptions":options,
     });
-    if let Some(add) = add {
-        result["requestSchemas"]["add"] = add;
+    if !requests.is_empty() {
+        result["requestSchemas"] = Value::Object(requests);
     }
     result["typeSets"] = Value::Array(sets);
     result["referencesById"] = Value::Object(references);

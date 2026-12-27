@@ -26,7 +26,7 @@ pub(super) fn success(family: Family, apply: bool) -> Value {
             "schemaVersion":{"const":1},"valid":{"const":true},"changed":{"const":true},
             "objectId":{"type":"string"},"source":path(),"snapshot":{"type":"string"},"changes":changes(),
             "prepared":record(json!({
-                "request":record(json!({"owner":{"type":"string"},"kind":{"const":"dimension"},
+                "request":record(json!({"owner":{"type":"string"},"kind":{"enum":["dimension","attribute"]},
                     "snapshot":{"type":"string"},"name":{"type":"string"},"types":{"type":"array","minItems":1,"maxItems":1}})),
                 "identity":record(json!({"uuid":{"type":"string"}})),
                 "expectedOutputSnapshot":{"type":"string"},"projectSnapshot":{"type":"string"},

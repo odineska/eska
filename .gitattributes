@@ -12,3 +12,5 @@
 /tests/fixtures/accumulation-dimension/*.xml -text whitespace=cr-at-eol
 /tests/fixtures/accumulation-dimension/*.bsl -text whitespace=cr-at-eol
 /tests/fixtures/accumulation-dimension/eska.toml -text
+/tests/fixtures/accumulation-attribute/*.xml -text whitespace=cr-at-eol
+/tests/fixtures/accumulation-attribute/*.bsl -text whitespace=cr-at-eol

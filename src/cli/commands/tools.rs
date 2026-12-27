@@ -173,7 +173,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.create_schema",
-        description: "Inspect child creation choices and xmlContext. For an information register or accumulation register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. When requestSchemas.add is present, use metadata.add_preview for the accumulation dimension. Use metadata.object_schema for structural create requests.",
+        description: "Inspect child creation choices and xmlContext. For an information register or accumulation register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. For accumulation fields use metadata.add_preview with requestSchemas.add for an explicit kind. With allKinds use add for a dimension and addAttribute for an attribute. Use metadata.object_schema for structural create requests.",
         effect: "read",
         argv: &["metadata", "create-schema"],
         fields: &[
@@ -308,7 +308,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.preview,
-        description: "Preview a new accumulation register dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one reference ID offered by that dimension's schema. Stop if the schema is missing.",
+        description: "Preview a new accumulation register dimension or EnumRef attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Choose one reference ID from its requestSchemas.add. Stop if the schema is missing.",
         effect: "preview",
         argv: &["metadata", "add", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],
@@ -317,7 +317,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.apply,
-        description: "Add an accumulation register dimension in the same project using the full, unmodified metadata.add_preview response. Requires --allow-write and caller approval.",
+        description: "Add an accumulation register dimension or EnumRef attribute in the same project using the full, unmodified metadata.add_preview response. Requires --allow-write and caller approval.",
         effect: "write",
         argv: &["metadata", "add", "--plan=-", "--no-input"],
         fields: &[text("project", "project", false), body("plan")],
@@ -509,7 +509,7 @@ impl Tool {
                 ("plan", &input["plan"]["result"]["prepared"]["request"])
             };
             // Route only this operation. All profile and reference checks belong to add.
-            if request["kind"] != "dimension"
+            if !matches!(request["kind"].as_str(), Some("dimension" | "attribute"))
                 || !request["owner"].as_str().is_some_and(|owner| {
                     owner.starts_with("accumulation-register:") && !owner.contains('/')
                 })

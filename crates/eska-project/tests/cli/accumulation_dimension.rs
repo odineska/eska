@@ -9,7 +9,7 @@ use sample::{
     TARGET, TWO,
 };
 
-const PREVIEW: &[&str] = &[
+pub(super) const PREVIEW: &[&str] = &[
     "add",
     "--input",
     "-",
@@ -18,8 +18,8 @@ const PREVIEW: &[&str] = &[
     "--format",
     "json",
 ];
-const DIRECT: &[&str] = &["add", "--input", "-", "--no-input", "--format", "json"];
-const REVIEW: &[&str] = &[
+pub(super) const DIRECT: &[&str] = &["add", "--input", "-", "--no-input", "--format", "json"];
+pub(super) const REVIEW: &[&str] = &[
     "add",
     "--plan",
     "-",
@@ -28,7 +28,7 @@ const REVIEW: &[&str] = &[
     "--format",
     "json",
 ];
-const APPLY: &[&str] = &["add", "--plan", "-", "--no-input", "--format", "json"];
+pub(super) const APPLY: &[&str] = &["add", "--plan", "-", "--no-input", "--format", "json"];
 
 impl Profile {
     fn fixture(&self) -> TestDir {
@@ -149,7 +149,7 @@ fn check_creation(profile: &Profile) {
     profile.assert_files(&stand.0, Some(&expected));
 }
 
-fn check_default_resource(stand: &TestDir, owner: &str) {
+pub(super) fn check_default_resource(stand: &TestDir, owner: &str) {
     let default = json_output(
         stand,
         "ru",

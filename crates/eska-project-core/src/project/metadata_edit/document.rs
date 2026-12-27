@@ -549,14 +549,7 @@ impl EditingDocument<'_> {
         step: &FieldStep,
         fields: &mut Vec<EditableField>,
     ) {
-        // Changing a live register field type or its storage flags needs a migration.
-        if matches!(
-            class,
-            "AccumulationRegisterResource" | "AccumulationRegisterDimension"
-        ) && matches!(
-            node.tag_name().name(),
-            "Type" | "Indexing" | "FillChecking" | "DenyIncompleteValues" | "UseInTotals"
-        ) {
+        if schema::read_only_accumulation_property(class, node.tag_name().name()) {
             return;
         }
         if self.own_style_scalars && node.has_tag_name((schema::MD, "Value")) {

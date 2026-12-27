@@ -37,7 +37,10 @@ use template_payload::{
 // These fields require the typed register planner for both creation and copying.
 fn generic_child(owner: MetadataKind, kind: MetadataKind) -> bool {
     !(owner == MetadataKind::AccumulationRegister
-        && matches!(kind, MetadataKind::Resource | MetadataKind::Dimension))
+        && matches!(
+            kind,
+            MetadataKind::Resource | MetadataKind::Dimension | MetadataKind::Attribute
+        ))
 }
 
 impl ProjectSession {

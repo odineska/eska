@@ -73,7 +73,19 @@ pub fn plan_with_steps(
     {
         return Err(invalid("steps", "invalid_boundaries"));
     }
-    validate(input)?;
+    let original = validate(input)?;
+    if steps.is_empty()
+        && request.operations.len() > 1
+        && let Some(edit) = super::operations::visible_batch(&original, &request.operations)?
+    {
+        return Ok(FormChanges {
+            edit,
+            assigned_ids: Vec::new(),
+            removed: Vec::new(),
+            steps: Vec::new(),
+        });
+    }
+    drop(original);
     let mut output = input.to_owned();
     let mut assigned = Vec::new();
     let mut removed = Vec::new();
@@ -120,9 +132,10 @@ pub fn plan_with_steps(
     })
 }
 
-pub(super) fn validate(input: &str) -> Result<(), FormEditError> {
+pub(super) fn validate(input: &str) -> Result<Document<'_>, FormEditError> {
     let document = forms::parse_payload(input)?;
-    validate_document(&document)
+    validate_document(&document)?;
+    Ok(document)
 }
 
 pub(super) fn validate_document(document: &Document<'_>) -> Result<(), FormEditError> {

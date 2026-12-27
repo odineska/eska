@@ -224,6 +224,18 @@ pub(super) fn decimal(value: &str) -> bool {
     digits > 0 && dots <= 1
 }
 
+/// Type migration is unverified. Both the type-set editor and scalar traversal must skip it.
+pub(super) fn read_only_accumulation_property(class: &str, property: &str) -> bool {
+    match class {
+        "AccumulationRegisterAttribute" => property == "Type",
+        "AccumulationRegisterResource" | "AccumulationRegisterDimension" => matches!(
+            property,
+            "Type" | "Indexing" | "FillChecking" | "DenyIncompleteValues" | "UseInTotals"
+        ),
+        _ => false,
+    }
+}
+
 /// The XML tag of inline objects is less specific than their metadata class.
 pub(super) fn object_class(id: &ObjectId) -> String {
     let kinds: Vec<_> = id

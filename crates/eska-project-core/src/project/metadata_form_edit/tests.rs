@@ -1197,6 +1197,195 @@ fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
     assert!(same.is_empty());
 }
 
+fn visible_source(marker: &str) -> String {
+    source(&format!(
+        "<ChildItems xmlns:f='{FORM_NAMESPACE}'>\
+         <InputField name='Первое' id='1'><c:Visible>true</c:Visible>\
+         <f:Visible>true</f:Visible></InputField>\r\n<!--KEEP{marker}-->\r\n\
+         <InputField name='Второе' id='2'><Visible>false</Visible>\
+         <Enabled>true</Enabled></InputField></ChildItems>"
+    ))
+}
+
+fn visible(id: i64, value: &str) -> FormOperation {
+    FormOperation::SetProperty {
+        target: FormTarget::Element { id },
+        property: property("Visible", value),
+    }
+}
+
+#[test]
+fn visible_batch_uses_original_utf8_ranges_and_matches_sequential_bytes() {
+    use crate::project::metadata_parser::XML_ENVELOPE_CHECKS;
+
+    for (size, old, new) in [(4096, "true", "false"), (8 * 1024 * 1024, "false", "true")] {
+        let mut input = visible_source(&"x".repeat(size));
+        let first = input.find(">true</f:Visible>").unwrap() + 1;
+        let second = input.find(">false</Visible>").unwrap() + 1;
+        input.replace_range(second..second + 5, old);
+        let change = request(&input, vec![visible(2, new), visible(1, "false")]);
+        XML_ENVELOPE_CHECKS.set(0);
+        let (edit, assigned) = plan(&input, &change).unwrap();
+        // Both the form parser and the scalar patch parser check the XML envelope.
+        assert_eq!(XML_ENVELOPE_CHECKS.get(), 2);
+        assert_eq!(assigned, []);
+        let [left, right] = edit.replacements() else {
+            panic!("expected two independent replacements");
+        };
+        assert_eq!(left.range, first..first + 4);
+        assert_eq!(left.text, "false");
+        assert_eq!(right.range, second..second + old.len());
+        assert_eq!(right.text, new);
+        assert!(left.range.end < right.range.start);
+        let history = edit.history();
+        assert_eq!(history.bytes(), 18);
+        assert_eq!(history.replay(edit.output(), true).unwrap().output(), input);
+
+        // Explicit undo boundaries force the original, operation-by-operation planner.
+        XML_ENVELOPE_CHECKS.set(0);
+        let sequential = document::plan_with_steps(&input, &change, &[1, 2]).unwrap();
+        assert!(XML_ENVELOPE_CHECKS.get() > 2);
+        assert_eq!(sequential.steps.len(), 2);
+        assert!(edit.output().as_bytes() == sequential.edit.output().as_bytes());
+        assert_eq!(snapshot(edit.output()), snapshot(sequential.edit.output()));
+    }
+}
+
+#[test]
+fn visible_batch_preserves_no_ops_and_rejects_stale_sources() {
+    let input = visible_source("нет изменений").replace(">true</f:", ">&#116;rue</f:");
+    let change = request(&input, vec![visible(1, "true"), visible(2, "false")]);
+    let (edit, _) = plan(&input, &change).unwrap();
+    assert!(edit.is_empty());
+    assert_eq!(edit.output(), input);
+    assert!(matches!(
+        plan(&format!("{input}\n"), &change),
+        Err(FormEditError::Edit(EditError::Conflict))
+    ));
+    let change = request(&input, vec![visible(1, "true"), visible(2, "1")]);
+    let (edit, _) = plan(&input, &change).unwrap();
+    assert_eq!(edit.replacements().len(), 1);
+    assert_eq!(
+        edit.output(),
+        input.replace(">false</Visible>", ">1</Visible>")
+    );
+}
+
+#[test]
+fn visible_batch_keeps_sequential_edits_for_unproven_requests() {
+    let input = visible_source("");
+    let check = |xml: &str, operations: Vec<FormOperation>| {
+        let change = request(xml, operations);
+        let (edit, _) = plan(xml, &change).unwrap();
+        let steps = [change.operations.len()];
+        let sequential = document::plan_with_steps(xml, &change, &steps).unwrap();
+        assert_eq!(edit.output(), sequential.edit.output());
+        assert_eq!(edit.replacements(), sequential.edit.replacements());
+        assert_eq!(edit.replacements().len(), 1);
+        assert!(edit.replacements()[0].text.contains("KEEP"));
+    };
+    check(
+        &input,
+        vec![visible(1, "false"), visible(2, "true"), visible(1, "0")],
+    );
+    check(
+        &input,
+        vec![
+            visible(1, "false"),
+            FormOperation::SetProperty {
+                target: FormTarget::Element { id: 2 },
+                property: property("Enabled", "false"),
+            },
+        ],
+    );
+    let pair = || vec![visible(1, "false"), visible(2, "true")];
+    for other in [
+        "",
+        "<Visible/>",
+        "<Visible flag='1'>false</Visible>",
+        "<Visible><!--before-->false</Visible>",
+    ] {
+        check(&input.replace("<Visible>false</Visible>", other), pair());
+    }
+    let nested = source(
+        "<ChildItems><Table name='Таблица' id='1'><Visible>true</Visible><!--KEEP-->\
+         <ChildItems><InputField name='Поле' id='2'><Visible>false</Visible></InputField>\
+         </ChildItems></Table></ChildItems>",
+    );
+    check(&nested, pair());
+}
+
+#[test]
+fn visible_batch_keeps_domain_and_form_validation() {
+    let input = visible_source("");
+    let missing = request(&input, vec![visible(1, "false"), visible(3, "true")]);
+    assert!(matches!(
+        plan(&input, &missing),
+        Err(FormEditError::MissingTarget(FormTarget::Element { id: 3 }))
+    ));
+    let mut foreign = property("Visible", "false");
+    foreign.key.namespace = Some("urn:custom".to_owned());
+    let foreign = FormOperation::SetProperty {
+        target: FormTarget::Element { id: 1 },
+        property: foreign,
+    };
+    for (xml, operation, expected) in [
+        (input.clone(), visible(1, "perhaps"), "invalid_boolean"),
+        (input.clone(), foreign, "unverified_property"),
+        (
+            input.replace("</f:Visible>", "</f:Visible><Visible>0</Visible>"),
+            visible(1, "false"),
+            "duplicate_property",
+        ),
+        (
+            input.replace("id='2'", "id='1'"),
+            visible(1, "false"),
+            "ambiguous_structure",
+        ),
+    ] {
+        let change = request(&xml, vec![visible(2, "true"), operation]);
+        assert!(matches!(
+            plan(&xml, &change),
+            Err(FormEditError::Invalid { reason, .. }) if reason == expected
+        ));
+    }
+}
+
+#[test]
+fn visible_batch_keeps_scalar_decoding_and_ambiguity_checks() {
+    for content in [
+        "<![CDATA[false]]>",
+        "<![CDATA[fa]]><![CDATA[lse]]>",
+        "fa<!--split-->lse",
+        "<?keep value?>false",
+    ] {
+        let input = visible_source("").replace(">false</", &format!(">{content}</"));
+        let change = request(&input, vec![visible(1, "false"), visible(2, "true")]);
+        let sequential = document::plan_with_steps(&input, &change, &[2]);
+        match (plan(&input, &change), sequential) {
+            (Ok((edit, _)), Ok(reference)) => assert_eq!(edit.output(), reference.edit.output()),
+            (
+                Err(FormEditError::Edit(EditError::UnsupportedValue)),
+                Err(FormEditError::Edit(EditError::UnsupportedValue)),
+            ) => {}
+            _ => panic!("unexpected scalar result for {content}"),
+        }
+    }
+}
+
+#[test]
+fn visible_batch_cannot_hide_an_oversized_intermediate_form() {
+    use crate::project::forms::{FormParseError, MAX_FORM_BYTES};
+
+    let padding = MAX_FORM_BYTES - visible_source("").len();
+    let input = visible_source(&"x".repeat(padding));
+    let change = request(&input, vec![visible(1, "false"), visible(2, "true")]);
+    assert!(matches!(
+        plan(&input, &change),
+        Err(FormEditError::Parse(FormParseError::TooLarge))
+    ));
+}
+
 #[test]
 fn removal_checks_numeric_element_references() {
     let input = source(

@@ -245,48 +245,18 @@ pub(super) fn declaration(
     Ok(xml.value)
 }
 
-// Both native declarations share the same choice controls and nil bounds.
 fn accumulation_field(
     xml: &mut Xml<'_, '_>,
     md: &str,
     xsi: &str,
     kind: CreationKind,
 ) -> Result<(), EditError> {
-    for (key, value) in [
-        ("PasswordMode", "false"),
-        ("Format", ""),
-        ("EditFormat", ""),
-        ("ToolTip", ""),
-        ("MarkNegatives", "false"),
-        ("Mask", ""),
-        ("MultiLine", "false"),
-        ("ExtendedEdit", "false"),
-    ] {
-        xml.scalar(&format!("{md}{key}"), value)?;
-    }
-    for key in ["MinValue", "MaxValue"] {
-        xml.line(&format!(r#"<{md}{key} {xsi}nil="true"/>"#));
-    }
-    for (key, value) in [
-        ("FillChecking", "DontCheck"),
-        ("ChoiceFoldersAndItems", "Items"),
-        ("ChoiceParameterLinks", ""),
-        ("ChoiceParameters", ""),
-        ("QuickChoice", "Auto"),
-        ("CreateOnInput", "Auto"),
-        ("ChoiceForm", ""),
-        ("LinkByType", ""),
-        ("ChoiceHistoryOnInput", "Auto"),
-    ] {
-        xml.scalar(&format!("{md}{key}"), value)?;
-    }
-    if kind == CreationKind::Dimension {
-        xml.scalar(&format!("{md}DenyIncompleteValues"), "false")?;
-        xml.scalar(&format!("{md}Indexing"), "DontIndex")?;
-    }
-    xml.scalar(&format!("{md}FullTextSearch"), "Use")?;
-    if kind == CreationKind::Dimension {
-        xml.scalar(&format!("{md}UseInTotals"), "true")?;
+    for (key, value) in super::super::accumulation_controls(kind) {
+        if let Some(value) = value {
+            xml.scalar(&format!("{md}{key}"), value)?;
+        } else {
+            xml.line(&format!(r#"<{md}{key} {xsi}nil="true"/>"#));
+        }
     }
     Ok(())
 }

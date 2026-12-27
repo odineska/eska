@@ -230,11 +230,18 @@ fn insert(
         return Err(EditError::UnsupportedValue);
     }
     let tag = kind.metadata_kind().designer_tag();
+    // The first accumulation attribute includes a leading newline after
+    // the resource. Later attributes follow their last peer instead.
+    let after_resource = kind == CreationKind::Attribute
+        && container
+            .parent_element()
+            .is_some_and(|owner| owner.has_tag_name((MD, "AccumulationRegister")));
     let last = (!missing_group)
         .then(|| {
-            container
-                .children()
-                .rfind(|child| child.has_tag_name((MD, tag)))
+            container.children().rfind(|child| {
+                child.has_tag_name((MD, tag))
+                    || (after_resource && child.has_tag_name((MD, "Resource")))
+            })
         })
         .flatten();
     let anchor = last.or_else(|| {

@@ -14,6 +14,10 @@ const FIRST: &str = "b19378f4-1672-4f33-94f8-b9dca337e606";
 const SECOND: &str = "739c2f5b-4686-40d7-a0c3-eb8a5994b625";
 
 fn admits(input: &str) -> bool {
+    accepted(input, DefinedTypeProfile::AccumulationDimension220)
+}
+
+fn accepted(input: &str, profile: DefinedTypeProfile) -> bool {
     let kind = MetadataKind::Enum;
     TargetInput {
         member: (kind, NAME.to_owned()),
@@ -21,13 +25,17 @@ fn admits(input: &str) -> bool {
         path: "Enums/СостоянияПроверки.xml".into(),
         input: input.to_owned(),
     }
-    .valid(DefinedTypeProfile::AccumulationDimension220)
+    .valid(profile)
 }
 
 fn reject(from: &str, to: &str) {
     let changed = XML.replacen(from, to, 1);
     assert_ne!(XML, changed, "{from}");
     assert!(!admits(&changed), "{from} -> {to}");
+    assert!(!accepted(
+        &changed,
+        DefinedTypeProfile::AccumulationAttribute220
+    ));
 }
 
 #[test]
@@ -177,7 +185,7 @@ fn enum_cardinality_is_nonempty_without_a_two_value_limit() {
 
     let start = XML.find("<EnumValue ").unwrap();
     let end = XML.find("</ChildObjects>").unwrap();
-    for count in [0, 1, 2, 11, 14] {
+    for count in [0, 1, 2, 3, 11, 14] {
         let mut xml = XML.to_owned();
         let mut values = String::new();
         for i in 0..count {
@@ -189,5 +197,10 @@ fn enum_cardinality_is_nonempty_without_a_two_value_limit() {
         }
         xml.replace_range(start..end, &values);
         assert_eq!(admits(&xml), count != 0, "{count}");
+        assert_eq!(
+            accepted(&xml, DefinedTypeProfile::AccumulationAttribute220),
+            count == 2,
+            "{count}"
+        );
     }
 }

@@ -88,6 +88,7 @@ pub(super) enum DefinedTypeProfile {
     Attribute220,
     AccumulationResource220,
     AccumulationDimension220,
+    AccumulationAttribute220,
     RegisterResource220,
     DirectRegisterResource220,
     RecorderResource220(RecorderPeriod, bool),
@@ -257,6 +258,7 @@ impl DefinedTypeProfile {
             self,
             Self::AccumulationResource220
                 | Self::AccumulationDimension220
+                | Self::AccumulationAttribute220
                 | Self::DirectRecorderDimension220
                 | Self::PeriodicAttribute220(PeriodicAttributeTypes {
                     named_catalog_pair: false,
@@ -359,6 +361,7 @@ impl DefinedTypeProfile {
             ],
             Self::PeriodicAttribute220(types) => types.direct_references,
             Self::AccumulationDimension220 => accumulation::DIMENSION_TARGETS,
+            Self::AccumulationAttribute220 => &[MetadataKind::Enum],
             Self::RecorderDimension220(_, true)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
@@ -384,11 +387,19 @@ impl DefinedTypeProfile {
         self.direct_reference_kinds().contains(&kind)
     }
 
+    pub(super) const fn exact_reference(self) -> bool {
+        matches!(
+            self,
+            Self::AccumulationDimension220 | Self::AccumulationAttribute220
+        )
+    }
+
     const fn xml_version(self) -> &'static str {
         match self {
             Self::Attribute220
             | Self::AccumulationResource220
             | Self::AccumulationDimension220
+            | Self::AccumulationAttribute220
             | Self::RegisterResource220
             | Self::DirectRegisterResource220
             | Self::RecorderResource220(..)
@@ -672,6 +683,9 @@ impl ProjectSession {
                         "string_length"
                     }
                 }
+                (Some(DefinedTypeProfile::AccumulationAttribute220), _) => {
+                    "accumulation_attribute_reference"
+                }
                 (Some(DefinedTypeProfile::AccumulationResource220), _)
                 | (
                     Some(DefinedTypeProfile::PeriodicAttribute220(_)),
@@ -903,7 +917,7 @@ impl TargetInput {
     fn checked(&self, profile: DefinedTypeProfile) -> Option<()> {
         let (kind, name) = &self.member;
         let doc = reference_descriptor(&self.input, &self.path, &self.id).ok()?;
-        checked_target(doc.root_element(), *kind, name, profile)
+        checked_target(doc.root_element(), *kind, name, profile, &BTreeSet::new())
     }
 }
 
@@ -912,10 +926,18 @@ pub(super) fn direct_field_target_valid(
     root: Node<'_, '_>,
     reference: &CreationReference,
     profile: Option<DefinedTypeProfile>,
+    attribute_ids: &BTreeSet<String>,
 ) -> bool {
     profile.is_some_and(|profile| {
         profile.supports_direct_field_reference(reference.kind)
-            && checked_target(root, reference.kind, &reference.name, profile).is_some()
+            && checked_target(
+                root,
+                reference.kind,
+                &reference.name,
+                profile,
+                attribute_ids,
+            )
+            .is_some()
     })
 }
 
@@ -924,6 +946,7 @@ fn checked_target(
     kind: MetadataKind,
     name: &str,
     profile: DefinedTypeProfile,
+    attribute_ids: &BTreeSet<String>,
 ) -> Option<()> {
     if root.attribute("version") != Some(profile.xml_version()) {
         return None;
@@ -933,10 +956,17 @@ fn checked_target(
     if scalar(one(properties, MD, "Name")?)? != name || has_borrowed_identity(properties) {
         return None;
     }
-    if profile == DefinedTypeProfile::AccumulationDimension220 {
+    if profile.exact_reference() {
         match kind {
-            MetadataKind::Catalog => accumulation::catalog(item, properties, name)?,
-            MetadataKind::Enum => accumulation::enumeration(item, name)?,
+            MetadataKind::Catalog if profile == DefinedTypeProfile::AccumulationDimension220 => {
+                accumulation::catalog(item, properties, name, true)?;
+            }
+            MetadataKind::Enum => {
+                accumulation::enumeration(item, name)?;
+                if profile == DefinedTypeProfile::AccumulationAttribute220 {
+                    accumulation::attribute::enum_shape(item, attribute_ids)?;
+                }
+            }
             _ => return None,
         }
     }
@@ -1383,6 +1413,7 @@ fn reference_members<'a>(
         }
         DefinedTypeProfile::AccumulationResource220
         | DefinedTypeProfile::AccumulationDimension220
+        | DefinedTypeProfile::AccumulationAttribute220
         | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
             named_catalog_pair: false,
@@ -2030,6 +2061,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
     match profile {
         DefinedTypeProfile::AccumulationResource220
         | DefinedTypeProfile::AccumulationDimension220
+        | DefinedTypeProfile::AccumulationAttribute220
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::IndependentRegisterResource222

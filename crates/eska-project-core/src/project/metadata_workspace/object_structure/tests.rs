@@ -448,9 +448,7 @@ fn structural_mutations_share_reserved_names_and_attribute_table_namespace() {
     }
 }
 
-#[test]
-fn accumulation_fields_block_generic_creation_and_copy_but_keep_name_guards() {
-    use crate::project::{metadata_rename::NameError, metadata_workspace::RenameError};
+fn accumulation_field_stand() -> (Stand, String) {
     let stand = Stand::new();
     stand.write(
         "Configuration.xml",
@@ -467,16 +465,28 @@ fn accumulation_fields_block_generic_creation_and_copy_but_keep_name_guards() {
         "Sales",
         2,
         "<RegisterType>Turnovers</RegisterType>",
-        r#"<Resource uuid="00000000-0000-4000-8000-000000000003"><Properties><Name>Amount</Name></Properties></Resource><Dimension uuid="00000000-0000-4000-8000-000000000004"><Properties><Name>ProbeKey</Name></Properties></Dimension>"#,
+        concat!(
+            r#"<Resource uuid="00000000-0000-4000-8000-000000000003"><Properties><Name>Amount</Name></Properties></Resource>"#,
+            r#"<Attribute uuid="00000000-0000-4000-8000-000000000005"><Properties><Name>PriorState</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Прежнее состояние</v8:content></v8:item></Synonym><Comment>keep legacy attribute</Comment><Type xmlns:xs="http://www.w3.org/2001/XMLSchema"><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>30</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><FillChecking>DontCheck</FillChecking><Indexing>DontIndex</Indexing></Properties></Attribute>"#,
+            r#"<Dimension uuid="00000000-0000-4000-8000-000000000004"><Properties><Name>ProbeKey</Name></Properties></Dimension>"#,
+        ),
     );
     let path = "AccumulationRegisters/Sales.xml";
     stand.write(path, &register);
+    (stand, register)
+}
+
+#[test]
+fn accumulation_fields_block_generic_creation_and_copy_but_keep_name_guards() {
+    use crate::project::{metadata_rename::NameError, metadata_workspace::RenameError};
+    let (stand, register) = accumulation_field_stand();
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
     for (kind, name, reserved) in [
         (MetadataKind::Resource, "Amount", "Регистратор"),
         (MetadataKind::Dimension, "ProbeKey", "Period"),
+        (MetadataKind::Attribute, "PriorState", "Period"),
     ] {
         let source = id(kind, name, Some(&owner));
         assert!(
@@ -486,9 +496,14 @@ fn accumulation_fields_block_generic_creation_and_copy_but_keep_name_guards() {
                 .kinds
                 .contains(&kind)
         );
+        let mut from_template = create_request(kind, "Other", Some(owner.clone()));
+        if let ObjectRequest::Create { template, .. } = &mut from_template {
+            *template = Some(source.clone());
+        }
         for request in [
             create_request(kind, "Other", Some(owner.clone())),
             copy_request(source.clone(), "Other"),
+            from_template,
         ] {
             assert!(matches!(
                 project.preview_object(&request),
@@ -500,24 +515,264 @@ fn accumulation_fields_block_generic_creation_and_copy_but_keep_name_guards() {
                 identities: BTreeMap::new(),
                 expected_output_snapshot: String::new(),
             };
-            assert!(project.apply_object(&forged).is_err());
+            let forged: PreparedObject =
+                serde_json::from_value(serde_json::to_value(forged).unwrap()).unwrap();
+            assert!(matches!(
+                project.preview_prepared_object(&forged),
+                Err(ObjectError::Unsupported(rejected)) if rejected == kind
+            ));
+            assert!(matches!(
+                project.apply_object(&forged),
+                Err(ObjectError::Unsupported(rejected)) if rejected == kind
+            ));
         }
         assert!(matches!(
             project.preview_rename(&source, reserved),
             Err(RenameError::Name(NameError::ReservedProperty))
         ));
+        let collision = if kind == MetadataKind::Resource {
+            "probekey"
+        } else {
+            "amount"
+        };
         assert!(matches!(
-            project.preview_object(&create_request(
-                MetadataKind::Attribute,
-                &name.to_lowercase(),
-                Some(owner.clone())
-            )),
-            Err(ObjectError::Collision(_))
+            project.preview_rename(&source, collision),
+            Err(RenameError::Collision(_))
         ));
     }
     assert_eq!(
-        fs::read_to_string(stand.source().join(path)).unwrap(),
+        fs::read_to_string(stand.source().join("AccumulationRegisters/Sales.xml")).unwrap(),
         register
+    );
+}
+
+#[test]
+fn accumulation_generic_guard_preserves_existing_attribute_editing_and_undo() {
+    use crate::project::metadata_edit::PropertyChange;
+
+    let (stand, register) = accumulation_field_stand();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
+    let attribute = id(MetadataKind::Attribute, "PriorState", Some(&owner));
+    let editing = project.property_editing(&attribute).unwrap();
+    assert!(editing.writable);
+    for name in ["Synonym", "Comment", "FillChecking", "Indexing"] {
+        assert!(
+            editing
+                .properties
+                .fields
+                .iter()
+                .any(|field| field.path[0].key.name == name),
+            "existing {name} editing must remain available"
+        );
+    }
+    assert!(
+        editing
+            .properties
+            .read_only_properties
+            .iter()
+            .any(|property| property.key.name == "Type")
+    );
+    // The whole type, its members and string qualifiers share the same root.
+    assert!(
+        !editing
+            .properties
+            .fields
+            .iter()
+            .any(|field| field.path[0].key.name == "Type")
+    );
+    let comment = editing
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key.name == "Comment")
+        .unwrap()
+        .path
+        .clone();
+    let path = stand.source().join("AccumulationRegisters/Sales.xml");
+    let generation = project.generation();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    project
+        .update_property(
+            &attribute,
+            &editing.properties.snapshot,
+            editing.context_snapshot.as_deref(),
+            &comment,
+            &PropertyChange::Text {
+                value: "keep legacy attribute".to_owned(),
+            },
+        )
+        .unwrap();
+    assert_eq!(project.generation(), generation);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::read_to_string(&path).unwrap(), register);
+    assert!(project.property_editing(&attribute).unwrap().undo.is_none());
+    project
+        .update_property(
+            &attribute,
+            &editing.properties.snapshot,
+            editing.context_snapshot.as_deref(),
+            &comment,
+            &PropertyChange::Text {
+                value: "updated legacy comment".to_owned(),
+            },
+        )
+        .unwrap();
+    let updated = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        updated,
+        register.replace("keep legacy attribute", "updated legacy comment")
+    );
+    // A rejected structural request must not discard unrelated scalar history.
+    assert!(matches!(
+        project.preview_object(&create_request(
+            MetadataKind::Attribute,
+            "Other",
+            Some(owner)
+        )),
+        Err(ObjectError::Unsupported(MetadataKind::Attribute))
+    ));
+    for (undo, expected) in [(true, &register), (false, &updated)] {
+        let now = project.property_editing(&attribute).unwrap();
+        project
+            .undo_property(&attribute, &now.properties.snapshot, None, undo)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), *expected);
+    }
+}
+
+#[test]
+fn accumulation_attribute_flags_and_synonym_preserve_the_string_type() {
+    use crate::project::metadata_edit::PropertyChange;
+
+    let (stand, register) = accumulation_field_stand();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
+    let attribute = id(MetadataKind::Attribute, "PriorState", Some(&owner));
+    let file = stand.source().join("AccumulationRegisters/Sales.xml");
+    for (name, before, after) in [
+        ("Indexing", "DontIndex", "Index"),
+        ("FillChecking", "DontCheck", "ShowError"),
+        ("Synonym", "Прежнее состояние", "Состояние до записи"),
+    ] {
+        let editing = project.property_editing(&attribute).unwrap();
+        let field = editing
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.path[0].key.name == name)
+            .unwrap();
+        assert_eq!(field.value, before);
+        if name == "Synonym" {
+            assert_eq!(field.language.as_deref(), Some("ru"));
+        }
+        let expected = register.replace(before, after);
+        let change = PropertyChange::Text {
+            value: after.to_owned(),
+        };
+        let snapshot = &editing.properties.snapshot;
+        let generation = project.generation();
+        let plan = project
+            .preview_property(&attribute, snapshot, None, &field.path, &change)
+            .unwrap();
+        assert_eq!(plan.files().count(), 1);
+        assert_eq!(plan.replacements().len(), 1);
+        assert_eq!(plan.output(), expected);
+        assert_eq!(project.generation(), generation);
+        assert_eq!(fs::read_to_string(&file).unwrap(), register);
+        project
+            .update_property(&attribute, snapshot, None, &field.path, &change)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+        let updated = project.property_editing(&attribute).unwrap();
+        project
+            .undo_property(&attribute, &updated.properties.snapshot, None, true)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), register);
+    }
+}
+
+#[test]
+fn accumulation_attribute_cannot_insert_a_missing_type() {
+    use crate::project::{
+        metadata_edit::{FieldStep, PropertyChange},
+        metadata_model::PropertyKey,
+        metadata_workspace::PropertyEditError,
+    };
+
+    let (stand, mut register) = accumulation_field_stand();
+    let start = register.find("<Type ").unwrap();
+    let end = register.find("</Type>").unwrap() + "</Type>".len();
+    register.replace_range(start..end, "");
+    let file = stand.source().join("AccumulationRegisters/Sales.xml");
+    fs::write(&file, &register).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
+    let attribute = id(MetadataKind::Attribute, "PriorState", Some(&owner));
+    let editing = project.property_editing(&attribute).unwrap();
+    assert!(editing.writable);
+    let path = [FieldStep {
+        key: PropertyKey {
+            namespace: Some(xml::MD.to_owned()),
+            name: "Type".to_owned(),
+        },
+        occurrence: 0,
+    }];
+    let change = PropertyChange::Types {
+        keys: vec![PropertyKey {
+            namespace: Some("http://www.w3.org/2001/XMLSchema".to_owned()),
+            name: "boolean".to_owned(),
+        }],
+    };
+    let snapshot = &editing.properties.snapshot;
+    assert!(matches!(
+        project.property_type_choices(&attribute, &path),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
+    assert!(matches!(
+        project.preview_property(&attribute, snapshot, None, &path, &change),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
+    assert!(matches!(
+        project.update_property(&attribute, snapshot, None, &path, &change),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), register);
+    assert!(project.property_editing(&attribute).unwrap().undo.is_none());
+}
+
+#[test]
+fn accumulation_generic_guard_keeps_information_register_attribute_creation_and_copy() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = create_with_properties(
+        project,
+        MetadataKind::InformationRegister,
+        "Records",
+        None,
+        &[],
+    );
+    assert!(
+        project
+            .object_schema(Some(&owner))
+            .unwrap()
+            .kinds
+            .contains(&MetadataKind::Attribute)
+    );
+    let attribute =
+        create_with_properties(project, MetadataKind::Attribute, "State", Some(&owner), &[]);
+    let plan = project
+        .preview_object(&copy_request(attribute, "OtherState"))
+        .unwrap();
+    project.preview_prepared_object(&plan.prepared).unwrap();
+    let result = project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(
+        result.object_id,
+        Some(id(MetadataKind::Attribute, "OtherState", Some(&owner)))
     );
 }
 
@@ -528,11 +783,6 @@ fn owner_fields_reserve_disabled_standard_fields() {
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     for (owner_kind, field_kind, name) in [
-        (
-            MetadataKind::AccumulationRegister,
-            MetadataKind::Attribute,
-            "Period",
-        ),
         (
             MetadataKind::InformationRegister,
             MetadataKind::Resource,

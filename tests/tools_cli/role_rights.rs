@@ -118,13 +118,40 @@ fn reviewed_apply(root: &Path, input: &Value, preview: &Value) -> Value {
     result
 }
 
+// Keep the original audit bytes for the legacy executable. Only three descriptions
+// and the add preview's kind constraint changed after the role contract was frozen.
+fn expected_pre_role_tools() -> String {
+    let mut expected =
+        include_str!("../fixtures/role-rights-discovery/legacy-tools.json").to_owned();
+    for (old, new) in [
+        (
+            "When requestSchemas.add is present, use metadata.add_preview for the accumulation dimension.",
+            "For accumulation fields use metadata.add_preview with requestSchemas.add for an explicit kind. With allKinds use add for a dimension and addAttribute for an attribute.",
+        ),
+        (
+            "dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one reference ID offered by that dimension's schema.",
+            "dimension or EnumRef attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Choose one reference ID from its requestSchemas.add.",
+        ),
+        (
+            "dimension in the same project",
+            "dimension or EnumRef attribute in the same project",
+        ),
+        (
+            r#""kind":{"const":"dimension"}"#,
+            r#""kind":{"enum":["dimension","attribute"]}"#,
+        ),
+    ] {
+        assert_eq!(expected.matches(old).count(), 1);
+        expected = expected.replace(old, new);
+    }
+    expected
+}
+
 #[test]
 fn discovery_preserves_every_legacy_descriptor_and_publishes_the_contract_in_both_locales() {
     let root = Path::new("not-a-project");
-    let legacy: Value = serde_json::from_str(include_str!(
-        "../fixtures/role-rights-discovery/legacy-tools.json"
-    ))
-    .unwrap();
+    let baseline = expected_pre_role_tools();
+    let legacy: Value = serde_json::from_str(&baseline).unwrap();
     // The frozen proposal adds the actual common object publication error to apply outcomes.
     let contract: Value = serde_json::from_str(include_str!(
         "../fixtures/role-rights-discovery/contract.json"
@@ -135,7 +162,6 @@ fn discovery_preserves_every_legacy_descriptor_and_publishes_the_contract_in_bot
         current,
         call(root, &["list", "--lang", "ru-RU"], None, true)
     );
-    let baseline = include_str!("../fixtures/role-rights-discovery/legacy-tools.json");
     let (prefix, suffix) = baseline.rsplit_once("],\"transport\"").unwrap();
     for locale in ["ru-RU", "en-US"] {
         let output = Command::new(env!("CARGO_BIN_EXE_eska"))

@@ -23,6 +23,7 @@
 | `metadata.create_preview` | `metadata.object_schema` → `/result/requestSchemas/create` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.create_preview` для `create-document-form` | `metadata.object_schema` → `/result/requestSchemas/create-document-form` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.create_preview` для `create-module` | `metadata.object_schema` → `/result/requestSchemas/create-module` | `metadata.create_apply` | `plan` со всем ответом preview |
+| `metadata.add_preview` для [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления) | `metadata.create_schema` с `kind: "attribute"` → `/result/requestSchemas/add`, с `allKinds: true` → `/result/requestSchemas/addAttribute` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.add_preview` для [измерения регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.form_preview` | `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
 | `metadata.property_preview` | `metadata.inspect` → `/result/editing/requestSchemas/change` | `metadata.property_apply` | `request` из исходных аргументов preview |
@@ -42,6 +43,13 @@
    `parent`. В `discoveryFromByOperation.create-module` указан источник ролей
    `result.moduleRoles`. Проверьте роль там, даже если в `operations` нет
    `create-module`. При отсутствии схемы или роли остановитесь.
+   Для `metadata.add_preview` после `allKinds: true` используйте
+   `result.kindOptions[].requestSchemaPointer` выбранного доступного вида.
+   Сверьте `kind.const`, `owner.const` и `snapshot.const` в
+   `properties.request.properties` с видом, владельцем и снимком ответа,
+   а `types.items.properties.object.enum` — с `typeSets[typeSet].referenceIds`.
+   Если указателя нет, запросите явный `kind` и проверьте `requestSchemas.add`
+   в этом ответе. При отсутствии схемы или несовпадении вида остановитесь.
    Здесь и далее пути вида `/result/…` — JSON Pointer. Проверьте доступность
    операции в этом проекте. Для формы и свойства проверьте `writable`, для
    [поля свойства](metadata-editing.md#как-собрать-запрос-из-discovery) также

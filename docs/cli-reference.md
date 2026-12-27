@@ -57,7 +57,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
 | Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
 | Изменить форму | `metadata.form_schema`, `metadata.form_properties` | `metadata.form_preview` | `metadata.form_apply` |
-| Добавить [измерение регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` | `metadata.add_preview` | `metadata.add_apply` |
+| Добавить [измерение](metadata-creation.md#измерение-регистра-накопления) или [реквизит регистра накопления](metadata-creation.md#реквизит-регистра-накопления) | `metadata.create_schema` | `metadata.add_preview` | `metadata.add_apply` |
 | Узнать варианты для `metadata add` | `metadata.create_schema` | — | — |
 | Создать каркас конфигурации | — | — | `project.new` |
 
@@ -128,8 +128,8 @@ Tools возвращает `invalid_backend_response`, при превышени
 `component_output_too_large`. Повтора с полной схемой нет.
 
 `metadata.create_schema` требует `owner` и описывает дочерние элементы.
-Для нового измерения регистра накопления проверьте наличие
-`result.requestSchemas.add`. Для остальных дочерних элементов используйте
+Для нового измерения или [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления)
+укажите `kind` и проверьте наличие `result.requestSchemas.add`. Для остальных дочерних элементов используйте
 `metadata add` в CLI. Команды `copy` и `delete` также доступны через CLI. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
 
 ### Обычные команды
@@ -733,7 +733,7 @@ Usage: eska metadata create-schema [OPTIONS]
 
 Options:
       --all-kinds              Показать виды полей и ограничения типов для регистра сведений или регистра накопления («Остатки» или «Обороты»). Без этого флага и --kind возвращается только ресурс
-      --kind <KIND>            Один вид элемента для --owner. Для измерения регистра накопления («Остатки» или «Обороты») выберите dimension и одну из предложенных схемой ссылок. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
+      --kind <KIND>            Один вид элемента для --owner. Для dimension или attribute регистра накопления выберите одну ссылку из схемы этого вида. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть, регистр сведений или накопления)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
@@ -2597,7 +2597,7 @@ Usage: eska-project metadata create-schema [OPTIONS]
 
 Options:
       --all-kinds              Показать виды полей и ограничения типов для регистра сведений или регистра накопления («Остатки» или «Обороты»). Без этого флага и --kind возвращается только ресурс
-      --kind <KIND>            Один вид элемента для --owner. Для измерения регистра накопления («Остатки» или «Обороты») выберите dimension и одну из предложенных схемой ссылок. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
+      --kind <KIND>            Один вид элемента для --owner. Для dimension или attribute регистра накопления выберите одну ссылку из схемы этого вида. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть, регистр сведений или накопления)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]

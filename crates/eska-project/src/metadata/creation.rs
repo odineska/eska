@@ -111,18 +111,19 @@ fn add(
 ) -> Result<Value, Value> {
     if let Some(path) = &args.plan {
         let (prepared, reviewed) = read_plan(path)?;
-        let dimension = prepared.project_snapshot.is_some()
+        let exact_plan = prepared.project_snapshot.is_some()
             || reviewed["objectId"].as_str().is_some_and(|id| {
-                id.starts_with("accumulation-register:") && id.contains("/dimension:")
+                id.starts_with("accumulation-register:")
+                    && (id.contains("/dimension:") || id.contains("/attribute:"))
             });
-        if dimension || args.dry_run {
-            // Match the reviewed path and diff as well as the prepared dimension.
+        if exact_plan || args.dry_run {
+            // Match the reviewed path and diff as well as the prepared reference field.
             // Publication repeats semantic validation under the write guard.
             let rebuilt = project
                 .preview_prepared_create(&prepared)
                 .map(|plan| shared::plan(&plan))
                 .map_err(shared::failure)?;
-            if dimension && rebuilt != reviewed {
+            if exact_plan && rebuilt != reviewed {
                 return Err(input_error("plan", "invalid_result"));
             }
             if args.dry_run {
@@ -165,7 +166,9 @@ fn add(
         )?;
         // A register's attribute and resource can have different choices and defaults.
         // Preview still validates selected definitions without enumerating all targets.
-        let schema = if matches!(
+        let attribute = args.kind == Some(CreationKind::Attribute)
+            && owner.as_str().starts_with("accumulation-register:");
+        let typed = matches!(
             (args.kind, args.type_args.value_type.as_deref()),
             (Some(CreationKind::Dimension), Some("reference"))
                 | (_, Some("uuid" | "value-storage"))
@@ -173,7 +176,8 @@ fn add(
                     Some(CreationKind::Attribute),
                     Some("string" | "date" | "boolean" | "number")
                 )
-        ) {
+        );
+        let schema = if attribute || typed {
             let kind = args
                 .kind
                 .map(arguments::kind)
@@ -196,7 +200,11 @@ fn add(
         return Ok(shared::plan(&plan));
     }
     if !interactive && plan.prepared.project_snapshot.is_some() {
-        return Err(failure("creation_plan_required"));
+        let mut error = failure("creation_plan_required");
+        if request.kind == eska_project_core::project::metadata_create::CreationKind::Attribute {
+            error["details"]["kind"] = json!(request.kind);
+        }
+        return Err(error);
     }
     if interactive && !prompt::confirm(locale)? {
         return Err(failure("creation_cancelled"));
