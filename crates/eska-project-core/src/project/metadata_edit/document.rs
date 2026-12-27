@@ -4,7 +4,9 @@ use crate::project::metadata_edit::EditingProfile;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
-use super::{EditError, EditPlan, ScalarSchema, patch, schema, snapshot};
+use super::{
+    DocumentFailure, EditError, EditPlan, PropertyDiagnostic, ScalarSchema, patch, schema, snapshot,
+};
 use crate::project::{
     metadata_model::{ObjectId, PropertyKey},
     metadata_parser::{self, ParsedDescriptor, PropertiesMode},
@@ -318,11 +320,24 @@ impl EditingDocument<'_> {
         path: &[FieldStep],
         change: &PropertyChange,
     ) -> Result<EditPlan, EditError> {
-        if expected != snapshot(self.input) {
-            return Err(EditError::Conflict);
+        self.update_detailed(expected, path, change)
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn update_detailed(
+        &self,
+        expected: &str,
+        path: &[FieldStep],
+        change: &PropertyChange,
+    ) -> Result<EditPlan, DocumentFailure> {
+        let actual = snapshot(self.input);
+        if expected != actual {
+            return Err(DocumentFailure::Diagnosed(
+                PropertyDiagnostic::SourceSnapshotMismatch { actual },
+            ));
         }
         if path.is_empty() || path.len() > 64 {
-            return Err(EditError::UnsupportedValue);
+            return Err(EditError::UnsupportedValue.into());
         }
         let editing = self.inspect()?;
         let field = editing
@@ -355,17 +370,17 @@ impl EditingDocument<'_> {
         }
         let plan = match change {
             PropertyChange::AddChoiceLink { .. } | PropertyChange::RemoveChoiceLink { .. } => {
-                return Err(EditError::UnsupportedValue);
+                return Err(EditError::UnsupportedValue.into());
             }
             PropertyChange::Types { keys } => {
                 let ScalarSchema::Types { domain, .. } = &field.schema else {
-                    return Err(EditError::InvalidValue);
+                    return Err(EditError::InvalidValue.into());
                 };
                 super::type_sets::replace(self.input, node, *domain, keys)?
             }
             PropertyChange::References { values } => {
                 let ScalarSchema::References { domain, .. } = &field.schema else {
-                    return Err(EditError::InvalidValue);
+                    return Err(EditError::InvalidValue.into());
                 };
                 super::reference_lists::replace(self.input, node, domain, values)?
             }
@@ -404,6 +419,7 @@ impl EditingDocument<'_> {
             plan.output(),
         )?;
         self.finish_update(&parsed, node, &field.schema, plan)
+            .map_err(Into::into)
     }
 
     fn finish_update(
@@ -1113,4 +1129,79 @@ fn validate_change(field: &EditableField, change: &PropertyChange) -> Result<(),
         (schema, PropertyChange::Text { value }) => schema.validate(value)?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mismatch_preserves_the_compared_bytes_before_any_field_lookup() {
+        let id = ObjectId::from_parts(None, "document", "Sale");
+        let change = PropertyChange::Text {
+            value: "private".into(),
+        };
+        for (input, digest) in [
+            (
+                "\u{feff}<a/>\r\n",
+                "2f2e20fd9da88d93c748db85f605e52f73ecf5320639d496d5831e76591e8963",
+            ),
+            (
+                "\u{feff}<a/>\n",
+                "e41885dd7574ce55f70ed8bea61ba1ced33b0fd86f654c199d4c01f82cda5fcc",
+            ),
+            (
+                "\u{feff}<b/>\r\n",
+                "c85690f94733b84af119e6d7577d1aa7b762cfb9ec6df576a4eff168102fc635",
+            ),
+            (
+                "<a/>\r\n",
+                "a3ec3006fc6d55b53ad8440291b642bf29e5f173b1f79e6f11ab3b89d45103d5",
+            ),
+        ] {
+            let document = EditingDocument {
+                input,
+                id: &id,
+                parent: None,
+                predefined: false,
+                own_style_scalars: false,
+                profile: EditingProfile::Base,
+            };
+            let error = document.update_detailed("stale", &[], &change).unwrap_err();
+            assert!(matches!(&error, DocumentFailure::Diagnosed(
+                PropertyDiagnostic::SourceSnapshotMismatch { actual }
+            ) if actual == digest));
+            assert!(matches!(EditError::from(error), EditError::Conflict));
+            assert!(matches!(
+                document.update_detailed(digest, &[], &change),
+                Err(DocumentFailure::Other(EditError::UnsupportedValue))
+            ));
+        }
+    }
+
+    #[test]
+    fn reference_only_rejection_does_not_claim_that_the_key_is_unknown() {
+        let field = EditableField {
+            path: vec![],
+            value: String::new(),
+            language: None,
+            schema: ScalarSchema::DataType {
+                key: PropertyKey {
+                    namespace: Some(super::super::types::CFG.into()),
+                    name: "DocumentRef.Sale".into(),
+                },
+                reference_only: true,
+            },
+        };
+        let change = PropertyChange::DataType {
+            key: PropertyKey {
+                namespace: Some(schema::XS.into()),
+                name: "boolean".into(),
+            },
+        };
+        assert!(matches!(
+            validate_change(&field, &change),
+            Err(EditError::InvalidValue)
+        ));
+    }
 }

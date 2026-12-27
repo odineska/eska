@@ -846,7 +846,8 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
         {
             schema.remove("predefinedMoveAvailable");
         }
-        if minor < super::API_MINOR {
+        // The property field set is independent of subsequent error-only API additions.
+        if minor < 135 {
             super::editing::retain_legacy_fields(schema, minor);
         }
     }
@@ -900,9 +901,15 @@ fn metadata_request(
         | "metadata/propertyReferenceChoices"
         | "metadata/propertyValueChoices"
         | "metadata/previewProperty" => super::editing::query(labels, project, method, args, minor),
-        "metadata/updateProperty" | "metadata/undoProperty" => {
-            update_property(labels, session, state, project, method, args, events)
-        }
+        "metadata/updateProperty" | "metadata/undoProperty" => update_property(
+            labels,
+            session,
+            state,
+            project,
+            (method, args),
+            minor,
+            events,
+        ),
         "metadata/xdtoTypes" => {
             let id = params::decode(&args["objectId"])?;
             let info = project.xdto_types(&id).map_err(super::editing::failure)?;
@@ -1394,8 +1401,8 @@ fn update_property(
     session: &str,
     state: &mut ProjectState,
     project: &mut ProjectSession,
-    method: &str,
-    args: &Value,
+    (method, args): (&str, &Value),
+    minor: u32,
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     if state.event == u64::MAX {
@@ -1405,34 +1412,28 @@ fn update_property(
     let generation = project.generation();
     let result = if method == "metadata/updateProperty" {
         let request: super::editing::ChangeRequest = params::decode(args)?;
-        project
-            .update_property(
-                &id,
-                &request.snapshot,
-                request.context_snapshot.as_deref(),
-                &request.path,
-                &request.change,
-            )
-            .map(
-                |refresh| eska_project_core::project::metadata_workspace::PropertyReplay {
-                    object_id: id.clone(),
-                    refresh,
-                },
-            )
+        super::editing::update(project, &request, minor).map(|refresh| {
+            eska_project_core::project::metadata_workspace::PropertyReplay {
+                object_id: id.clone(),
+                refresh,
+            }
+        })
     } else {
         let undo = match args["direction"].as_str() {
             Some("undo") => true,
             Some("redo") => false,
             _ => return Err(error(-32602)),
         };
-        project.undo_property(
-            &id,
-            args["snapshot"].as_str().ok_or_else(|| error(-32602))?,
-            args.get("contextSnapshot")
-                .map(|value| value.as_str().ok_or_else(|| error(-32602)))
-                .transpose()?,
-            undo,
-        )
+        project
+            .undo_property(
+                &id,
+                args["snapshot"].as_str().ok_or_else(|| error(-32602))?,
+                args.get("contextSnapshot")
+                    .map(|value| value.as_str().ok_or_else(|| error(-32602)))
+                    .transpose()?,
+                undo,
+            )
+            .map_err(super::editing::failure)
     };
     if project.generation() != generation {
         state.refresh = result.is_err();
@@ -1445,7 +1446,7 @@ fn update_property(
         }
         Server::progress_event(session, state, project, events);
     }
-    let replay = result.map_err(super::editing::failure)?;
+    let replay = result?;
     let mut result = edited_properties(labels, project, &replay.object_id)?;
     if id != replay.object_id {
         result["renamed"] = super::renaming::transition(&id, &replay.object_id);

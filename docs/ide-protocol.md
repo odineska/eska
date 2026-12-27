@@ -3709,3 +3709,22 @@ minor до 134 включительно само присутствие `allKind
 При minor от 135 `allKinds: false` равнозначно отсутствию параметра.
 Старые запросы сохраняют прежнюю форму результата и ограничения по minor
 для измерений, реквизитов, специальных типов и `xmlContext`.
+
+### API 1.136. Причины отказа при изменении свойства
+
+При согласованном minor от 136 ошибки `metadata/previewProperty` и
+`metadata/updateProperty` могут содержать [подробности отказа](metadata-editing.md#причины-отказа-при-изменении-свойства)
+в `error.data.details`. Коды `-32000`, `Request failed`, поля `kind`,
+`sessionId`, `projectId` и `generation` сохраняют свой смысл.
+Ошибки структуры параметров по-прежнему дают `-32602`.
+При minor до 135 включительно три новые причины не передаются.
+Порог discovery остаётся 1.134. Нового разрешения на запись нет.
+
+Для `property_invalid` с `unsupported_type_key` или `duplicate_type_key`
+передайте `objectId` и `path` в `metadata/propertyTypeChoices` с текущими
+`sessionId`, `projectId`, `generation`. Поля `schemaVersion`, `source`,
+`inputPointer`, снимки и `change` для этого чтения не нужны. При
+`property_conflict` с `source_snapshot_mismatch` перечитайте
+`metadata/propertyEditing` для того же объекта и проверьте поле и зависимости.
+Не повторяйте запись автоматически. Обрабатывайте прежние пустые `details`
+и неизвестные причины по исходному `kind`.

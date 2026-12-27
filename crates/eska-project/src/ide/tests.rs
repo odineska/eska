@@ -10,6 +10,30 @@ use eska_project_core::project::{
 };
 use serde_json::json;
 
+#[test]
+fn object_and_form_conflicts_are_not_property_snapshot_diagnostics() {
+    use super::authoring::{form_failure, object_failure};
+    use eska_project_core::project::{
+        metadata_edit::EditError, metadata_form_edit::FormEditError, metadata_objects::ObjectError,
+    };
+    for response in [
+        object_failure(ObjectError::Edit(EditError::Conflict)),
+        form_failure(FormEditError::Edit(EditError::Conflict)),
+    ] {
+        assert_eq!(
+            response["data"],
+            json!({"kind":"property_conflict","details":{}})
+        );
+    }
+    assert_eq!(
+        object_failure(ObjectError::RoleRightsReviewRequired)["data"],
+        json!({
+            "kind":"property_conflict",
+            "details":{"field":"snapshot","reason":"role_rights_review_required"}
+        })
+    );
+}
+
 /// Exercise the real mappings without inducing a failure after publication.
 #[test]
 fn committed_refresh_errors_keep_their_operation_family() {

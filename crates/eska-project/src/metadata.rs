@@ -160,7 +160,7 @@ impl MetadataHandler<'_> {
                     serde_json::from_value(input).map_err(|_| failure("invalid_request"))?;
                 reveal(project, &request.object_id)?;
                 if matches!(self.args.command, MetadataCommand::Check(_)) {
-                    return editing::preview(project, &request);
+                    return editing::preview(project, &request, crate::ide::API_MINOR);
                 }
                 apply(&labels, project, &request)
             }
@@ -1704,15 +1704,7 @@ fn apply(
     project: &mut ProjectSession,
     request: &editing::ChangeRequest,
 ) -> Result<Value, Value> {
-    project
-        .update_property(
-            &request.object_id,
-            &request.snapshot,
-            request.context_snapshot.as_deref(),
-            &request.path,
-            &request.change,
-        )
-        .map_err(editing::failure)?;
+    editing::update(project, request, crate::ide::API_MINOR)?;
     let state = editing::describe(labels, project, &request.object_id, false)
         .map_err(|_| failure("property_committed_refresh_required"))?;
     Ok(json!({"applied":true,"objectId":request.object_id,"editing":state}))

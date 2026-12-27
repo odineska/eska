@@ -92,6 +92,51 @@ pub enum EditError {
     Io(io::Error),
 }
 
+/// Evidence available only at a specific rejection in the primary descriptor.
+#[derive(Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PropertyDiagnostic {
+    UnsupportedTypeKey,
+    DuplicateTypeKey,
+    /// Digest of the exact buffer compared by the planner, possibly already stale.
+    SourceSnapshotMismatch {
+        actual: String,
+    },
+}
+
+impl From<PropertyDiagnostic> for EditError {
+    fn from(reason: PropertyDiagnostic) -> Self {
+        match reason {
+            PropertyDiagnostic::UnsupportedTypeKey | PropertyDiagnostic::DuplicateTypeKey => {
+                Self::InvalidValue
+            }
+            PropertyDiagnostic::SourceSnapshotMismatch { .. } => Self::Conflict,
+        }
+    }
+}
+
+/// Structural callers keep the ordinary error, without attributing it to a property request.
+#[derive(Debug)]
+pub(crate) enum DocumentFailure {
+    Other(EditError),
+    Diagnosed(PropertyDiagnostic),
+}
+
+impl From<EditError> for DocumentFailure {
+    fn from(error: EditError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<DocumentFailure> for EditError {
+    fn from(failure: DocumentFailure) -> Self {
+        match failure {
+            DocumentFailure::Other(error) => error,
+            DocumentFailure::Diagnosed(reason) => reason.into(),
+        }
+    }
+}
+
 /// Identify the exact source bytes, including BOM and line endings.
 #[must_use]
 pub fn snapshot(input: &str) -> String {

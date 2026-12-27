@@ -234,6 +234,69 @@ fn outcome_rules_preserve_unknown_before_family_specific_commit_and_fallback() {
     }
 }
 
+#[test]
+fn property_diagnostic_details_preserve_schema_and_conservative_outcomes() {
+    let list = discovery("en");
+    assert_eq!(list, discovery("ru"));
+    for (name, writes) in [
+        ("metadata.property_preview", false),
+        ("metadata.property_apply", true),
+    ] {
+        let descriptor = tool(&list, name);
+        assert_eq!(descriptor["outcomes"]["automaticRetry"], false);
+        let schema = &descriptor["errorSchema"];
+        let details_schema = &schema["properties"]["error"]["oneOf"][0]["properties"]["details"];
+        assert_eq!(details_schema["type"], "object");
+        assert_ne!(details_schema["additionalProperties"], false);
+        assert!(details_schema.get("required").is_none());
+        for (kind, reason, action) in [
+            ("property_invalid", "unsupported_type_key", "checkInput"),
+            ("property_invalid", "duplicate_type_key", "checkInput"),
+            (
+                "property_conflict",
+                "source_snapshot_mismatch",
+                "refreshAndReview",
+            ),
+        ] {
+            let legacy = json!({"schema_version":1,"error":{"kind":kind,"details":{}}});
+            let mut enriched = legacy.clone();
+            enriched["error"]["details"] = json!({"reason":reason,"futureField":true});
+            assert_eq!(outcome(descriptor, &enriched), outcome(descriptor, &legacy));
+            assert_eq!(outcome(descriptor, &enriched)["nextAction"], action);
+            assert_eq!(
+                outcome(descriptor, &enriched)["writeOutcome"],
+                if writes { "rejected" } else { "notWritten" }
+            );
+            if writes {
+                enriched["error"]["details"]["writeOutcomeUnknown"] = json!(true);
+                assert_eq!(outcome(descriptor, &enriched)["writeOutcome"], "unknown");
+                assert_eq!(outcome(descriptor, &enriched)["nextAction"], "inspectState");
+            }
+        }
+        for (kind, action, result) in [
+            (
+                "property_committed_refresh_required",
+                "refreshState",
+                "committed",
+            ),
+            ("property_recovery_required", "inspectRecovery", "unknown"),
+            ("future_error", "inspectState", "unknown"),
+        ] {
+            let reply = json!({"schema_version":1,"error":{"kind":kind,"details":{
+                "reason":"source_snapshot_mismatch"
+            }}});
+            assert_eq!(
+                outcome(descriptor, &reply)["nextAction"],
+                if writes { action } else { "stop" }
+            );
+            assert_eq!(
+                outcome(descriptor, &reply)["writeOutcome"],
+                if writes { result } else { "notWritten" }
+            );
+        }
+    }
+}
+
 /// The fixture approves only the exact preview just checked by the test.
 pub fn apply_reviewed(
     root: &Path,

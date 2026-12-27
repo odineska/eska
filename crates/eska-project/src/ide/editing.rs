@@ -1,5 +1,6 @@
 //! Shared presentation of property schemas and validated mutations for IDE and JSON CLI clients.
 
+mod diagnostics;
 mod discovery;
 
 use serde::Deserialize;
@@ -13,7 +14,7 @@ use super::{
 use eska_project_core::project::{
     metadata_edit::{EditError, FieldStep, PropertyChange, ScalarSchema},
     metadata_model::{ObjectId, PropertyKey},
-    metadata_workspace::{ProjectSession, PropertyEditError, PropertyTypeChoice},
+    metadata_workspace::{ProjectSession, PropertyEditError, PropertyTypeChoice, RefreshReport},
 };
 
 /// One machine-facing logical change, shared with the one-shot CLI request document.
@@ -250,16 +251,20 @@ pub fn value_choices(
 }
 
 /// Preview uses the mutation planner and support checks, with no source or cache publication.
-pub fn preview(project: &mut ProjectSession, request: &ChangeRequest) -> Result<Value, Value> {
+pub fn preview(
+    project: &mut ProjectSession,
+    request: &ChangeRequest,
+    minor: u32,
+) -> Result<Value, Value> {
     let plan = project
-        .preview_property(
+        .preview_property_detailed(
             &request.object_id,
             &request.snapshot,
             request.context_snapshot.as_deref(),
             &request.path,
             &request.change,
         )
-        .map_err(failure)?;
+        .map_err(|error| diagnostics::present(request, error, minor))?;
     let changes = |replacements: &[eska_project_core::project::metadata_edit::Replacement]| {
         replacements.iter().map(|replacement| json!({"range":{"start":replacement.range.start,"end":replacement.range.end},"replacement":replacement.text})).collect::<Vec<_>>()
     };
@@ -274,6 +279,23 @@ pub fn preview(project: &mut ProjectSession, request: &ChangeRequest) -> Result<
         result["impact"] = impact;
     }
     Ok(result)
+}
+
+/// CLI and RPC publish through the same guarded planner, without a preliminary preview.
+pub fn update(
+    project: &mut ProjectSession,
+    request: &ChangeRequest,
+    minor: u32,
+) -> Result<RefreshReport, Value> {
+    project
+        .update_property_detailed(
+            &request.object_id,
+            &request.snapshot,
+            request.context_snapshot.as_deref(),
+            &request.path,
+            &request.change,
+        )
+        .map_err(|error| diagnostics::present(request, error, minor))
 }
 
 /// Machine callers see the same dropped members as the visual preview, without implying a data scan.
@@ -333,7 +355,7 @@ pub(super) fn query(
             &params::decode::<Vec<FieldStep>>(&args["path"])?,
             &params::decode(&args["key"])?,
         ),
-        "metadata/previewProperty" => preview(project, &params::decode(args)?),
+        "metadata/previewProperty" => preview(project, &params::decode(args)?, minor),
         _ => Err(super::envelope::error(-32601)),
     }
 }

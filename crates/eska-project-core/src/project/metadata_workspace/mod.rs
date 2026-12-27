@@ -50,7 +50,8 @@ pub use common_text_template::{
     TemplateText,
 };
 pub use editing::{
-    EditingSnapshot, PropertyEditError, PropertyTypeChoice, property_requires_context,
+    EditingSnapshot, PropertyEditError, PropertyFailure, PropertyTypeChoice,
+    property_requires_context,
 };
 pub use editing_history::{HistoryOperation, PropertyReplay};
 pub use editing_linked::PropertyEditPlan;

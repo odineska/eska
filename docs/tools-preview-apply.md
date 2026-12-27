@@ -139,6 +139,31 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
 сам по себе не доказывает, что записи не было. Во всех случаях
 `automaticRetry: false`. Не повторяйте запись автоматически.
 
+### Как уточнить ошибку свойства
+
+Для `metadata.property_preview` и `metadata.property_apply` применяйте
+`outcomes.automaticRetry: false` и прежний порядок правил даже при наличии
+[причины отказа](metadata-editing.md#причины-отказа-при-изменении-свойства).
+После apply признак `error.details.writeOutcomeUnknown: true` важнее
+`kind` и `reason`. В этом случае сначала выясните фактическое состояние.
+
+При `property_invalid` с `unsupported_type_key` или `duplicate_type_key`
+сверьте `details.source` с `editing.discovery.sources.types.tool`
+и убедитесь, что у нужного поля `discovery.source` равен `types`,
+а `changeKind` равен `dataType`. Для чтения `metadata.property_types`
+возьмите из `details` ровно три поля и вложите в `request`.
+
+```json
+{"request":{"schemaVersion":1,"objectId":"document:Sale/attribute:Target","path":[{"key":{"namespace":"http://v8.1c.ru/8.3/MDClasses","name":"Type"},"occurrence":0},{"key":{"namespace":"http://v8.1c.ru/8.1/data/core","name":"Type"},"occurrence":1}]}}
+```
+
+Сохраните исходные каталог и внешний `project`, если он был задан.
+`inputPointer` относится к внутреннему запросу, во внешних аргументах
+ключ находится по `/request/change/key`. Не выбирайте замену самостоятельно.
+При `property_conflict` с `source_snapshot_mismatch` перечитайте
+`metadata.inspect` для того же `objectId`. Сверьте цель и получите новый
+preview, если изменение ещё требуется. Причина не даёт разрешения на запись.
+
 ## Лимиты вызова
 
 `limits.stdinBytes` и общий `result.inputLimitBytes` ограничивают весь вход

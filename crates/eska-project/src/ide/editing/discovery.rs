@@ -8,15 +8,18 @@ use eska_project_core::project::{
 };
 use serde_json::{Value, json};
 
+pub(super) const TYPES_TOOL: &str = "metadata.property_types";
+pub(super) const SCHEMA_VERSION: u32 = 1;
+
 /// Keep potentially large project choices lazy. The CLI envelope is replaced by context in RPC.
 pub(super) fn routes(id: &ObjectId) -> Value {
     json!({
-        "schemaVersion":1, "objectId":id, "scope":"fields", "unlistedFields":"unsupported",
+        "schemaVersion":SCHEMA_VERSION, "objectId":id, "scope":"fields", "unlistedFields":"unsupported",
         "resultList":"choices",
         "rpcContext":["sessionId","projectId","generation"],
         "preview":{"cli":"check","tool":"metadata.property_preview","rpc":"metadata/previewProperty","requestSchema":"change"},
         "sources":{
-            "types":{"cli":"types","tool":"metadata.property_types","rpc":"metadata/propertyTypeChoices",
+            "types":{"cli":"types","tool":TYPES_TOOL,"rpc":"metadata/propertyTypeChoices",
                 "requestSchema":"types","resultMember":"key","requiresKey":false},
             "choices":{"cli":"choices","tool":"metadata.property_choices","rpc":"metadata/propertyReferenceChoices",
                 "requestSchema":"choices","resultMember":"value","requiresKey":false},
@@ -103,7 +106,7 @@ pub(super) fn request_schemas() -> Value {
         &["key", "occurrence"],
     );
     let base = json!({
-        "schemaVersion":{"const":1}, "objectId":{"type":"string","minLength":1},
+        "schemaVersion":{"const":SCHEMA_VERSION}, "objectId":{"type":"string","minLength":1},
         "path":{"type":"array","minItems":1,"items":step}
     });
     let request = |properties: Value, extra: &[&str]| {

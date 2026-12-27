@@ -10,8 +10,8 @@ use super::{
 use crate::project::{
     designer_source::SourceLocation,
     metadata_edit::{
-        EditError, EditPlan, EditingDocument, FieldStep, PropertyChange, PropertyEditing,
-        PropertyFileEdit, numbering,
+        DocumentFailure, EditError, EditPlan, EditingDocument, FieldStep, PropertyChange,
+        PropertyDiagnostic, PropertyEditing, PropertyFileEdit, numbering,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_rename::transaction::Guard,
@@ -73,6 +73,50 @@ impl From<EditError> for PropertyEditError {
     /// Keep mutation diagnostics independent of localization and transport.
     fn from(value: EditError) -> Self {
         Self::Edit(value)
+    }
+}
+
+/// Only the primary document planner can attach evidence to a property rejection.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PropertyFailure {
+    Other(PropertyEditError),
+    Diagnosed(PropertyDiagnostic),
+}
+
+impl From<PropertyFailure> for PropertyEditError {
+    fn from(failure: PropertyFailure) -> Self {
+        match failure {
+            PropertyFailure::Other(error) => error,
+            PropertyFailure::Diagnosed(reason) => Self::Edit(reason.into()),
+        }
+    }
+}
+
+impl From<DocumentFailure> for PropertyFailure {
+    fn from(failure: DocumentFailure) -> Self {
+        match failure {
+            DocumentFailure::Other(error) => error.into(),
+            DocumentFailure::Diagnosed(reason) => Self::Diagnosed(reason),
+        }
+    }
+}
+
+impl From<WorkspaceError> for PropertyFailure {
+    fn from(error: WorkspaceError) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<EditError> for PropertyFailure {
+    fn from(error: EditError) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<PropertyEditError> for PropertyFailure {
+    fn from(error: PropertyEditError) -> Self {
+        Self::Other(error)
     }
 }
 
@@ -346,10 +390,25 @@ impl ProjectSession {
         path: &[FieldStep],
         change: &PropertyChange,
     ) -> Result<PropertyEditPlan, PropertyEditError> {
-        self.plan_property(id, expected, context, path, change)
+        self.preview_property_detailed(id, expected, context, path, change)
+            .map_err(Into::into)
     }
 
     /// Preview and publication always reconstruct the same complete dependent-file plan.
+    ///
+    /// # Errors
+    /// Preserves the specific rejection when proven during primary document planning.
+    pub fn preview_property_detailed(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        context: Option<&str>,
+        path: &[FieldStep],
+        change: &PropertyChange,
+    ) -> Result<PropertyEditPlan, PropertyFailure> {
+        self.plan_property(id, expected, context, path, change)
+    }
+
     fn plan_property(
         &mut self,
         id: &ObjectId,
@@ -357,7 +416,7 @@ impl ProjectSession {
         context: Option<&str>,
         path: &[FieldStep],
         change: &PropertyChange,
-    ) -> Result<PropertyEditPlan, PropertyEditError> {
+    ) -> Result<PropertyEditPlan, PropertyFailure> {
         self.reveal_declared_object(id)?;
         let (location, input) = self.editing_source(id)?;
         if !self.can_edit(id, &location.path)? {
@@ -395,7 +454,7 @@ impl ProjectSession {
         path: &[FieldStep],
         change: &PropertyChange,
         source: (SourceLocation, String),
-    ) -> Result<PropertyEditPlan, PropertyEditError> {
+    ) -> Result<PropertyEditPlan, PropertyFailure> {
         let (location, input) = source;
         if let PropertyChange::DataType { key } = change {
             self.validate_property_type(key)?;
@@ -457,7 +516,7 @@ impl ProjectSession {
                 }
             }
         }
-        let plan = document.update(expected, path, change)?;
+        let plan = document.update_detailed(expected, path, change)?;
         let plan = if document.predefined && path.len() == 1 && path[0].key.name == "Code" {
             let (kind, owner) = crate::project::metadata_edit::predefined::OwnerKind::from_id(id)
                 .ok_or(EditError::UnsupportedValue)?;
@@ -638,12 +697,30 @@ impl ProjectSession {
         path: &[FieldStep],
         change: &PropertyChange,
     ) -> Result<RefreshReport, PropertyEditError> {
+        self.update_property_detailed(id, expected, context, path, change)
+            .map_err(Into::into)
+    }
+
+    /// Apply under the same write guard, preserving primary planner diagnostics.
+    ///
+    /// # Errors
+    /// Publication, dependency and refresh failures retain their ordinary error category.
+    pub fn update_property_detailed(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        context: Option<&str>,
+        path: &[FieldStep],
+        change: &PropertyChange,
+    ) -> Result<RefreshReport, PropertyFailure> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
         let plan = self.plan_property(id, expected, context, path, change)?;
         if plan.context_before.is_some() {
             let kind = self.object(id)?.kind;
-            return self.save_linked_property(&guard, &plan, kind);
+            return self
+                .save_linked_property(&guard, &plan, kind)
+                .map_err(Into::into);
         }
         let (location, _) = self.editing_source(id)?;
         let history = plan.primary.plan.history();
@@ -652,7 +729,7 @@ impl ProjectSession {
         if changed && (report.is_ok() || matches!(report, Err(PropertyEditError::Committed(_)))) {
             self.record_property(id, HistoryStep::Scalar(history));
         }
-        report
+        report.map_err(Into::into)
     }
 
     /// Replay the previous backend-generated replacement without accepting arbitrary XML.
