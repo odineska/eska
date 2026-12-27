@@ -130,11 +130,11 @@ fn expected_pre_role_tools() -> String {
         ),
         (
             "dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one reference ID offered by that dimension's schema.",
-            "dimension or EnumRef attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Choose one reference ID from its requestSchemas.add.",
+            "dimension or attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Use one reference or a date with fractions=date as specified by requestSchemas.add.",
         ),
         (
             "dimension in the same project",
-            "dimension or EnumRef attribute in the same project",
+            "dimension or attribute in the same project",
         ),
         (
             r#""kind":{"const":"dimension"}"#,

@@ -309,7 +309,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.preview,
-        description: "Preview a new accumulation register dimension or EnumRef attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Choose one reference ID from its requestSchemas.add. Stop if the schema is missing.",
+        description: "Preview a new accumulation register dimension or attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Use one reference or a date with fractions=date as specified by requestSchemas.add. Stop if the schema is missing.",
         effect: "preview",
         argv: &["metadata", "add", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],
@@ -318,7 +318,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.apply,
-        description: "Add an accumulation register dimension or EnumRef attribute in the same project using the full, unmodified metadata.add_preview response. Requires --allow-write and caller approval.",
+        description: "Add an accumulation register dimension or attribute in the same project using the full, unmodified metadata.add_preview response. Requires --allow-write and caller approval.",
         effect: "write",
         argv: &["metadata", "add", "--plan=-", "--no-input"],
         fields: &[text("project", "project", false), body("plan")],

@@ -353,16 +353,17 @@ eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
 
 ## Реквизит регистра накопления
 
-Для `attribute` выберите одну прямую ссылку на собственное перечисление
-с двумя значениями. В основной конфигурации Designer XML 2.20 с
-`CompatibilityMode=Version8_3_27` и блокировками `Managed` у корня допустимы
-только следующие сочетания.
+Тип нового `attribute` зависит от режима регистра и уже имеющихся полей.
+Допускается один тип в основной конфигурации Designer XML 2.20 с
+`CompatibilityMode=Version8_3_27` и блокировками `Managed` у корня.
+Для EnumRef требуется прямая ссылка на собственное перечисление с двумя значениями.
 
-| Регистр | Блокировки регистра | Реквизиты до добавления | Место вставки |
-| --- | --- | --- | --- |
-| Turnovers | Automatic | Нет | После ресурса |
-| Balance | Managed | Один `PriorState` с тем же EnumRef | После `PriorState` |
-| Turnovers | Managed | Один `PriorState` с тем же EnumRef | После `PriorState` |
+| Регистр | Блокировки | Реквизиты до добавления | Новый тип | Место вставки |
+| --- | --- | --- | --- | --- |
+| Turnovers | Automatic | Нет | EnumRef | После ресурса |
+| Turnovers | Automatic | Один `PriorDate` без времени | Date | После `PriorDate` |
+| Balance | Managed | Один `PriorState` с тем же EnumRef | EnumRef | После `PriorState` |
+| Turnovers | Managed | Один `PriorState` с тем же EnumRef | EnumRef | После `PriorState` |
 
 Во всех строках перед реквизитами нужен один ресурс `decimal(10,0,Any)`,
 после них одно измерение со ссылкой на неиерархический справочник без
@@ -373,8 +374,8 @@ eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
 регистр в `RegisterRecords`. Защищённые и заимствованные объекты, расширения,
 `Balance/Automatic` и XML 2.22 для этой операции недоступны.
 
-Запросите отдельную схему. Только при `writable: true` и наличии нужного
-ID в `references` сохраните первый план в новом файле.
+Запросите отдельную схему и проверьте `writable: true`. Для ссылки найдите
+нужный ID в `references` и сохраните первый план в новом файле.
 
 ```sh
 eska metadata create-schema --owner 'accumulation-register:F_AccumTurnovers' --kind attribute
@@ -391,6 +392,24 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 планирования. Меняется только дескриптор регистра. Загрузка в базу и проверка
 сохранности движений и итогов выполняются отдельно.
 
+В строке с `PriorDate` оба реквизита имеют тип `xs:dateTime` с
+`DateFractions=Date`, `Indexing=DontIndex` и `FillChecking=DontCheck`.
+Новый реквизит вставляется перед измерением. Время, дата со временем и
+составные типы недоступны. В схеме `references` пуст, а
+`capabilities.primitiveTypes` содержит только дату. CLI берёт значение
+`date` из `default.fractions`, если опустить `--date-fractions`. В JSON
+передайте `"types":[{"kind":"date","fractions":"date"}]` с явной точностью.
+
+```sh
+eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
+  --name ProbeDate --type date --date-fractions date \
+  --dry-run --no-input --format json > date-attribute-plan.json
+```
+
+После проверки примените тот же план командой
+`eska metadata add --plan date-attribute-plan.json --no-input --format json`.
+Для даты доступны CLI, Tools и RPC. Интерфейс Explorer рассматривается отдельно.
+
 У существующего реквизита можно [изменить в XML](metadata-editing.md#поддерживаемая-область)
 `Indexing` и `FillChecking`. Применение этих изменений к заполненной базе 1С
 не проверено. Тип существующего реквизита доступен только для чтения.
@@ -402,8 +421,10 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 `result.requestSchemas.addAttribute`, а `add` сохраняется за измерением.
 В `metadata.add_preview` передайте полный конверт в поле `request`,
 затем в `metadata.add_apply --allow-write` весь ответ preview в поле `plan`.
-Снимки включают каталог проекта, владельца, корень, оба документа,
-справочник измерения и выбранное перечисление.
+Снимки включают каталог проекта и владельца. Для ссылки `referenceSnapshots`
+содержит корень, оба документа, справочник измерения и выбранное перечисление.
+Для даты в `referenceSnapshots` входят только корень конфигурации, оба
+документа-регистратора и справочник измерения.
 
 ## Виды полей регистра за один запрос
 

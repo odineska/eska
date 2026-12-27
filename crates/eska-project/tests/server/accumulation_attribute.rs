@@ -31,33 +31,34 @@ fn open(stand: &support::TestDir, locale: &str, write: bool, minor: u32) -> (Cli
 
 #[test]
 fn accumulation_attribute_rpc_requires_register_attribute_negotiation() {
-    let profile = &PROFILES[0];
-    let stand = support::TestDir::new();
-    profile.populate(&stand.0);
-    for minor in [131, 132] {
-        let (mut client, mut args) = open(&stand, "ru", true, minor);
-        args["owner"] = json!(profile.owner);
-        let legacy = client.request("metadata/creationSchema", &args);
-        assert_eq!(legacy["kinds"], json!(["resource"]));
-        args["kind"] = json!("attribute");
-        args["request"] = profile.request(&legacy["snapshot"])["request"].clone();
-        if minor == 131 {
-            args["prepared"] = json!({"request":args["request"]});
-            for method in [
-                "metadata/creationSchema",
-                "metadata/previewCreate",
-                "metadata/create",
-            ] {
-                assert_eq!(client.response(method, &args)["error"]["code"], -32602);
+    for profile in [&PROFILES[0], &PROFILES[3]] {
+        let stand = support::TestDir::new();
+        profile.populate(&stand.0);
+        for minor in [131, 132] {
+            let (mut client, mut args) = open(&stand, "ru", true, minor);
+            args["owner"] = json!(profile.owner);
+            let legacy = client.request("metadata/creationSchema", &args);
+            assert_eq!(legacy["kinds"], json!(["resource"]));
+            args["kind"] = json!("attribute");
+            args["request"] = profile.request(&legacy["snapshot"])["request"].clone();
+            if minor == 131 {
+                args["prepared"] = json!({"request":args["request"]});
+                for method in [
+                    "metadata/creationSchema",
+                    "metadata/previewCreate",
+                    "metadata/create",
+                ] {
+                    assert_eq!(client.response(method, &args)["error"]["code"], -32602);
+                }
+            } else {
+                let schema = client.request("metadata/creationSchema", &args);
+                assert_eq!(schema["kinds"], json!(["attribute"]));
+                let preview = client.request("metadata/previewCreate", &args);
+                profile.expected_output(&stand.0, &preview);
             }
-        } else {
-            let schema = client.request("metadata/creationSchema", &args);
-            assert_eq!(schema["kinds"], json!(["attribute"]));
-            let preview = client.request("metadata/previewCreate", &args);
-            profile.expected_output(&stand.0, &preview);
+            profile.assert_files(&stand.0, None);
+            client.finish();
         }
-        profile.assert_files(&stand.0, None);
-        client.finish();
     }
 }
 
@@ -99,17 +100,21 @@ fn accumulation_attribute_rpc_preserves_old_wire_version_and_requires_write_opt_
             }
             let plan = client.request("metadata/previewCreate", &args);
             let expected = profile.expected_output(&stand.0, &plan);
-            for types in sample::invalid_types() {
-                let mut invalid = args.clone();
-                invalid["request"]["types"] = types;
-                let refusal = client.response("metadata/previewCreate", &invalid);
-                if invalid["request"]["types"][0]["kind"] == "typeSet" {
-                    assert_eq!(refusal["error"]["code"], -32602);
-                } else {
-                    assert_eq!(refusal["error"]["data"]["kind"], "creation_invalid");
-                }
-                profile.assert_files(&stand.0, None);
-            }
+            sample::without_enum(profile, &stand.0, || {
+                let schema = client.request("metadata/creationSchema", &selector);
+                assert!(
+                    schema["availableKinds"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("attribute"))
+                );
+                let preview = client.request("metadata/previewCreate", &args);
+                assert_eq!(
+                    preview["prepared"]["referenceSnapshots"],
+                    plan["prepared"]["referenceSnapshots"]
+                );
+            });
+            reject_invalid_types(&mut client, profile, &stand, &args);
             args["prepared"] = plan["prepared"].clone();
             sample::single_value_enum(profile, &stand.0, || {
                 let schema = client.request("metadata/creationSchema", &selector);
@@ -140,6 +145,17 @@ fn accumulation_attribute_rpc_preserves_old_wire_version_and_requires_write_opt_
             assert_eq!(created["uuid"], plan["prepared"]["identity"]["uuid"]);
             profile.assert_files(&stand.0, Some(&expected));
             args["generation"] = created["generation"].clone();
+            if profile.is_date() {
+                selector["generation"] = created["generation"].clone();
+                let schema = client.request("metadata/creationSchema", &selector);
+                assert!(
+                    !schema["availableKinds"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("attribute"))
+                );
+                assert!(schema["requestSchemas"].get("addAttribute").is_none());
+            }
             assert_eq!(
                 client.response("metadata/create", &args)["error"]["data"]["kind"],
                 "property_conflict"
@@ -147,6 +163,25 @@ fn accumulation_attribute_rpc_preserves_old_wire_version_and_requires_write_opt_
             profile.assert_files(&stand.0, Some(&expected));
             client.finish();
         }
+    }
+}
+
+fn reject_invalid_types(
+    client: &mut Client,
+    profile: &sample::Profile,
+    stand: &support::TestDir,
+    args: &Value,
+) {
+    for types in profile.invalid_types() {
+        let mut invalid = args.clone();
+        invalid["request"]["types"] = types;
+        let refusal = client.response("metadata/previewCreate", &invalid);
+        if invalid["request"]["types"][0]["kind"] == "typeSet" {
+            assert_eq!(refusal["error"]["code"], -32602);
+        } else {
+            assert_eq!(refusal["error"]["data"]["kind"], "creation_invalid");
+        }
+        profile.assert_files(&stand.0, None);
     }
 }
 
@@ -332,16 +367,24 @@ fn attribute_range(xml: &str, name: &str) -> std::ops::Range<usize> {
 }
 
 #[test]
-fn accumulation_attribute_rpc_preserves_enum_type_and_edits_flags_and_comment() {
+fn accumulation_attribute_rpc_preserves_type_and_edits_flags_and_comment() {
     for (profile, name) in [
         (&PROFILES[0], "ProbeState"),
         (&PROFILES[0], "PriorState"),
         (&PROFILES[1], "ProbeState"),
         (&PROFILES[2], "ProbeState"),
         (&PROFILES[2], "PriorState"),
+        (&PROFILES[3], "ProbeDate"),
+        (&PROFILES[3], "PriorDate"),
     ] {
         let original = profile.native_output(profile.native_uuid);
-        assert!(original[attribute_range(&original, name)].contains(ENUM_TYPE));
+        assert!(
+            original[attribute_range(&original, name)].contains(if profile.is_date() {
+                "<v8:DateFractions>Date</v8:DateFractions>"
+            } else {
+                ENUM_TYPE
+            })
+        );
         check_attribute_edits(profile, name, &original, "ru", false);
     }
 }
@@ -420,6 +463,16 @@ fn forbidden_type_edits(attribute: &str) -> Vec<(Value, Value)> {
                 step(CORE, "Length")
             ]),
             json!({"kind":"text","value":"10"}),
+        ));
+    }
+    if attribute.contains("<v8:DateQualifiers>") {
+        forbidden.push((
+            json!([
+                step(MD, "Type"),
+                step(CORE, "DateQualifiers"),
+                step(CORE, "DateFractions")
+            ]),
+            json!({"kind":"text","value":"Time"}),
         ));
     }
     forbidden

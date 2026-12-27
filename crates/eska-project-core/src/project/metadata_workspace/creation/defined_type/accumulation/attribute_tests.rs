@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::project::{
-    metadata_create::{CreateRequest, CreateType, kinds_for_owner},
+    metadata_create::{CreateRequest, CreateType, DateFractions, kinds_for_owner},
     metadata_model::ProjectScope,
     metadata_workspace::MetadataWorkspace,
 };
@@ -15,21 +15,25 @@ macro_rules! fixture {
 }
 
 const AUTOMATIC: &str = fixture!("accumulation-dimension/F_AccumTurnovers.Automatic.xml");
+const DATE: &str = fixture!("accumulation-attribute/Turnovers-Automatic-Date.v1.xml");
 const TURNOVERS: &str = fixture!("accumulation-attribute/Turnovers-Managed.v1.xml");
 const BALANCE: &str = fixture!("accumulation-attribute/Balance-Managed.v1.xml");
 const ENUM: &str = "СостоянияПроверки";
 const REGISTER: &str = "F_AccumTurnovers";
 
-fn admits(xml: &str) -> bool {
+fn attribute_profile(xml: &str) -> Option<DefinedTypeProfile> {
     let doc = roxmltree::Document::parse(xml).unwrap();
     let item = one(doc.root_element(), MD, "AccumulationRegister").unwrap();
     let name = scalar(one(one(item, MD, "Properties").unwrap(), MD, "Name").unwrap()).unwrap();
     profile(item, name, CreationKind::Attribute)
-        == Some(DefinedTypeProfile::AccumulationAttribute220)
+}
+
+fn admits(xml: &str) -> bool {
+    attribute_profile(xml) == Some(DefinedTypeProfile::AccumulationAttribute220)
 }
 
 #[test]
-fn accumulation_attribute_only_accepts_the_three_complete_rows() {
+fn accumulation_attribute_enum_only_accepts_the_three_complete_rows() {
     assert!(!admits(fixture!(
         "accumulation-dimension/F_AccumBalance.xml"
     )));
@@ -58,6 +62,91 @@ fn accumulation_attribute_only_accepts_the_three_complete_rows() {
         attribute.same_family_reference_limit(MetadataKind::Enum),
         None
     );
+}
+
+#[test]
+fn accumulation_attribute_date_requires_the_exact_prior_and_mode() {
+    let date = DefinedTypeProfile::AccumulationDateAttribute220;
+    assert!(attribute_profile(DATE) == Some(date));
+    assert_eq!(date.direct_reference_kinds(), []);
+    assert!(!date.has_named_types());
+    for fractions in [
+        DateFractions::Date,
+        DateFractions::DateTime,
+        DateFractions::Time,
+    ] {
+        let value = CreateType::Date { fractions };
+        assert_eq!(
+            date.supports_register_primitive(&value),
+            fractions == DateFractions::Date
+        );
+        for other in [
+            DefinedTypeProfile::AccumulationAttribute220,
+            DefinedTypeProfile::AccumulationDimension220,
+            DefinedTypeProfile::AccumulationResource220,
+        ] {
+            assert!(!other.supports_register_primitive(&value));
+        }
+    }
+    assert!(
+        attribute_profile(fixture!(
+            "accumulation-attribute/Turnovers-Automatic-Date.v2.xml"
+        ))
+        .is_none()
+    );
+    for (from, to) in [
+        (
+            ">Automatic</DataLockControlMode>",
+            ">Managed</DataLockControlMode>",
+        ),
+        (">Turnovers</RegisterType>", ">Balance</RegisterType>"),
+        ("<Name>PriorDate", "<Name>PriorState"),
+        ("<Name>PriorDate", "<Name>Other"),
+        (
+            "<Name>PriorDate",
+            "<ObjectBelonging>Adopted</ObjectBelonging><Name>PriorDate",
+        ),
+        (
+            "<UseStandardCommands>",
+            "<ExtendedConfigurationObject/><UseStandardCommands>",
+        ),
+        ("xs:dateTime", "xs:date"),
+        ("xs:dateTime", "cfg:dateTime"),
+        (
+            "<v8:Type>xs:dateTime",
+            "<v8:Type xmlns:xs=\"urn:other\">xs:dateTime",
+        ),
+        (
+            "<v8:DateQualifiers>",
+            "<v8:Type>xs:boolean</v8:Type><v8:DateQualifiers>",
+        ),
+        (
+            "<v8:DateQualifiers>",
+            "<v8:TypeSet>cfg:DefinedType.A</v8:TypeSet><v8:DateQualifiers>",
+        ),
+        (
+            "<v8:DateQualifiers>",
+            "<v8:DateQualifiers/><v8:DateQualifiers>",
+        ),
+        (
+            "<v8:DateQualifiers>",
+            "<v8:DateQualifiers xmlns:v8=\"urn:other\">",
+        ),
+        ("<v8:DateFractions>Date</v8:DateFractions>", ""),
+        (
+            "<v8:DateFractions>",
+            "<v8:DateFractions>Date</v8:DateFractions><v8:DateFractions>",
+        ),
+        (">Date</v8:DateFractions>", ">Time</v8:DateFractions>"),
+        (">Date</v8:DateFractions>", ">DateTime</v8:DateFractions>"),
+        ("<Indexing>DontIndex", "<Indexing>Index"),
+        ("<Indexing>", "<UseInTotals>true</UseInTotals><Indexing>"),
+        ("<Indexing>", "<FillValue/><Indexing>"),
+    ] {
+        let changed = DATE.replacen(from, to, 1);
+        assert_ne!(DATE, changed, "{from}");
+        assert!(attribute_profile(&changed).is_none(), "{from} -> {to}");
+    }
 }
 
 #[test]
@@ -237,17 +326,24 @@ fn accumulation_attribute_shares_reads_and_skips_dependencies_when_locked() {
             "{{6,0,1,{uuid},0,{uuid},\"1\",\"Vendor\",\"Test\",1,0,0,{uuid},{uuid},0,0,0,1,0,0,0,1,0,1,0,1,1,1,1}}"
         ),
     );
-    let (all, blocked) = stand.discover(kinds);
-    assert_eq!(all.fields.len(), 2);
-    assert!(
-        all.fields
-            .iter()
-            .all(|f| !f.writable && f.references.is_empty())
-    );
-    for &kind in kinds {
-        let (single, reads) = stand.discover(&[kind]);
-        assert_eq!(blocked, reads);
-        assert!(!single.fields[0].writable && single.fields[0].references.is_empty());
+    for xml in [TURNOVERS, DATE] {
+        stand.write("AccumulationRegisters/F_AccumTurnovers.xml", xml);
+        let (all, blocked) = stand.discover(kinds);
+        assert_eq!(all.fields.len(), 2);
+        assert!(
+            all.fields
+                .iter()
+                .all(|f| !f.writable && f.references.is_empty())
+        );
+        for &kind in kinds {
+            let (single, reads) = stand.discover(&[kind]);
+            assert_eq!(blocked, reads);
+            assert!(!single.fields[0].writable && single.fields[0].references.is_empty());
+            if kind == CreationKind::Attribute {
+                assert!(single.fields[0].capabilities.primitive_types.is_empty());
+                assert_eq!(single.fields[0].capabilities.date_fractions, []);
+            }
+        }
     }
 }
 
@@ -263,6 +359,100 @@ fn request(owner: &str, enumeration: &str) -> CreateRequest {
             object: ObjectId::from_parts(None, "enum", enumeration),
         }],
     }
+}
+
+#[test]
+fn accumulation_attribute_date_pins_the_key_and_both_recorders_without_an_enum() {
+    let stand = Stand::new();
+    let path = "AccumulationRegisters/F_AccumTurnovers.xml";
+    stand.write(path, DATE);
+    let config = fixture!("accumulation-dimension/Enum.Configuration.xml")
+        .replace("<Enum>СостоянияПроверки</Enum>", "");
+    stand.write("Configuration.xml", &config);
+    let (_, resource) = stand.discover(&[CreationKind::Resource]);
+    let (schema, reads) = stand.discover(&[CreationKind::Attribute]);
+    assert_eq!(reads, resource + 2);
+    let field = &schema.fields[0];
+    assert!(field.writable && field.references.is_empty());
+    assert_eq!(field.capabilities.date_fractions, &[DateFractions::Date]);
+    let mut workspace = MetadataWorkspace::open(&stand.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let input = CreateRequest {
+        name: "ProbeDate".into(),
+        types: vec![CreateType::Date {
+            fractions: DateFractions::Date,
+        }],
+        ..request(DATE, ENUM)
+    };
+    let plan = session.preview_create(&input).unwrap();
+    let expected = fixture!("accumulation-attribute/Turnovers-Automatic-Date.v2.xml").replace(
+        "0ddcc120-7334-4ba0-be66-01ac024ac850",
+        &plan.prepared.identity.uuid,
+    );
+    assert_eq!(plan.output(), expected);
+    assert_eq!(plan.prepared.reference_snapshots.len(), 4);
+    for (file, from, to) in [
+        (
+            "Configuration.xml",
+            "<Document>F_RecorderTwo</Document>",
+            "",
+        ),
+        (
+            "Configuration.xml",
+            "<Document>F_RecorderTwo",
+            "<Document>Third</Document><Document>F_RecorderTwo",
+        ),
+        (
+            "Configuration.xml",
+            "Managed</DataLockControlMode>",
+            "Automatic</DataLockControlMode>",
+        ),
+        (
+            "Configuration.xml",
+            "Version8_3_27</CompatibilityMode>",
+            "Version8_3_26</CompatibilityMode>",
+        ),
+        (
+            "Catalogs/F_Buckets.xml",
+            "false</Hierarchical>",
+            "true</Hierarchical>",
+        ),
+        (
+            "Documents/F_RecorderOne.xml",
+            "xr:MDObjectRef",
+            "xs:MDObjectRef",
+        ),
+        (
+            "Documents/F_RecorderTwo.xml",
+            "AccumulationRegister.F_AccumTurnovers",
+            "AccumulationRegister.Other",
+        ),
+    ] {
+        let file_path = stand.0.join("src").join(file);
+        let original = fs::read_to_string(&file_path).unwrap();
+        let changed = original.replace(from, to);
+        assert_ne!(original, changed);
+        stand.write(file, &changed);
+        let (schema, _) = stand.discover(&[CreationKind::Attribute]);
+        let field = &schema.fields[0];
+        assert!(!field.writable && field.capabilities.primitive_types.is_empty());
+        assert_eq!(field.capabilities.date_fractions, []);
+        assert!(session.preview_create(&input).is_err());
+        assert!(session.apply_create(&plan.prepared).is_err());
+        assert_eq!(fs::read_to_string(&file_path).unwrap(), changed);
+        stand.write(file, &original);
+    }
+    assert_eq!(
+        fs::read_to_string(stand.0.join("src").join(path)).unwrap(),
+        DATE
+    );
+    assert_eq!(
+        session
+            .preview_prepared_create(&plan.prepared)
+            .unwrap()
+            .output(),
+        expected
+    );
 }
 
 #[test]

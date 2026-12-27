@@ -101,7 +101,7 @@ pub(super) fn profile(
     kind: CreationKind,
 ) -> Option<DefinedTypeProfile> {
     if kind == CreationKind::Attribute {
-        return attribute::peers(item, name).map(|_| DefinedTypeProfile::AccumulationAttribute220);
+        return attribute::peers(item, name).map(|peers| peers.prior.profile());
     }
     if !accumulation_owner(item, name) {
         return None;
@@ -321,6 +321,8 @@ struct Recorder {
 struct Context {
     sources: ProfileSources,
     targets: BTreeSet<ReferenceMember>,
+    // A date has the same recorder and catalog dependencies, but no reference target.
+    attribute_profile: Option<DefinedTypeProfile>,
     attributes: BTreeSet<ReferenceMember>,
 }
 
@@ -408,8 +410,15 @@ fn configure_fields(fields: &mut [RegisterFieldSchema], context: Option<&Context
         let capabilities = &mut field.capabilities;
         capabilities.owner_kinds = vec![MetadataKind::AccumulationRegister];
         capabilities.kinds = vec![field.kind];
-        capabilities.date_fractions = &[];
         capabilities.string_fixed_supported = false;
+        if field.kind == CreationKind::Attribute
+            && context.is_some_and(|ctx| {
+                ctx.attribute_profile == Some(DefinedTypeProfile::AccumulationDateAttribute220)
+            })
+        {
+            continue;
+        }
+        capabilities.date_fractions = &[];
         if let Some(context) = context {
             let choices = match field.kind {
                 CreationKind::Dimension => &context.targets,
@@ -469,9 +478,7 @@ impl ProjectSession {
             .iter()
             .map(|&kind| {
                 let profile = if kind == CreationKind::Attribute {
-                    peers
-                        .as_ref()
-                        .map(|_| DefinedTypeProfile::AccumulationAttribute220)
+                    peers.as_ref().map(|peers| peers.prior.profile())
                 } else {
                     item.and_then(|node| profile(node, &object.name, kind))
                 };
@@ -497,17 +504,19 @@ impl ProjectSession {
         } else {
             None
         };
-        if attribute_plan
-            && writable
-            && context.as_ref().is_none_or(|ctx| ctx.attributes.is_empty())
-        {
+        let attribute = context.as_ref().and_then(|ctx| ctx.attribute_profile);
+        if attribute_plan && writable && attribute.is_none() {
             return Err(CreationError::Invalid {
                 field: "owner",
                 reason: "accumulation_attribute_dependencies",
             });
         }
-        if writable && context.is_none() {
-            for (_, profile) in &mut profiles {
+        // Hide the date choice as well as its request schema unless all dependencies
+        // were reviewed. A protected owner never triggers these reads.
+        for (kind, profile) in &mut profiles {
+            if *kind == CreationKind::Attribute {
+                *profile = attribute;
+            } else if writable && context.is_none() {
                 *profile = None;
             }
         }
@@ -607,11 +616,12 @@ impl ProjectSession {
         context.retain_source(first.source);
         let mut eligible = None;
         if let Some((mut peers, second)) = pair
-            && declarations.iter().any(|(kind, name)| {
-                *kind == MetadataKind::Enum && peers.prior.is_none_or(|prior| name == prior)
-            })
+            && (matches!(peers.prior, attribute::Prior::Date)
+                || declarations.iter().any(|(kind, name)| {
+                    *kind == MetadataKind::Enum && peers.prior.accepts_enum(name)
+                }))
         {
-            match self.second_recorder(second, &target, &mut peers.ids, proposed) {
+            match self.second_recorder(second, &target, &mut peers, proposed) {
                 Some(Ok(source)) => {
                     context.retain_source(source);
                     eligible = Some(peers);
@@ -701,20 +711,17 @@ impl ProjectSession {
         &self,
         name: &str,
         target: &str,
-        reserved: &mut BTreeSet<String>,
+        peers: &mut attribute::Peers<'_>,
         proposed: Option<&CreationIdentity>,
     ) -> Option<Result<TargetInput, CreationError>> {
-        let source = self.read_reference_target(
-            MetadataKind::Document,
-            name,
-            Some(DefinedTypeProfile::AccumulationAttribute220),
-        )?;
+        let source =
+            self.read_reference_target(MetadataKind::Document, name, Some(peers.prior.profile()))?;
         let doc = reference_descriptor(&source.input, &source.path, &source.id).ok()?;
         let item = one(doc.root_element(), MD, "Document")?;
         if !document_records_register(&doc, name, target)
             || !attribute::recorder(item)?
                 .into_iter()
-                .all(|id| reserved.insert(id))
+                .all(|id| peers.ids.insert(id))
         {
             return None;
         }
@@ -737,29 +744,24 @@ impl ProjectSession {
     ) -> Result<(), CreationError> {
         if let Some(peers) = peers {
             context.sources.attribute_ids = peers.ids;
-            context.attributes.extend(
-                declarations
-                    .iter()
-                    .filter(|(kind, name)| {
-                        *kind == MetadataKind::Enum && peers.prior.is_none_or(|prior| name == prior)
-                    })
-                    .cloned(),
-            );
             let key = (MetadataKind::Catalog, peers.catalog.to_owned());
             // The key may also be a dimension candidate. Inspect its bytes
             // once, then omit that descriptor from the discovery batch.
-            if !context.attributes.is_empty()
-                && declarations.remove(&key)
-                && let Some(source) = self.read_reference_target(
-                    key.0,
-                    &key.1,
-                    Some(DefinedTypeProfile::AccumulationAttribute220),
-                )
+            if declarations.remove(&key)
+                && let Some(source) =
+                    self.read_reference_target(key.0, &key.1, Some(peers.prior.profile()))
                 && source.checked_key(proposed, dimension, context)?
             {
                 context.retain_source(source);
-            } else {
-                context.attributes.clear();
+                context.attribute_profile = Some(peers.prior.profile());
+                context.attributes.extend(
+                    declarations
+                        .iter()
+                        .filter(|(kind, name)| {
+                            *kind == MetadataKind::Enum && peers.prior.accepts_enum(name)
+                        })
+                        .cloned(),
+                );
             }
         }
         if !dimension && context.attributes.is_empty() {

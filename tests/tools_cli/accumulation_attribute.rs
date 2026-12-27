@@ -19,15 +19,19 @@ fn linked_schema<'a>(all: &'a Value, kind: &str) -> Option<&'a Value> {
         && fields["kind"]["const"] == kind
         && fields["owner"]["const"] == result["owner"].as_str()?
         && fields["snapshot"]["const"] == result["snapshot"].as_str()?
-        && item["kind"]["const"] == "reference"
-        && item["object"]["enum"].as_array()? == ids)
-        .then_some(schema)
+        && ((item["kind"]["const"] == "reference"
+            && item["object"]["enum"]
+                .as_array()
+                .is_some_and(|values| values == ids))
+            || (item["kind"]["const"] == "date"
+                && item["fractions"]["const"] == "date"
+                && ids.is_empty())))
+    .then_some(schema)
 }
 
 #[test]
 fn one_register_discovery_builds_attribute_preview_in_either_locale() {
-    let profile = &PROFILES[1];
-    let run = |lang: &str| {
+    let run = |profile: &sample::Profile, lang: &str| {
         let stand = support::TestDir::new();
         profile.populate(&stand.0);
         let all = call(
@@ -41,11 +45,17 @@ fn one_register_discovery_builds_attribute_preview_in_either_locale() {
         let properties = &schema["properties"];
         let fields = &properties["request"]["properties"];
         let item = &fields["types"]["items"]["properties"];
+        let member = if item["kind"]["const"] == "date" {
+            assert!(item.get("object").is_none());
+            json!({"kind":item["kind"]["const"],"fractions":item["fractions"]["const"]})
+        } else {
+            assert_eq!(item["object"]["enum"], json!([sample::ENUM]));
+            json!({"kind":item["kind"]["const"],"object":item["object"]["enum"][0]})
+        };
         let args = json!({"request":{
             "schemaVersion":properties["schemaVersion"]["const"],
             "request":{"owner":fields["owner"]["const"],"snapshot":fields["snapshot"]["const"],
-                "kind":fields["kind"]["const"],"name":"ProbeState",
-                "types":[{"kind":item["kind"]["const"],"object":item["object"]["enum"][0]}]}
+                "kind":fields["kind"]["const"],"name":profile.name(),"types":[member]}
         }});
         let preview = call(
             &stand.0,
@@ -54,7 +64,6 @@ fn one_register_discovery_builds_attribute_preview_in_either_locale() {
             true,
         );
         profile.expected_output(&stand.0, &preview["result"]);
-        assert_eq!(item["object"]["enum"], json!([sample::ENUM]));
         let dimension = linked_schema(&all, "dimension").unwrap();
         let fields = &dimension["properties"]["request"]["properties"];
         assert_eq!(
@@ -71,7 +80,9 @@ fn one_register_discovery_builds_attribute_preview_in_either_locale() {
         }
         all
     };
-    assert_eq!(run("ru"), run("en"));
+    for profile in [&PROFILES[1], &PROFILES[3]] {
+        assert_eq!(run(profile, "ru"), run(profile, "en"));
+    }
 }
 
 #[cfg(unix)]
@@ -146,19 +157,17 @@ fn tools_accumulation_attribute_uses_the_first_typed_plan_on_all_native_profiles
         let args = json!({"request":profile.request(&single["result"]["snapshot"])});
         let preview = call(root, &["call", tool, "--lang", "ru"], Some(&args), true);
         let expected = profile.expected_output(root, &preview["result"]);
-        for types in sample::invalid_types() {
-            let mut invalid = args.clone();
-            invalid["request"]["request"]["types"] = types;
-            let error = call(root, &["call", tool, "--lang", "en"], Some(&invalid), false);
-            if invalid["request"]["request"]["types"][0]["kind"] != "typeSet" {
-                assert_eq!(error["error"]["kind"], "creation_invalid");
-            }
+        sample::without_enum(profile, root, || {
+            let schema = discover("en", &narrow);
+            assert_eq!(schema["result"]["writable"], true);
+            assert_eq!(schema["result"]["references"], json!([]));
+            let plan = call(root, &["call", tool], Some(&args), true);
             assert_eq!(
-                error,
-                call(root, &["call", tool, "--lang", "ru"], Some(&invalid), false)
+                plan["result"]["prepared"]["referenceSnapshots"],
+                preview["result"]["prepared"]["referenceSnapshots"]
             );
-            profile.assert_files(root, None);
-        }
+        });
+        reject_invalid_requests(profile, root, &args, &preview);
         let apply = |plan: &Value, locale: &str| {
             call(
                 root,
@@ -197,18 +206,6 @@ fn tools_accumulation_attribute_uses_the_first_typed_plan_on_all_native_profiles
             assert_eq!(error, apply(&forged, "ru"));
             profile.assert_files(root, None);
         });
-        call(
-            root,
-            &["call", "metadata.add_apply"],
-            Some(&json!({"plan":preview})),
-            false,
-        );
-        call(
-            root,
-            &["call", "metadata.create_preview"],
-            Some(&args),
-            false,
-        );
         profile.assert_files(root, None);
         let applied = workflow::apply_reviewed(root, &list, tool, &args, &preview);
         assert_eq!(
@@ -216,8 +213,53 @@ fn tools_accumulation_attribute_uses_the_first_typed_plan_on_all_native_profiles
             preview["result"]["prepared"]["identity"]["uuid"]
         );
         profile.assert_files(root, Some(&expected));
+        if profile.is_date() {
+            let schema = discover("en", &full);
+            assert!(linked_schema(&schema, "attribute").is_none());
+            assert!(
+                !schema["result"]["availableKinds"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("attribute"))
+            );
+        }
         let replay = apply(&preview, "en");
         assert_eq!(replay["error"]["kind"], "property_conflict");
         profile.assert_files(root, Some(&expected));
     }
+}
+
+fn reject_invalid_requests(
+    profile: &sample::Profile,
+    root: &std::path::Path,
+    args: &Value,
+    preview: &Value,
+) {
+    let tool = "metadata.add_preview";
+    for types in profile.invalid_types() {
+        let mut invalid = args.clone();
+        invalid["request"]["request"]["types"] = types;
+        let error = call(root, &["call", tool, "--lang", "en"], Some(&invalid), false);
+        if invalid["request"]["request"]["types"][0]["kind"] != "typeSet" {
+            assert_eq!(error["error"]["kind"], "creation_invalid");
+        }
+        assert_eq!(
+            error,
+            call(root, &["call", tool, "--lang", "ru"], Some(&invalid), false)
+        );
+        profile.assert_files(root, None);
+    }
+    call(
+        root,
+        &["call", "metadata.add_apply"],
+        Some(&json!({"plan":preview})),
+        false,
+    );
+    call(
+        root,
+        &["call", "metadata.create_preview"],
+        Some(args),
+        false,
+    );
+    profile.assert_files(root, None);
 }

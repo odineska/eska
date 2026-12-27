@@ -89,6 +89,7 @@ pub(super) enum DefinedTypeProfile {
     AccumulationResource220,
     AccumulationDimension220,
     AccumulationAttribute220,
+    AccumulationDateAttribute220,
     RegisterResource220,
     DirectRegisterResource220,
     RecorderResource220(RecorderPeriod, bool),
@@ -144,6 +145,14 @@ pub(super) enum RecorderPeriod {
 }
 
 impl DefinedTypeProfile {
+    const fn date_choices(self) -> &'static [DateFractions] {
+        match self {
+            Self::AccumulationDateAttribute220 => &[DateFractions::Date],
+            Self::PeriodicAttribute220(types) => types.dates,
+            _ => &[],
+        }
+    }
+
     const fn number_choices(self) -> &'static [NumberQualifiers] {
         match self {
             Self::AccumulationResource220 => const { &[number(15, 2, false)] },
@@ -166,6 +175,11 @@ impl DefinedTypeProfile {
 
     // Discovery and plan validation use the same owner and root version checks.
     pub(super) fn supports_register_primitive(self, value: &CreateType) -> bool {
+        if let CreateType::Date { fractions } = value
+            && !self.date_choices().is_empty()
+        {
+            return self.date_choices().contains(fractions);
+        }
         if self == Self::AccumulationResource220 {
             return self
                 .number_choices()
@@ -183,7 +197,6 @@ impl DefinedTypeProfile {
                     VariableString::Exact(expected) => *length == expected,
                 },
                 CreateType::Boolean {} => types.boolean,
-                CreateType::Date { fractions } => types.dates.contains(fractions),
                 CreateType::Number { .. } => {
                     types.numbers.iter().any(|&q| CreateType::from(q) == *value)
                 }
@@ -228,10 +241,9 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        let Self::PeriodicAttribute220(types) = self else {
-            return;
-        };
-        if let VariableString::Exact(required) = types.variable_string {
+        if let Self::PeriodicAttribute220(types) = self
+            && let VariableString::Exact(required) = types.variable_string
+        {
             capabilities.limits.string_length_min = required;
             capabilities.limits.string_length_max = required;
             for choice in &mut capabilities.primitive_types {
@@ -240,12 +252,13 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        if let Some(first) = types.dates.first() {
-            capabilities.date_fractions = types.dates;
+        let dates = self.date_choices();
+        if let Some(first) = dates.first() {
+            capabilities.date_fractions = dates;
             // Keep the general DateTime default whenever the owner allows it.
             for choice in &mut capabilities.primitive_types {
                 if let CreateType::Date { fractions } = &mut choice.default
-                    && !types.dates.contains(fractions)
+                    && !dates.contains(fractions)
                 {
                     *fractions = *first;
                 }
@@ -259,6 +272,7 @@ impl DefinedTypeProfile {
             Self::AccumulationResource220
                 | Self::AccumulationDimension220
                 | Self::AccumulationAttribute220
+                | Self::AccumulationDateAttribute220
                 | Self::DirectRecorderDimension220
                 | Self::PeriodicAttribute220(PeriodicAttributeTypes {
                     named_catalog_pair: false,
@@ -390,7 +404,9 @@ impl DefinedTypeProfile {
     pub(super) const fn exact_reference(self) -> bool {
         matches!(
             self,
-            Self::AccumulationDimension220 | Self::AccumulationAttribute220
+            Self::AccumulationDimension220
+                | Self::AccumulationAttribute220
+                | Self::AccumulationDateAttribute220
         )
     }
 
@@ -400,6 +416,7 @@ impl DefinedTypeProfile {
             | Self::AccumulationResource220
             | Self::AccumulationDimension220
             | Self::AccumulationAttribute220
+            | Self::AccumulationDateAttribute220
             | Self::RegisterResource220
             | Self::DirectRegisterResource220
             | Self::RecorderResource220(..)
@@ -686,7 +703,13 @@ impl ProjectSession {
                 (Some(DefinedTypeProfile::AccumulationAttribute220), _) => {
                     "accumulation_attribute_reference"
                 }
-                (Some(DefinedTypeProfile::AccumulationResource220), _)
+                (
+                    Some(
+                        DefinedTypeProfile::AccumulationResource220
+                        | DefinedTypeProfile::AccumulationDateAttribute220,
+                    ),
+                    _,
+                )
                 | (
                     Some(DefinedTypeProfile::PeriodicAttribute220(_)),
                     [
@@ -961,7 +984,7 @@ fn checked_target(
             MetadataKind::Catalog if profile == DefinedTypeProfile::AccumulationDimension220 => {
                 accumulation::catalog(item, properties, name, true)?;
             }
-            MetadataKind::Enum => {
+            MetadataKind::Enum if profile.supports_direct_field_reference(kind) => {
                 accumulation::enumeration(item, name)?;
                 if profile == DefinedTypeProfile::AccumulationAttribute220 {
                     accumulation::attribute::enum_shape(item, attribute_ids)?;
@@ -1414,6 +1437,7 @@ fn reference_members<'a>(
         DefinedTypeProfile::AccumulationResource220
         | DefinedTypeProfile::AccumulationDimension220
         | DefinedTypeProfile::AccumulationAttribute220
+        | DefinedTypeProfile::AccumulationDateAttribute220
         | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
             named_catalog_pair: false,
@@ -2062,6 +2086,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::AccumulationResource220
         | DefinedTypeProfile::AccumulationDimension220
         | DefinedTypeProfile::AccumulationAttribute220
+        | DefinedTypeProfile::AccumulationDateAttribute220
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::IndependentRegisterResource222

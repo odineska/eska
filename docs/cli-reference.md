@@ -129,7 +129,11 @@ Tools возвращает `invalid_backend_response`, при превышени
 
 `metadata.create_schema` требует `owner` и описывает дочерние элементы.
 Для нового измерения или [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления)
-укажите `kind` и проверьте наличие `result.requestSchemas.add`. Для остальных дочерних элементов используйте
+укажите `kind` и проверьте наличие `result.requestSchemas.add`. Для даты без
+времени в профиле `Turnovers/Automatic` с `PriorDate` передайте в `types`
+массив `[{"kind":"date","fractions":"date"}]`. В CLI ему соответствуют
+`--type date --date-fractions date`.
+Для остальных дочерних элементов используйте
 `metadata add` в CLI. Команды `copy` и `delete` также доступны через CLI. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
 
 #### Создание самостоятельного проекта
@@ -785,7 +789,7 @@ Usage: eska metadata create-schema [OPTIONS]
 
 Options:
       --all-kinds              Показать виды полей и ограничения типов для регистра сведений или регистра накопления («Остатки» или «Обороты»). Без этого флага и --kind возвращается только ресурс
-      --kind <KIND>            Один вид элемента для --owner. Для dimension или attribute регистра накопления выберите одну ссылку из схемы этого вида. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
+      --kind <KIND>            Один вид элемента для --owner. Для dimension или attribute регистра накопления выберите один тип из схемы этого вида. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть, регистр сведений или накопления)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
@@ -2649,7 +2653,7 @@ Usage: eska-project metadata create-schema [OPTIONS]
 
 Options:
       --all-kinds              Показать виды полей и ограничения типов для регистра сведений или регистра накопления («Остатки» или «Обороты»). Без этого флага и --kind возвращается только ресурс
-      --kind <KIND>            Один вид элемента для --owner. Для dimension или attribute регистра накопления выберите одну ссылку из схемы этого вида. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
+      --kind <KIND>            Один вид элемента для --owner. Для dimension или attribute регистра накопления выберите один тип из схемы этого вида. Несовместим с --all-kinds [possible values: attribute, resource, dimension, table-part]
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --owner <OWNER>          ID владельца из metadata list (справочник, документ, обработка, отчёт, табличная часть, регистр сведений или накопления)
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]

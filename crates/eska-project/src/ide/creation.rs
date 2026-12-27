@@ -10,7 +10,7 @@ use super::{
 use eska_project_core::project::{
     metadata_create::{
         CreateRequest, CreationCapabilities, CreationError, CreationKind, CreationPlan,
-        CreationResult, CreationSchema, PreparedCreate, RegisterCreationSchema,
+        CreationResult, CreationSchema, DateFractions, PreparedCreate, RegisterCreationSchema,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_workspace::{ProjectSession, PropertyEditError},
@@ -31,12 +31,13 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result["fieldCaptions"] = field_captions(
         labels,
         value.owner_kinds == [MetadataKind::AccumulationRegister],
-        accumulation_reference(value).is_some(),
+        accumulation_field(value),
+        !value.date_fractions.is_empty(),
     );
     result
 }
 
-fn accumulation_reference(value: &CreationCapabilities) -> Option<CreationKind> {
+fn accumulation_field(value: &CreationCapabilities) -> Option<CreationKind> {
     match value.kinds.as_slice() {
         [kind @ (CreationKind::Attribute | CreationKind::Dimension)]
             if value.owner_kinds == [MetadataKind::AccumulationRegister] =>
@@ -47,7 +48,12 @@ fn accumulation_reference(value: &CreationCapabilities) -> Option<CreationKind> 
     }
 }
 
-fn field_captions(labels: &Labels, accumulation: bool, reference_only: bool) -> Value {
+fn field_captions(
+    labels: &Labels,
+    accumulation: bool,
+    field: Option<CreationKind>,
+    has_dates: bool,
+) -> Value {
     let properties = [
         ("name", "md", "Name"),
         ("synonym", "md", "Synonym"),
@@ -63,11 +69,11 @@ fn field_captions(labels: &Labels, accumulation: bool, reference_only: bool) -> 
     Value::Object(
         properties
             .into_iter()
-            .filter(|(key, _, _)| {
-                !accumulation || !matches!(*key, "length" | "fixed" | "fractions")
-            })
-            .filter(|(key, _, _)| {
-                !reference_only || !matches!(*key, "digits" | "fractionDigits" | "nonNegative")
+            .filter(|(key, _, _)| match *key {
+                "length" | "fixed" => !accumulation,
+                "fractions" => !accumulation || has_dates,
+                "digits" | "fractionDigits" | "nonNegative" => field.is_none(),
+                _ => true,
             })
             .map(|(key, namespace, property)| {
                 (
@@ -154,22 +160,39 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
         }
     }
     if value.writable
-        && let Some(kind) = accumulation_reference(&value.capabilities)
+        && let Some(kind) = accumulation_field(&value.capabilities)
     {
         let ids: Vec<_> = value.references.iter().map(|r| &r.object).collect();
-        result["requestSchemas"]["add"] =
-            reference_request(kind, &value.owner, &value.snapshot, &ids);
+        result["requestSchemas"]["add"] = field_request(
+            kind,
+            &value.owner,
+            &value.snapshot,
+            &ids,
+            value.capabilities.date_fractions,
+        );
     }
     result
 }
 
-// Only live reference IDs from this field's type set enter the request schema.
-fn reference_request(
+// The owner profile offers either one exact date choice or a set of live references.
+fn field_request(
     kind: CreationKind,
     owner: &ObjectId,
     snapshot: &str,
     ids: &[&ObjectId],
+    dates: &[DateFractions],
 ) -> Value {
+    let item = if let [fraction] = dates {
+        json!({
+            "type":"object","additionalProperties":false,"required":["kind","fractions"],
+            "properties":{"kind":{"const":"date"},"fractions":{"const":fraction}}
+        })
+    } else {
+        json!({
+            "type":"object","additionalProperties":false,"required":["kind","object"],
+            "properties":{"kind":{"const":"reference"},"object":{"enum":ids}}
+        })
+    };
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "type":"object","additionalProperties":false,"required":["schemaVersion","request"],
@@ -182,10 +205,7 @@ fn reference_request(
                 "comment":{"type":"string"},
                 "synonyms":{"type":"array","items":{"type":"object","additionalProperties":false,
                     "required":["language","content"],"properties":{"language":{"type":"string"},"content":{"type":"string"}}}},
-                "types":{"type":"array","minItems":1,"maxItems":1,"items":{
-                    "type":"object","additionalProperties":false,"required":["kind","object"],
-                    "properties":{"kind":{"const":"reference"},"object":{"enum":ids}}
-                }}
+                "types":{"type":"array","minItems":1,"maxItems":1,"items":item}
             }
         }}
     })
@@ -223,6 +243,10 @@ pub fn register_schema(
     let accumulation = schema.fields.first().is_some_and(|field| {
         field.capabilities.owner_kinds == [MetadataKind::AccumulationRegister]
     });
+    let has_dates = schema
+        .fields
+        .iter()
+        .any(|field| !field.capabilities.date_fractions.is_empty());
     let mut requests = serde_json::Map::new();
     let mut links = Vec::new();
     for field in schema.fields {
@@ -238,7 +262,7 @@ pub fn register_schema(
             ids.push(reference.object);
         }
         if field.writable
-            && let Some(kind) = accumulation_reference(&field.capabilities)
+            && let Some(kind) = accumulation_field(&field.capabilities)
         {
             // Preserve the dimension contract at its original pointer.
             let key = if kind == CreationKind::Attribute {
@@ -249,7 +273,13 @@ pub fn register_schema(
             let choices: Vec<_> = ids.iter().collect();
             requests.insert(
                 key.to_owned(),
-                reference_request(kind, &schema.owner, &schema.snapshot, &choices),
+                field_request(
+                    kind,
+                    &schema.owner,
+                    &schema.snapshot,
+                    &choices,
+                    field.capabilities.date_fractions,
+                ),
             );
             links.push((options.len(), key));
         }
@@ -282,7 +312,7 @@ pub fn register_schema(
     }
     let mut result = json!({
         "schemaVersion":1, "owner":schema.owner, "snapshot":schema.snapshot,
-        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels, accumulation, false),
+        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels, accumulation, None, has_dates),
         "defaultKind":RegisterCreationSchema::DEFAULT_KIND, "kindRequired":true,
         "writable":!available.is_empty(), "availableKinds":available,
         "kindOptions":options,

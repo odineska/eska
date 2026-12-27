@@ -53,6 +53,12 @@ fn accumulation_attribute_preserves_the_first_plan_and_exact_native_bytes_on_all
         let input = profile.request(&narrow["result"]["snapshot"]);
         let saved = json_output(&stand, "ru", PREVIEW, Some(&input), true);
         let expected = profile.expected_output(&stand.0, &saved["result"]);
+        sample::without_enum(profile, &stand.0, || {
+            let schema = json_output(&stand, "en", &single(profile), None, true);
+            assert_eq!(schema["result"]["writable"], true);
+            assert_eq!(schema["result"]["references"], json!([]));
+            assert_eq!(saved, json_output(&stand, "en", REVIEW, Some(&saved), true));
+        });
         let refused = json_output(&stand, "en", DIRECT, Some(&input), false);
         assert_eq!(refused["error"]["kind"], "creation_plan_required");
         assert_eq!(
@@ -75,28 +81,22 @@ fn accumulation_attribute_preserves_the_first_plan_and_exact_native_bytes_on_all
             profile.assert_files(&stand.0, None);
         }
         let explicit = fixture(profile);
-        let plan = json_output(
-            &explicit,
-            "en",
-            &[
-                "add",
-                "attribute",
-                "--owner",
-                profile.owner,
-                "--name",
-                "ProbeState",
-                "--type",
-                "reference",
-                "--reference",
-                ENUM,
-                "--dry-run",
-                "--no-input",
-                "--format",
-                "json",
-            ],
-            None,
-            true,
-        );
+        let mut flags = vec![
+            "add",
+            "attribute",
+            "--owner",
+            profile.owner,
+            "--name",
+            profile.name(),
+            "--type",
+        ];
+        if profile.is_date() {
+            flags.extend(["date", "--date-fractions", "date"]);
+        } else {
+            flags.extend(["reference", "--reference", ENUM]);
+        }
+        flags.extend(["--dry-run", "--no-input", "--format", "json"]);
+        let plan = json_output(&explicit, "en", &flags, None, true);
         assert_eq!(
             plan["result"]["prepared"]["request"],
             saved["result"]["prepared"]["request"]
@@ -110,6 +110,20 @@ fn accumulation_attribute_preserves_the_first_plan_and_exact_native_bytes_on_all
             saved["result"]["prepared"]["identity"]["uuid"]
         );
         profile.assert_files(&stand.0, Some(&expected));
+        if profile.is_date() {
+            let schema = json_output(&stand, "en", &all(profile), None, true);
+            assert!(
+                !schema["result"]["availableKinds"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("attribute"))
+            );
+            assert!(
+                schema["result"]["requestSchemas"]
+                    .get("addAttribute")
+                    .is_none()
+            );
+        }
         let replay = json_output(&stand, "en", APPLY, Some(&saved), false);
         assert_eq!(replay["error"]["kind"], "property_conflict");
         profile.assert_files(&stand.0, Some(&expected));
@@ -145,12 +159,12 @@ fn accumulation_attribute_rejects_stale_sources_old_wire_and_forged_plans_withou
 }
 
 #[test]
-fn accumulation_attribute_accepts_only_one_direct_enum_and_no_unreviewed_settings() {
+fn accumulation_attribute_accepts_only_the_offered_type_and_no_unreviewed_settings() {
     for profile in &PROFILES {
         let stand = fixture(profile);
         let saved = first_plan(profile, &stand);
         let input = profile.request(&saved["result"]["snapshot"]);
-        for types in sample::invalid_types() {
+        for types in profile.invalid_types() {
             let mut invalid = input.clone();
             invalid["request"]["types"] = types;
             for args in [PREVIEW, DIRECT] {
@@ -183,12 +197,12 @@ fn accumulation_attribute_accepts_only_one_direct_enum_and_no_unreviewed_setting
             assert_eq!(error["error"]["kind"], "creation_collision");
         }
         let mut structural = vec![json!({
-            "operation":"create","kind":"Attribute","name":"ProbeState","parent":profile.owner
+            "operation":"create","kind":"Attribute","name":profile.name(),"parent":profile.owner
         })];
         if profile.offset != 4168 {
             structural.push(json!({
-                "operation":"copy","name":"ProbeState","parent":profile.owner,
-                "source":format!("{}/attribute:PriorState", profile.owner)
+                "operation":"copy","name":profile.name(),"parent":profile.owner,
+                "source":format!("{}/attribute:{}", profile.owner, if profile.is_date() { "PriorDate" } else { "PriorState" })
             }));
         }
         for request in structural {
@@ -214,36 +228,92 @@ fn accumulation_attribute_accepts_only_one_direct_enum_and_no_unreviewed_setting
 }
 
 #[test]
+fn accumulation_date_attribute_needs_prior_date_and_defaults_to_date_only() {
+    let profile = &PROFILES[3];
+    let stand = fixture(profile);
+    let flags = [
+        "add",
+        "attribute",
+        "--owner",
+        profile.owner,
+        "--name",
+        profile.name(),
+        "--type",
+        "date",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let saved = json_output(&stand, "ru", &flags, None, true);
+    profile.expected_output(&stand.0, &saved["result"]);
+    for fraction in ["time", "date-time"] {
+        let mut args = flags.to_vec();
+        args.extend(["--date-fractions", fraction]);
+        let refusal = json_output(&stand, "en", &args, None, false);
+        assert_eq!(refusal["error"]["kind"], "creation_invalid");
+        assert_eq!(refusal, json_output(&stand, "ru", &args, None, false));
+        profile.assert_files(&stand.0, None);
+    }
+
+    // Without PriorDate the original first EnumRef row remains available.
+    let owner = stand.0.join(profile.register);
+    let before = fs::read_to_string(&owner).unwrap();
+    let start = before.find("\r\n\t\t\t<Attribute ").unwrap();
+    let mut changed = before;
+    changed.replace_range(start..profile.offset, "");
+    fs::write(&owner, &changed).unwrap();
+    let schema = json_output(&stand, "en", &single(profile), None, true);
+    let result = &schema["result"];
+    assert_eq!(result["writable"], true);
+    assert_eq!(result["references"][0]["object"], ENUM);
+    assert_eq!(result["capabilities"]["primitiveTypes"], json!([]));
+    let current = profile.request(&result["snapshot"]);
+    json_output(&stand, "ru", PREVIEW, Some(&current), false);
+    json_output(&stand, "en", APPLY, Some(&saved), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+}
+
+fn unsupported_owners(original: &str) -> Vec<String> {
+    let mut probes = vec![original.replace(
+        ">true</EnableTotalsSplitting>",
+        ">false</EnableTotalsSplitting>",
+    )];
+    probes.push(original.replace("version=\"2.20\"", "version=\"2.22\""));
+    if original.contains(">Automatic</DataLockControlMode>") {
+        probes.push(original.replace(">Turnovers</RegisterType>", ">Balance</RegisterType>"));
+        probes.push(original.replace(
+            ">Automatic</DataLockControlMode>",
+            ">Managed</DataLockControlMode>",
+        ));
+    } else {
+        probes.push(original.replace(
+            ">Managed</DataLockControlMode>",
+            ">Automatic</DataLockControlMode>",
+        ));
+        let start = original.find("\r\n\t\t\t<Attribute ").unwrap();
+        let end = original[start..].find("</Attribute>").unwrap() + start + "</Attribute>".len();
+        let mut first_attribute = original.to_owned();
+        first_attribute.replace_range(start..end, "");
+        probes.push(first_attribute);
+    }
+    if original.contains("<Name>PriorDate</Name>") {
+        probes.push(original.replace(
+            "<v8:DateFractions>Date</v8:DateFractions>",
+            "<v8:DateFractions>Time</v8:DateFractions>",
+        ));
+    }
+    probes
+}
+
+#[test]
 fn accumulation_attribute_does_not_cross_native_profile_boundaries_or_replace_recorders() {
     for profile in &PROFILES {
         let stand = fixture(profile);
         let saved = first_plan(profile, &stand);
         let owner = stand.0.join(profile.register);
         let original = fs::read_to_string(&owner).unwrap();
-        let mut probes = vec![original.replace(
-            ">true</EnableTotalsSplitting>",
-            ">false</EnableTotalsSplitting>",
-        )];
-        probes.push(original.replace("version=\"2.20\"", "version=\"2.22\""));
-        if original.contains(">Automatic</DataLockControlMode>") {
-            probes.push(original.replace(">Turnovers</RegisterType>", ">Balance</RegisterType>"));
-            probes.push(original.replace(
-                ">Automatic</DataLockControlMode>",
-                ">Managed</DataLockControlMode>",
-            ));
-        } else {
-            probes.push(original.replace(
-                ">Managed</DataLockControlMode>",
-                ">Automatic</DataLockControlMode>",
-            ));
-            let start = original.find("\r\n\t\t\t<Attribute ").unwrap();
-            let end =
-                original[start..].find("</Attribute>").unwrap() + start + "</Attribute>".len();
-            let mut first_attribute = original.clone();
-            first_attribute.replace_range(start..end, "");
-            probes.push(first_attribute);
-        }
-        for changed in probes {
+        for changed in unsupported_owners(&original) {
             assert_ne!(original, changed);
             fs::write(&owner, &changed).unwrap();
             let schema = json_output(&stand, "en", &all(profile), None, true);
@@ -301,14 +371,16 @@ fn accumulation_attribute_does_not_cross_native_profile_boundaries_or_replace_re
             );
             json_output(&stand, "ru", APPLY, Some(&saved), false);
         });
-        // Value text is part of the reviewed target bytes.
-        let path = stand.0.join(ENUM_FILE);
-        let original = fs::read_to_string(&path).unwrap();
-        let changed = original.replace("<Name>Второе</Name>", "<Name>Третье</Name>");
-        fs::write(&path, &changed).unwrap();
-        let error = json_output(&stand, "en", APPLY, Some(&saved), false);
-        assert_eq!(error["error"]["kind"], "property_conflict");
-        fs::write(path, original).unwrap();
+        if !profile.is_date() {
+            // Value text is part of the reviewed target bytes.
+            let path = stand.0.join(ENUM_FILE);
+            let original = fs::read_to_string(&path).unwrap();
+            let changed = original.replace("<Name>Второе</Name>", "<Name>Третье</Name>");
+            fs::write(&path, &changed).unwrap();
+            let error = json_output(&stand, "en", APPLY, Some(&saved), false);
+            assert_eq!(error["error"]["kind"], "property_conflict");
+            fs::write(path, original).unwrap();
+        }
         profile.assert_files(&stand.0, None);
         assert_eq!(saved, json_output(&stand, "ru", REVIEW, Some(&saved), true));
     }
@@ -317,53 +389,55 @@ fn accumulation_attribute_does_not_cross_native_profile_boundaries_or_replace_re
 #[test]
 fn accumulation_attribute_rechecks_each_dependency_lease_and_owner_permissions() {
     use eska_project_core::project::source_lock::SourceLease;
-    let profile = &PROFILES[0];
-    let stand = fixture(profile);
-    let saved = first_plan(profile, &stand);
-    for (_, file) in sample::dependencies() {
-        let lease = SourceLease::acquire(&stand.0, &[stand.0.join(file)]).unwrap();
-        let error = json_output(&stand, "en", APPLY, Some(&saved), false);
-        assert_eq!(error["error"]["kind"], "property_edit_busy");
+    for profile in [&PROFILES[0], &PROFILES[3]] {
+        let stand = fixture(profile);
+        let saved = first_plan(profile, &stand);
+        for (_, file) in profile.dependencies() {
+            let lease = SourceLease::acquire(&stand.0, &[stand.0.join(file)]).unwrap();
+            let error = json_output(&stand, "en", APPLY, Some(&saved), false);
+            assert_eq!(error["error"]["kind"], "property_edit_busy");
+            profile.assert_files(&stand.0, None);
+            drop(lease);
+        }
+        let path = stand.0.join(profile.register);
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        let result = output(&stand, "en", APPLY, Some(&saved));
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(!result.status.success());
         profile.assert_files(&stand.0, None);
-        drop(lease);
+        assert_eq!(saved, json_output(&stand, "ru", REVIEW, Some(&saved), true));
     }
-    let path = stand.0.join(profile.register);
-    let permissions = fs::metadata(&path).unwrap().permissions();
-    let mut readonly = permissions.clone();
-    readonly.set_readonly(true);
-    fs::set_permissions(&path, readonly).unwrap();
-    let result = output(&stand, "en", APPLY, Some(&saved));
-    fs::set_permissions(&path, permissions).unwrap();
-    assert!(!result.status.success());
-    profile.assert_files(&stand.0, None);
-    assert_eq!(saved, json_output(&stand, "ru", REVIEW, Some(&saved), true));
 }
 
 #[cfg(unix)]
 #[test]
 fn accumulation_attribute_requires_original_paths_even_for_identical_bytes() {
-    let profile = &PROFILES[0];
-    let stand = fixture(profile);
-    let saved = first_plan(profile, &stand);
-    let input = profile.request(&saved["result"]["snapshot"]);
-    let paths =
-        std::iter::once(profile.register).chain(sample::dependencies().map(|(_, file)| file));
-    for file in paths {
-        let path = stand.0.join(file);
-        let original = path.with_extension("original");
-        let bytes = fs::read(&path).unwrap();
-        fs::rename(&path, &original).unwrap();
-        std::os::unix::fs::symlink(&original, &path).unwrap();
-        let schema = json_output(&stand, "en", &single(profile), None, true);
-        assert_eq!(schema["result"]["writable"], false, "{file}");
-        assert_eq!(schema["result"]["references"], json!([]));
-        for (args, data) in [(PREVIEW, &input), (REVIEW, &saved), (APPLY, &saved)] {
-            json_output(&stand, "ru", args, Some(data), false);
-            assert!(path.is_symlink());
-            assert_eq!(fs::read(&original).unwrap(), bytes);
+    for profile in [&PROFILES[0], &PROFILES[3]] {
+        let stand = fixture(profile);
+        let saved = first_plan(profile, &stand);
+        let input = profile.request(&saved["result"]["snapshot"]);
+        let paths =
+            std::iter::once(profile.register).chain(profile.dependencies().map(|(_, file)| file));
+        for file in paths {
+            let path = stand.0.join(file);
+            let original = path.with_extension("original");
+            let bytes = fs::read(&path).unwrap();
+            fs::rename(&path, &original).unwrap();
+            std::os::unix::fs::symlink(&original, &path).unwrap();
+            let schema = json_output(&stand, "en", &single(profile), None, true);
+            assert_eq!(schema["result"]["writable"], false, "{file}");
+            assert_eq!(schema["result"]["references"], json!([]));
+            for (args, data) in [(PREVIEW, &input), (REVIEW, &saved), (APPLY, &saved)] {
+                json_output(&stand, "ru", args, Some(data), false);
+                assert!(path.is_symlink());
+                assert_eq!(fs::read(&original).unwrap(), bytes);
+            }
+            fs::remove_file(&path).unwrap();
+            fs::rename(original, path).unwrap();
+            profile.assert_files(&stand.0, None);
         }
-        fs::remove_file(&path).unwrap();
-        fs::rename(original, path).unwrap();
-        profile.assert_files(&stand.0, None);
     }
 }

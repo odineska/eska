@@ -46,8 +46,11 @@
    Для `metadata.add_preview` после `allKinds: true` используйте
    `result.kindOptions[].requestSchemaPointer` выбранного доступного вида.
    Сверьте `kind.const`, `owner.const` и `snapshot.const` в
-   `properties.request.properties` с видом, владельцем и снимком ответа,
-   а `types.items.properties.object.enum` — с `typeSets[typeSet].referenceIds`.
+   `properties.request.properties` с видом, владельцем и снимком ответа.
+   Для ссылки сравните `types.items.properties.object.enum` с
+   `typeSets[typeSet].referenceIds`. Для даты в `types.items.properties`
+   обе константы `kind.const` и `fractions.const` равны `date`, а
+   `referenceIds` пуст. Передайте `"types":[{"kind":"date","fractions":"date"}]`.
    Если указателя нет, запросите явный `kind` и проверьте `requestSchemas.add`
    в этом ответе. При отсутствии схемы или несовпадении вида остановитесь.
    Здесь и далее пути вида `/result/…` — JSON Pointer. Проверьте доступность
@@ -57,7 +60,7 @@
 2. Соберите значение поля `previewInput.field` по найденной схеме.
    В `previewInput.snapshots[]` путь `from` отсчитывается от полного ответа
    источника, `to` — от значения поля `request`. Для создания список пуст.
-   Для формы и измерения скопируйте `/result/snapshot` в `/request/snapshot`. Для свойства
+   Для формы, измерения и реквизита скопируйте `/result/snapshot` в `/request/snapshot`. Для свойства
    и прав роли нужен `/snapshot`. У свойства условие `requiredWhenField` вычисляется относительно
    выбранного элемента массива по `previewInput.fieldsFrom`
    (`/result/editing/fields`). При `true` сохраните также

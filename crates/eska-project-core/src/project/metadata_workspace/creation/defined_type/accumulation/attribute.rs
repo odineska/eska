@@ -1,9 +1,9 @@
 //! Only complete native rows authorize a new accumulation attribute.
 
 use super::{
-    APP, CORE, CreationKind, MD, MetadataKind, Node, XR, XSI, accumulation_owner, catalog,
-    dimension_namespaces, identity, nonzero_uuid, one, plain_children, same_name, scalar,
-    validate_name,
+    APP, CORE, CreationKind, DefinedTypeProfile, MD, MetadataKind, Node, XR, XSI,
+    accumulation_owner, catalog, dimension_namespaces, identity, nonzero_uuid, one, plain_children,
+    same_name, scalar, validate_name,
 };
 use crate::project::{
     metadata_create::accumulation_controls,
@@ -17,7 +17,31 @@ use std::collections::BTreeSet;
 pub(super) struct Peers<'a> {
     pub ids: BTreeSet<String>,
     pub catalog: &'a str,
-    pub prior: Option<&'a str>,
+    pub prior: Prior<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Prior<'a> {
+    None,
+    State(&'a str),
+    Date,
+}
+
+impl Prior<'_> {
+    pub(super) const fn profile(self) -> DefinedTypeProfile {
+        match self {
+            Self::None | Self::State(_) => DefinedTypeProfile::AccumulationAttribute220,
+            Self::Date => DefinedTypeProfile::AccumulationDateAttribute220,
+        }
+    }
+
+    pub(super) fn accepts_enum(self, name: &str) -> bool {
+        match self {
+            Self::None => true,
+            Self::State(prior) => prior == name,
+            Self::Date => false,
+        }
+    }
 }
 
 pub(super) fn peers<'a>(item: Node<'a, '_>, name: &str) -> Option<Peers<'a>> {
@@ -34,35 +58,47 @@ pub(super) fn peers<'a>(item: Node<'a, '_>, name: &str) -> Option<Peers<'a>> {
     let children = one(item, MD, "ChildObjects")?;
     let mut fields = children.children().filter(Node::is_element);
     let row = (value("RegisterType")?, value("DataLockControlMode")?);
-    let (resource, prior, dimension) = match row {
-        ("Turnovers", "Automatic") if plain_children(children, 2) => {
-            (fields.next()?, None, fields.next()?)
-        }
-        ("Balance" | "Turnovers", "Managed") if plain_children(children, 3) => {
-            (fields.next()?, Some(fields.next()?), fields.next()?)
-        }
-        _ => return None,
-    };
     let mut names = Vec::new();
-    let amount = peer(resource, CreationKind::Resource, &mut names)?;
+    let (_, amount) = peer(fields.next()?, CreationKind::Resource, &mut names)?;
     if !plain_children(amount, 2)
         || !is_xs_member(one(amount, CORE, "Type")?, "decimal")
         || !decimal_qualifiers(one(amount, CORE, "NumberQualifiers")?, "10", "0", &["Any"])
     {
         return None;
     }
-    let prior = if let Some(field) = prior {
-        let ty = peer(field, CreationKind::Attribute, &mut names)?;
-        Some(reference(ty, MetadataKind::Enum)?)
+    let prior = if row == ("Turnovers", "Automatic") && plain_children(children, 2) {
+        Prior::None
+    } else if plain_children(children, 3) {
+        let (name, ty) = peer(fields.next()?, CreationKind::Attribute, &mut names)?;
+        match (row, name) {
+            (("Turnovers", "Automatic"), "PriorDate") if date_only(ty) => Prior::Date,
+            (("Balance" | "Turnovers", "Managed"), "PriorState") => {
+                Prior::State(reference(ty, MetadataKind::Enum)?)
+            }
+            _ => return None,
+        }
     } else {
-        None
+        return None;
     };
-    let key = peer(dimension, CreationKind::Dimension, &mut names)?;
+    let (_, key) = peer(fields.next()?, CreationKind::Dimension, &mut names)?;
     Some(Peers {
         ids: descriptor(item)?,
         catalog: reference(key, MetadataKind::Catalog)?,
         prior,
     })
+}
+
+fn date_only(ty: Node<'_, '_>) -> bool {
+    let mut members = ty.children().filter(Node::is_element);
+    plain_children(ty, 2)
+        && members
+            .next()
+            .is_some_and(|node| is_xs_member(node, "dateTime"))
+        && members.next().is_some_and(|node| {
+            node.has_tag_name((CORE, "DateQualifiers"))
+                && plain_children(node, 1)
+                && one(node, CORE, "DateFractions").and_then(scalar) == Some("Date")
+        })
 }
 
 fn reference<'a>(ty: Node<'a, '_>, kind: MetadataKind) -> Option<&'a str> {
@@ -76,7 +112,7 @@ fn peer<'a, 'i>(
     field: Node<'a, 'i>,
     kind: CreationKind,
     names: &mut Vec<&'a str>,
-) -> Option<Node<'a, 'i>> {
+) -> Option<(&'a str, Node<'a, 'i>)> {
     let metadata = kind.metadata_kind();
     if !field.has_tag_name((MD, metadata.designer_tag()))
         || field.attributes().len() != 1
@@ -89,9 +125,7 @@ fn peer<'a, 'i>(
     let name = scalar(one(properties, MD, "Name")?)?;
     validate_name(name).ok()?;
     validate_standard_child_name("AccumulationRegister", metadata, name).ok()?;
-    if names.iter().any(|other| same_name(other, name))
-        || (kind == CreationKind::Attribute && name != "PriorState")
-    {
+    if names.iter().any(|other| same_name(other, name)) {
         return None;
     }
     names.push(name);
@@ -115,7 +149,7 @@ fn peer<'a, 'i>(
             return None;
         }
     }
-    one(properties, MD, "Type")
+    Some((name, one(properties, MD, "Type")?))
 }
 
 // The catalog already used by ProbeKey is flat. It is a dependency, never

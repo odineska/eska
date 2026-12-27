@@ -1283,7 +1283,8 @@ printf '%s\n' '{"owner":"information-register:ИсторияЦен","allKinds":t
       {kind: .value, types: $s.typeSets[.typeSet]}'
 ```
 
-Выберите `kind` из `availableKinds` и проверьте `referenceIds` именно его набора.
+Выберите `kind` из `availableKinds`. Проверяйте `capabilities.primitiveTypes`
+и `referenceIds` именно его набора.
 Если `allKinds` отсутствует или равно `false`, сохраняется одиночная схема.
 У регистра без явного `kind` она описывает только ресурс. Каталог Tools
 описывает локальный CLI. Для работы со старой парой запрашивайте каждый
@@ -1294,6 +1295,10 @@ printf '%s\n' '{"owner":"information-register:ИсторияЦен","allKinds":t
 доступны также `metadata.add_preview` по схеме `result.requestSchemas.add`
 из запроса с явным `kind`
 и `metadata.add_apply` с полным планом и `--allow-write`.
+Схема реквизита накопления разрешает одну ссылку на перечисление либо
+одну дату без времени для `Turnovers/Automatic` с `PriorDate`.
+[Условия профиля и снимки](metadata-creation.md#реквизит-регистра-накопления)
+одинаковы для Tools, CLI и RPC.
 Инструмент `metadata.create_preview` относится к другой
 операции, структурному созданию объектов через `metadata.object_schema`.
 
