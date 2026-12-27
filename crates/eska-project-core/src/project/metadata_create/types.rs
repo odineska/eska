@@ -8,9 +8,10 @@ use super::{
 use crate::project::metadata_model::{MetadataKind, PropertyKey};
 
 #[derive(Default)]
-pub(super) struct ValidatedTypes {
+pub(super) struct ValidatedTypes<'a> {
     pub keys: Vec<PropertyKey>,
     pub native_fill_check: bool,
+    pub indexing_reference: Option<&'a CreationReference>,
 }
 
 /// Only combinations verified by native Designer XML 2.20 round-trips are included.
@@ -35,11 +36,11 @@ fn native_fill_check_types(
     }
 }
 
-pub(super) fn validate(
+pub(super) fn validate<'a>(
     owner: MetadataKind,
     request: &CreateRequest,
-    references: &[CreationReference],
-) -> Result<ValidatedTypes, CreationError> {
+    references: &'a [CreationReference],
+) -> Result<ValidatedTypes<'a>, CreationError> {
     if request.kind == CreationKind::TablePart {
         return if request.types.is_empty() {
             Ok(ValidatedTypes::default())
@@ -53,6 +54,7 @@ pub(super) fn validate(
     let limits = capabilities().limits;
     let mut keys = Vec::with_capacity(request.types.len());
     let mut reference_kinds = Vec::new();
+    let mut indexing_reference = None;
     let mut unique = BTreeSet::new();
     for value in &request.types {
         let name = match value {
@@ -91,6 +93,14 @@ pub(super) fn validate(
                 if !unique.insert((reference.key.namespace.clone(), reference.key.name.clone())) {
                     return Err(invalid("duplicate"));
                 }
+                if request.types.len() == 1
+                    && matches!(
+                        reference.kind,
+                        MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
+                    )
+                {
+                    indexing_reference = Some(reference);
+                }
                 keys.push(reference.key.clone());
                 reference_kinds.push(reference.kind);
                 continue;
@@ -115,6 +125,7 @@ pub(super) fn validate(
     Ok(ValidatedTypes {
         keys,
         native_fill_check: native_fill_check_types(owner, &request.types, &reference_kinds),
+        indexing_reference,
     })
 }
 

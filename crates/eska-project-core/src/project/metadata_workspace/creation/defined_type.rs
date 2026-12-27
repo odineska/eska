@@ -9,7 +9,7 @@ use std::{
 
 use roxmltree::Node;
 
-use super::{ProjectSession, reference_descriptor};
+use super::{ProjectSession, TargetSnapshot, WorkspaceError, reference_descriptor};
 use crate::project::{
     ProjectType,
     metadata_create::{
@@ -17,12 +17,11 @@ use crate::project::{
         CreationReference, CreationTypeChoice, DateFractions, MD, NumberQualifiers,
         SameFamilyReferenceCombination, XS,
     },
-    metadata_edit::{snapshot, types::CFG},
+    metadata_edit::{snapshot, snapshot_digest, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
     metadata_parser,
 };
 
-type TargetSnapshot = (PathBuf, String);
 const MAX_NAMED_REFERENCE_MEMBERS: usize = 64;
 // BuhMFO contains 330-member catalog and 366-member workflow-link definitions.
 // Only the independently verified pure Catalog/Document/Task/BusinessProcess
@@ -446,12 +445,8 @@ impl DefinedTypeProfile {
 
 /// The expanded configuration already contains every qualified property key,
 /// including unsupported values. Use it without re-parsing the root per field.
-pub(super) fn register_profiles(
-    configuration: &metadata_parser::ParsedDescriptor,
-    root: Node<'_, '_>,
-    kinds: &[CreationKind],
-) -> Vec<(CreationKind, Option<DefinedTypeProfile>)> {
-    let own = configuration
+fn own_configuration(configuration: &metadata_parser::ParsedDescriptor) -> bool {
+    configuration
         .objects
         .first()
         .filter(|item| item.metadata.kind() == MetadataKind::Configuration)
@@ -461,7 +456,15 @@ pub(super) fn register_profiles(
                 let key = &property.property.key;
                 ownership_marker(key.namespace.as_deref(), &key.name)
             })
-        });
+        })
+}
+
+pub(super) fn register_profiles(
+    configuration: &metadata_parser::ParsedDescriptor,
+    root: Node<'_, '_>,
+    kinds: &[CreationKind],
+) -> Vec<(CreationKind, Option<DefinedTypeProfile>)> {
+    let own = own_configuration(configuration);
     let item = one(root, MD, "InformationRegister");
     let profile = |kind| {
         let version = root.attribute("version")?;
@@ -520,6 +523,37 @@ fn register_profile(
 }
 
 impl ProjectSession {
+    /// Use the same target bytes as the reference snapshot and the same configuration
+    /// revision that supplied the declarations. Only the explicit default adds a root lease.
+    pub(super) fn indexing_root(
+        &mut self,
+        reference: &CreationReference,
+        target: Node<'_, '_>,
+    ) -> Result<Option<TargetSnapshot>, WorkspaceError> {
+        if checked_target(
+            target,
+            reference.kind,
+            &reference.name,
+            DefinedTypeProfile::Attribute220,
+            &BTreeSet::new(),
+        )
+        .is_none()
+        {
+            return Ok(None);
+        }
+        let id = self.source.root().id().clone();
+        let configuration = self.load(&id, metadata_parser::PropertiesMode::All)?;
+        if configuration.version.as_deref() != Some("2.20") || !own_configuration(&configuration) {
+            return Ok(None);
+        }
+        let path = self.source.descriptor();
+        let digest = self
+            .fingerprints
+            .get(path)
+            .ok_or_else(|| WorkspaceError::SourceChanged(path.to_owned()))?;
+        Ok(Some((path.to_owned(), snapshot_digest(digest))))
+    }
+
     pub(super) fn root_version_is(&self, version: &str) -> bool {
         self.matches_root(version, false)
     }

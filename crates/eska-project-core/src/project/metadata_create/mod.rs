@@ -332,6 +332,8 @@ pub struct RegisterFieldSchema {
 #[derive(Debug)]
 pub enum CreationError {
     Workspace(Box<WorkspaceError>),
+    /// The caller rejected the freshly reconstructed plan before publication.
+    ReviewMismatch,
     /// Bytes have been committed; callers must inspect rather than repeat creation.
     Committed(Box<WorkspaceError>),
     Edit(EditError),

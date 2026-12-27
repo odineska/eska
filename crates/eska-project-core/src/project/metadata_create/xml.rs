@@ -23,6 +23,7 @@ pub fn plan(
     prepared: &PreparedCreate,
     references: &[CreationReference],
     own_configuration: bool,
+    resolve_indexing: impl FnOnce(&CreationReference) -> Result<bool, CreationError>,
 ) -> Result<(ObjectId, EditPlan), CreationError> {
     let request = &prepared.request;
     if snapshot(input) != request.snapshot {
@@ -61,6 +62,10 @@ pub fn plan(
     )?;
     prepared.identity.validate(request.kind, &document)?;
     let types = super::types::validate(owner.metadata.kind(), request, references)?;
+    let indexing_default = match types.indexing_reference {
+        Some(reference) => resolve_indexing(reference)?,
+        None => false,
+    };
     let child = node
         .children()
         .find(|child| child.has_tag_name((MD, "ChildObjects")));
@@ -86,7 +91,10 @@ pub fn plan(
         &types.keys,
         &layout,
         child.is_none(),
-        fill_check_default,
+        render::Defaults {
+            fill_check: fill_check_default,
+            indexing: indexing_default,
+        },
     )?;
     let insertion = insert(
         input,

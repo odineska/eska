@@ -1,6 +1,8 @@
 //! Child creation resolves fresh declarations, permissions and references through the shared session.
 
 mod defined_type;
+#[cfg(test)]
+mod tests;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -21,9 +23,11 @@ use crate::project::{
     source_lock::SourceLease,
 };
 
+type TargetSnapshot = (PathBuf, String);
+
 #[derive(Default)]
 struct ProfileSources {
-    files: BTreeMap<ObjectId, (PathBuf, String)>,
+    files: BTreeMap<ObjectId, TargetSnapshot>,
     // Only accumulation attributes require distinct identities across descriptors.
     attribute_ids: BTreeSet<String>,
 }
@@ -31,6 +35,25 @@ struct ProfileSources {
 struct CreationDiscovery {
     schema: CreationSchema,
     profile_sources: ProfileSources,
+    ordinary_attribute_220: bool,
+}
+
+struct IndexingSources {
+    target: (ObjectId, TargetSnapshot),
+    root: Option<(ObjectId, TargetSnapshot)>,
+}
+
+impl IndexingSources {
+    fn bind(self, prepared: &mut PreparedCreate) -> Vec<TargetSnapshot> {
+        self.root
+            .into_iter()
+            .chain([self.target])
+            .map(|(id, (path, hash))| {
+                prepared.reference_snapshots.insert(id, hash.clone());
+                (path, hash)
+            })
+            .collect()
+    }
 }
 
 impl ProjectSession {
@@ -198,15 +221,31 @@ impl ProjectSession {
         &mut self,
         prepared: &PreparedCreate,
     ) -> Result<CreationResult, CreationError> {
+        self.apply_create_checked(prepared, |_| true)
+    }
+
+    /// Check the same plan that will be published, under the write guard and before leasing sources.
+    /// The caller can reject the reviewed presentation but cannot supply replacement bytes.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::apply_create`] or [`CreationError::ReviewMismatch`]
+    /// if the caller rejects the reconstructed plan.
+    pub fn apply_create_checked(
+        &mut self,
+        prepared: &PreparedCreate,
+        matches_review: impl FnOnce(&CreationPlan) -> bool,
+    ) -> Result<CreationResult, CreationError> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
         let plan = self.preview_prepared_create(prepared)?;
+        if !matches_review(&plan) {
+            return Err(CreationError::ReviewMismatch);
+        }
         let paths: Vec<_> = std::iter::once(&plan.path)
             .chain(plan.reference_sources.iter().map(|(path, _)| path))
             .map(|path| self.project().source().join(path))
             .collect();
-        // A configuration-wide profile depends on both root and recorder.
-        // Hold a single batch lease while rechecking their reviewed bytes.
+        // Keep the root and all reviewed dependencies stable through publication.
         let _lease = if plan
             .reference_sources
             .iter()
@@ -306,6 +345,7 @@ impl ProjectSession {
                     languages: schema.languages,
                 },
                 profile_sources,
+                ordinary_attribute_220: false,
             });
         }
         if object.kind == MetadataKind::TabularSection {
@@ -366,6 +406,9 @@ impl ProjectSession {
         Ok(CreationDiscovery {
             schema,
             profile_sources: ProfileSources::default(),
+            ordinary_attribute_220: kind == CreationKind::Attribute
+                && matches!(object.kind, MetadataKind::Catalog | MetadataKind::Document)
+                && profile == Some(defined_type::DefinedTypeProfile::Attribute220),
         })
     }
 
@@ -526,10 +569,13 @@ impl ProjectSession {
         request: &CreateRequest,
         identity: CreationIdentity,
     ) -> Result<CreationPlan, CreationError> {
+        #[cfg(test)]
+        tests::PLANS.set(tests::PLANS.get() + 1);
         let mut current = self.creation_current()?;
         let CreationDiscovery {
             mut schema,
             profile_sources,
+            ordinary_attribute_220,
         } = current.creation_discovery(
             &request.owner,
             false,
@@ -547,19 +593,7 @@ impl ProjectSession {
         if let Some(choice) = &definition {
             schema.references.push(choice.reference.clone());
         }
-        if !schema.languages.is_empty()
-            && request.synonyms.iter().any(|synonym| {
-                !schema
-                    .languages
-                    .iter()
-                    .any(|language| language.code == synonym.language)
-            })
-        {
-            return Err(CreationError::Invalid {
-                field: "synonyms",
-                reason: "unknown_language",
-            });
-        }
+        validate_languages(&schema, request)?;
         let context = current.editing_document(&request.owner, &location, &input)?;
         let own_configuration =
             current.project().configuration().project_type() == ProjectType::Configuration;
@@ -576,18 +610,29 @@ impl ProjectSession {
                 .as_ref()
                 .map_or_default(defined_type::DefinedChoice::composite_target_snapshots),
         };
+        let mut indexing = None;
         let (object_id, edit) = metadata_create::plan(
             &input,
             context.parent,
             &prepared,
             &schema.references,
             own_configuration,
+            |reference| {
+                if ordinary_attribute_220 {
+                    indexing = Some(current.indexing_sources(reference, &prepared.identity)?);
+                }
+                Ok(indexing
+                    .as_ref()
+                    .is_some_and(|sources| sources.root.is_some()))
+            },
         )?;
         prepared.expected_output_snapshot = snapshot(edit.output());
         let mut reference_sources = if let Some(choice) = definition {
             let mut sources = vec![(choice.path, choice.snapshot)];
             sources.extend(choice.targets.into_values());
             sources
+        } else if let Some(sources) = indexing {
+            sources.bind(&mut prepared)
         } else {
             current.direct_creation_sources(
                 &input,
@@ -640,6 +685,8 @@ impl ProjectSession {
         id: &ObjectId,
         profile: Option<defined_type::DefinedTypeProfile>,
     ) -> Result<(PathBuf, String), LoadError> {
+        #[cfg(test)]
+        tests::TARGET_READS.set(tests::TARGET_READS.get() + 1);
         if !profile.is_some_and(defined_type::DefinedTypeProfile::exact_reference) {
             return metadata_parser::descriptor_source(&self.source, id)
                 .map(|(location, input)| (location.path, input));
@@ -664,13 +711,33 @@ impl ProjectSession {
         Ok((path.clone(), input))
     }
 
+    /// Read the selected target once, even when its revision rules out the indexing default.
+    fn indexing_sources(
+        &mut self,
+        reference: &CreationReference,
+        identity: &CreationIdentity,
+    ) -> Result<IndexingSources, CreationError> {
+        let (path, input) = self
+            .creation_target_source(&reference.object, None)
+            .map_err(WorkspaceError::Load)?;
+        let document = reference_descriptor(&input, &path, &reference.object)?;
+        let root = self.indexing_root(reference, document.root_element())?;
+        if root.is_some() {
+            identity.validate(CreationKind::Attribute, &document)?;
+        }
+        Ok(IndexingSources {
+            target: (reference.object.clone(), (path, snapshot(&input))),
+            root: root.map(|source| (self.source.root().id().clone(), source)),
+        })
+    }
+
     fn direct_creation_sources(
         &self,
         owner_input: &str,
         references: &[CreationReference],
         prepared: &mut PreparedCreate,
         attribute_ids: &BTreeSet<String>,
-    ) -> Result<Vec<(PathBuf, String)>, CreationError> {
+    ) -> Result<Vec<TargetSnapshot>, CreationError> {
         let request = &prepared.request;
         let register_field = self.is_register_field_creation(request);
         let mut sources = Vec::new();
@@ -753,6 +820,26 @@ impl ProjectSession {
             self.edit_history.remove(&id);
         }
     }
+}
+
+fn validate_languages(
+    schema: &CreationSchema,
+    request: &CreateRequest,
+) -> Result<(), CreationError> {
+    if !schema.languages.is_empty()
+        && request.synonyms.iter().any(|synonym| {
+            !schema
+                .languages
+                .iter()
+                .any(|language| language.code == synonym.language)
+        })
+    {
+        return Err(CreationError::Invalid {
+            field: "synonyms",
+            reason: "unknown_language",
+        });
+    }
+    Ok(())
 }
 
 /// Creation references always address standalone, top-level objects. Check the same bytes

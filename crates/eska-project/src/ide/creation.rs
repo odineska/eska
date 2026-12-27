@@ -352,6 +352,10 @@ pub fn result(value: &CreationResult) -> Value {
 pub fn failure(value: CreationError) -> Value {
     match value {
         CreationError::Workspace(error) => editing::failure(PropertyEditError::Workspace(error)),
+        CreationError::ReviewMismatch => domain(
+            "creation_input_invalid",
+            json!({"field":"plan","reason":"invalid_result"}),
+        ),
         CreationError::Committed(_) => domain("creation_committed_refresh_required", json!({})),
         CreationError::Edit(error) => editing::failure(PropertyEditError::Edit(error)),
         CreationError::Name(reason) => domain("creation_invalid_name", json!({"reason":reason})),

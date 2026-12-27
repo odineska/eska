@@ -2630,3 +2630,34 @@ fn check_new_enum_fill(
         eska_project_core::project::metadata_edit::snapshot(&updated)
     );
 }
+
+#[test]
+fn rpc_direct_catalog_attribute_exposes_indexing_in_both_locales() {
+    for locale in ["ru", "en"] {
+        let stand = named_dimension_fixture();
+        let path = stand.0.join("src/Catalogs/Goods.xml");
+        let before = fs::read_to_string(&path).unwrap();
+        let (mut client, mut args) = periodic_attribute_client(&stand, locale, 135);
+        args["owner"] = json!("catalog:Goods");
+        let schema = client.request("metadata/creationSchema", &args);
+        args.as_object_mut().unwrap().remove("owner");
+        args.as_object_mut().unwrap().remove("kind");
+        args["request"] = json!({"owner":"catalog:Goods","snapshot":schema["snapshot"],
+            "kind":"attribute","name":"NewReference","types":[{"kind":"reference","object":"catalog:Goods"}]});
+        let plan = client.request("metadata/previewCreate", &args);
+        let insertion = plan["changes"][0]["replacement"].as_str().unwrap();
+        assert!(insertion.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>"));
+        assert_eq!(
+            insertion.matches("<Indexing>DontIndex</Indexing>").count(),
+            1
+        );
+        assert!(insertion.find("</FillChecking>").unwrap() < insertion.find("<Indexing>").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        args.as_object_mut().unwrap().remove("request");
+        args["prepared"] = plan["prepared"].clone();
+        let created = client.request("metadata/create", &args);
+        let expected = fs::read_to_string(&path).unwrap();
+        check_new_attribute_index(&mut client, &args, &created, &path, &expected, "Index");
+        client.finish();
+    }
+}

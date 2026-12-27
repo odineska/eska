@@ -163,6 +163,12 @@ impl Xml<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Defaults {
+    pub fill_check: bool,
+    pub indexing: bool,
+}
+
 pub(super) fn declaration(
     owner: Node<'_, '_>,
     namespace_context: Node<'_, '_>,
@@ -170,7 +176,7 @@ pub(super) fn declaration(
     type_keys: &[PropertyKey],
     layout: &Layout<'_>,
     missing_group: bool,
-    fill_check_default: bool,
+    defaults: Defaults,
 ) -> Result<String, CreationError> {
     let mut names = Names::new(namespace_context, prepared);
     let accumulation = owner.has_tag_name((MD, "AccumulationRegister"));
@@ -211,7 +217,7 @@ pub(super) fn declaration(
     if prepared.request.kind != CreationKind::TablePart {
         value_types(&mut xml, &names, prepared, type_keys)?;
     }
-    if fill_check_default {
+    if defaults.fill_check {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
     if let Some(xsi) = xsi {
@@ -226,11 +232,12 @@ pub(super) fn declaration(
         ] {
             xml.scalar(&format!("{}{name}", names.md), value)?;
         }
-    } else if owner.has_tag_name((MD, "InformationRegister"))
-        && matches!(
-            prepared.request.kind,
-            CreationKind::Resource | CreationKind::Attribute
-        )
+    } else if defaults.indexing
+        || (owner.has_tag_name((MD, "InformationRegister"))
+            && matches!(
+                prepared.request.kind,
+                CreationKind::Resource | CreationKind::Attribute
+            ))
     {
         xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
     }

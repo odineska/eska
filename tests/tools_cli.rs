@@ -1371,3 +1371,119 @@ fn check_stale_enum_plan(
     std::fs::write(path, original).unwrap();
     profile.assert_files(root, None);
 }
+
+// Tools limits typed add to accumulation registers. Keep that boundary even
+// for a valid CLI plan, then exercise Tools property editing on the new field.
+fn add_document_reference_via_cli(root: &std::path::Path, locale: &str) {
+    let before = property_sample::files(root);
+    let schema = call(
+        root,
+        &["call", "metadata.create_schema", "--lang", locale],
+        Some(&json!({"owner":"document:Sale"})),
+        true,
+    );
+    assert!(schema["result"]["requestSchemas"].get("add").is_none());
+    let request = json!({"schemaVersion":1,"request":{
+        "owner":"document:Sale","snapshot":schema["result"]["snapshot"],"kind":"attribute",
+        "name":"NewReference","types":[{"kind":"reference","object":"document:Sale"}]}});
+    let add = |args: &[&str], input: &Value| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(root)
+            .args([
+                "--lang",
+                locale,
+                "metadata",
+                "add",
+                "--no-input",
+                "--format",
+                "json",
+            ])
+            .args(args);
+        invoke(&mut command, Some(input), true)
+    };
+    let plan = add(&["--input", "-", "--dry-run"], &request);
+    let insertion = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert!(insertion.contains("<v8:Type>cfg:DocumentRef.Sale</v8:Type>"));
+    assert_eq!(
+        insertion.matches("<Indexing>DontIndex</Indexing>").count(),
+        1
+    );
+    assert!(insertion.find("</FillChecking>").unwrap() < insertion.find("<Indexing>").unwrap());
+    assert_eq!(property_sample::files(root), before);
+    for (tool, key, input) in [
+        ("metadata.add_preview", "request", &request),
+        ("metadata.add_apply", "plan", &plan),
+    ] {
+        let mut args = vec!["call", tool, "--lang", locale];
+        if key == "plan" {
+            args.push("--allow-write");
+        }
+        let rejected = call(root, &args, Some(&json!({key:input})), false);
+        assert_eq!(rejected["error"]["kind"], "creation_input_invalid");
+        assert_eq!(rejected["error"]["details"]["field"], key);
+        assert_eq!(rejected["error"]["details"]["reason"], "invalid_request");
+        assert_eq!(property_sample::files(root), before);
+    }
+    let applied = add(&["--plan", "-"], &plan);
+    assert_eq!(
+        applied["result"]["snapshot"],
+        plan["result"]["prepared"]["expectedOutputSnapshot"]
+    );
+}
+
+#[test]
+fn tools_direct_document_attribute_exposes_indexing_in_both_locales() {
+    for locale in ["ru", "en"] {
+        let stand = property_sample::fixture();
+        let root = &stand.0;
+        let owner = root.join("src/Documents/Sale.xml");
+        add_document_reference_via_cli(root, locale);
+        let created = std::fs::read_to_string(&owner).unwrap();
+        let view = call(
+            root,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":"document:Sale/attribute:NewReference"})),
+            true,
+        );
+        let editing = &view["result"]["editing"];
+        let field = editing["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["schema"]["domain"] == "Indexing")
+            .unwrap();
+        assert_eq!(field["value"], "DontIndex");
+        let edit = json!({"request":{"schemaVersion":1,"objectId":"document:Sale/attribute:NewReference",
+            "snapshot":editing["snapshot"],"path":field["path"],"change":{"kind":"text","value":"Index"}}});
+        let preview = call(
+            root,
+            &["call", "metadata.property_preview", "--lang", locale],
+            Some(&edit),
+            true,
+        );
+        assert_eq!(preview["result"]["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(std::fs::read_to_string(&owner).unwrap(), created);
+        call(
+            root,
+            &[
+                "call",
+                "metadata.property_apply",
+                "--allow-write",
+                "--lang",
+                locale,
+            ],
+            Some(&edit),
+            true,
+        );
+        assert_eq!(
+            std::fs::read_to_string(&owner).unwrap(),
+            created.replace(
+                "<Indexing>DontIndex</Indexing>",
+                "<Indexing>Index</Indexing>"
+            )
+        );
+    }
+}

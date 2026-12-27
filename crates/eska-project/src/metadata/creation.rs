@@ -103,6 +103,48 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
     }
 }
 
+fn saved_plan(project: &mut ProjectSession, path: &Path, dry_run: bool) -> Result<Value, Value> {
+    let (prepared, reviewed) = read_plan(path)?;
+    let root_dependency = prepared.project_snapshot.is_none()
+        && prepared
+            .reference_snapshots
+            .keys()
+            .any(|id| id.as_str().starts_with("configuration:"));
+    let owner = prepared.request.owner.as_str();
+    if !dry_run
+        && root_dependency
+        && (owner.starts_with("document:") || owner.starts_with("catalog:"))
+    {
+        // Compare the complete result against the single reconstruction under the write guard.
+        return project
+            .apply_create_checked(&prepared, |plan| shared::plan(plan) == reviewed)
+            .map(|result| shared::result(&result))
+            .map_err(shared::failure);
+    }
+    let exact_plan = root_dependency
+        || prepared.project_snapshot.is_some()
+        || reviewed["objectId"].as_str().is_some_and(|id| {
+            id.starts_with("accumulation-register:")
+                && (id.contains("/dimension:") || id.contains("/attribute:"))
+        });
+    if exact_plan || dry_run {
+        let rebuilt = project
+            .preview_prepared_create(&prepared)
+            .map(|plan| shared::plan(&plan))
+            .map_err(shared::failure)?;
+        if exact_plan && rebuilt != reviewed {
+            return Err(input_error("plan", "invalid_result"));
+        }
+        if dry_run {
+            return Ok(rebuilt);
+        }
+    }
+    project
+        .apply_create(&prepared)
+        .map(|result| shared::result(&result))
+        .map_err(shared::failure)
+}
+
 fn add(
     project: &mut ProjectSession,
     args: &AddArgs,
@@ -110,30 +152,7 @@ fn add(
     locale: &Localizer,
 ) -> Result<Value, Value> {
     if let Some(path) = &args.plan {
-        let (prepared, reviewed) = read_plan(path)?;
-        let exact_plan = prepared.project_snapshot.is_some()
-            || reviewed["objectId"].as_str().is_some_and(|id| {
-                id.starts_with("accumulation-register:")
-                    && (id.contains("/dimension:") || id.contains("/attribute:"))
-            });
-        if exact_plan || args.dry_run {
-            // Match the reviewed path and diff as well as the prepared reference field.
-            // Publication repeats semantic validation under the write guard.
-            let rebuilt = project
-                .preview_prepared_create(&prepared)
-                .map(|plan| shared::plan(&plan))
-                .map_err(shared::failure)?;
-            if exact_plan && rebuilt != reviewed {
-                return Err(input_error("plan", "invalid_result"));
-            }
-            if args.dry_run {
-                return Ok(rebuilt);
-            }
-        }
-        return project
-            .apply_create(&prepared)
-            .map(|result| shared::result(&result))
-            .map_err(shared::failure);
+        return saved_plan(project, path, args.dry_run);
     }
     let missing = arguments::missing(args);
     let interactive = args.interactive

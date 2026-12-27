@@ -1878,6 +1878,7 @@ fn named_document_reference_preview_preserves_typeset_and_native_fill_check() {
         .unwrap();
     assert!(replacement.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
     assert!(replacement.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(!replacement.contains("<Indexing>"));
     assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
 }
 
@@ -3133,7 +3134,20 @@ fn direct_reference_plans_reject_replaced_targets_and_missing_snapshots() {
             true,
         );
         let snapshots = &plan["result"]["prepared"]["referenceSnapshots"];
-        assert_eq!(snapshots.as_object().unwrap().len(), count);
+        let single = count == 1;
+        assert_eq!(snapshots["configuration:Demo"].is_string(), single);
+        assert_eq!(
+            snapshots.as_object().unwrap().len(),
+            count + usize::from(single)
+        );
+        let insertion = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert_eq!(insertion.contains("<Indexing>DontIndex</Indexing>"), single);
+        if single {
+            check_direct_reference_review(&root, &plan, insertion);
+            assert_eq!(fs::read(&owner).unwrap(), original);
+        }
         let mut stripped = plan.clone();
         stripped["result"]["prepared"]
             .as_object_mut()
@@ -3164,6 +3178,55 @@ fn direct_reference_plans_reject_replaced_targets_and_missing_snapshots() {
         assert_eq!(replay, plan);
     }
     assert_eq!(fs::read(&owner).unwrap(), original);
+}
+
+fn check_direct_reference_review(root: &TestDir, plan: &Value, insertion: &str) {
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let dry = ["add", "--plan", "-", "--dry-run", "--format", "json"];
+    let invalid = json!({"kind":"creation_input_invalid",
+        "details":{"field":"plan","reason":"invalid_result"}});
+    for (pointer, value) in [
+        ("/source/value", json!("Documents/Other.xml")),
+        ("/objectId", json!("document:Sale/attribute:Other")),
+        ("/changes/0/range/start", json!(0)),
+        ("/changes/0/range/end", json!(0)),
+        (
+            "/changes/0/replacement",
+            json!(insertion.replace("DontIndex", "Index")),
+        ),
+        ("/snapshot", json!("different")),
+        ("/changed", json!(false)),
+    ] {
+        let mut forged = plan.clone();
+        let field = forged["result"].pointer_mut(pointer).unwrap();
+        assert_ne!(*field, value);
+        *field = value;
+        let rejected = json_output(root, "en", &apply, Some(&forged), false);
+        assert_eq!(rejected["error"], invalid, "{pointer}");
+    }
+    let mut stale = plan.clone();
+    stale["result"]["prepared"]["expectedOutputSnapshot"] = json!("stale");
+    let rejected = json_output(root, "ru", &apply, Some(&stale), false);
+    assert_eq!(rejected["error"]["kind"], "property_conflict");
+    let mut forged = plan.clone();
+    forged["result"]["source"]["value"] = json!("Documents/Other.xml");
+    // A pre-guard reconstruction would report the stale snapshot or forged diff first.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.0.join(".eska/metadata/write.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    for input in [&stale, &forged] {
+        let busy = json_output(root, "ru", &apply, Some(input), false);
+        assert_eq!(busy["error"]["kind"], "property_edit_busy");
+    }
+    assert_eq!(json_output(root, "ru", &dry, Some(plan), true), *plan);
+    let rejected = json_output(root, "ru", &dry, Some(&forged), false);
+    assert_eq!(rejected["error"], invalid);
+    lock.unlock().unwrap();
+    let rejected = json_output(root, "ru", &apply, Some(&forged), false);
+    assert_eq!(rejected["error"], invalid);
 }
 
 #[test]
@@ -9445,4 +9508,99 @@ fn periodic_attribute_enum_reference_respects_readonly_owner_after_preview() {
     );
     assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     fs::set_permissions(&owner, permissions).unwrap();
+}
+
+#[test]
+fn direct_enum_attribute_exposes_indexing_immediately_in_both_locales() {
+    for locale in ["ru", "en"] {
+        let root = fixture();
+        declare_enum(&root);
+        let owner = root.0.join("src/Documents/Sale.xml");
+        let before = fs::read_to_string(&owner).unwrap();
+        let args = [
+            "add",
+            "attribute",
+            "--owner",
+            "document:Sale",
+            "--name",
+            "NewField",
+            "--type",
+            "reference",
+            "--reference",
+            "enum:Status",
+            "--dry-run",
+            "--no-input",
+            "--format",
+            "json",
+        ];
+        let plan = json_output(&root, locale, &args, None, true);
+        let insertion = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert!(insertion.contains("<v8:Type>cfg:EnumRef.Status</v8:Type>"));
+        assert_eq!(
+            insertion.matches("<Indexing>DontIndex</Indexing>").count(),
+            1
+        );
+        assert!(insertion.find("</FillChecking>").unwrap() < insertion.find("<Indexing>").unwrap());
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        json_output(
+            &root,
+            locale,
+            &["add", "--plan", "-", "--no-input", "--format", "json"],
+            Some(&plan),
+            true,
+        );
+        let created = fs::read_to_string(&owner).unwrap();
+        let view = json_output(
+            &root,
+            locale,
+            &[
+                "inspect",
+                "--object",
+                "document:Sale/attribute:NewField",
+                "--format",
+                "json",
+            ],
+            None,
+            true,
+        );
+        let editing = &view["result"]["editing"];
+        let field = editing["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["schema"]["domain"] == "Indexing")
+            .unwrap();
+        assert_eq!(field["value"], "DontIndex");
+        assert_eq!(
+            field["discovery"]["values"],
+            json!(["DontIndex", "Index", "IndexWithAdditionalOrder"])
+        );
+        let request = json!({"schemaVersion":1,"objectId":"document:Sale/attribute:NewField",
+            "snapshot":editing["snapshot"],"path":field["path"],"change":{"kind":"text","value":"Index"}});
+        let preview = json_output(
+            &root,
+            locale,
+            &["check", "-", "--format", "json"],
+            Some(&request),
+            true,
+        );
+        assert_eq!(preview["result"]["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), created);
+        json_output(
+            &root,
+            locale,
+            &["apply", "-", "--format", "json"],
+            Some(&request),
+            true,
+        );
+        assert_eq!(
+            fs::read_to_string(&owner).unwrap(),
+            created.replace(
+                "<Indexing>DontIndex</Indexing>",
+                "<Indexing>Index</Indexing>"
+            )
+        );
+    }
 }
