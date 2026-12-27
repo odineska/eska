@@ -104,6 +104,31 @@ fn form_edit_fields_and_required_keys_match_serde() {
 }
 
 #[test]
+fn cli_event_check_does_not_extend_negotiated_form_operations() {
+    for minor in [49, API_MINOR] {
+        let schemas = request_schemas(minor);
+        let event = variants(&schemas["form-edit"])["setEvent"];
+        assert!(event["properties"].get("requireExisting").is_none());
+        for flag in [true, false] {
+            let preview = json!({"request":{"operations":[{
+                "kind":"setEvent","target":{"kind":"root"},"event":"OnOpen",
+                "handler":"OpenCard","requireExisting":flag
+            }]}});
+            let apply = json!({"prepared":preview});
+            for (method, args) in [
+                ("metadata/previewFormEdit", &preview),
+                ("metadata/applyFormEdit", &apply),
+            ] {
+                assert_eq!(
+                    check_client_version(minor, method, args),
+                    Err(error(-32602))
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn form_edit_schema_tracks_preview_and_apply_versions() {
     let mut operations = examples();
     for operation in &mut operations {

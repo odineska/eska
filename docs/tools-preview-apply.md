@@ -184,6 +184,29 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
 получите свежую полную схему без `sections` либо используйте следующий путь для
 `setProperty` с известной целью и достаточным описанием значения.
 
+### Как проверить обработчик перед привязкой события
+
+1. Вызовите `metadata.form_schema` без `sections`. Найдите в
+   `result.requestSchemas["form-edit"].$defs.formOperation.oneOf` ветку с
+   `properties.kind.const == "setEvent"`. Проверьте наличие
+   `properties.requireExisting` типа `boolean`. Если компонент не объявляет
+   поле, остановитесь. Каталог `tools list` не подтверждает версию компонента.
+2. Для [поддержанных событий корня](metadata-authoring.md#привязка-события-к-существующей-процедуре)
+   укажите имя процедуры и `requireExisting: true`. Замените `S` свежим
+   `result.snapshot` формы. Пример входа `metadata.form_preview` для одного проекта
+
+   ```json
+   {"request":{"schemaVersion":1,"request":{"form":"document:Order/form:Main","snapshot":"S","operations":[{"kind":"setEvent","target":{"kind":"root"},"event":"OnOpen","handler":"OpenCard","requireExisting":true}]}}}
+   ```
+
+3. В `result.inputs` проверьте пути формы и её `Ext/Form/Module.bsl`, в
+   `result.prepared.request.operations` сверяйте имя и `requireExisting: true`.
+   Передайте полный согласованный ответ в `plan` для `metadata.form_apply`
+   с `--allow-write`. Проверяется снимок всего модуля, записывается только XML.
+   При `property_conflict` перечитайте форму и получите новый preview.
+   Не повторяйте запрос без флага. Обычный `setEvent` допускает отсутствующую
+   процедуру, а пропуск `handler` или `null` снимает привязку.
+
 ### Как подготовить setProperty без полной схемы формы
 
 1. Проверьте `discovery.version: 1` у `metadata.form_properties`. По

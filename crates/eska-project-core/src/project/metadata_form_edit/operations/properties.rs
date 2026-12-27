@@ -312,12 +312,20 @@ fn unique_property<'a, 'input>(
 
 pub(super) fn event(
     input: &str,
-    node: Node<'_, '_>,
+    xml: &Document<'_>,
+    target: &FormTarget,
     name: &str,
     handler: Option<&str>,
+    require_existing: bool,
 ) -> Result<Vec<Replacement>, FormEditError> {
+    if require_existing && !matches!(target, FormTarget::Root {}) {
+        return Err(invalid("target", "unsupported_event_target"));
+    }
+    let node = document::target(xml, target)?;
     if let Some(handler) = handler {
         crate::project::metadata_rename::validate_name(handler).map_err(FormEditError::Name)?;
+    } else if require_existing {
+        return Err(invalid("handler", "handler_required"));
     }
     if node.has_tag_name((FORM_NAMESPACE, "Command")) && name == "Action" {
         let key = render::key(FORM_NAMESPACE, "Action");
@@ -336,7 +344,11 @@ pub(super) fn event(
             },
         );
     }
-    let events = document::child(node, "Events");
+    let events = if require_existing {
+        unique_property(node, &render::key(FORM_NAMESPACE, "Events"))?
+    } else {
+        document::child(node, "Events")
+    };
     let existing: Vec<_> = events
         .into_iter()
         .flat_map(|events| events.children())
@@ -350,9 +362,15 @@ pub(super) fn event(
     if !schema::catalog(node)
         .iter()
         .any(|definition| definition.source == AuthoringSource::Event && definition.name == name)
-        && existing.is_empty()
+        && (require_existing || existing.is_empty())
     {
         return Err(invalid("event", "unknown_event"));
+    }
+    if require_existing
+        && (!matches!(name, "OnOpen" | "OnCreateAtServer")
+            || existing.iter().any(|event| event.attributes().len() != 1))
+    {
+        return Err(invalid("event", "unsupported_event_binding"));
     }
     match (existing.first(), handler) {
         (Some(event), Some(handler)) => Ok(text_plan(input, event.range(), handler)?

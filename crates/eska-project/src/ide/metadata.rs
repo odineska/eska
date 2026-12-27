@@ -459,6 +459,19 @@ fn required_minor(method: &str, args: &Value) -> u32 {
 }
 
 fn check_form_control_versions(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
+    // Only CLI discovery advertises this field. Keep the negotiated RPC contract closed.
+    let operations = match method {
+        "metadata/previewFormEdit" => &args["request"]["operations"],
+        "metadata/applyFormEdit" => &args["prepared"]["request"]["operations"],
+        _ => &Value::Null,
+    };
+    if operations.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.get("requireExisting").is_some())
+    }) {
+        return Err(error(-32602));
+    }
     for (flag, operation) in [
         ("includeUseAlways", "setUseAlways"),
         ("includeChoiceLinks", "setChoiceLinkSource"),
@@ -467,18 +480,9 @@ fn check_form_control_versions(minor: u32, method: &str, args: &Value) -> Result
     ] {
         if minor < form_operation_minor(operation)
             && (method == "metadata/formEditSchema" && args.get(flag).is_some()
-                || matches!(
-                    method,
-                    "metadata/previewFormEdit" | "metadata/applyFormEdit"
-                ) && [
-                    &args["request"]["operations"],
-                    &args["prepared"]["request"]["operations"],
-                ]
-                .iter()
-                .any(|ops| {
-                    ops.as_array()
-                        .is_some_and(|ops| ops.iter().any(|op| op["kind"] == operation))
-                }))
+                || operations
+                    .as_array()
+                    .is_some_and(|ops| ops.iter().any(|op| op["kind"] == operation)))
         {
             return Err(error(-32602));
         }

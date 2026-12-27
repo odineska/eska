@@ -49,6 +49,18 @@ def main():
     reject({"schemaVersion": 1, "request": dict(envelope()["request"], unknown=True)})
     reject(envelope({"kind": "unknown"}))
     validator.validate(envelope(dict(by_kind["setEvent"], handler=None)))
+    event = dict(by_kind["setEvent"], requireExisting=True)
+    validator.validate(envelope(event))
+    validator.validate(envelope(dict(event, event="OnCreateAtServer")))
+    validator.validate(envelope(dict(event, requireExisting=False, handler=None)))
+    reject(envelope({key: value for key, value in event.items() if key != "handler"}))
+    for handler in [None, "", 1]:
+        reject(envelope(dict(event, handler=handler)))
+    for flag in [None, "true", 1]:
+        reject(envelope(dict(event, requireExisting=flag)))
+    reject(envelope(dict(event, event="ImaginaryEvent")))
+    reject(envelope(dict(event, target={"kind": "element", "id": 1})))
+    reject(envelope(dict(event, module="other/Module.bsl")))
     validator.validate(envelope(dict(by_kind["addDefinition"], parent=None, table=None)))
     reject(envelope(dict(by_kind["addElement"], element={"kind": "InputField", "name": "A", "id": 3})))
     use = by_kind["setUseAlways"]

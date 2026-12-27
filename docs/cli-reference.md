@@ -596,7 +596,7 @@ Options:
 Usage: eska metadata form-edit [OPTIONS]
 
 Options:
-      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin
+      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin. setEvent меняет только привязку XML. Пропуск handler или null снимает её. requireExisting=true требует имя и проверяет процедуру в BSL.
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --plan <PLAN>            Полный ответ metadata form-edit --dry-run --format json из файла или - для stdin
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
@@ -2460,7 +2460,7 @@ Options:
 Usage: eska-project metadata form-edit [OPTIONS]
 
 Options:
-      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin
+      --input <INPUT>          Файл JSON по схеме form-schema → result.requestSchemas["form-edit"] или - для stdin. setEvent меняет только привязку XML. Пропуск handler или null снимает её. requireExisting=true требует имя и проверяет процедуру в BSL.
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --plan <PLAN>            Полный ответ metadata form-edit --dry-run --format json из файла или - для stdin
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
