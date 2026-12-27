@@ -408,7 +408,8 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 
 После проверки примените тот же план командой
 `eska metadata add --plan date-attribute-plan.json --no-input --format json`.
-Для даты доступны CLI, Tools и RPC. Интерфейс Explorer рассматривается отдельно.
+Для даты доступны CLI, Tools, RPC и Explorer. Нативная проверка описана
+в [матрице покрытия](metadata-coverage.md#реквизит-регистра-накопления-типа-дата).
 
 У существующего реквизита можно [изменить в XML](metadata-editing.md#поддерживаемая-область)
 `Indexing` и `FillChecking`. Применение этих изменений к заполненной базе 1С
