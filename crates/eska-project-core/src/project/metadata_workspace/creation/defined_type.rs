@@ -1,6 +1,7 @@
 //! Named-type creation for supported own attribute profiles backed by verified type members.
 
 mod accumulation;
+mod information;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -115,9 +116,8 @@ pub(super) enum DefinedTypeProfile {
 }
 
 // Exact constrains the declared maximum length. Values remain variable-length.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum VariableString {
-    #[default]
     Unsupported,
     Standard,
     Exact(u32),
@@ -125,7 +125,7 @@ enum VariableString {
 
 // Permissions belong to the Attribute profile. A matching resource or dimension
 // profile does not qualify a register for any of these choices.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct PeriodicAttributeTypes {
     variable_string: VariableString,
     boolean: bool,
@@ -172,6 +172,26 @@ impl DefinedTypeProfile {
         )
     }
 
+    const fn direct_recorder_resource(self) -> bool {
+        matches!(
+            self,
+            Self::RecorderResource220(_, true) | Self::SecondRecorderResource220(true)
+        )
+    }
+
+    // These resources share Boolean, Number, variable String and Catalog/Enum targets.
+    // Dates remain specific to recorder resources.
+    const fn direct_periodic_resource(self) -> bool {
+        self.direct_recorder_resource()
+            || matches!(
+                self,
+                Self::MonthIndependentResource220(true)
+                    | Self::DayIndependentResource220(false, true)
+                    | Self::SecondIndependentResource220(true)
+                    | Self::DirectIndependentPeriodicResource220
+            )
+    }
+
     // Discovery and plan validation use the same owner and root version checks.
     pub(super) fn supports_register_primitive(self, value: &CreateType) -> bool {
         if let CreateType::Date { fractions } = value
@@ -203,22 +223,11 @@ impl DefinedTypeProfile {
             };
         }
         let full = self.has_full_primitive_set();
-        let recorder = matches!(
-            self,
-            Self::RecorderResource220(_, true) | Self::SecondRecorderResource220(true)
-        );
-        let resource = recorder
-            || matches!(
-                self,
-                Self::MonthIndependentResource220(true)
-                    | Self::DayIndependentResource220(false, true)
-                    | Self::SecondIndependentResource220(true)
-                    | Self::DirectIndependentPeriodicResource220
-            );
+        let resource = self.direct_periodic_resource();
         match value {
             CreateType::Boolean {} | CreateType::Number { .. } => full || resource,
             CreateType::String { fixed, .. } => full || (!*fixed && resource),
-            CreateType::Date { .. } => full || recorder,
+            CreateType::Date { .. } => full || self.direct_recorder_resource(),
             _ => false,
         }
     }
@@ -381,14 +390,7 @@ impl DefinedTypeProfile {
             | Self::MonthIndependentDimension220(true)
             | Self::SecondIndependentDimension220(_, true)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
-            Self::RecorderResource220(_, true)
-            | Self::SecondRecorderResource220(true)
-            | Self::MonthIndependentResource220(true)
-            | Self::DayIndependentResource220(false, true)
-            | Self::SecondIndependentResource220(true)
-            | Self::DirectIndependentPeriodicResource220 => {
-                &[MetadataKind::Catalog, MetadataKind::Enum]
-            }
+            _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterResource222 => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
@@ -465,61 +467,15 @@ pub(super) fn register_profiles(
     kinds: &[CreationKind],
 ) -> Vec<(CreationKind, Option<DefinedTypeProfile>)> {
     let own = own_configuration(configuration);
-    let item = one(root, MD, "InformationRegister");
+    let version = root.attribute("version");
+    let owner = one(root, MD, "InformationRegister").and_then(information::RegisterOwner::parse);
     let profile = |kind| {
-        let version = root.attribute("version")?;
-        register_profile(version, item?, kind, |require_own| {
+        let version = version?;
+        owner.as_ref()?.profile(version, kind, |require_own| {
             configuration.version.as_deref() == Some(version) && (!require_own || own)
         })
     };
     kinds.iter().map(|&kind| (kind, profile(kind))).collect()
-}
-
-fn register_profile(
-    version: &str,
-    item: Node<'_, '_>,
-    kind: CreationKind,
-    matches: impl Fn(bool) -> bool,
-) -> Option<DefinedTypeProfile> {
-    match version {
-        "2.20" if independent_register(item) => match kind {
-            CreationKind::Dimension if matches(false) => {
-                Some(DefinedTypeProfile::DirectRegisterDimension220)
-            }
-            CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
-            CreationKind::Resource if matches(false) => {
-                Some(DefinedTypeProfile::DirectRegisterResource220)
-            }
-            CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
-            CreationKind::Attribute if matches(false) => {
-                Some(DefinedTypeProfile::DirectRegisterAttribute220)
-            }
-            CreationKind::Attribute => Some(DefinedTypeProfile::RegisterAttribute220),
-            CreationKind::TablePart => None,
-        },
-        "2.20" => match kind {
-            CreationKind::Attribute => periodic_attribute_profile(item, matches(true)),
-            CreationKind::Resource => periodic_resource_profile(item, matches(false)),
-            CreationKind::Dimension => periodic_dimension_profile(item, matches(false)),
-            CreationKind::TablePart => None,
-        },
-        "2.22" if independent_register(item) => match kind {
-            CreationKind::Resource if matches(false) => {
-                Some(DefinedTypeProfile::IndependentRegisterResource222)
-            }
-            CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
-                Some(DefinedTypeProfile::IndependentRegisterReference222)
-            }
-            CreationKind::TablePart => None,
-        },
-        "2.22"
-            if kind == CreationKind::Resource
-                && recorder_period(item) == Some(RecorderPeriod::Day) =>
-        {
-            Some(DefinedTypeProfile::DayRecorderResource222)
-        }
-        _ => None,
-    }
 }
 
 impl ProjectSession {
@@ -617,7 +573,8 @@ impl ProjectSession {
                 accumulation::profile(item, &descriptor.name, kind)
             }
             (version, MetadataKind::InformationRegister, None) => {
-                register_profile(version, item, kind, |own| self.matches_root(version, own))
+                information::RegisterOwner::parse(item)?
+                    .profile(version, kind, |own| self.matches_root(version, own))
             }
             ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
                 if one(item, MD, "Properties")
@@ -1736,64 +1693,24 @@ fn reference_identity<'a>(member: Node<'a, '_>) -> Option<(MetadataKind, &'a str
 }
 
 fn accumulation_owner(item: Node<'_, '_>, name: &str) -> bool {
+    // Common owner invariant only. The Managed root and each role's peers are checked separately.
+    const PAIRS: &[(&str, &str)] = &[
+        ("Balance", "Automatic"),
+        ("Balance", "Managed"),
+        ("Turnovers", "Managed"),
+        ("Turnovers", "Automatic"),
+    ];
     let Some(properties) = one(item, MD, "Properties") else {
         return false;
     };
     let value = |key| one(properties, MD, key).and_then(scalar);
     !has_borrowed_identity(properties)
         && value("Name") == Some(name)
-        // All four owner combinations were verified with a Managed root only.
-        // accumulation_sources checks the root independently at discovery and apply.
-        && matches!(
-            (value("RegisterType"), value("DataLockControlMode")),
-            (Some("Balance" | "Turnovers"), Some("Managed" | "Automatic"))
-        )
+        && value("RegisterType")
+            .zip(value("DataLockControlMode"))
+            .is_some_and(|pair| PAIRS.contains(&pair))
         && value("EnableTotalsSplitting") == Some("true")
         && value("FullTextSearch") == Some("DontUse")
-}
-
-fn independent_register(item: Node<'_, '_>) -> bool {
-    one(item, MD, "Properties").is_some_and(|properties| {
-        !has_borrowed_identity(properties)
-            && one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar)
-                == Some("Nonperiodical")
-            && one(properties, MD, "WriteMode").and_then(scalar) == Some("Independent")
-    })
-}
-
-// Periodicity and totals are checked independently of the named type.
-fn independent_period_without_totals(item: Node<'_, '_>, period: &str) -> Option<bool> {
-    independent_period_with_last_total(item, period, "false")
-}
-
-fn independent_period_with_last_total(
-    item: Node<'_, '_>,
-    period: &str,
-    last_total: &str,
-) -> Option<bool> {
-    register_period_filter(item, period, "Independent", last_total)
-}
-
-fn register_period_filter(
-    item: Node<'_, '_>,
-    period: &str,
-    write_mode: &str,
-    last_total: &str,
-) -> Option<bool> {
-    let properties = one(item, MD, "Properties")?;
-    if has_borrowed_identity(properties)
-        || one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar) != Some(period)
-        || one(properties, MD, "WriteMode").and_then(scalar) != Some(write_mode)
-        || one(properties, MD, "EnableTotalsSliceFirst").and_then(scalar) != Some("false")
-        || one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) != Some(last_total)
-    {
-        return None;
-    }
-    match one(properties, MD, "MainFilterOnPeriod").and_then(scalar)? {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
 }
 
 const fn number(digits: u8, fraction_digits: u8, non_negative: bool) -> NumberQualifiers {
@@ -1802,231 +1719,6 @@ const fn number(digits: u8, fraction_digits: u8, non_negative: bool) -> NumberQu
         fraction_digits,
         non_negative,
     }
-}
-
-fn periodic_attribute_flags<'a>(
-    item: Node<'a, '_>,
-) -> Option<(&'a str, &'a str, &'a str, &'a str, &'a str)> {
-    let properties = one(item, MD, "Properties").filter(|p| !has_borrowed_identity(*p))?;
-    let value = |key| scalar(one(properties, MD, key)?);
-    Some((
-        value("WriteMode")?,
-        value("InformationRegisterPeriodicity")?,
-        value("MainFilterOnPeriod")?,
-        value("EnableTotalsSliceFirst")?,
-        value("EnableTotalsSliceLast")?,
-    ))
-}
-
-fn periodic_attribute_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
-    const DAY: &[NumberQualifiers] = &[number(10, 0, false)];
-    const MONTH: &[NumberQualifiers] = &[number(5, 2, true)];
-    const SECOND: &[NumberQualifiers] = &[
-        number(10, 0, false),
-        number(15, 0, false),
-        number(25, 0, false),
-    ];
-    const POSITION: &[NumberQualifiers] = &[number(15, 2, false), number(10, 4, true)];
-    let string = PeriodicAttributeTypes {
-        variable_string: VariableString::Standard,
-        ..PeriodicAttributeTypes::default()
-    };
-    let string_and_catalog = PeriodicAttributeTypes {
-        direct_references: &[MetadataKind::Catalog],
-        ..string
-    };
-    let types = match periodic_attribute_flags(item)? {
-        // The pre-existing named catalog pair has its own version checks.
-        ("Independent", "Second", "false", "false", "false") if !root_220 => {
-            PeriodicAttributeTypes {
-                named_catalog_pair: true,
-                ..PeriodicAttributeTypes::default()
-            }
-        }
-        _ if !root_220 => return None,
-        ("Independent", "Second", "false", "false", "false") => PeriodicAttributeTypes {
-            named_catalog_pair: true,
-            boolean: true,
-            direct_references: &[MetadataKind::Enum],
-            numbers: SECOND,
-            dates: &[DateFractions::DateTime],
-            ..string
-        },
-        ("Independent", "Second", "true", "false", "false") => string,
-        ("Independent", "Month", "false", "false", "false") => PeriodicAttributeTypes {
-            direct_references: &[MetadataKind::Document],
-            ..PeriodicAttributeTypes::default()
-        },
-        ("Independent", "Month", "true", "false", "false") => PeriodicAttributeTypes {
-            boolean: true,
-            direct_references: &[MetadataKind::Enum],
-            dates: &[DateFractions::Date],
-            numbers: MONTH,
-            ..string
-        },
-        ("Independent", "Day", "false", "false", "false") => PeriodicAttributeTypes {
-            boolean: true,
-            direct_references: &[MetadataKind::Enum],
-            dates: &[DateFractions::Date],
-            ..string
-        },
-        ("Independent", "Quarter", "true", "false", "false") => PeriodicAttributeTypes {
-            dates: &[DateFractions::Date],
-            ..PeriodicAttributeTypes::default()
-        },
-        ("Independent", "Day", "true", "false", "false") => PeriodicAttributeTypes {
-            boolean: true,
-            direct_references: &[MetadataKind::Catalog, MetadataKind::Enum],
-            dates: &[DateFractions::Date, DateFractions::DateTime],
-            numbers: DAY,
-            ..string
-        },
-        ("Independent", "Day", "true", "false", "true") => PeriodicAttributeTypes {
-            variable_string: VariableString::Exact(120),
-            ..PeriodicAttributeTypes::default()
-        },
-        ("RecorderSubordinate", "RecorderPosition", "false", "false", "false") => {
-            PeriodicAttributeTypes {
-                boolean: true,
-                dates: &[DateFractions::Date, DateFractions::DateTime],
-                numbers: POSITION,
-                direct_references: &[
-                    MetadataKind::Catalog,
-                    MetadataKind::ChartOfCharacteristicTypes,
-                ],
-                ..string
-            }
-        }
-        ("RecorderSubordinate", "Day", "false", "false", "false") => PeriodicAttributeTypes {
-            boolean: true,
-            ..string_and_catalog
-        },
-        ("RecorderSubordinate", "Month", "false", "false", "false") => string_and_catalog,
-        ("RecorderSubordinate", "Second", "false", "false", "false")
-        | ("RecorderSubordinate", "RecorderPosition", "false", "true", "false")
-        | ("RecorderSubordinate", "RecorderPosition", "false", "false", "true") => {
-            PeriodicAttributeTypes {
-                direct_references: &[MetadataKind::Catalog],
-                ..PeriodicAttributeTypes::default()
-            }
-        }
-        _ => return None,
-    };
-    Some(DefinedTypeProfile::PeriodicAttribute220(types))
-}
-
-fn periodic_resource_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
-    if independent_period_without_totals(item, "Second") == Some(false) {
-        return Some(DefinedTypeProfile::SecondIndependentResource220(root_220));
-    }
-    if let Some(period) = recorder_period(item) {
-        let direct_primitives = one(item, MD, "Properties").is_some_and(|properties| {
-            [
-                "MainFilterOnPeriod",
-                "EnableTotalsSliceFirst",
-                "EnableTotalsSliceLast",
-            ]
-            .iter()
-            .all(|name| one(properties, MD, name).and_then(scalar) == Some("false"))
-        });
-        return Some(DefinedTypeProfile::RecorderResource220(
-            period,
-            root_220 && direct_primitives,
-        ));
-    }
-    if register_period_filter(item, "Second", "RecorderSubordinate", "false") == Some(false) {
-        Some(DefinedTypeProfile::SecondRecorderResource220(root_220))
-    } else if independent_period_without_totals(item, "Month") == Some(true) {
-        Some(DefinedTypeProfile::MonthIndependentResource220(root_220))
-    } else if independent_period_without_totals(item, "Day") == Some(true) {
-        Some(DefinedTypeProfile::DayIndependentResource220(
-            false, root_220,
-        ))
-    } else if independent_period_with_last_total(item, "Day", "true") == Some(true) {
-        Some(DefinedTypeProfile::DayIndependentResource220(true, false))
-    } else if root_220
-        && ["Day", "Month", "Year", "Quarter", "Second"]
-            .iter()
-            .any(|period| independent_period_without_totals(item, period).is_some())
-    {
-        Some(DefinedTypeProfile::DirectIndependentPeriodicResource220)
-    } else {
-        None
-    }
-}
-
-fn periodic_dimension_profile(item: Node<'_, '_>, root_220: bool) -> Option<DefinedTypeProfile> {
-    // Native key checks confirm a single CatalogRef in all five recorder periods
-    // only with the standard disabled period filter and totals.
-    let direct_catalog = root_220
-        && [
-            "Nonperiodical",
-            "Day",
-            "Month",
-            "RecorderPosition",
-            "Second",
-        ]
-        .iter()
-        .any(|period| {
-            register_period_filter(item, period, "RecorderSubordinate", "false") == Some(false)
-        });
-    recorder_dimension_period(item)
-        .map(|period| DefinedTypeProfile::RecorderDimension220(period, direct_catalog))
-        .or_else(|| direct_catalog.then_some(DefinedTypeProfile::DirectRecorderDimension220))
-        .or_else(|| {
-            independent_period_without_totals(item, "Day")
-                .map(|_| DefinedTypeProfile::DayIndependentDimension220(root_220))
-        })
-        .or_else(|| {
-            independent_period_without_totals(item, "Second").map(|main_filter| {
-                DefinedTypeProfile::SecondIndependentDimension220(main_filter, root_220)
-            })
-        })
-        .or_else(|| {
-            (independent_period_without_totals(item, "Month") == Some(true))
-                .then_some(DefinedTypeProfile::MonthIndependentDimension220(root_220))
-        })
-        .or_else(|| {
-            (root_220
-                && ["Month", "Year", "Quarter"]
-                    .iter()
-                    .any(|period| independent_period_without_totals(item, period).is_some()))
-            .then_some(DefinedTypeProfile::DirectIndependentPeriodicDimension220)
-        })
-}
-
-fn recorder_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
-    let properties = one(item, MD, "Properties")?;
-    if has_borrowed_identity(properties)
-        || one(properties, MD, "WriteMode").and_then(scalar) != Some("RecorderSubordinate")
-    {
-        return None;
-    }
-    match one(properties, MD, "InformationRegisterPeriodicity").and_then(scalar)? {
-        "Nonperiodical" => Some(RecorderPeriod::Nonperiodical),
-        "Day" => Some(RecorderPeriod::Day),
-        "Month" => Some(RecorderPeriod::Month),
-        "RecorderPosition" => Some(RecorderPeriod::RecorderPosition),
-        _ => None,
-    }
-}
-
-fn recorder_dimension_period(item: Node<'_, '_>) -> Option<RecorderPeriod> {
-    let period = recorder_period(item)?;
-    if period == RecorderPeriod::Nonperiodical {
-        return Some(period);
-    }
-    if !matches!(
-        period,
-        RecorderPeriod::Day | RecorderPeriod::RecorderPosition
-    ) {
-        return None;
-    }
-    let properties = one(item, MD, "Properties")?;
-    (one(properties, MD, "MainFilterOnPeriod").and_then(scalar) == Some("false")
-        && one(properties, MD, "EnableTotalsSliceFirst").and_then(scalar) == Some("false")
-        && one(properties, MD, "EnableTotalsSliceLast").and_then(scalar) == Some("false"))
-    .then_some(period)
 }
 
 fn declared_tabular_section(document: Node<'_, '_>, name: &str) -> bool {
@@ -2385,6 +2077,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn periodic_attribute_profile(
+        item: Node<'_, '_>,
+        root_220: bool,
+    ) -> Option<DefinedTypeProfile> {
+        information::RegisterOwner::parse(item)?
+            .profile("2.20", CreationKind::Attribute, |_| root_220)
     }
 
     #[test]

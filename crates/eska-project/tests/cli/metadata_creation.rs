@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 use super::{TestDir, command};
 
+#[path = "../../../../tests/fixtures/periodic-attribute/mod.rs"]
+mod periodic_sample;
+
 #[path = "accumulation_attribute.rs"]
 mod accumulation_attribute;
 
@@ -9135,22 +9138,24 @@ fn periodic_attribute_booleans_offer_only_verified_profiles_and_apply_exact_plan
         "attribute",
     ];
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
-    for (mode, period, main, supported) in [
-        ("Independent", "Day", false, true),
-        ("Independent", "Day", true, true),
-        ("Independent", "Month", true, true),
-        ("Independent", "Second", false, true),
-        ("RecorderSubordinate", "Day", false, true),
-        ("RecorderSubordinate", "RecorderPosition", false, true),
-        ("Independent", "Quarter", true, false),
-        ("Independent", "Second", true, false),
-        ("RecorderSubordinate", "Month", false, false),
-        ("RecorderSubordinate", "Day", true, false),
-    ] {
+    for &(mode, period, main, supported, _) in periodic_sample::SCALARS {
         let before = periodic_attribute_xml(&original, mode, period, [main, false, false]);
         fs::write(&owner, &before).unwrap();
         let schema = json_output(&root, "ru", &schema_args, None, true);
         assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+        let all = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--all-kinds",
+            ],
+            None,
+            true,
+        );
+        periodic_sample::assert_all_kinds(&schema["result"], &all["result"]);
         let choices = schema["result"]["capabilities"]["primitiveTypes"]
             .as_array()
             .unwrap();
@@ -9231,7 +9236,7 @@ fn periodic_attribute_booleans_reject_malformed_flags_and_compound_requests() {
     }
 }
 
-fn assert_periodic_number_choices(caps: &Value, tuples: &[(u8, u8, bool)]) -> Value {
+fn assert_periodic_number_choices(caps: &Value, tuples: &[(u32, u32, bool)]) -> Value {
     let choices: Vec<_> = caps["primitiveTypes"]
         .as_array()
         .unwrap()
@@ -9283,28 +9288,35 @@ fn periodic_attribute_numbers_offer_exact_qualifiers_and_apply_reviewed_bytes() 
         "--kind",
         "attribute",
     ];
-    for (mode, period, main, tuples) in [
-        ("Independent", "Day", true, &[(10, 0, false)][..]),
-        ("Independent", "Month", true, &[(5, 2, true)][..]),
-        (
-            "Independent",
-            "Second",
-            false,
-            &[(10, 0, false), (15, 0, false), (25, 0, false)][..],
-        ),
-        (
-            "RecorderSubordinate",
-            "RecorderPosition",
-            false,
-            &[(15, 2, false), (10, 4, true)][..],
-        ),
-    ] {
+    for &(mode, period, main, _, tuples) in periodic_sample::SCALARS {
+        if tuples.is_empty() {
+            continue;
+        }
         let before = periodic_attribute_xml(&original, mode, period, [main, false, false]);
         fs::write(&owner, &before).unwrap();
         let schema = json_output(&root, "ru", &schema_args, None, true);
         assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
         let caps = &schema["result"]["capabilities"];
         let default = assert_periodic_number_choices(caps, tuples);
+        if mode == "RecorderSubordinate" {
+            let (digits, fraction, _) = periodic_sample::INVALID_NUMBER_TUPLE;
+            let digits = digits.to_string();
+            let fraction = fraction.to_string();
+            let invalid = direct_register_args(
+                "attribute",
+                &[
+                    "--type",
+                    "number",
+                    "--digits",
+                    &digits,
+                    "--fraction-digits",
+                    &fraction,
+                ],
+            );
+            let error = json_output(&root, "en", &invalid, None, false);
+            assert_eq!(error["error"]["details"]["reason"], "number_qualifiers");
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
         let args = direct_register_args("attribute", &["--type", "number"]);
         let plan = json_output(&root, "en", &args, None, true);
         assert_eq!(

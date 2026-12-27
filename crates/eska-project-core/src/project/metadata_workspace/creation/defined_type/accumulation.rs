@@ -109,19 +109,11 @@ pub(super) fn profile(
     match kind {
         CreationKind::Resource => Some(DefinedTypeProfile::AccumulationResource220),
         CreationKind::Dimension => {
-            // Keep dimension admission bounded by its own native controls.
-            const PROFILES: [(&str, &str); 4] = [
-                ("Balance", "Automatic"),
-                ("Balance", "Managed"),
-                ("Turnovers", "Managed"),
-                ("Turnovers", "Automatic"),
-            ];
             let properties = one(item, MD, "Properties")?;
             let value = |key| one(properties, MD, key).and_then(scalar);
             let children = one(item, MD, "ChildObjects")?;
             let mut ids = BTreeSet::from([identity(item)?.to_ascii_lowercase()]);
-            (PROFILES.contains(&(value("RegisterType")?, value("DataLockControlMode")?))
-                && value("UseStandardCommands") == Some("true")
+            (value("UseStandardCommands") == Some("true")
                 && value("IncludeHelpInContents") == Some("false")
                 && !has_borrowed_identity(item)
                 && dimension_namespaces(item.document().root_element())

@@ -1,5 +1,8 @@
 use super::{Client, fs, json, support};
 
+#[path = "../../../../tests/fixtures/periodic-attribute/mod.rs"]
+mod periodic_sample;
+
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
 const OWNER: &str = "information-register:Codes";
 
@@ -1300,14 +1303,15 @@ fn check_periodic_string_field(
     } else {
         &[]
     };
-    let boolean = kind == "attribute"
-        && !mixed
-        && PERIODIC_BOOLEAN_ATTRIBUTES.contains(&(write_mode, period, enabled_flag));
-    let numbers = if kind == "attribute" && !mixed {
-        periodic_attribute_numbers(write_mode, period, enabled_flag)
-    } else {
-        &[]
-    };
+    let (boolean, numbers) = periodic_sample::SCALARS
+        .iter()
+        .find(|&&(mode, owner_period, main, ..)| {
+            kind == "attribute"
+                && !mixed
+                && (mode, owner_period, main.then_some("MainFilterOnPeriod"))
+                    == (write_mode, period, enabled_flag)
+        })
+        .map_or((false, &[][..]), |&(.., allowed, tuples)| (allowed, tuples));
     assert_string_choices(
         &schema["capabilities"],
         kind,
@@ -2080,23 +2084,25 @@ fn periodic_attribute_date_rpc_rejects_unverified_profiles() {
     }
 }
 
-const PERIODIC_BOOLEAN_ATTRIBUTES: &[(&str, &str, Option<&str>)] = &[
-    ("Independent", "Day", None),
-    ("Independent", "Day", Some("MainFilterOnPeriod")),
-    ("Independent", "Month", Some("MainFilterOnPeriod")),
-    ("Independent", "Second", None),
-    ("RecorderSubordinate", "Day", None),
-    ("RecorderSubordinate", "RecorderPosition", None),
-];
-
 #[test]
 fn periodic_attribute_booleans_negotiate_context_and_apply_only_reviewed_plans() {
-    for minor in [133, 134] {
-        for &(mode, period, flag) in PERIODIC_BOOLEAN_ATTRIBUTES {
+    for minor in [133, 134, 135] {
+        for &(mode, period, main, supported, _) in periodic_sample::SCALARS {
+            if !supported {
+                continue;
+            }
+            let flag = main.then_some("MainFilterOnPeriod");
             let (stand, path, before) = periodic_field_fixture(period, mode, flag, false);
             let locale = if minor == 133 { "ru" } else { "en" };
             let (mut client, mut args) = periodic_attribute_client(&stand, locale, minor);
             let schema = client.request("metadata/creationSchema", &args);
+            if minor == 135 {
+                let mut query = args.clone();
+                query.as_object_mut().unwrap().remove("kind");
+                query["allKinds"] = json!(true);
+                let all = client.request("metadata/creationSchema", &query);
+                periodic_sample::assert_all_kinds(&schema, &all);
+            }
             assert_boolean_choice(&schema, true);
             assert_eq!(schema["writable"], true);
             if minor == 133 {
@@ -2210,20 +2216,6 @@ fn periodic_attribute_booleans_reject_unverified_profiles() {
     }
 }
 
-fn periodic_attribute_numbers(
-    mode: &str,
-    period: &str,
-    flag: Option<&str>,
-) -> &'static [(u32, u32, bool)] {
-    match (mode, period, flag) {
-        ("Independent", "Day", Some("MainFilterOnPeriod")) => &[(10, 0, false)],
-        ("Independent", "Month", Some("MainFilterOnPeriod")) => &[(5, 2, true)],
-        ("Independent", "Second", None) => &[(10, 0, false), (15, 0, false), (25, 0, false)],
-        ("RecorderSubordinate", "RecorderPosition", None) => &[(15, 2, false), (10, 4, true)],
-        _ => &[],
-    }
-}
-
 fn number_type(digits: u32, fraction: u32, non_negative: bool) -> serde_json::Value {
     json!({"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":non_negative})
 }
@@ -2318,16 +2310,30 @@ fn assert_number_xml(output: &str, name: &str, tuple: (u32, u32, bool)) {
 #[test]
 fn periodic_attribute_numbers_discover_exact_tuples_and_apply_reviewed_bytes() {
     for minor in [133, 134] {
-        for (mode, period, flag) in [
-            ("Independent", "Day", Some("MainFilterOnPeriod")),
-            ("Independent", "Month", Some("MainFilterOnPeriod")),
-            ("Independent", "Second", None),
-            ("RecorderSubordinate", "RecorderPosition", None),
-        ] {
+        for &(mode, period, main, _, tuples) in periodic_sample::SCALARS {
+            if tuples.is_empty() {
+                continue;
+            }
+            let flag = main.then_some("MainFilterOnPeriod");
             let (stand, path, mut before) = periodic_field_fixture(period, mode, flag, false);
             let (mut client, mut args) =
                 periodic_attribute_client(&stand, if minor == 133 { "ru" } else { "en" }, minor);
-            let tuples = periodic_attribute_numbers(mode, period, flag);
+            if mode == "RecorderSubordinate" {
+                let schema = client.request("metadata/creationSchema", &args);
+                let (digits, fraction, sign) = periodic_sample::INVALID_NUMBER_TUPLE;
+                let mut invalid = args.clone();
+                invalid["request"] = json!({
+                    "owner":OWNER, "snapshot":schema["snapshot"], "kind":"attribute",
+                    "name":"InvalidTuple", "types":[number_type(digits, fraction, sign)]
+                });
+                let refusal = client.response("metadata/previewCreate", &invalid);
+                assert_eq!(refusal["error"]["data"]["kind"], "creation_invalid");
+                assert_eq!(
+                    refusal["error"]["data"]["details"]["reason"],
+                    "number_qualifiers"
+                );
+                assert_eq!(fs::read_to_string(&path).unwrap(), before);
+            }
             for (index, &(digits, fraction, non_negative)) in tuples.iter().enumerate() {
                 let schema = client.request("metadata/creationSchema", &args);
                 assert_number_schema(&schema, tuples, minor);

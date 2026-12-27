@@ -4,6 +4,9 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[path = "fixtures/periodic-attribute/mod.rs"]
+mod periodic_sample;
+
 #[path = "tools_cli/accumulation_attribute.rs"]
 mod accumulation_attribute;
 #[path = "tools_cli/form_event.rs"]
@@ -766,21 +769,7 @@ fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verif
     let enum_xml = "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Enum uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>States</Name></Properties><ChildObjects/></Enum></MetaDataObject>";
     std::fs::write(&enumeration, enum_xml).unwrap();
     let owner = source.join("InformationRegisters/Codes.xml");
-    for (mode, period, main, supported) in [
-        ("Independent", "Day", false, true),
-        ("Independent", "Day", true, true),
-        ("Independent", "Month", true, true),
-        ("Independent", "Second", false, true),
-        ("RecorderSubordinate", "Day", false, true),
-        ("RecorderSubordinate", "RecorderPosition", false, true),
-        ("RecorderSubordinate", "RecorderPosition", true, false),
-        ("Independent", "Month", false, false),
-        ("Independent", "Quarter", true, false),
-        ("Independent", "Year", true, false),
-        ("Independent", "Second", true, false),
-        ("RecorderSubordinate", "Day", true, false),
-        ("RecorderSubordinate", "Month", false, false),
-    ] {
+    for &(mode, period, main, supported, expected) in periodic_sample::SCALARS {
         let xml = periodic_attribute_xml(mode, period, main, false);
         std::fs::write(&owner, &xml).unwrap();
         let input = json!({"owner":"information-register:Codes","kind":"attribute"});
@@ -799,6 +788,16 @@ fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verif
                 true
             )
         );
+        let all = call(
+            &dir.0,
+            &["call", "metadata.create_schema", "--lang", "en"],
+            Some(&json!({"owner":"information-register:Codes","allKinds":true})),
+            true,
+        );
+        periodic_sample::assert_all_kinds(&schema["result"], &all["result"]);
+        if mode == "RecorderSubordinate" && period == "RecorderPosition" && !main {
+            assert_information_add_unavailable(&dir.0, &schema["result"]);
+        }
         let choices = schema["result"]["capabilities"]["primitiveTypes"]
             .as_array()
             .unwrap();
@@ -813,13 +812,6 @@ fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verif
                 assert_ne!(boolean["caption"][locale].as_str().unwrap(), "");
             }
         }
-        let expected: &[(u8, u8, bool)] = match (mode, period, main) {
-            ("Independent", "Day", true) => &[(10, 0, false)],
-            ("Independent", "Month", true) => &[(5, 2, true)],
-            ("Independent", "Second", false) => &[(10, 0, false), (15, 0, false), (25, 0, false)],
-            ("RecorderSubordinate", "RecorderPosition", false) => &[(15, 2, false), (10, 4, true)],
-            _ => &[],
-        };
         let caps = &schema["result"]["capabilities"];
         let number = choices
             .iter()
@@ -848,6 +840,26 @@ fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verif
         );
     }
     assert_periodic_day_attribute_profiles(&dir.0, &owner);
+}
+
+// Information-register discovery never authorizes the accumulation-only Tools workflow.
+fn assert_information_add_unavailable(root: &std::path::Path, schema: &Value) {
+    let (digits, fraction, sign) = periodic_sample::INVALID_NUMBER_TUPLE;
+    for value in [
+        json!({"kind":"boolean"}),
+        json!({"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":sign}),
+    ] {
+        let input = json!({"request":{"schemaVersion":1,"request":{
+            "owner":schema["owner"],"snapshot":schema["snapshot"],
+            "kind":"attribute","name":"Confirmed","types":[value]
+        }}});
+        let error = call(root, &["call", "metadata.add_preview"], Some(&input), false);
+        assert_eq!(error["error"]["kind"], "creation_input_invalid");
+        assert_eq!(
+            error["error"]["details"],
+            json!({"field":"request","reason":"invalid_request"})
+        );
+    }
 }
 
 fn periodic_attribute_xml(mode: &str, period: &str, main: bool, last: bool) -> String {

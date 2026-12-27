@@ -541,6 +541,31 @@ fn accumulation_attribute_rejects_rebound_dependency_uuid_collisions() {
 }
 
 #[test]
+fn accumulation_attribute_rechecks_recorder_bytes_after_review_under_lease() {
+    let stand = Stand::new();
+    let mut workspace = MetadataWorkspace::open(&stand.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let plan = session.preview_create(&request(TURNOVERS, ENUM)).unwrap();
+    let recorder = "Documents/F_RecorderTwo.xml";
+    let file = stand.0.join("src").join(recorder);
+    let changed = format!("{}\n", fs::read_to_string(&file).unwrap());
+    // Preserve membership and change only the bytes between reconstruction and leasing.
+    let result = session.apply_create_checked(&plan.prepared, |_| {
+        stand.write(recorder, &changed);
+        true
+    });
+    assert!(matches!(
+        result,
+        Err(CreationError::Edit(EditError::Conflict))
+    ));
+    assert_eq!(fs::read_to_string(file).unwrap(), changed);
+    assert_eq!(
+        fs::read_to_string(stand.0.join("src").join(&plan.path)).unwrap(),
+        TURNOVERS
+    );
+}
+
+#[test]
 fn accumulation_attribute_reviews_the_selected_enum_and_every_recorder() {
     let stand = Stand::new();
     let mut workspace = MetadataWorkspace::open(&stand.0, &[], false).unwrap();

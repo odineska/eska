@@ -142,3 +142,139 @@ fn outside_indexing_profile_only_explicit_targets_are_read_and_leased() {
     project.apply_create(&mixed.prepared).unwrap();
     assert_eq!(TARGET_READS.get(), 2);
 }
+
+const INFORMATION_OWNER: &str = "InformationRegisters/Курсы.xml";
+
+fn recorder_information_fixture() -> (TestDir, MetadataWorkspace, CreateRequest) {
+    let (directory, workspace, mut input) = fixture();
+    let xml = r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">
+<InformationRegister uuid="22222222-2222-2222-2222-222222222222"><Properties>
+<Name>Курсы</Name><WriteMode>RecorderSubordinate</WriteMode>
+<InformationRegisterPeriodicity>RecorderPosition</InformationRegisterPeriodicity>
+<MainFilterOnPeriod>false</MainFilterOnPeriod>
+<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>
+<EnableTotalsSliceLast>false</EnableTotalsSliceLast>
+</Properties><ChildObjects/></InformationRegister></MetaDataObject>"#;
+    let file = directory.0.join("src").join(INFORMATION_OWNER);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, xml).unwrap();
+    input.owner = ObjectId::from_parts(None, "information-register", "Курсы");
+    input.snapshot = snapshot(xml);
+    input.kind = CreationKind::Dimension;
+    "Ключ".clone_into(&mut input.name);
+    (directory, workspace, input)
+}
+
+#[test]
+fn recorder_information_dimension_pins_and_leases_its_selected_reference() {
+    let (directory, mut workspace, input) = recorder_information_fixture();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let plan = project.preview_create(&input).unwrap();
+    let source = directory.0.join("src");
+    let owner_path = source.join(INFORMATION_OWNER);
+    let target_path = source.join(TARGET);
+    let target = fs::read_to_string(&target_path).unwrap();
+    let target_id = ObjectId::from_parts(None, "catalog", "Контрагенты");
+    assert_eq!(plan.prepared.reference_snapshots.len(), 1);
+    assert_eq!(
+        plan.prepared.reference_snapshots[&target_id],
+        snapshot(&target)
+    );
+    let before = fs::read_to_string(&owner_path).unwrap();
+    fs::write(&target_path, format!("{target}\n")).unwrap();
+    assert!(matches!(
+        project.apply_create(&plan.prepared),
+        Err(CreationError::Edit(EditError::Conflict))
+    ));
+    assert_eq!(fs::read_to_string(&owner_path).unwrap(), before);
+    fs::write(&target_path, &target).unwrap();
+    let lease = SourceLease::acquire(&directory.0, std::slice::from_ref(&target_path)).unwrap();
+    assert!(matches!(
+        project.apply_create(&plan.prepared),
+        Err(CreationError::Edit(EditError::Busy))
+    ));
+    assert_eq!(fs::read_to_string(&owner_path).unwrap(), before);
+    drop(lease);
+    project.apply_create(&plan.prepared).unwrap();
+    assert_eq!(fs::read_to_string(&owner_path).unwrap(), plan.output());
+    assert_eq!(fs::read_to_string(target_path).unwrap(), target);
+}
+
+#[test]
+fn recorder_information_dimension_rechecks_owner_mode_and_protection() {
+    let (directory, mut workspace, input) = recorder_information_fixture();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let plan = project.preview_create(&input).unwrap();
+    let source = directory.0.join("src");
+    let owner_path = source.join(INFORMATION_OWNER);
+    let owner = fs::read_to_string(&owner_path).unwrap();
+    let changed = owner.replace("RecorderSubordinate", "Independent");
+    fs::write(&owner_path, &changed).unwrap();
+    assert!(matches!(
+        project.apply_create(&plan.prepared),
+        Err(CreationError::Edit(EditError::ReadOnly))
+    ));
+    assert_eq!(fs::read_to_string(&owner_path).unwrap(), changed);
+    fs::write(&owner_path, &owner).unwrap();
+    fs::create_dir_all(source.join("Ext")).unwrap();
+    let uuid = "22222222-2222-2222-2222-222222222222";
+    fs::write(
+        source.join("Ext/ParentConfigurations.bin"),
+        format!(
+            "{{6,0,1,{uuid},0,{uuid},\"1\",\"Vendor\",\"Test\",1,0,0,{uuid},{uuid},0,0,0,1,0,0,0,1,0,1,0,1,1,1,1}}"
+        ),
+    )
+    .unwrap();
+    TARGET_READS.set(0);
+    let schema = project
+        .creation_schema_for_kind(&input.owner, input.kind)
+        .unwrap();
+    assert!(!schema.writable);
+    assert!(schema.references.is_empty());
+    let (all, _) = project.register_creation_schema(&input.owner).unwrap();
+    assert_eq!(all.fields.len(), 3);
+    assert!(
+        all.fields
+            .iter()
+            .all(|field| !field.writable && field.references.is_empty())
+    );
+    assert!(matches!(
+        project.apply_create(&plan.prepared),
+        Err(CreationError::Edit(EditError::ReadOnly))
+    ));
+    assert_eq!(TARGET_READS.get(), 0);
+    assert_eq!(fs::read_to_string(&owner_path).unwrap(), owner);
+}
+
+#[test]
+fn recorder_information_dimension_rejects_borrowed_reference_targets() {
+    let (directory, mut workspace, input) = recorder_information_fixture();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let plan = project.preview_create(&input).unwrap();
+    let source = directory.0.join("src");
+    let owner_path = source.join(INFORMATION_OWNER);
+    let owner = fs::read_to_string(&owner_path).unwrap();
+    let target = fs::read_to_string(source.join(TARGET)).unwrap();
+    for marker in [
+        "<ObjectBelonging>Adopted</ObjectBelonging>",
+        "<ExtendedConfigurationObject/>",
+    ] {
+        let changed = target.replacen("<Properties>", &format!("<Properties>{marker}"), 1);
+        assert_ne!(changed, target);
+        fs::write(source.join(TARGET), &changed).unwrap();
+        for result in [
+            project.preview_create(&input).map(|_| ()),
+            project.apply_create(&plan.prepared).map(|_| ()),
+        ] {
+            assert!(matches!(
+                result,
+                Err(CreationError::Invalid {
+                    field: "types",
+                    reason: "unknown_reference"
+                })
+            ));
+        }
+        assert_eq!(fs::read_to_string(&owner_path).unwrap(), owner);
+        assert_eq!(fs::read_to_string(source.join(TARGET)).unwrap(), changed);
+    }
+}

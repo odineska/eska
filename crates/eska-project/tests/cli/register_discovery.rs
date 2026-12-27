@@ -166,6 +166,39 @@ fn register_discovery_respects_owner_profiles_versions_and_file_permissions() {
 }
 
 #[test]
+fn second_named_pair_survives_a_mixed_root_but_requires_every_flag() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, "");
+    let (definition, single) = declare_shared_reference_type(&root, "CatalogRef.Goods");
+    super::declare_reference_members(&root, 1);
+    let pair = super::append_named_reference_members(&single, &["CatalogRef.Member00"]);
+    fs::write(definition, pair).unwrap();
+    let xml = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Second",
+        [false; 3],
+    );
+    fs::write(&owner, &xml).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let mixed = fs::read_to_string(&config).unwrap().replace("2.20", "2.22");
+    fs::write(config, mixed).unwrap();
+    let all = discover(&root);
+    let (option, set) = choice(&all, "attribute");
+    assert_eq!(option["writable"], true);
+    assert_eq!(set["capabilities"]["primitiveTypes"], json!([]));
+    assert_eq!(set["referenceIds"], json!(["defined-type:SharedReference"]));
+
+    let missing = xml.replace("<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>", "");
+    assert_ne!(missing, xml);
+    fs::write(&owner, &missing).unwrap();
+    let blocked = discover(&root);
+    assert_eq!(blocked["availableKinds"], json!([]));
+    assert_eq!(blocked["referencesById"], json!({}));
+    assert_eq!(fs::read_to_string(&owner).unwrap(), missing);
+}
+
+#[test]
 fn register_discovery_rechecks_named_type_targets() {
     let root = fixture();
     declare_codes_register(&root, "");
