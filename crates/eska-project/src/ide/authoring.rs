@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use eska_presentation::arguments::project::metadata::form_properties::{Filter, VERSION};
 use eska_project_core::project::{
     forms::{AuthoringProperty, PlatformPropertyValue},
     metadata_edit::{ScalarSchema, snapshot_bytes},
-    metadata_form_edit::{FormEditError, FormEditPlan, FormEditResult, FormEditSchema},
+    metadata_form_edit::{
+        FormEditError, FormEditPlan, FormEditResult, FormEditSchema, FormPropertiesSchema,
+    },
     metadata_objects::{
         ObjectCreationProperty, ObjectError, ObjectPlan, ObjectRequest, ObjectResult, ObjectSchema,
     },
@@ -343,9 +346,48 @@ pub fn form_schema(
         .iter()
         .map(|kind| &kind.catalog)
         .chain(schema.definition_kinds.iter().map(|kind| &kind.catalog));
+    form_captions(labels, catalogs.flatten(), &mut result, false);
+    result["schemaVersion"] = json!(1);
+    result["path"] = dto::path(&schema.path);
+    result["requestSchemas"] = request_schemas(minor);
+    result
+}
+
+/// Row permissions have already been evaluated against the whole selected palette.
+pub fn form_properties(
+    labels: &Labels,
+    mut schema: FormPropertiesSchema,
+    context: &XmlContext,
+    filter: Option<&Filter<'_>>,
+) -> Value {
+    let mut result = json!({
+        "schemaVersion":1, "discoveryVersion":VERSION,
+        "form":schema.form, "path":dto::path(&schema.path), "snapshot":schema.snapshot,
+        "xmlContext":context, "writable":schema.writable, "nodeKind":schema.node_kind,
+    });
+    if let Some(node) = schema.node {
+        result["node"] = json!(node);
+    }
+    if let Some(filter) = filter {
+        schema
+            .catalog
+            .retain(|field| field.source == filter.source && field.name == filter.name);
+        result["property"] = json!({"source":filter.source,"name":filter.name});
+    }
+    result["catalog"] = form_catalog(labels, &schema.catalog);
+    form_captions(labels, &schema.catalog, &mut result, true);
+    result
+}
+
+fn form_captions<'a>(
+    labels: &Labels,
+    fields: impl IntoIterator<Item = &'a AuthoringProperty>,
+    result: &mut Value,
+    scoped: bool,
+) {
     let mut property_captions = serde_json::Map::new();
     let mut choice_captions = BTreeMap::<_, serde_json::Map<String, Value>>::new();
-    for field in catalogs.flatten() {
+    for field in fields {
         property_captions.entry(field.id).or_insert_with(|| {
             let key = eska_project_core::project::metadata_model::PropertyKey {
                 namespace: Some(eska_project_core::project::forms::FORM_NAMESPACE.to_owned()),
@@ -367,6 +409,9 @@ pub fn form_schema(
             .into_iter()
             .chain(field.enum_captions.iter().copied())
         {
+            if scoped && !field.values.contains(&value) {
+                continue;
+            }
             let choices = choice_captions.entry(field.id).or_default();
             choices.entry(value.to_owned()).or_insert_with(|| {
                 editing::paired(labels, |locale| {
@@ -379,10 +424,6 @@ pub fn form_schema(
     }
     result["propertyCaptions"] = Value::Object(property_captions);
     result["choiceCaptions"] = json!(choice_captions);
-    result["schemaVersion"] = json!(1);
-    result["path"] = dto::path(&schema.path);
-    result["requestSchemas"] = request_schemas(minor);
-    result
 }
 
 /// Authoring may encode a concrete XML default; map it back to the shared display key.

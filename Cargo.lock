@@ -841,6 +841,7 @@ dependencies = [
  "eska-project-core",
  "eska-tool-runtime",
  "fluent",
+ "serde",
  "serde_json",
  "sys-locale",
 ]

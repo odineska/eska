@@ -101,16 +101,20 @@ pub(super) fn valid_projection(response: &Value, form: &Value) -> bool {
         && result["projection"] == FormSchemaSection::Nodes.projection()
         && &result["form"] == form
         && valid_path(&result["path"])
-        && result["snapshot"].as_str().is_some_and(|hash| {
-            hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
+        && valid_snapshot(&result["snapshot"])
         && result["xmlContext"]["targetKind"] == "formPayload"
         && result["nodes"]
             .as_array()
             .is_some_and(|nodes| nodes.iter().all(|node| valid_node(node, writable)))
 }
 
-fn valid_path(path: &Value) -> bool {
+pub(super) fn valid_snapshot(value: &Value) -> bool {
+    value.as_str().is_some_and(|hash| {
+        hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+pub(super) fn valid_path(path: &Value) -> bool {
     let Some(value) = path["value"].as_str().filter(|s| !s.is_empty()) else {
         return false;
     };
@@ -131,7 +135,7 @@ fn valid_path(path: &Value) -> bool {
     })
 }
 
-fn valid_node(node: &Value, writable: bool) -> bool {
+pub(super) fn valid_node(node: &Value, writable: bool) -> bool {
     nonempty(&node["target"]["kind"])
         && nonempty(&node["kind"])
         && node["properties"].as_array().is_some_and(|rows| {

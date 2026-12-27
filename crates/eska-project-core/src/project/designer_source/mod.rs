@@ -19,10 +19,10 @@ use super::{
 pub(crate) use mapping::decode as identity_parts;
 pub use mapping::{LogicalLocation, SourceLocation, SourceRole};
 pub(crate) use opening::existing_file;
-pub(crate) use opening::open_project;
 pub use opening::open_projects;
 pub(crate) use opening::open_projects_cached;
 pub(crate) use opening::{open_analysis_project, open_snapshot_project};
+pub(crate) use opening::{open_form_properties_project, open_project};
 pub use picture::{Picture, PictureError, PictureInput, PicturePreview};
 pub(crate) use snapshot::SnapshotFiles;
 

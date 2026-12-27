@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 mod authoring;
 mod creation;
+pub mod form_properties;
 pub use authoring::{
     AuthoringInput, FormSchemaArgs, FormSchemaSection, MetadataListArgs, ModuleCreateArgs,
     ObjectCopyArgs, ObjectCreateArgs, ObjectDeleteArgs, ObjectSchemaArgs,
@@ -49,6 +50,8 @@ pub enum MetadataCommand {
     ObjectSchema(ObjectSchemaArgs),
     #[command(disable_help_flag = true)]
     FormSchema(FormSchemaArgs),
+    #[command(disable_help_flag = true)]
+    FormProperties(form_properties::Args),
     #[command(disable_help_flag = true)]
     FormEdit(AuthoringInput),
     #[command(disable_help_flag = true)]
@@ -484,6 +487,7 @@ fn argument_help(locale: &Localizer, name: &str, arg: &clap::Arg) -> String {
     let key = match field {
         "help" => "cli-help",
         "plan" => return locale.text(&format!("metadata-{name}-plan-help")),
+        "input" if name == "form-properties" => "metadata-form-properties-input-help",
         "input" if name == "form-edit" => "metadata-form-edit-input-help",
         "input" if arg.get_long().is_some() => "metadata-request-help",
         "input" if name.ends_with("-template-create-apply") => {

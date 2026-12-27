@@ -85,6 +85,161 @@ pub struct FormEditSchema {
     pub dynamic_list_appearance: Vec<appearance::ListAppearanceSchema>,
 }
 
+/// An exact kind from the existing element or definition palettes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormNodeKind {
+    Element(ElementKind),
+    Attribute,
+    Column,
+    Command,
+    Parameter,
+}
+
+impl FormNodeKind {
+    pub fn all() -> impl Iterator<Item = Self> {
+        ElementKind::ALL.iter().copied().map(Self::Element).chain([
+            Self::Attribute,
+            Self::Column,
+            Self::Command,
+            Self::Parameter,
+        ])
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Element(kind) => kind.xml_name(),
+            Self::Attribute => "Attribute",
+            Self::Column => "Column",
+            Self::Command => "Command",
+            Self::Parameter => "Parameter",
+        }
+    }
+
+    fn catalog(self) -> Vec<AuthoringProperty> {
+        match self {
+            Self::Element(kind) => authoring_properties(kind),
+            _ => definition_catalog(self.as_str()),
+        }
+    }
+}
+
+impl std::str::FromStr for FormNodeKind {
+    type Err = FormEditError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::all()
+            .find(|kind| kind.as_str() == value)
+            .ok_or_else(|| invalid("nodeKind", "unsupported_kind"))
+    }
+}
+
+impl Serialize for FormNodeKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FormNodeKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        value
+            .parse()
+            .map_err(|_| serde::de::Error::custom("invalid nodeKind"))
+    }
+}
+
+/// Exactly one selector; no instance is fabricated when choosing a kind.
+#[derive(Clone, Debug)]
+pub enum FormPropertiesSelector {
+    Target(FormTarget),
+    NodeKind(FormNodeKind),
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormPropertiesSchema {
+    pub form: ObjectId,
+    pub path: PathBuf,
+    pub snapshot: String,
+    pub writable: bool,
+    pub node_kind: FormNodeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<FormEditNode>,
+    pub catalog: Vec<AuthoringProperty>,
+}
+
+/// Read one palette and optionally one complete node from one checked payload.
+///
+/// # Errors
+/// Preserves full inspection's structural guards and rejects missing targets.
+pub fn inspect_properties_with_version(
+    form: &ObjectId,
+    path: PathBuf,
+    input: &str,
+    writable: bool,
+    selector: &FormPropertiesSelector,
+) -> Result<(FormPropertiesSchema, XmlVersion), FormEditError> {
+    let document = crate::project::forms::parse_payload(input)?;
+    document::validate_document(&document)?;
+    let version = XmlVersion::observed(document.root_element().attribute("version"));
+    let (node_kind, node, catalog) = match selector {
+        FormPropertiesSelector::Target(target) => {
+            let node = document::target(&document, target)?;
+            let unsupported = || invalid("target", "unsupported_kind");
+            if document::target_of(node).as_ref() != Some(target) {
+                return Err(unsupported());
+            }
+            let kind = match target {
+                FormTarget::Root {} => {
+                    if document::element(node) != Some(ElementKind::Form) {
+                        return Err(unsupported());
+                    }
+                    FormNodeKind::Element(ElementKind::Form)
+                }
+                FormTarget::Element { .. } => {
+                    let kind = document::element(node)
+                        .filter(|kind| *kind != ElementKind::Form)
+                        .ok_or_else(unsupported)?;
+                    FormNodeKind::Element(kind)
+                }
+                FormTarget::Attribute { .. }
+                | FormTarget::Command { .. }
+                | FormTarget::Parameter { .. } => {
+                    if document::is_element(node)
+                        || node.tag_name().namespace() != Some(FORM_NAMESPACE)
+                    {
+                        return Err(unsupported());
+                    }
+                    match (target, node.tag_name().name()) {
+                        (FormTarget::Attribute { .. }, "Attribute") => FormNodeKind::Attribute,
+                        (FormTarget::Attribute { .. }, "Column") => FormNodeKind::Column,
+                        (FormTarget::Command { .. }, "Command") => FormNodeKind::Command,
+                        (FormTarget::Parameter { .. }, "Parameter") => FormNodeKind::Parameter,
+                        _ => return Err(unsupported()),
+                    }
+                }
+            };
+            let catalog = kind.catalog();
+            let node = edit_node(node, target.clone(), &catalog, writable);
+            (kind, Some(node), catalog)
+        }
+        FormPropertiesSelector::NodeKind(kind) => (*kind, None, kind.catalog()),
+    };
+    Ok((
+        FormPropertiesSchema {
+            form: form.clone(),
+            path,
+            snapshot: snapshot(input),
+            writable,
+            node_kind,
+            node,
+            catalog,
+        },
+        version,
+    ))
+}
+
 /// Mutable parts of the schema derived from the exact bytes in a checked plan.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,9 +268,9 @@ pub fn inspect_with_version(
     input: &str,
     writable: bool,
 ) -> Result<(FormEditSchema, XmlVersion), FormEditError> {
-    document::validate(input)?;
     let (draft, version) = {
-        let document = document::xml(input)?;
+        let document = crate::project::forms::parse_payload(input)?;
+        document::validate_document(&document)?;
         let version = XmlVersion::observed(document.root_element().attribute("version"));
         (draft_schema(&document, writable), version)
     };
@@ -178,47 +333,53 @@ fn draft_schema(document: &roxmltree::Document<'_>, writable: bool) -> FormDraft
             let fields = catalogs
                 .entry((tag.namespace(), tag.name(), document::is_element(node)))
                 .or_insert_with(|| catalog(node));
-            let properties = existing_properties(node, fields, writable);
-            Some(FormEditNode {
-                rename_attribute: writable && operations::can_rename_attribute(node),
-                ungroup: writable && operations::can_ungroup(node),
-                table_parts: if writable {
-                    operations::missing_table_parts(node)
-                } else {
-                    Vec::new()
-                },
-                table_part: writable.then(|| operations::table_part(node)).flatten(),
-                layout_child: node.parent().is_some_and(|parent| {
-                    parent.has_tag_name((FORM_NAMESPACE, "ChildItems"))
-                        && document::element(node).is_some()
-                }),
-                qualifiers: node
-                    .attributes()
-                    .filter(|attr| {
-                        attr.namespace().is_none() && !matches!(attr.name(), "id" | "name")
-                    })
-                    .map(|attr| {
-                        (
-                            PropertyKey {
-                                namespace: None,
-                                name: attr.name().to_owned(),
-                            },
-                            attr.value().to_owned(),
-                        )
-                    })
-                    .collect(),
-                target,
-                parent: node.ancestors().skip(1).find_map(document::target_of),
-                kind: node.tag_name().name().to_owned(),
-                name: node.attribute("name").map(str::to_owned),
-                properties,
-            })
+            Some(edit_node(node, target, fields, writable))
         })
         .collect();
     FormDraftSchema {
         nodes,
         conditional_appearance: appearance::inspect(document.root_element()),
         dynamic_list_appearance: appearance::inspect_lists(document.root_element()),
+    }
+}
+
+fn edit_node(
+    node: Node<'_, '_>,
+    target: FormTarget,
+    fields: &[AuthoringProperty],
+    writable: bool,
+) -> FormEditNode {
+    let properties = existing_properties(node, fields, writable);
+    FormEditNode {
+        rename_attribute: writable && operations::can_rename_attribute(node),
+        ungroup: writable && operations::can_ungroup(node),
+        table_parts: if writable {
+            operations::missing_table_parts(node)
+        } else {
+            Vec::new()
+        },
+        table_part: writable.then(|| operations::table_part(node)).flatten(),
+        layout_child: node.parent().is_some_and(|parent| {
+            parent.has_tag_name((FORM_NAMESPACE, "ChildItems")) && document::element(node).is_some()
+        }),
+        qualifiers: node
+            .attributes()
+            .filter(|attr| attr.namespace().is_none() && !matches!(attr.name(), "id" | "name"))
+            .map(|attr| {
+                (
+                    PropertyKey {
+                        namespace: None,
+                        name: attr.name().to_owned(),
+                    },
+                    attr.value().to_owned(),
+                )
+            })
+            .collect(),
+        target,
+        parent: node.ancestors().skip(1).find_map(document::target_of),
+        kind: node.tag_name().name().to_owned(),
+        name: node.attribute("name").map(str::to_owned),
+        properties,
     }
 }
 

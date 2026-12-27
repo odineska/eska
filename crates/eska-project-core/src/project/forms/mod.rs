@@ -46,6 +46,7 @@ pub use palette::{
     PaletteValue, PlatformPropertyValue, PropertyPalette, authoring_properties,
 };
 pub use parsing::parse;
+pub(crate) use parsing::{authoring_structure, parse_payload};
 pub use pictures::{ButtonRepresentation, FormPicture, FormPictureSelection};
 pub use preparation::{FormInput, FormInputSource, FormPreparation, prepare};
 pub(crate) use presentation::standard_type_for;

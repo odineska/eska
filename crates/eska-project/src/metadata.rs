@@ -1772,6 +1772,10 @@ fn read_json(path: &Path) -> Result<Value, Value> {
 
 /// Semantic requests stay small; multi-file display plans may use a separate documented bound.
 fn read_json_limited(path: &Path, limit: u64) -> Result<Value, Value> {
+    serde_json::from_slice(&read_bytes(path, limit)?).map_err(|_| failure("invalid_request"))
+}
+
+fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, Value> {
     let mut bytes = Vec::new();
     let input: Box<dyn Read> = if path == Path::new("-") {
         Box::new(std::io::stdin())
@@ -1785,7 +1789,7 @@ fn read_json_limited(path: &Path, limit: u64) -> Result<Value, Value> {
     if bytes.len() as u64 > limit {
         return Err(failure("input_too_large"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| failure("invalid_request"))
+    Ok(bytes)
 }
 
 /// CLI-only input failures share the stable code/details shape of domain errors.

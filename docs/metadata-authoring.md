@@ -243,7 +243,7 @@ printf '%s\n' '{"request":{"schemaVersion":1,"request":{"operation":"create","ki
 
 ## Контекст Designer XML
 
-В JSON-ответах `object-schema`, `create-schema` и `form-schema` поле
+В JSON-ответах `object-schema`, `create-schema`, `form-schema` и `form-properties` поле
 `result.xmlContext` разделяет наблюдения из XML и настройки проекта.
 Например, так можно проверить владельца перед созданием реквизита:
 
@@ -275,7 +275,7 @@ eska metadata create-schema --owner 'document:Заявка' | jq '.result.xmlCon
 | --- | --- | --- |
 | `object-schema` в корне конфигурации | `null` | У создаваемого объекта пока нет файла |
 | `object-schema --parent ID`, `create-schema --owner ID` | `objectDescriptor` | Физический дескриптор существующего владельца, в том числе для встроенного объекта |
-| `form-schema --form ID` | `formPayload` | Корневой элемент `Form` в `Ext/Form.xml` из снимка формы |
+| `form-schema --form ID`, `form-properties --input FILE` | `formPayload` | Корневой элемент `Form` в `Ext/Form.xml` из снимка формы |
 
 Для формы отдельно выдаются `formDescriptorXml` (дескриптор самой формы)
 и, если у формы есть родитель, `formOwnerXml` (например, документ).
@@ -821,9 +821,58 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
 `snapshot` — SHA-256 байтов `Form.xml`, включая BOM и окончания строк.
 При том же снимке могут измениться проект, типы, зависимости или права.
 Даже при `writable: true` у формы и свойства запись может запрещаться
-средой или сессией. Для правки нужна свежая полная схема и
+средой или сессией. Для правки нужны свежая полная схема либо
+[данные конкретного узла для поддержанного свойства](#свойства-одного-узла-или-вида) и
 [проверка конкретного плана](tools-preview-apply.md). Режим чтения RPC
 `metadata/formEditSchema` по-прежнему определяется его собственными параметрами.
+
+### Свойства одного узла или вида
+
+Для чтения каталога одного вида используйте `metadata.form_properties`
+(`effect: "read"`, `requiresAllowWrite: false`). В `tools list` проверьте
+`discovery.version: 1`. Передайте `formId` из `metadata.list` и ровно один
+селектор. В workspace передавайте прежний `project` в Tools или `--project` в CLI.
+Оба варианта разрешают реальную форму в указанном проекте.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","target":{"kind":"element","id":5},"property":{"source":"property","name":"Visible"}}' |
+  eska tools call metadata.form_properties
+printf '%s\n' '{"formId":"document:Order/form:Main","nodeKind":"InputField","property":{"source":"property","name":"TitleLocation"}}' |
+  eska metadata form-properties --input - --format json
+```
+
+- В `target` скопируйте всю цель из `metadata.form_schema` с `sections:["nodes"]`.
+  Корень задаётся как `{"kind":"root"}`. Для `element` требуется целочисленный
+  `id` в диапазоне i64, включая ноль и отрицательные значения. Не округляйте его
+  через float. Для `attribute`, `command` и `parameter` укажите точное `name`.
+  У колонки это полное имя в цели `attribute`.
+- В `nodeKind` передайте точный вид из `inputSchema.$defs.nodeKind.enum`,
+  например `Form`, `InputField`, `Table`, `Attribute`, `Column`, `Command` или `Parameter`.
+  В ответе нет `node`. Каталог вида не сообщает, существует ли экземпляр
+  и доступно ли ему конкретное изменение.
+- Необязательный фильтр `property` задаётся парой `source` и `name`.
+  Допустимы `property`, `qualifier`, `name`, `kind`, `event`. Сравнение точное,
+  с учётом регистра. Например, для `UserVisibility` XML-имя равно `UserVisible`.
+  Фильтр возвращается в ответе. Неизвестная пара даёт `catalog: []` и две
+  пустые карты подписей. Без фильтра возвращается весь каталог одного вида.
+
+Успешный `result` содержит `schemaVersion: 1`, `discoveryVersion: 1`, `form`,
+`path`, `snapshot`, `xmlContext`, `writable`, `nodeKind`, `catalog`,
+`propertyCaptions` и `choiceCaptions`. При запросе цели `node` сохраняет
+родителя, привязки, квалификаторы, все строки свойств и причины запретов.
+Фильтр сужает только каталог и подписи. Сверяйте ключи по паре
+`(namespace, name)` и сохраняйте повторы. Отсутствие строки не подтверждает
+ни текущее значение, ни возможность её создания. В записи каталога нет
+признака доступности для записи.
+
+Подписи для `ru-RU` и `en-US` ищут по `id` записи, для варианта также по
+токену из `values` этого вида. Например, у `TitleLocation` вариант `Auto`
+есть для `InputField` и отсутствует для `Table`. В запрос передают токен.
+Пустой список у перечисления не подтверждает ни одного варианта.
+Для логического `Visible` доступны текстовые значения из `discovery.booleanText`.
+Не записывайте платформенные умолчания автоматически. Списки типов, схемы
+запросов и дерево в ответ не входят. Если для операции нужен выбор типа или
+правила размещения, запросите полную схему или остановитесь.
 
 ### Как проверить свойство формы
 
@@ -1149,12 +1198,13 @@ printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata
 путём поля. Для типизированной ссылки добавьте `request.key`.
 Проверку выполняет `metadata.property_preview`.
 
-Три операции чтения возвращают [контекст XML](#контекст-designer-xml).
+Четыре операции чтения возвращают [контекст XML](#контекст-designer-xml).
 У `metadata.object_schema` необязательны поля `parent` и `kind`.
 Например, `{"kind":"common-module"}` возвращает
 [свойства нового объекта](#свойства-нового-объекта).
 `metadata.form_schema` требует `formId`. Для [проверки состояния формы](#проверка-состояния-формы)
-можно добавить `"sections":["nodes"]`. Для выбора типа дочернего элемента
+можно добавить `"sections":["nodes"]`. Для [свойств одного узла или вида](#свойства-одного-узла-или-вида)
+используйте `metadata.form_properties`. Для выбора типа дочернего элемента
 вызовите `metadata.create_schema` с обязательным `owner` и необязательным
 `kind` (`attribute`, `dimension`, `resource` или `table-part`).
 

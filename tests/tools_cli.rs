@@ -4,6 +4,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[path = "tools_cli/form_properties.rs"]
+mod form_properties;
 #[path = "tools_cli/form_schema.rs"]
 mod form_schema;
 #[path = "tools_cli/workflow.rs"]
@@ -58,7 +60,7 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     let list_ru = call(root, &["list", "--lang", "ru"], None, true);
     assert_eq!(list, list_ru);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 17);
     for (name, schema, effect) in [
         ("metadata.property_types", "types", "read"),
         ("metadata.property_choices", "choices", "read"),
@@ -533,6 +535,7 @@ fn check_opaque_form_property(root: &std::path::Path, path: &std::path::Path, fo
     let schema = &schema["result"];
     form_schema::check_read(root, form, schema);
     let table = &schema["nodes"][1];
+    form_properties::check_table(root, form, schema, table);
     let row = &table["properties"][0];
     assert_eq!(row["property"]["key"]["name"], "RowFilter");
     assert_eq!(row["writable"], false);

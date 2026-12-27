@@ -1,6 +1,7 @@
 //! Static discovery for existing metadata calls. Listing cannot negotiate with the component.
 
 mod schema;
+pub(super) use schema::error as error_schema;
 
 use eska_presentation::arguments::project::metadata::{
     AUTHORING_PLAN_LIMIT_BYTES, REQUEST_LIMIT_BYTES,

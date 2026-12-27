@@ -103,6 +103,28 @@ impl ProjectSession {
         Ok((schema, context))
     }
 
+    /// Inspect one target or kind in this freshly opened request session.
+    ///
+    /// Callers must open a new session for each request so ownership, policy and
+    /// declarations are current without reopening and rereading the project root.
+    ///
+    /// # Errors
+    /// Returns the same source and structural errors as full form inspection.
+    pub(super) fn form_properties_with_context(
+        &mut self,
+        form: &ObjectId,
+        selector: &metadata_form_edit::FormPropertiesSelector,
+    ) -> Result<(metadata_form_edit::FormPropertiesSchema, super::XmlContext), FormEditError> {
+        let (path, input) = self.form_authoring_source(form)?;
+        self.share_form_descriptors();
+        let writable = self.form_authoring_writable(form, &path)?;
+        let (schema, version) = metadata_form_edit::inspect_properties_with_version(
+            form, path, &input, writable, selector,
+        )?;
+        let context = self.form_xml_context(form, version);
+        Ok((schema, context))
+    }
+
     /// Export selected elements and the bindings to review before a cross-form paste.
     /// # Errors
     /// Rejects stale sources, malformed forms and selections with no safe layout identity.

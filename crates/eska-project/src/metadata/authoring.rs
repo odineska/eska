@@ -10,6 +10,7 @@ use std::{io::IsTerminal, path::Path, process::ExitCode};
 use eska_presentation::{
     arguments::project::metadata::{
         AuthoringInput, FormSchemaSection, MetadataArgs, MetadataCommand, OutputFormat,
+        form_properties,
     },
     localization::Localizer,
 };
@@ -32,6 +33,7 @@ pub(super) const fn handles(command: &MetadataCommand) -> bool {
             | MetadataCommand::Delete(_)
             | MetadataCommand::ObjectSchema(_)
             | MetadataCommand::FormSchema(_)
+            | MetadataCommand::FormProperties(_)
             | MetadataCommand::FormEdit(_)
             | MetadataCommand::Recover(_)
             | MetadataCommand::List(_)
@@ -77,6 +79,9 @@ fn execute(
     let selected: Vec<_> = args.project.iter().cloned().collect();
     if let MetadataCommand::Recover(input) = &args.command {
         return recover(&selected_project(directory, &selected)?, &input.input);
+    }
+    if let MetadataCommand::FormProperties(args) = &args.command {
+        return read_form_properties(directory, &selected, &args.input);
     }
     let loaded = objects::load(&args.command)?;
     if objects::configuration(&args.command, loaded.as_ref()) {
@@ -169,6 +174,27 @@ fn execute(
         }
         _ => Err(failure("invalid_request")),
     }
+}
+
+fn read_form_properties(
+    directory: &Path,
+    selected: &[String],
+    path: &Path,
+) -> Result<Value, Value> {
+    let bytes = super::read_bytes(path, form_properties::INPUT_LIMIT)?;
+    let value = form_properties::decode(&bytes)?;
+    let query = form_properties::request(&value)?;
+    let (schema, context) =
+        MetadataWorkspace::form_properties(directory, selected, &query.form, &query.selector)
+            .map_err(shared::form_failure)?
+            .ok_or_else(|| failure("selection_invalid"))?;
+    let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
+    Ok(shared::form_properties(
+        &labels,
+        schema,
+        &context,
+        query.property.as_ref(),
+    ))
 }
 
 /// Keep the verified read and its permissions, skipping optional enrichment

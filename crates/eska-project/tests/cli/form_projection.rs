@@ -71,6 +71,13 @@ fn section_is_optional_localized_and_single_valued() {
     }
 }
 
+fn card_supplier_policy(rule: u8) -> String {
+    let uuid = "11111111-1111-4111-8111-000000000099";
+    format!(
+        r#"{{6,0,1,{uuid},0,{uuid},"1.0","Vendor","Test",1,{rule},0,{uuid},{uuid},0,0,0,1,0,0,0,1,0,1,0,1,1,1,1}}"#
+    )
+}
+
 #[test]
 fn reads_recheck_the_exact_bytes_binding_target_and_permissions() {
     let root = fixture();
@@ -83,6 +90,11 @@ fn reads_recheck_the_exact_bytes_binding_target_and_permissions() {
         let reply = json_output(&root, "en", &["form-schema", "--form", FORM], None, true);
         let full = &reply["result"];
         check(&root, FORM, full);
+        check_properties(
+            &root,
+            full,
+            &json!({"target":{"kind":"element","id":5},"property":{"source":"property","name":"Visible"}}),
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), body);
         assert_eq!(full["snapshot"], snapshot(body));
         reply
@@ -113,6 +125,8 @@ fn reads_recheck_the_exact_bytes_binding_target_and_permissions() {
     let lease = SourceLease::acquire(&root.0, std::slice::from_ref(&path)).unwrap();
     let leased = read(&changed);
     drop(lease);
+    let released = read(&changed);
+    assert_eq!(released["result"], live["result"]);
     let permissions = fs::metadata(&path).unwrap().permissions();
     let mut locked = permissions.clone();
     locked.set_readonly(true);
@@ -120,8 +134,7 @@ fn reads_recheck_the_exact_bytes_binding_target_and_permissions() {
     let protected = read(&changed);
     fs::set_permissions(&path, permissions).unwrap();
     assert_eq!(protected["result"]["writable"], false);
-    assert_eq!(leased["result"]["writable"], false);
-    assert_eq!(leased["result"]["nodes"], protected["result"]["nodes"]);
+    assert_eq!(leased["result"], protected["result"]);
     assert_eq!(protected["result"]["snapshot"], live["result"]["snapshot"]);
     for node in protected["result"]["nodes"].as_array().unwrap() {
         assert!(
@@ -133,11 +146,18 @@ fn reads_recheck_the_exact_bytes_binding_target_and_permissions() {
         );
     }
     let rules = root.0.join("src/Ext/ParentConfigurations.bin");
+    fs::write(&rules, card_supplier_policy(0)).unwrap();
+    let vendor_locked = read(&changed);
+    assert_eq!(vendor_locked["result"], protected["result"]);
+    fs::write(&rules, card_supplier_policy(1)).unwrap();
+    assert_eq!(read(&changed)["result"], live["result"]);
     fs::write(&rules, "invalid supplier rules").unwrap();
     let restricted = read(&changed);
     assert_eq!(restricted["result"]["writable"], false);
     assert_eq!(restricted["result"]["nodes"], protected["result"]["nodes"]);
     fs::write(rules, "{6,0,0,0,0,0}").unwrap();
+    let restored = read(&changed);
+    assert_eq!(restored["result"], live["result"]);
     fs::write(&owner, descriptor.replace("2.20", "2.21")).unwrap();
     let mixed = read(&changed);
     assert_eq!(mixed["result"]["snapshot"], live["result"]["snapshot"]);
@@ -168,6 +188,14 @@ fn check_failure(root: &TestDir, form: &str) {
             false,
         );
         assert_eq!(reply, full);
+        for selection in [
+            json!({"target":{"kind":"root"}}),
+            json!({"nodeKind":"InputField"}),
+        ] {
+            let mut request = selection;
+            request["formId"] = json!(form);
+            assert_eq!(properties(root, lang, &request, false), full);
+        }
     }
 }
 
@@ -187,4 +215,200 @@ fn projection_keeps_form_validation_and_owner_resolution() {
         check_failure(&root, FORM);
         assert_eq!(fs::read_to_string(&path).unwrap(), xml);
     }
+}
+
+fn properties(root: &TestDir, lang: &str, request: &Value, success: bool) -> Value {
+    json_output(
+        root,
+        lang,
+        &["form-properties", "--input", "-", "--format", "json"],
+        Some(request),
+        success,
+    )
+}
+
+fn check_properties(root: &TestDir, full: &Value, selection: &Value) -> Value {
+    let mut request = selection.clone();
+    request["formId"] = full["form"].clone();
+    let first = properties(root, "ru", &request, true);
+    assert_eq!(properties(root, "en", &request, true), first);
+    let result = &first["result"];
+    for key in [
+        "schemaVersion",
+        "form",
+        "path",
+        "snapshot",
+        "xmlContext",
+        "writable",
+    ] {
+        assert_eq!(result[key], full[key], "{key}");
+    }
+    assert_eq!(result["discoveryVersion"], 1);
+    let kind = selection.get("target").map_or_else(
+        || {
+            assert!(result.get("node").is_none());
+            selection["nodeKind"].clone()
+        },
+        |target| {
+            let node = full["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| &node["target"] == target)
+                .unwrap();
+            assert_eq!(&result["node"], node);
+            node["kind"].clone()
+        },
+    );
+    assert_eq!(result["nodeKind"], kind);
+    let catalog = full["elementKinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(full["definitionKinds"].as_array().unwrap())
+        .find(|entry| entry["kind"] == kind)
+        .unwrap()["catalog"]
+        .as_array()
+        .unwrap();
+    let expected: Vec<_> = catalog
+        .iter()
+        .filter(|field| {
+            selection.get("property").is_none_or(|filter| {
+                field["source"] == filter["source"] && field["name"] == filter["name"]
+            })
+        })
+        .cloned()
+        .collect();
+    assert_eq!(result["catalog"], json!(expected));
+    assert_eq!(result.get("property"), selection.get("property"));
+    let mut captions = serde_json::Map::new();
+    let mut choices = serde_json::Map::new();
+    for field in &expected {
+        let id = field["id"].as_str().unwrap();
+        captions.insert(id.to_owned(), full["propertyCaptions"][id].clone());
+        let mut values = serde_json::Map::new();
+        for token in field["values"].as_array().unwrap() {
+            let token = token.as_str().unwrap();
+            if let Some(caption) = full["choiceCaptions"][id].get(token) {
+                values.insert(token.to_owned(), caption.clone());
+            }
+        }
+        if !values.is_empty() {
+            choices.insert(id.to_owned(), Value::Object(values));
+        }
+        assert!(field.get("writable").is_none());
+    }
+    assert_eq!(result["propertyCaptions"], Value::Object(captions));
+    assert_eq!(result["choiceCaptions"], Value::Object(choices));
+    assert_eq!(
+        result.as_object().unwrap().len(),
+        11 + usize::from(selection.get("target").is_some())
+            + usize::from(selection.get("property").is_some())
+    );
+    first
+}
+
+#[test]
+fn scoped_properties_match_full_catalogs_nodes_and_exact_filters() {
+    let root = fixture();
+    let (_, path, _, _) = use_always_fixture_for_kind(&root, "Document");
+    let xml = r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:foreign="urn:foreign" version="2.20">
+      <ChildItems><UsualGroup name="Group" id="1"><ChildItems>
+        <InputField name="Field" id="5"><DataPath>Rows.N</DataPath><Visible>true</Visible><Visible>false</Visible><foreign:Visible>true</foreign:Visible></InputField>
+        <Table name="Grid" id="6"><DataPath>Rows</DataPath></Table>
+      </ChildItems></UsualGroup></ChildItems>
+      <Attributes><Attribute name="Rows" id="1"><Columns><Column name="N" id="1"><Type/></Column></Columns></Attribute></Attributes>
+      <Commands><Command name="Run" id="1"><Action>Handle</Action></Command></Commands>
+      <Parameters><Parameter name="P"><KeyParameter>true</KeyParameter></Parameter></Parameters>
+    </Form>"#;
+    fs::write(&path, xml).unwrap();
+    let full = json_output(&root, "en", &["form-schema", "--form", FORM], None, true);
+    let full = &full["result"];
+    for node in full["nodes"].as_array().unwrap() {
+        check_properties(&root, full, &json!({"target":node["target"]}));
+    }
+    for kind in [
+        "Form",
+        "UsualGroup",
+        "InputField",
+        "Table",
+        "Attribute",
+        "Column",
+        "Command",
+        "Parameter",
+    ] {
+        check_properties(&root, full, &json!({"nodeKind":kind}));
+        for (source, name) in [
+            ("property", "Visible"),
+            ("property", "TitleLocation"),
+            ("property", "UserVisible"),
+            ("kind", "Type"),
+            ("property", "Type"),
+            ("name", "Name"),
+            ("qualifier", "name"),
+            ("event", "OnOpen"),
+            ("property", "UnknownField"),
+            ("property", "visible"),
+        ] {
+            check_properties(
+                &root,
+                full,
+                &json!({"nodeKind":kind,"property":{"source":source,"name":name}}),
+            );
+        }
+    }
+    for name in ["Visible", "TitleLocation", "UnknownField"] {
+        let reply = check_properties(
+            &root,
+            full,
+            &json!({"target":{"kind":"element","id":5},"property":{"source":"property","name":name}}),
+        );
+        let rows = reply["result"]["node"]["properties"].as_array().unwrap();
+        let visible: Vec<_> = rows
+            .iter()
+            .filter(|row| row["property"]["key"]["name"] == "Visible")
+            .collect();
+        assert_eq!(visible.len(), 3);
+        assert!(
+            visible
+                .iter()
+                .any(|row| row["property"]["key"]["namespace"] == "urn:foreign")
+        );
+        assert!(
+            visible
+                .iter()
+                .filter(|row| row["property"]["key"]["namespace"] != "urn:foreign")
+                .all(|row| row["reason"] == "duplicate_property" && row["writable"] == false)
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row["property"]["key"]["name"] == "TitleLocation")
+        );
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), xml);
+}
+
+#[test]
+fn scoped_properties_validate_target_existence_without_changing_source() {
+    let root = fixture();
+    let (_, path, _, _) = use_always_fixture_for_kind(&root, "Document");
+    let before = fs::read(&path).unwrap();
+    for target in [
+        json!({"kind":"element","id":i64::MIN}),
+        json!({"kind":"element","id":i64::MAX}),
+        json!({"kind":"element","id":0}),
+        json!({"kind":"attribute","name":"Missing"}),
+        json!({"kind":"command","name":"Missing"}),
+        json!({"kind":"parameter","name":"Missing"}),
+    ] {
+        let request = json!({"formId":FORM,"target":target});
+        let ru = properties(&root, "ru", &request, false);
+        assert_eq!(
+            ru["error"],
+            json!({"kind":"form_target_missing","details":{"target":target}})
+        );
+        assert_eq!(properties(&root, "en", &request, false), ru);
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
 }

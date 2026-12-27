@@ -1,5 +1,6 @@
 //! A discoverable JSON interface to existing metadata CLI operations, without a shell.
 
+mod form_properties;
 mod form_schema;
 mod workflow;
 
@@ -17,7 +18,7 @@ use eska_presentation::arguments::project::metadata::CreationKind;
 use eska_tool_runtime::{Component, QueryPolicy, capture_input, resolve};
 use serde_json::{Value, json};
 
-const LIMIT: u64 = 8 * 1024 * 1024;
+const LIMIT: u64 = eska_presentation::arguments::project::metadata::form_properties::INPUT_LIMIT;
 const POLICY: QueryPolicy = QueryPolicy {
     timeout: Duration::from_secs(120),
     output_limit: LIMIT,
@@ -340,6 +341,15 @@ const TOOLS: &[Tool] = &[
         input_schema_from: None,
         discovery_from: None,
     },
+    Tool {
+        name: form_properties::NAME,
+        description: "Read the property catalog of one managed form target or node kind. An exact (source, name) filter narrows only the catalog. Check the current target, permissions and context before preview. No type list or write authorization.",
+        effect: "read",
+        argv: &["metadata", "form-properties", "--input=-"],
+        fields: &[],
+        input_schema_from: None,
+        discovery_from: None,
+    },
 ];
 
 impl Tool {
@@ -373,6 +383,9 @@ impl Tool {
         workflow::describe(self.name, &mut descriptor);
         if self.name == form_schema::NAME {
             form_schema::describe(&mut descriptor);
+        }
+        if self.name == form_properties::NAME {
+            form_properties::describe(&mut descriptor);
         }
         if self.name == "metadata.create_schema" {
             descriptor["inputSchema"]["if"] = json!({
@@ -491,9 +504,13 @@ impl Tool {
         Ok(self.argv)
     }
 
-    fn execute(&self, project_dir: &Path, input: &Value) -> Result<Value, Value> {
-        let (flags, payload) = self.arguments(input)?;
-        let argv = self.backend_argv(input)?;
+    fn execute(&self, project_dir: &Path, mut input: Value) -> Result<Value, Value> {
+        let (flags, payload) = if self.name == form_properties::NAME {
+            form_properties::arguments(&mut input)?
+        } else {
+            self.arguments(&input)?
+        };
+        let argv = self.backend_argv(&input)?;
         let component = Component::Project;
         let binary = resolve(component)
             .map_err(|e| error(e.code(), json!({"component":component.name()})))?;
@@ -525,7 +542,12 @@ impl Tool {
                 json!({"writeOutcomeUnknown":self.effect=="write"}),
             )
         };
-        let response: Value = serde_json::from_slice(&output.stdout).map_err(|_| invalid())?;
+        let response: Value = if self.name == form_properties::NAME {
+            eska_presentation::json::parse_unique(&output.stdout)
+        } else {
+            serde_json::from_slice(&output.stdout)
+        }
+        .map_err(|_| invalid())?;
         if self.name == "project.new" && response["schema_version"] == 1 {
             if output.status.success()
                 && response["kind"] == "project-new"
@@ -551,6 +573,10 @@ impl Tool {
             && input.get("sections").is_some()
             && output.status.success()
             && !form_schema::valid_projection(&response, &input["formId"])
+        {
+            return Err(invalid());
+        }
+        if self.name == form_properties::NAME && !form_properties::valid_response(&response, &input)
         {
             return Err(invalid());
         }
@@ -598,6 +624,10 @@ fn input(tool: &str) -> Result<Value, Value> {
     if bytes.len() as u64 > LIMIT {
         return Err(error("input_too_large", json!({"limitBytes":LIMIT})));
     }
+    if tool == form_properties::NAME {
+        return eska_presentation::arguments::project::metadata::form_properties::decode(&bytes)
+            .map_err(form_properties::envelope);
+    }
     let parsed = if tool == form_schema::NAME && bytes.trim_ascii_start().starts_with(b"{") {
         form_schema::parse_fields(&bytes)
     } else {
@@ -625,7 +655,7 @@ impl ToolArgs {
                             json!({"flag":"--allow-write"}),
                         ));
                     }
-                    tool.execute(project_dir, &input(tool.name)?)
+                    tool.execute(project_dir, input(tool.name)?)
                 }),
         }
         .unwrap_or_else(std::convert::identity);

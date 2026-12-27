@@ -35,6 +35,9 @@ pub struct ProjectSession {
     pub(super) nodes: BTreeMap<NodeId, TreeNode>,
     pub(super) objects: BTreeMap<ObjectId, ObjectSummary>,
     pub(super) expanded: BTreeSet<ObjectId>,
+    /// Only interactive navigation needs to distinguish unopened leaves from
+    /// expandable siblings by probing their module paths.
+    probe_unopened_leaves: bool,
     pub(super) cache: DescriptorCache,
     pub(super) search_index: super::search::SearchIndex,
     pub(super) by_path: BTreeMap<PathBuf, ObjectId>,
@@ -56,6 +59,22 @@ pub struct ProjectSession {
 impl ProjectSession {
     /// Open one checked source without loading referenced child descriptors.
     pub(crate) fn open(source: DesignerSource) -> Result<Self, WorkspaceError> {
+        Self::open_prepared(source, None)
+    }
+
+    /// Consume the root already parsed during checked source opening.
+    pub(super) fn open_with_root(
+        source: DesignerSource,
+        parsed: ParsedDescriptor,
+        input: String,
+    ) -> Result<Self, WorkspaceError> {
+        Self::open_prepared(source, Some((parsed, input)))
+    }
+
+    fn open_prepared(
+        source: DesignerSource,
+        prepared: Option<(ParsedDescriptor, String)>,
+    ) -> Result<Self, WorkspaceError> {
         let schema = ConfiguratorSchema::for_source(&source);
         let root = NodeId::Object(source.root().id().clone());
         let mut session = Self {
@@ -65,6 +84,7 @@ impl ProjectSession {
             nodes: BTreeMap::new(),
             objects: BTreeMap::new(),
             expanded: BTreeSet::new(),
+            probe_unopened_leaves: prepared.is_none(),
             cache: DescriptorCache::default(),
             search_index: super::search::SearchIndex::default(),
             by_path: BTreeMap::new(),
@@ -80,7 +100,12 @@ impl ProjectSession {
             source_protections: super::source_protection::SourceProtections::default(),
         };
         let id = session.source.root().id().clone();
-        session.expand(&id)?;
+        if let Some((parsed, input)) = prepared {
+            let parsed = session.admit_opened_root(parsed, &input)?;
+            session.expand_parsed(&id, &parsed)?;
+        } else {
+            session.expand(&id)?;
+        }
         Ok(session)
     }
 
@@ -349,6 +374,14 @@ impl ProjectSession {
     /// Prepare a branch completely before publishing any nodes or object summaries.
     pub(super) fn expand(&mut self, id: &ObjectId) -> Result<(), WorkspaceError> {
         let parsed = self.load(id, PropertiesMode::All)?;
+        self.expand_parsed(id, &parsed)
+    }
+
+    fn expand_parsed(
+        &mut self,
+        id: &ObjectId,
+        parsed: &ParsedDescriptor,
+    ) -> Result<(), WorkspaceError> {
         let modules = parsed
             .objects
             .iter()
@@ -384,7 +417,7 @@ impl ProjectSession {
         } else {
             self.standard_attribute_compatibility.clone()
         };
-        let tree = ConfiguratorTree::build(&self.schema, &parsed, &modules, &compatibility)
+        let tree = ConfiguratorTree::build(&self.schema, parsed, &modules, &compatibility)
             .map_err(WorkspaceError::Tree)?;
         self.verify_source(id)?;
         for object in &parsed.objects {
@@ -409,7 +442,8 @@ impl ProjectSession {
                 continue;
             }
             let mut node = projected.clone();
-            if node.state == ChildrenState::Unloaded
+            if self.probe_unopened_leaves
+                && node.state == ChildrenState::Unloaded
                 && let NodeId::Object(owner) = &node.id
                 && let Some(kind) = node.metadata_kind
             {
@@ -420,10 +454,10 @@ impl ProjectSession {
             }
             self.nodes.insert(node.id.clone(), node);
         }
-        self.retain_objects(&parsed)?;
+        self.retain_objects(parsed)?;
         if id == self.source.root().id() {
             self.root_xml = super::xml_context::DescriptorContext::from_descriptor(
-                &parsed,
+                parsed,
                 self.project().configuration().project_type(),
             );
         }

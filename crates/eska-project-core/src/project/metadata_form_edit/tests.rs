@@ -2361,3 +2361,206 @@ fn replacing_appearance_properties_preserves_local_reference_namespaces() {
         }
     }
 }
+
+#[test]
+fn scoped_properties_preserve_complete_nodes_and_one_catalog() {
+    use super::{FormNodeKind, FormPropertiesSelector, inspect_properties_with_version};
+    let input = source(
+        "<ChildItems><UsualGroup name='Group' id='1'><ChildItems>\
+         <InputField name='Field' id='-2'><Visible>true</Visible>\
+         <c:Visible>false</c:Visible><Visible>false</Visible>\
+         <Events><Event name='OnChange'>Changed</Event></Events></InputField>\
+         <Table name='Table' id='3'/></ChildItems></UsualGroup></ChildItems>\
+         <Attributes><Attribute name='Data' id='1'><Columns>\
+         <Column name='Value' id='2'><Title>Caption</Title></Column>\
+         </Columns></Attribute></Attributes><Commands><Command name='Do' id='1'/>\
+         </Commands><Parameters><Parameter name='Parameter' id='1'/></Parameters>",
+    );
+    for writable in [true, false] {
+        let full = inspect(&form_id(), "Form.xml".into(), &input, writable).unwrap();
+        for expected in &full.nodes {
+            let (scoped, _) = inspect_properties_with_version(
+                &form_id(),
+                "Form.xml".into(),
+                &input,
+                writable,
+                &FormPropertiesSelector::Target(expected.target.clone()),
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(scoped.node).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
+            assert_eq!(scoped.snapshot, full.snapshot);
+            assert_eq!(scoped.writable, full.writable);
+            let catalog = full
+                .element_kinds
+                .iter()
+                .find(|kind| kind.kind.xml_name() == scoped.node_kind.as_str())
+                .map(|kind| &kind.catalog)
+                .or_else(|| {
+                    full.definition_kinds
+                        .iter()
+                        .find(|kind| kind.kind == scoped.node_kind.as_str())
+                        .map(|kind| &kind.catalog)
+                })
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&scoped.catalog).unwrap(),
+                serde_json::to_value(catalog).unwrap()
+            );
+        }
+        for kind in FormNodeKind::all() {
+            let (scoped, _) = inspect_properties_with_version(
+                &form_id(),
+                "Form.xml".into(),
+                &input,
+                writable,
+                &FormPropertiesSelector::NodeKind(kind),
+            )
+            .unwrap();
+            assert!(scoped.node.is_none());
+            assert_eq!(scoped.node_kind, kind);
+        }
+    }
+}
+
+#[test]
+fn scoped_properties_preserve_structural_guards_and_exact_kinds() {
+    use super::{FormNodeKind, FormPropertiesSelector, inspect_properties_with_version};
+    for input in [
+        source(
+            "<ChildItems><InputField name='One' id='1'/><InputField name='Two' id='1'/></ChildItems>",
+        ),
+        source(
+            "<Attributes><Attribute name='Data' id='1'/><Attribute name='Data' id='2'/></Attributes>",
+        ),
+        source("<BaseForm/>"),
+    ] {
+        let full = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap_err();
+        let scoped = inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::NodeKind(FormNodeKind::Element(ElementKind::InputField)),
+        )
+        .unwrap_err();
+        assert!(
+            matches!((full, scoped), (FormEditError::Invalid { field, reason }, FormEditError::Invalid { field: other, reason: cause }) if field == other && reason == cause)
+        );
+    }
+    for kind in FormNodeKind::all() {
+        assert_eq!(kind.as_str().parse::<FormNodeKind>().unwrap(), kind);
+        assert_eq!(
+            serde_json::from_value::<FormNodeKind>(serde_json::to_value(kind).unwrap()).unwrap(),
+            kind
+        );
+    }
+    assert!("inputField".parse::<FormNodeKind>().is_err());
+    assert!("Unknown".parse::<FormNodeKind>().is_err());
+    let input = source("");
+    assert!(matches!(
+        inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::Target(FormTarget::Element { id: 0 }),
+        ),
+        Err(FormEditError::MissingTarget(_))
+    ));
+}
+
+#[test]
+fn authoring_structure_checks_match_document_parser_diagnostics() {
+    use crate::project::forms::{FormIssue, authoring_structure};
+    for body in [
+        "",
+        "<ChildItems><InputField name='One' id='1'/><InputField name='Two' id='1'/></ChildItems>",
+        "<ChildItems><InputField name='One'/></ChildItems>",
+        "<ChildItems/><ChildItems/>",
+        "<Attributes/><Attributes/>",
+        "<Commands/><Commands/>",
+        "<Parameters/><Parameters/>",
+        "<ChildItems><c:Unknown id='1'><ChildItems><InputField name='Nested' id='1'/></ChildItems></c:Unknown></ChildItems>",
+        "<ChildItems><Table name='Table' id='1'><ContextMenu name='Menu' id='1'/></Table></ChildItems>",
+        "<BaseForm/>",
+        "<BaseForm><ChildItems><InputField name='Base' id='1'/></ChildItems></BaseForm>",
+        "<c:ChildItems><InputField name='Ignored'/></c:ChildItems>",
+        "<Unknown><InputField name='Ignored'/></Unknown>",
+    ] {
+        let input = source(body);
+        let parsed = parse("authoring", input.clone()).unwrap();
+        let xml = crate::project::forms::parse_payload(&input).unwrap();
+        let (ambiguous, borrowed) = authoring_structure(&xml).unwrap();
+        assert_eq!(
+            ambiguous,
+            parsed.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic.issue,
+                FormIssue::InvalidIdentity
+                    | FormIssue::DuplicateIdentity
+                    | FormIssue::RepeatedSection
+            )),
+            "{body}"
+        );
+        assert_eq!(borrowed, parsed.base.is_some(), "{body}");
+    }
+}
+
+#[test]
+fn scoped_properties_reject_foreign_or_misclassified_element_targets() {
+    use super::{FormPropertiesSelector, inspect_properties_with_version};
+    for child in [
+        "<c:InputField name='Foreign' id='7'/>",
+        "<Attribute name='WrongCategory' id='7'/>",
+        "<Column name='WrongCategory' id='7'/>",
+        "<Command name='WrongCategory' id='7'/>",
+        "<Parameter name='WrongCategory' id='7'/>",
+        "<Form name='WrongRoot' id='7'/>",
+    ] {
+        let input = source(&format!("<ChildItems>{child}</ChildItems>"));
+        // Existing full inspection continues to represent these unknown XML nodes.
+        assert!(inspect(&form_id(), "Form.xml".into(), &input, true).is_ok());
+        assert!(
+            matches!(
+                inspect_properties_with_version(
+                    &form_id(),
+                    "Form.xml".into(),
+                    &input,
+                    true,
+                    &FormPropertiesSelector::Target(FormTarget::Element { id: 7 }),
+                ),
+                Err(FormEditError::Invalid {
+                    field: "target",
+                    reason: "unsupported_kind"
+                })
+            ),
+            "{child}"
+        );
+    }
+    let input = source("").replacen("<Form xmlns=", "<Form id='7' xmlns=", 1);
+    assert!(matches!(
+        inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::Target(FormTarget::Element { id: 7 }),
+        ),
+        Err(FormEditError::Invalid {
+            field: "target",
+            reason: "unsupported_kind"
+        })
+    ));
+    assert!(
+        inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::Target(FormTarget::Root {}),
+        )
+        .is_ok()
+    );
+}

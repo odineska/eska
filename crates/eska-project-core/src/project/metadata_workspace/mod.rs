@@ -118,6 +118,32 @@ pub enum WorkspaceError {
 }
 
 impl MetadataWorkspace {
+    /// Read one form property catalog from a single fresh, revalidated project session.
+    /// Returns `None` when read-only selection does not resolve to exactly one project.
+    ///
+    /// # Errors
+    /// Returns discovery, selection, ownership, source or form inspection errors.
+    pub fn form_properties(
+        start: &Path,
+        names: &[String],
+        form: &ObjectId,
+        selector: &super::metadata_form_edit::FormPropertiesSelector,
+    ) -> Result<
+        Option<(super::metadata_form_edit::FormPropertiesSchema, XmlContext)>,
+        super::metadata_form_edit::FormEditError,
+    > {
+        let Some((source, parsed, input)) =
+            super::designer_source::open_form_properties_project(start, names)
+                .map_err(WorkspaceError::Source)?
+        else {
+            return Ok(None);
+        };
+        let mut session = ProjectSession::open_with_root(source, parsed, input)?;
+        session
+            .form_properties_with_context(form, selector)
+            .map(Some)
+    }
+
     /// Discover selected manifest-backed projects and read only their root structure.
     ///
     /// # Errors

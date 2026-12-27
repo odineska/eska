@@ -30,11 +30,12 @@ pub(crate) use document::empty_form_for_script_variant;
 pub use document::{empty_form, plan};
 pub(crate) use document::{plan_with_steps, removed_targets};
 pub(crate) use operations::{export_elements, identifier_parts};
-pub(crate) use schema::inspect_with_version;
 pub use schema::{
     FormDefinitionSchema, FormDraftSchema, FormEditNode, FormEditProperty, FormEditSchema,
-    FormElementKindSchema, child_kinds, inspect, inspect_draft,
+    FormElementKindSchema, FormNodeKind, FormPropertiesSchema, FormPropertiesSelector, child_kinds,
+    inspect, inspect_draft,
 };
+pub(crate) use schema::{inspect_properties_with_version, inspect_with_version};
 pub use types::{FormTypeOption, FormTypeOptionView};
 pub(crate) use types::{type_option_views, type_options, type_reference};
 

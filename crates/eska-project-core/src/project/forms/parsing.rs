@@ -23,26 +23,23 @@ pub fn parse(source: &str, input: String) -> Result<FormDocument, FormParseError
     if source.is_empty() || source.contains('\0') {
         return Err(FormParseError::InvalidSource);
     }
-    if input.len() > MAX_FORM_BYTES {
-        return Err(FormParseError::TooLarge);
-    }
-    let document = metadata_parser::parse_xml(&input, 262_144).map_err(|error| match error {
-        ParseError::TooLarge => FormParseError::TooLarge,
-        ParseError::TooDeep => FormParseError::TooDeep,
-        _ => FormParseError::InvalidXml,
-    })?;
+    let document = parse_payload(&input)?;
     let node = document.root_element();
     if !node.has_tag_name((FORM_NAMESPACE, "Form")) {
         return Err(FormParseError::UnsupportedRoot);
     }
     let mut parser = Parser::new(source, FormPart::Current);
-    let root = parser.element(node, true)?;
+    let root = parser
+        .element(node, true)?
+        .ok_or(FormParseError::InvalidXml)?;
     let base = node
         .children()
         .find(|child| child.has_tag_name((FORM_NAMESPACE, "BaseForm")))
         .map(|node| {
             let mut parser = Parser::new(source, FormPart::StoredBase);
-            let root = parser.element(node, true)?;
+            let root = parser
+                .element(node, true)?
+                .ok_or(FormParseError::InvalidXml)?;
             Ok(FormSnapshot {
                 root,
                 attributes: parser.attributes,
@@ -78,7 +75,43 @@ pub fn parse(source: &str, input: String) -> Result<FormDocument, FormParseError
     })
 }
 
+/// Parse with the same limits and errors used by managed-form validation.
+pub fn parse_payload(input: &str) -> Result<roxmltree::Document<'_>, FormParseError> {
+    if input.len() > MAX_FORM_BYTES {
+        return Err(FormParseError::TooLarge);
+    }
+    metadata_parser::parse_xml(input, 262_144).map_err(|error| match error {
+        ParseError::TooLarge => FormParseError::TooLarge,
+        ParseError::TooDeep => FormParseError::TooDeep,
+        _ => FormParseError::InvalidXml,
+    })
+}
+
+/// Check only invariants required by semantic authoring, without collecting values or references.
+pub fn authoring_structure(
+    document: &roxmltree::Document<'_>,
+) -> Result<(bool, bool), FormParseError> {
+    let root = document.root_element();
+    if !root.has_tag_name((FORM_NAMESPACE, "Form")) {
+        return Err(FormParseError::UnsupportedRoot);
+    }
+    let mut checker = Parser::new("authoring", FormPart::Current);
+    checker.collect = false;
+    checker.element(root, true)?;
+    let borrowed = root
+        .children()
+        .find(|node| node.has_tag_name((FORM_NAMESPACE, "BaseForm")));
+    if let Some(base) = borrowed {
+        let mut base_checker = Parser::new("authoring", FormPart::StoredBase);
+        base_checker.collect = false;
+        base_checker.element(base, true)?;
+    }
+    Ok((checker.ambiguous, borrowed.is_some()))
+}
+
 struct Parser<'a> {
+    collect: bool,
+    ambiguous: bool,
     source: &'a str,
     part: FormPart,
     identities: HashSet<i64>,
@@ -93,6 +126,8 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn new(source: &'a str, part: FormPart) -> Self {
         Self {
+            collect: true,
+            ambiguous: false,
             source,
             part,
             identities: HashSet::new(),
@@ -105,6 +140,13 @@ impl<'a> Parser<'a> {
         }
     }
     fn issue(&mut self, node: Node<'_, '_>, issue: FormIssue) {
+        self.ambiguous |= matches!(
+            issue,
+            FormIssue::InvalidIdentity | FormIssue::DuplicateIdentity | FormIssue::RepeatedSection
+        );
+        if !self.collect {
+            return;
+        }
         self.diagnostics.push(FormDiagnostic {
             issue,
             range: node.range(),
@@ -112,7 +154,11 @@ impl<'a> Parser<'a> {
         });
     }
 
-    fn element(&mut self, node: Node<'_, '_>, root: bool) -> Result<FormElement, FormParseError> {
+    fn element(
+        &mut self,
+        node: Node<'_, '_>,
+        root: bool,
+    ) -> Result<Option<FormElement>, FormParseError> {
         self.elements += 1;
         if self.elements > MAX_FORM_ELEMENTS {
             return Err(FormParseError::TooLarge);
@@ -138,14 +184,11 @@ impl<'a> Parser<'a> {
             self.issue(node, FormIssue::InvalidIdentity);
             None
         };
-        let name = node.attribute("name").map(str::to_owned);
-        if !root
-            && kind != Some(ElementKind::AutoCommandBar)
-            && name.as_ref().is_none_or(String::is_empty)
-        {
+        let name = node.attribute("name");
+        if !root && kind != Some(ElementKind::AutoCommandBar) && name.is_none_or(str::is_empty) {
             self.issue(node, FormIssue::MissingName);
         }
-        let mut element = FormElement {
+        let mut element = self.collect.then(|| FormElement {
             identity: local.map(|key| ElementIdentity {
                 source: self.source.to_owned(),
                 part: self.part,
@@ -153,14 +196,14 @@ impl<'a> Parser<'a> {
             }),
             kind,
             xml_name: key(node),
-            name,
+            name: name.map(str::to_owned),
             range: node.range(),
             qualifiers: located_qualifiers(node),
             properties: Vec::new(),
             children: Vec::new(),
             auxiliary: Vec::new(),
             in_child_items: false,
-        };
+        });
         let mut sections = HashSet::new();
         self.check_structural_text(node);
         for child in node.children().filter(Node::is_element) {
@@ -176,15 +219,17 @@ impl<'a> Parser<'a> {
                     self.issue(child, FormIssue::RepeatedSection);
                 }
                 for item in child.children().filter(Node::is_element) {
-                    let mut item = self.element(item, false)?;
-                    item.in_child_items = true;
-                    if item
-                        .kind
-                        .is_some_and(|kind| kind.family() == ElementFamily::Auxiliary)
-                    {
-                        element.auxiliary.push(item);
-                    } else {
-                        element.children.push(item);
+                    let item = self.element(item, false)?;
+                    if let (Some(element), Some(mut item)) = (&mut element, item) {
+                        item.in_child_items = true;
+                        if item
+                            .kind
+                            .is_some_and(|kind| kind.family() == ElementFamily::Auxiliary)
+                        {
+                            element.auxiliary.push(item);
+                        } else {
+                            element.children.push(item);
+                        }
                     }
                 }
             } else if own && root && matches!(tag.name(), "Attributes" | "Commands" | "Parameters")
@@ -192,7 +237,9 @@ impl<'a> Parser<'a> {
                 if !sections.insert(tag.name()) {
                     self.issue(child, FormIssue::RepeatedSection);
                 }
-                self.definitions(child);
+                if self.collect {
+                    self.definitions(child);
+                }
             } else if own
                 && ElementKind::from_xml_name(tag.name()).is_some_and(|kind| {
                     matches!(
@@ -201,8 +248,11 @@ impl<'a> Parser<'a> {
                     )
                 })
             {
-                element.auxiliary.push(self.element(child, false)?);
-            } else {
+                let child = self.element(child, false)?;
+                if let (Some(element), Some(child)) = (&mut element, child) {
+                    element.auxiliary.push(child);
+                }
+            } else if let Some(element) = &mut element {
                 element.properties.push(self.property(child));
             }
         }

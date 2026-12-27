@@ -69,7 +69,7 @@ pub(super) fn success(family: Family, apply: bool) -> Value {
     schema
 }
 
-pub(super) fn error() -> Value {
+pub(in crate::cli::commands::tools) fn error() -> Value {
     // An internal workspace failure can also pass through as a code/message pair.
     let failure = record(json!({
         "kind":{"type":"string"},

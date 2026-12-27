@@ -10,6 +10,7 @@ use crate::project::{
     Project, ProjectType, designer_xml,
     discovery::discover_context,
     metadata_model::{MetadataKind, MetadataObject, MetadataProject, ProjectScope},
+    metadata_parser::{self, ParsedDescriptor, PropertiesMode},
     selection::{SelectionIntent, select_projects},
 };
 use sha2::{Digest, Sha256};
@@ -92,7 +93,7 @@ fn open_project_root(
     let disk_cache = cached.then(|| DiskCache::new(&project));
     let mut stats = SourceIoStats::default();
     let (descriptor, root, compatibility) =
-        read_root(&project, disk_cache.as_ref(), &mut stats, analysis)?;
+        read_root(&project, disk_cache.as_ref(), &mut stats, analysis, None)?;
     Ok((
         DesignerSource {
             project,
@@ -105,6 +106,62 @@ fn open_project_root(
         },
         compatibility,
     ))
+}
+
+/// Select and revalidate one project before opening its XML, retaining the parsed root.
+pub fn open_form_properties_project(
+    start: &Path,
+    names: &[String],
+) -> Result<Option<(DesignerSource, ParsedDescriptor, String)>, SourceError> {
+    let context = discover_context(start).map_err(SourceError::Discovery)?;
+    let selection = select_projects(&context, names, false, SelectionIntent::ReadOnly)
+        .map_err(SourceError::Selection)?;
+    let [selected] = selection.projects() else {
+        return Ok(None);
+    };
+    let project = selected.project().clone();
+    let scope = selected.name().map_or(ProjectScope::Standalone, |name| {
+        ProjectScope::Member(name.clone())
+    });
+    // Match reopen's manifest and scope guard without opening any provisional XML.
+    let current_context = discover_context(project.root()).map_err(SourceError::Discovery)?;
+    let current = select_projects(&current_context, &[], false, SelectionIntent::ReadOnly)
+        .map_err(SourceError::Selection)?;
+    let [current] = current.projects() else {
+        return Err(SourceError::InvalidMetadata {
+            path: PathBuf::from(crate::config::FILE_NAME),
+            reason: "project settings changed",
+        });
+    };
+    let current_scope = current.name().map_or(ProjectScope::Standalone, |name| {
+        ProjectScope::Member(name.clone())
+    });
+    if current.project() != &project || current_scope != scope {
+        return Err(SourceError::InvalidMetadata {
+            path: PathBuf::from(crate::config::FILE_NAME),
+            reason: "project settings changed",
+        });
+    }
+    let mut stats = SourceIoStats::default();
+    let mut prepared = None;
+    let (descriptor, root, _) = read_root(&project, None, &mut stats, false, Some(&mut prepared))?;
+    let (parsed, input) = prepared.ok_or_else(|| SourceError::InvalidMetadata {
+        path: descriptor.clone(),
+        reason: "missing parsed root descriptor",
+    })?;
+    Ok(Some((
+        DesignerSource {
+            project,
+            scope,
+            root,
+            descriptor,
+            disk_cache: None,
+            io_stats: std::cell::Cell::new(stats),
+            files: None,
+        },
+        parsed,
+        input,
+    )))
 }
 
 impl DesignerSource {
@@ -132,6 +189,7 @@ fn read_root(
     cache: Option<&DiskCache>,
     stats: &mut SourceIoStats,
     analysis: bool,
+    mut prepared: Option<&mut Option<(ParsedDescriptor, String)>>,
 ) -> Result<(PathBuf, MetadataObject, Option<String>), SourceError> {
     let candidates = root_candidates(project, stats)?;
     let mut roots = Vec::new();
@@ -206,6 +264,14 @@ fn read_root(
         };
         if let Some((cache, (key, hash))) = cache.zip(cache_input.as_ref()) {
             cache.put(key, *hash, &root);
+        }
+        if let Some(prepared) = prepared.as_deref_mut() {
+            let parsed = metadata_parser::parse_descriptor(&document, None, PropertiesMode::All)
+                .map_err(|source| SourceError::Parse {
+                    path: path.clone(),
+                    source,
+                })?;
+            *prepared = Some((parsed, input));
         }
         roots.push((path, root, compatibility));
     }

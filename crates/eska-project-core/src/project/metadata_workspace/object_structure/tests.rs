@@ -90,6 +90,44 @@ fn id(kind: MetadataKind, name: &str, parent: Option<&ObjectId>) -> ObjectId {
         .id()
         .clone()
 }
+
+#[test]
+fn scoped_form_read_does_not_probe_unrelated_modules() {
+    use crate::project::{
+        designer_source::open_form_properties_project,
+        metadata_form_edit::{FormPropertiesSelector, FormTarget},
+        metadata_workspace::ProjectSession,
+    };
+
+    let stand = Stand::new();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let read = || {
+        let (source, parsed, input) = open_form_properties_project(&stand.0, &[])
+            .unwrap()
+            .unwrap();
+        let mut session = ProjectSession::open_with_root(source, parsed, input).unwrap();
+        let selector = FormPropertiesSelector::Target(FormTarget::Root {});
+        session
+            .form_properties_with_context(&form, &selector)
+            .unwrap();
+        assert_eq!(session.cache_stats().parses, 3);
+        session.source_io_stats()
+    };
+    let before = read();
+    let path = stand.source().join("Configuration.xml");
+    let root = fs::read_to_string(&path).unwrap();
+    let extra = "<CommonModule>Unrelated</CommonModule></ChildObjects>";
+    fs::write(path, root.replace("</ChildObjects>", extra)).unwrap();
+    stand.write("CommonModules/Unrelated.xml", "must not be read");
+    stand.write("CommonModules/Unrelated/Ext/Module.bsl", "");
+    let after = read();
+    assert_eq!(after.path_checks, before.path_checks);
+    assert_eq!(after.metadata_checks, before.metadata_checks);
+    assert_eq!(after.directory_reads, before.directory_reads);
+    assert_eq!(after.xml_reads, before.xml_reads);
+}
+
 fn copy_request(source: ObjectId, name: &str) -> ObjectRequest {
     ObjectRequest::Copy {
         source,

@@ -55,7 +55,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | Найти объекты | `metadata.list` | — | — |
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
 | Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
-| Изменить форму | `metadata.form_schema` | `metadata.form_preview` | `metadata.form_apply` |
+| Изменить форму | `metadata.form_schema`, `metadata.form_properties` | `metadata.form_preview` | `metadata.form_apply` |
 | Добавить [измерение регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` | `metadata.add_preview` | `metadata.add_apply` |
 | Узнать варианты для `metadata add` | `metadata.create_schema` | — | — |
 | Создать каркас конфигурации | — | — | `project.new` |
@@ -79,7 +79,8 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
    наличие схемы `requestSchemas.create-module` и роли в `moduleRoles` этого владельца.
    Для редактирования существующей формы передайте `formId` в `metadata.form_schema`
    без `sections`, проверьте `writable` и каталог свойств цели. При отсутствии
-   нужной схемы или разрешения остановитесь.
+   нужной схемы или разрешения остановитесь. Для поддержанного `setProperty`
+   можно [обойтись без полной схемы формы](tools-preview-apply.md#как-подготовить-setproperty-без-полной-схемы-формы).
 3. Передайте запрос в поле `request` соответствующего предпросмотра. Проверьте
    результат и согласуйте изменения с пользователем. Для каждого вызова с
    `effect: "write"` нужен `--allow-write`. Без флага Tools вернёт
@@ -104,6 +105,24 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
   eska tools call metadata.form_schema
 eska metadata form-schema --form 'document:Order/form:Main' --section nodes --format json
 ```
+
+Для [свойств одного узла или вида](metadata-authoring.md#свойства-одного-узла-или-вида)
+выберите ровно один из `target` и `nodeKind`. В CLI передайте JSON через
+`--input FILE` или `--input -`, в Tools через stdin. Обязателен `formId`.
+Фильтр `property` по паре `source`, `name` необязателен.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","target":{"kind":"root"}}' |
+  eska tools call metadata.form_properties
+```
+
+Дубли ключей на любом уровне дают `invalid_json`. Запрещены лишние поля,
+`null`, пустые строки, NUL и дробная или экспоненциальная запись ID.
+Потерянная цель даёт `form_target_missing`, неподдержанный вид цели —
+`form_invalid` с `field:"target"` и `reason:"unsupported_kind"`.
+Промах фильтра оставляет пустой каталог. При несовместимом ответе компонента
+Tools возвращает `invalid_backend_response`, при превышении 8 МиБ на поток —
+`component_output_too_large`. Повтора с полной схемой нет.
 
 `metadata.create_schema` требует `owner` и описывает дочерние элементы.
 Для нового измерения регистра накопления проверьте наличие
@@ -139,6 +158,7 @@ eska metadata form-schema --form 'document:Order/form:Main' --section nodes --fo
 | [`eska metadata delete`](#command-eska-metadata-delete) | Удалить объект и его файлы после проверки входящих ссылок. |
 | [`eska metadata object-schema`](#command-eska-metadata-object-schema) | Получить допустимые типы объектов, ограничения и JSON Schema запросов. Для вариантов формы документа укажите его ID в --parent и добавьте --kind form. |
 | [`eska metadata form-schema`](#command-eska-metadata-form-schema) | Получить структуру формы, свойства и события для редактирования. |
+| [`eska metadata form-properties`](#command-eska-metadata-form-properties) | Прочитать свойства одного узла или вида управляемой формы. |
 | [`eska metadata form-edit`](#command-eska-metadata-form-edit) | Проверить или применить семантические изменения формы из JSON. |
 | [`eska metadata recover`](#command-eska-metadata-recover) | Проверить или восстановить прерванную запись метаданных, включая создание начальной конфигурации. |
 | [`eska metadata list`](#command-eska-metadata-list) | Найти объекты в выбранном родителе без рекурсивного обхода конфигурации. |
@@ -303,7 +323,7 @@ Options:
 | Получить варианты поля, проверить и применить запрос | `types`, `choices`, `check`, `apply` |
 | Узнать виды объектов, создать, скопировать или удалить объект | `object-schema`, `create`, `create-module`, `copy`, `delete` |
 | Узнать схему и добавить дочерний элемент | `create-schema`, `add` |
-| Прочитать или изменить управляемую форму | `form-schema`, `form-edit` |
+| Прочитать или изменить управляемую форму | `form-schema`, `form-properties`, `form-edit` |
 | Проверить или восстановить прерванную запись | `recover` |
 | Переименовать объект или восстановить переименование | `rename-preview`, `rename-apply`, `rename-recovery` |
 | Переместить предопределённую запись | `predefined-move-targets`, `predefined-move-preview`, `predefined-move-apply` |
@@ -509,6 +529,27 @@ Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
       --section <SECTION>      Вернуть узлы и контекст для проверки состояния. Для подготовки правки опустите параметр. [possible values: nodes]
+  -h, --help                   Показать справку
+  -p, --project <PROJECT>      Выбрать один проект рабочего пространства
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
+```
+
+</details>
+
+<a id="command-eska-metadata-form-properties"></a>
+
+<details>
+<summary>eska metadata form-properties: синтаксис и все параметры</summary>
+
+```text
+Прочитать свойства одного узла или вида управляемой формы.
+
+Usage: eska metadata form-properties [OPTIONS] --input <INPUT>
+
+Options:
+      --input <INPUT>          Файл JSON с formId, одним из target или nodeKind и необязательным фильтром property (source, name). Для stdin укажите -
+      --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
+      --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
       --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
@@ -1769,6 +1810,7 @@ Options:
 | [`eska-project metadata delete`](#command-eska-project-metadata-delete) | Удалить объект и его файлы после проверки входящих ссылок. |
 | [`eska-project metadata object-schema`](#command-eska-project-metadata-object-schema) | Получить допустимые типы объектов, ограничения и JSON Schema запросов. Для вариантов формы документа укажите его ID в --parent и добавьте --kind form. |
 | [`eska-project metadata form-schema`](#command-eska-project-metadata-form-schema) | Получить структуру формы, свойства и события для редактирования. |
+| [`eska-project metadata form-properties`](#command-eska-project-metadata-form-properties) | Прочитать свойства одного узла или вида управляемой формы. |
 | [`eska-project metadata form-edit`](#command-eska-project-metadata-form-edit) | Проверить или применить семантические изменения формы из JSON. |
 | [`eska-project metadata recover`](#command-eska-project-metadata-recover) | Проверить или восстановить прерванную запись метаданных, включая создание начальной конфигурации. |
 | [`eska-project metadata list`](#command-eska-project-metadata-list) | Найти объекты в выбранном родителе без рекурсивного обхода конфигурации. |
@@ -2351,6 +2393,27 @@ Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
       --section <SECTION>      Вернуть узлы и контекст для проверки состояния. Для подготовки правки опустите параметр. [possible values: nodes]
+  -h, --help                   Показать справку
+  -p, --project <PROJECT>      Выбрать один проект рабочего пространства
+      --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
+```
+
+</details>
+
+<a id="command-eska-project-metadata-form-properties"></a>
+
+<details>
+<summary>eska-project metadata form-properties: синтаксис и все параметры</summary>
+
+```text
+Прочитать свойства одного узла или вида управляемой формы.
+
+Usage: eska-project metadata form-properties [OPTIONS] --input <INPUT>
+
+Options:
+      --input <INPUT>          Файл JSON с formId, одним из target или nodeKind и необязательным фильтром property (source, name). Для stdin укажите -
+      --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
+      --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
       --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]

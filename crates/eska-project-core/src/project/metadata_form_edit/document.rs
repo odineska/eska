@@ -9,7 +9,7 @@ use super::{
     invalid,
 };
 use crate::project::{
-    forms::{self, ElementKind, FORM_NAMESPACE, FormIssue},
+    forms::{self, ElementKind, FORM_NAMESPACE},
     metadata_edit::{
         EditError, EditPlan, MAX_SOURCE_HISTORY_BYTES, MAX_SOURCE_HISTORY_STEPS, Replacement,
         SavedEdit, snapshot, xml_replacements,
@@ -121,20 +121,19 @@ pub fn plan_with_steps(
 }
 
 pub(super) fn validate(input: &str) -> Result<(), FormEditError> {
-    let form = forms::parse("authoring", input.to_owned())?;
-    if form.diagnostics.iter().any(|diagnostic| {
-        matches!(
-            diagnostic.issue,
-            FormIssue::InvalidIdentity | FormIssue::DuplicateIdentity | FormIssue::RepeatedSection
-        )
-    }) {
+    let document = forms::parse_payload(input)?;
+    validate_document(&document)
+}
+
+pub(super) fn validate_document(document: &Document<'_>) -> Result<(), FormEditError> {
+    let (ambiguous, borrowed) = forms::authoring_structure(document)?;
+    if ambiguous {
         return Err(invalid("form", "ambiguous_structure"));
     }
     // A borrowed extension form is a delta plus a stored baseline, not an ordinary editable tree.
-    if form.base.is_some() {
+    if borrowed {
         return Err(invalid("form", "borrowed_form"));
     }
-    let document = xml(input)?;
     let mut targets = HashSet::new();
     for node in document.descendants() {
         if let Some(
