@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 #[derive(Clone, Debug, Args)]
 pub struct AuthoringInput {
@@ -92,8 +92,32 @@ pub struct ObjectSchemaArgs {
 pub struct FormSchemaArgs {
     #[arg(long)]
     pub form: String,
+    #[arg(long, value_enum)]
+    pub section: Option<FormSchemaSection>,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum FormSchemaSection {
+    Nodes,
+}
+
+impl FormSchemaSection {
+    pub const PROJECTION_VERSION: u32 = 1;
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nodes => "nodes",
+        }
+    }
+
+    /// Shared by the component response and the public Tools contract.
+    #[must_use]
+    pub fn projection(self) -> serde_json::Value {
+        serde_json::json!({"version":Self::PROJECTION_VERSION,"sections":[self.as_str()]})
+    }
 }
 
 #[derive(Debug, Args)]

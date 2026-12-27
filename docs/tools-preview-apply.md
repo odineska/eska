@@ -76,6 +76,28 @@ Backend заново строит план из `prepared` и проверяет
 проверяет **исходный запрос** со снимками. Поля `changes`, `files` и
 возможный `impact` из preview предназначены для просмотра.
 
+## Как перечитать форму после apply
+
+Сохраните тот же каталог проекта, `project` и `formId`. Для проверки
+[узлов и привязок](metadata-authoring.md#проверка-состояния-формы) запросите
+проекцию и проверьте метку `result.projection = {"version":1,"sections":["nodes"]}`.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
+  eska tools call metadata.form_schema
+```
+
+Сравните `result.prepared.expectedOutputSnapshot` из preview с `result.snapshot`
+после применения и при перечитывании. Проверьте цели из `assignedIds`, типы и
+привязки в `nodes`. При расхождении остановитесь и проверьте фактический источник.
+`prepared.sourceSnapshot` учитывает входные зависимости плана и хранится
+отдельно от исходного `request.snapshot` формы и ожидаемого снимка результата.
+
+Проекция и `writable: true` не разрешают запись. Для следующего изменения снова
+получите полную схему без `sections` и найдите `/result/requestSchemas/form-edit`.
+Если она недоступна, остановитесь перед правкой. Для apply по-прежнему нужны
+точный согласованный preview целиком в `plan` и флаг `--allow-write`.
+
 ## Как определить исход
 
 `outputSchema` и `errorSchema` — самостоятельные JSON Schema Draft 2020-12

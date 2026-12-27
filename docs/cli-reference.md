@@ -77,8 +77,9 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
    Для [создания модуля](metadata-authoring.md#добавить-модуль) передайте ID владельца
    в `parent`. Выберите `create-module` в `inputSchemaFromByOperation`. Проверьте
    наличие схемы `requestSchemas.create-module` и роли в `moduleRoles` этого владельца.
-   Для редактирования существующей формы передайте `formId` в `metadata.form_schema`, проверьте `writable` и каталог
-   свойств цели. При отсутствии нужной схемы или разрешения остановитесь.
+   Для редактирования существующей формы передайте `formId` в `metadata.form_schema`
+   без `sections`, проверьте `writable` и каталог свойств цели. При отсутствии
+   нужной схемы или разрешения остановитесь.
 3. Передайте запрос в поле `request` соответствующего предпросмотра. Проверьте
    результат и согласуйте изменения с пользователем. Для каждого вызова с
    `effect: "write"` нужен `--allow-write`. Без флага Tools вернёт
@@ -93,6 +94,16 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
    или `property_committed_refresh_required` запись состоялась. Перечитайте
    проект без повторного apply. При конфликте получите свежие снимки
    и согласуйте новый предпросмотр.
+
+Для [проверки состояния формы](metadata-authoring.md#проверка-состояния-формы)
+можно запросить только узлы с контекстом. В версии 1 допустим только массив
+`["nodes"]`. В обоих примерах требуется тот же проект и точный ID формы.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
+  eska tools call metadata.form_schema
+eska metadata form-schema --form 'document:Order/form:Main' --section nodes --format json
+```
 
 `metadata.create_schema` требует `owner` и описывает дочерние элементы.
 Для нового измерения регистра накопления проверьте наличие
@@ -496,8 +507,9 @@ Usage: eska metadata form-schema [OPTIONS] --form <FORM>
 Options:
       --form <FORM>            Идентификатор формы из metadata list или inspect.
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-  -h, --help                   Показать справку
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
+      --section <SECTION>      Вернуть узлы и контекст для проверки состояния. Для подготовки правки опустите параметр. [possible values: nodes]
+  -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
       --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```
@@ -2337,8 +2349,9 @@ Usage: eska-project metadata form-schema [OPTIONS] --form <FORM>
 Options:
       --form <FORM>            Идентификатор формы из metadata list или inspect.
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
-  -h, --help                   Показать справку
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
+      --section <SECTION>      Вернуть узлы и контекст для проверки состояния. Для подготовки правки опустите параметр. [possible values: nodes]
+  -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
       --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
 ```

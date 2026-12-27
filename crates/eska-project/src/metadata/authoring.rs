@@ -8,7 +8,9 @@ mod prompt;
 use std::{io::IsTerminal, path::Path, process::ExitCode};
 
 use eska_presentation::{
-    arguments::project::metadata::{AuthoringInput, MetadataArgs, MetadataCommand, OutputFormat},
+    arguments::project::metadata::{
+        AuthoringInput, FormSchemaSection, MetadataArgs, MetadataCommand, OutputFormat,
+    },
     localization::Localizer,
 };
 use eska_project_core::project::{
@@ -147,14 +149,17 @@ fn execute(
                 },
             )
         }
-        MetadataCommand::FormSchema(args) => project
-            .form_edit_schema_with_context(&input::object_id(&args.form)?, true, true, true)
-            .map(|(schema, context)| {
-                let mut result = shared::form_schema(&labels, &schema, &context, API_MINOR);
-                result["typeOptions"] = shared::form_type_options(&labels, project);
-                result
-            })
-            .map_err(shared::form_failure),
+        MetadataCommand::FormSchema(args) => match args.section {
+            Some(FormSchemaSection::Nodes) => form_nodes(project, &args.form),
+            None => project
+                .form_edit_schema_with_context(&input::object_id(&args.form)?, true, true, true)
+                .map(|(schema, context)| {
+                    let mut result = shared::form_schema(&labels, &schema, &context, API_MINOR);
+                    result["typeOptions"] = shared::form_type_options(&labels, project);
+                    result
+                })
+                .map_err(shared::form_failure),
+        },
         MetadataCommand::FormEdit(args) => edit_form(project, args),
         MetadataCommand::CreateModule(_)
         | MetadataCommand::Create(_)
@@ -164,6 +169,24 @@ fn execute(
         }
         _ => Err(failure("invalid_request")),
     }
+}
+
+/// Keep the verified read and its permissions, skipping optional enrichment
+/// and the full schema and type catalogs before serialization.
+fn form_nodes(project: &mut ProjectSession, form: &str) -> Result<Value, Value> {
+    let (schema, context) = project
+        .form_edit_schema_with_context(&input::object_id(form)?, false, false, false)
+        .map_err(shared::form_failure)?;
+    Ok(serde_json::json!({
+        "schemaVersion": 1,
+        "form": schema.form,
+        "path": dto::path(&schema.path),
+        "snapshot": schema.snapshot,
+        "xmlContext": context,
+        "writable": schema.writable,
+        "nodes": schema.nodes,
+        "projection": FormSchemaSection::Nodes.projection()
+    }))
 }
 
 /// Reuse manifest discovery and explicit workspace selection before a root XML exists.

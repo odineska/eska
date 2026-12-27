@@ -6,6 +6,9 @@ fn context(root: &TestDir, args: &[&str]) -> Value {
     let ru = json_output(root, "ru", args, None, true);
     let en = json_output(root, "en", args, None, true);
     assert_eq!(ru["result"]["xmlContext"], en["result"]["xmlContext"]);
+    if let ["form-schema", "--form", form] = args {
+        super::form_projection::check(root, form, &en["result"]);
+    }
     en["result"]["xmlContext"].clone()
 }
 

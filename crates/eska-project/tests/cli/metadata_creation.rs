@@ -16,6 +16,9 @@ mod accumulation_dimension;
 #[path = "accumulation_resource.rs"]
 mod accumulation_resource;
 
+#[path = "form_projection.rs"]
+mod form_projection;
+
 #[path = "register_discovery.rs"]
 mod register_discovery;
 
@@ -3583,6 +3586,7 @@ fn check_use_always_direct_document(version: &str) {
             .clone()
     };
     let schema = inspect();
+    form_projection::check(&root, form, &schema);
     assert_eq!(
         schema["useAlwaysPaths"],
         json!({"Object.One":true,"Object.Two":true})
@@ -3834,6 +3838,7 @@ fn check_list_use_always(kind: &str, name: &str, form: &str, manual: bool, versi
     }
     fs::write(&path, &original).unwrap();
     let schema = inspect();
+    form_projection::check(&root, form, &schema);
     assert!(schema.get("useAlwaysPaths").is_none());
     assert_eq!(
         schema["listUseAlwaysPaths"],
@@ -4092,6 +4097,7 @@ fn form_property_contract_rejects_opaque_edits_and_preserves_their_bytes() {
     let schema = json_output(&root, "en", &args, None, true);
     assert_eq!(schema, json_output(&root, "ru", &args, None, true));
     let schema = &schema["result"];
+    form_projection::check(&root, form, schema);
     let table = &schema["nodes"][1];
     assert_eq!(table["kind"], "Table");
     let fields = table["properties"].as_array().unwrap();

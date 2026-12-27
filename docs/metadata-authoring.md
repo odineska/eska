@@ -766,8 +766,8 @@ eska metadata form-edit --input form-edit.json --dry-run --no-input --format jso
 eska metadata form-edit --plan form-plan.json --no-input --format json
 ```
 
-`form-schema` возвращает `snapshot`, доступность записи, узлы с их целями,
-текущие свойства, каталоги видов элементов и определений. Каталоги свойств
+`form-schema` по умолчанию возвращает `snapshot`, признак `writable`, узлы с их
+целями, текущие свойства, каталоги видов элементов и определений. Каталоги свойств
 и событий общие с просмотрщиком; они не копируются для каждого узла.
 В `request.snapshot` подставляется снимок именно этой формы.
 
@@ -779,6 +779,51 @@ JSON-объект из файла в поле `request` вызова `metadata.f
 описывает формат запроса. Для записи проверьте `writable`, возможности клиента
 и результат предпросмотра на текущем снимке. В RPC применение плана требует
 `allowPropertyEdits:true` при инициализации.
+
+### Проверка состояния формы
+
+Чтобы проверить привязку или результат записи, перечитайте форму в том же
+проекте. Предыдущее чтение на сервере не требуется.
+
+```sh
+eska-project metadata form-schema --form 'document:Order/form:Main' --section nodes
+printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
+  eska tools call metadata.form_schema
+```
+
+`eska metadata form-schema` принимает тот же параметр `--section nodes` один раз.
+В Tools поле `sections` необязательно. Версия 1 принимает только `["nodes"]`
+с точным регистром. Пустой массив, повтор раздела, строка, `null` и другие
+разделы дают `invalid_field` до вызова компонента. Повтор ключа входного
+объекта даёт `invalid_json`. Без выбора возвращается полная схема без метки.
+
+В JSON с `schema_version: 1` частичный `result` содержит ровно восемь полей.
+Метка `projection: {"version":1,"sections":["nodes"]}` сопровождает семь полей
+из того же чтения полной структуры — `schemaVersion: 1`, `form`, `path` с
+`encoding` и `value`, `snapshot`, `xmlContext`, `writable` и весь массив `nodes`.
+Сохраняются порядок, цели, родители, значения, квалификаторы, причины запретов
+и доступность каждой строки. Каталоги, схемы запросов, оформление и дополнительные
+варианты выбора пропущены. Из пропуска нельзя заключать, что данных нет или
+они не изменились.
+
+В `tools list` проверьте `inputSchema.properties.sections.items.enum` и
+`projection.version` записи `metadata.form_schema`. Её `outputSchema`
+описывает оба ответа. Каталог локальный, поэтому проверьте и фактическую
+метку ответа. Лимит Tools остаётся 8 МиБ на каждый поток компонента.
+Превышение лимита даёт `component_output_too_large`, а полный ответ вместо
+проекции в пределах лимита даёт `invalid_backend_response`. Автоматического
+повтора без `sections` нет. Если полная схема не помещается в лимит,
+получите её через `eska metadata form-schema --form ID --format json`.
+Указатели `projection.catalogsFrom.pointers` относятся к полному ответу
+с тем же `--project-dir`, `project` и `formId` без `sections`.
+
+Сверяйте источник, `form`, `path`, версию XML, полный `target` и привязку.
+`snapshot` — SHA-256 байтов `Form.xml`, включая BOM и окончания строк.
+При том же снимке могут измениться проект, типы, зависимости или права.
+Даже при `writable: true` у формы и свойства запись может запрещаться
+средой или сессией. Для правки нужна свежая полная схема и
+[проверка конкретного плана](tools-preview-apply.md). Режим чтения RPC
+`metadata/formEditSchema` по-прежнему определяется его собственными параметрами.
 
 ### Как проверить свойство формы
 
@@ -1108,7 +1153,8 @@ printf '%s\n' '{"objectId":"catalog:Клиенты"}' | eska tools call metadata
 У `metadata.object_schema` необязательны поля `parent` и `kind`.
 Например, `{"kind":"common-module"}` возвращает
 [свойства нового объекта](#свойства-нового-объекта).
-`metadata.form_schema` требует `formId`. Для выбора типа дочернего элемента
+`metadata.form_schema` требует `formId`. Для [проверки состояния формы](#проверка-состояния-формы)
+можно добавить `"sections":["nodes"]`. Для выбора типа дочернего элемента
 вызовите `metadata.create_schema` с обязательным `owner` и необязательным
 `kind` (`attribute`, `dimension`, `resource` или `table-part`).
 

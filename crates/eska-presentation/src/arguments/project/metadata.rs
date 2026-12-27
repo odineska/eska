@@ -7,8 +7,8 @@ use std::path::PathBuf;
 mod authoring;
 mod creation;
 pub use authoring::{
-    AuthoringInput, FormSchemaArgs, MetadataListArgs, ModuleCreateArgs, ObjectCopyArgs,
-    ObjectCreateArgs, ObjectDeleteArgs, ObjectSchemaArgs,
+    AuthoringInput, FormSchemaArgs, FormSchemaSection, MetadataListArgs, ModuleCreateArgs,
+    ObjectCopyArgs, ObjectCreateArgs, ObjectDeleteArgs, ObjectSchemaArgs,
 };
 pub use creation::{AddArgs, CreationKind, CreationSchemaArgs, CreationTypeArgs, DateFractions};
 

@@ -1410,6 +1410,7 @@ metadata-authoring-required-reference-prompt = Enter a reference to existing met
 metadata-authoring-force-help = Allow deletion with unresolved references. Not supported for predefined items.
 metadata-authoring-yes-help = Confirm deletion without prompting. Does not bypass reference checks or replace --force.
 metadata-authoring-form-help = Form identity from metadata list or inspect.
+metadata-authoring-section-help = Return nodes and context to verify state. Omit this option when preparing an edit.
 metadata-authoring-search-help = Filter objects by a case-insensitive identity or name substring.
 metadata-authoring-limit-help = Maximum objects per response (1–500).
 metadata-authoring-after-help = nextAfter cursor from the preceding page; excludes that object.

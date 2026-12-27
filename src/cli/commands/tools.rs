@@ -1,5 +1,6 @@
 //! A discoverable JSON interface to existing metadata CLI operations, without a shell.
 
+mod form_schema;
 mod workflow;
 
 use std::{
@@ -49,6 +50,7 @@ enum Input {
     ProjectName,
     Limit,
     Object,
+    FormSections,
 }
 
 impl Input {
@@ -64,6 +66,10 @@ impl Input {
             }
             Self::Limit => json!({"type":"integer","minimum":1,"maximum":500}),
             Self::Object => json!({"type":"object"}),
+            Self::FormSections => json!({
+                "type":"array","minItems":1,"maxItems":1,"uniqueItems":true,
+                "items":{"type":"string","enum":[form_schema::SECTION]}
+            }),
         }
     }
 
@@ -86,6 +92,10 @@ impl Input {
             }),
             Self::Limit => value.as_u64().is_some_and(|n| (1..=500).contains(&n)),
             Self::Object => value.is_object(),
+            Self::FormSections => matches!(
+                value.as_array().map(Vec::as_slice),
+                Some([section]) if section == form_schema::SECTION
+            ),
         }
     }
 }
@@ -253,13 +263,19 @@ const TOOLS: &[Tool] = &[
         discovery_from: Some(PROPERTY_DISCOVERY),
     },
     Tool {
-        name: "metadata.form_schema",
-        description: "Inspect a managed form for IDs, snapshot, xmlContext, bindings and property catalogs. Preserve unverified_property fields. Check writable and the target's catalog, then preview the exact operation. Do not infer enum choices from an empty values list.",
+        name: form_schema::NAME,
+        description: "Inspect a managed form for IDs, snapshot, xmlContext, bindings and property catalogs. Preserve unverified_property fields. Check writable and the target's catalog, then preview the exact operation. Do not infer enum choices from an empty values list. Omit sections for editing discovery. Use sections [\"nodes\"] to verify state only. Writable is a hint, never approval.",
         effect: "read",
         argv: &["metadata", "form-schema"],
         fields: &[
             text("project", "project", false),
             text("formId", "form", true),
+            Field {
+                key: "sections",
+                flag: Some("section"),
+                input: Input::FormSections,
+                required: false,
+            },
         ],
         input_schema_from: None,
         discovery_from: None,
@@ -355,6 +371,9 @@ impl Tool {
             });
         }
         workflow::describe(self.name, &mut descriptor);
+        if self.name == form_schema::NAME {
+            form_schema::describe(&mut descriptor);
+        }
         if self.name == "metadata.create_schema" {
             descriptor["inputSchema"]["if"] = json!({
                 "required":["allKinds"], "properties":{"allKinds":{"const":true}}
@@ -387,6 +406,10 @@ impl Tool {
                     ));
                 }
                 if let Some(flag) = field.flag {
+                    if matches!(field.input, Input::FormSections) {
+                        flags.push(format!("--{flag}={}", form_schema::SECTION));
+                        continue;
+                    }
                     if matches!(field.input, Input::Flag) {
                         if value == true {
                             flags.push(format!("--{flag}"));
@@ -524,6 +547,13 @@ impl Tool {
         {
             return Err(invalid());
         }
+        if self.name == form_schema::NAME
+            && input.get("sections").is_some()
+            && output.status.success()
+            && !form_schema::valid_projection(&response, &input["formId"])
+        {
+            return Err(invalid());
+        }
         Ok(response)
     }
 }
@@ -558,7 +588,7 @@ fn error(kind: &str, details: Value) -> Value {
     reply
 }
 
-fn input() -> Result<Value, Value> {
+fn input(tool: &str) -> Result<Value, Value> {
     let mut bytes = Vec::new();
     io::stdin()
         .lock()
@@ -568,8 +598,12 @@ fn input() -> Result<Value, Value> {
     if bytes.len() as u64 > LIMIT {
         return Err(error("input_too_large", json!({"limitBytes":LIMIT})));
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|e| error("invalid_json", json!({"line":e.line(),"column":e.column()})))
+    let parsed = if tool == form_schema::NAME && bytes.trim_ascii_start().starts_with(b"{") {
+        form_schema::parse_fields(&bytes)
+    } else {
+        serde_json::from_slice(&bytes)
+    };
+    parsed.map_err(|e| error("invalid_json", json!({"line":e.line(),"column":e.column()})))
 }
 
 impl ToolArgs {
@@ -591,7 +625,7 @@ impl ToolArgs {
                             json!({"flag":"--allow-write"}),
                         ));
                     }
-                    tool.execute(project_dir, &input()?)
+                    tool.execute(project_dir, &input(tool.name)?)
                 }),
         }
         .unwrap_or_else(std::convert::identity);

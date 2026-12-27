@@ -4,6 +4,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[path = "tools_cli/form_schema.rs"]
+mod form_schema;
 #[path = "tools_cli/workflow.rs"]
 mod workflow;
 
@@ -18,6 +20,11 @@ fn call(root: &std::path::Path, args: &[&str], input: Option<&Value>, success: b
 }
 
 fn invoke(command: &mut Command, input: Option<&Value>, success: bool) -> Value {
+    let bytes = input.map(|value| serde_json::to_vec(value).unwrap());
+    invoke_bytes(command, bytes.as_deref(), success)
+}
+
+fn invoke_bytes(command: &mut Command, input: Option<&[u8]>, success: bool) -> Value {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -25,12 +32,7 @@ fn invoke(command: &mut Command, input: Option<&Value>, success: bool) -> Value 
         .spawn()
         .unwrap();
     if let Some(input) = input {
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(input).unwrap())
-            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
     }
     let output = child.wait_with_output().unwrap();
     assert_eq!(
@@ -462,6 +464,7 @@ fn edit_catalog_comment(root: &std::path::Path, tools: &Value) {
 
 fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value, tools: &Value) {
     for (kind, name, parent) in [
+        ("Catalog", "Товары", None),
         ("Document", "Заявка", None),
         ("Form", "Карточка", Some("document:Заявка")),
     ] {
@@ -496,11 +499,7 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
             .iter()
             .any(|op| op["properties"]["kind"]["const"] == "setUseAlways")
     );
-    let change = json!({"request":{"schemaVersion":1,"request":{
-        "form":form,"snapshot":schema["result"]["snapshot"],
-        "operations":[{"kind":"addElement","parent":{"kind":"root"},
-                        "element":{"kind":"UsualGroup","name":"Основное"}}]
-    }}});
+    let change = form_schema::form_change(&schema["result"]);
     let path = root.join("src/Documents/Заявка/Forms/Карточка/Ext/Form.xml");
     let before = std::fs::read(&path).unwrap();
     let preview = call(
@@ -516,6 +515,7 @@ fn create_and_edit_document_form(root: &std::path::Path, object_contract: &Value
         preview["result"]["prepared"]["expectedOutputSnapshot"]
     );
     assert!(std::fs::read_to_string(&path).unwrap().contains("Основное"));
+    form_schema::check_applied(root, form, &path, &preview, &applied);
     check_opaque_form_property(root, &path, form);
 }
 
@@ -529,6 +529,7 @@ fn check_opaque_form_property(root: &std::path::Path, path: &std::path::Path, fo
         true,
     );
     let schema = &schema["result"];
+    form_schema::check_read(root, form, schema);
     let table = &schema["nodes"][1];
     let row = &table["properties"][0];
     assert_eq!(row["property"]["key"]["name"], "RowFilter");
