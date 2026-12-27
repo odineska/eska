@@ -1,0 +1,5 @@
+[project]
+type = "configuration"
+
+[build]
+platform_version = "8.3.27.2342"

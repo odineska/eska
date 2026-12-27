@@ -1050,10 +1050,17 @@ mod dimension_sample;
 
 #[test]
 fn tools_accumulation_dimension_uses_only_the_typed_reviewed_plan() {
-    use dimension_sample::{OWNER, TARGET, assert_files, populate, request};
+    for profile in &dimension_sample::PROFILES {
+        check_accumulation_dimension(profile);
+    }
+}
+
+fn check_accumulation_dimension(profile: &dimension_sample::Profile) {
+    use dimension_sample::TARGET;
+    let owner = profile.owner;
     let dir = support::TestDir::new();
     let root = &dir.0;
-    populate(root);
+    profile.populate(root);
     let list = call(root, &["list"], None, true);
     let discover = |input: Value| {
         call(
@@ -1063,8 +1070,8 @@ fn tools_accumulation_dimension_uses_only_the_typed_reviewed_plan() {
             true,
         )
     };
-    let single = discover(json!({"owner":OWNER,"kind":"dimension"}));
-    let all = discover(json!({"owner":OWNER,"allKinds":true}));
+    let single = discover(json!({"owner":owner,"kind":"dimension"}));
+    let all = discover(json!({"owner":owner,"allKinds":true}));
     assert_eq!(
         all["result"]["availableKinds"],
         json!(["resource", "dimension"])
@@ -1078,32 +1085,33 @@ fn tools_accumulation_dimension_uses_only_the_typed_reviewed_plan() {
         all["result"]["requestSchemas"]
     );
     let name = "metadata.add_preview";
-    let args = json!({"request":request(&single["result"]["snapshot"])});
+    let args = json!({"request":profile.request(&single["result"]["snapshot"])});
     let preview = call(root, &["call", name], Some(&args), true);
-    dimension_sample::invalid_namespaces(root, &preview["result"], |forged| {
-        let single = discover(json!({"owner":OWNER,"kind":"dimension"}));
-        let all = discover(json!({"owner":OWNER,"allKinds":true}));
+    let expected = profile.expected_output(root, &preview["result"]);
+    dimension_sample::invalid_namespaces(profile, root, &preview["result"], |forged, kind| {
+        let single = discover(json!({"owner":owner,"kind":"dimension"}));
+        let all = discover(json!({"owner":owner,"allKinds":true}));
         dimension_sample::assert_blocked(&single["result"], &all["result"]);
-        let current = json!({"request":request(&single["result"]["snapshot"])});
+        assert_eq!(all["result"]["availableKinds"], json!(["resource"]));
+        let current = json!({"request":profile.request(&single["result"]["snapshot"])});
         let error = call(root, &["call", name], Some(&current), false);
-        assert!(matches!(
-            error["error"]["kind"].as_str(),
-            Some("property_read_only" | "creation_invalid")
-        ));
+        assert_eq!(error["error"]["kind"], kind);
         let apply = ["call", "metadata.add_apply", "--allow-write"];
-        call(root, &apply, Some(&json!({"plan":preview})), false);
+        let stale = call(root, &apply, Some(&json!({"plan":preview})), false);
+        assert_eq!(stale["error"]["kind"], kind);
         let rebound = json!({"plan":{"schema_version":1,"result":forged}});
         assert_eq!(call(root, &apply, Some(&rebound), false), error);
     });
     let mut wrong = args.clone();
     wrong["request"]["request"]["kind"] = json!("resource");
     call(root, &["call", name], Some(&wrong), false);
-    call(
+    let object = call(
         root,
         &["call", "metadata.create_preview"],
         Some(&args),
         false,
     );
+    assert_eq!(object["error"]["kind"], "object_input_invalid");
     let mut forged = preview.clone();
     forged["result"]["changes"][0]["replacement"] = json!("unreviewed");
     call(
@@ -1112,11 +1120,19 @@ fn tools_accumulation_dimension_uses_only_the_typed_reviewed_plan() {
         Some(&json!({"plan":forged})),
         false,
     );
-    assert_files(root, None);
+    profile.assert_files(root, None);
     let applied = workflow::apply_reviewed(root, &list, name, &args, &preview);
     assert_eq!(
         applied["result"]["uuid"],
         preview["result"]["prepared"]["identity"]["uuid"]
     );
-    assert_files(root, applied["result"]["uuid"].as_str());
+    profile.assert_files(root, Some(&expected));
+    let replay = call(
+        root,
+        &["call", "metadata.add_apply", "--allow-write"],
+        Some(&json!({"plan":preview})),
+        false,
+    );
+    assert_eq!(replay["error"]["kind"], "property_conflict");
+    profile.assert_files(root, Some(&expected));
 }

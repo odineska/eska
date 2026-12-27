@@ -76,17 +76,23 @@ pub(super) fn profile(
     match kind {
         CreationKind::Resource => Some(DefinedTypeProfile::AccumulationResource220),
         CreationKind::Dimension => {
+            // Keep dimension admission bounded by its own native controls.
+            const PROFILES: [(&str, &str); 4] = [
+                ("Balance", "Automatic"),
+                ("Balance", "Managed"),
+                ("Turnovers", "Managed"),
+                ("Turnovers", "Automatic"),
+            ];
             let properties = one(item, MD, "Properties")?;
             let value = |key| one(properties, MD, key).and_then(scalar);
             let children = one(item, MD, "ChildObjects")?;
-            (identity(item).is_some()
-                && value("RegisterType") == Some("Balance")
-                && value("DataLockControlMode") == Some("Automatic")
+            let mut ids = BTreeSet::from([identity(item)?.to_ascii_lowercase()]);
+            (PROFILES.contains(&(value("RegisterType")?, value("DataLockControlMode")?))
                 && value("UseStandardCommands") == Some("true")
                 && value("IncludeHelpInContents") == Some("false")
                 && dimension_namespaces(item.document().root_element())
-                && existing_fields(children, "Resource")
-                && existing_fields(children, "Dimension"))
+                && existing_fields(children, "Resource", &mut ids)
+                && existing_fields(children, "Dimension", &mut ids))
             .then_some(DefinedTypeProfile::AccumulationDimension220)
         }
         _ => None,
@@ -95,7 +101,7 @@ pub(super) fn profile(
 
 // The control appended to an existing key. Empty groups and bare declarations
 // cannot supply an insertion peer in a populated register.
-fn existing_fields(children: Node<'_, '_>, tag: &str) -> bool {
+fn existing_fields(children: Node<'_, '_>, tag: &str, ids: &mut BTreeSet<String>) -> bool {
     let mut found = false;
     for field in children
         .children()
@@ -104,9 +110,11 @@ fn existing_fields(children: Node<'_, '_>, tag: &str) -> bool {
         let Some(properties) = one(field, MD, "Properties") else {
             return false;
         };
-        if identity(field).is_none()
+        if !identity(field).is_some_and(|id| ids.insert(id.to_ascii_lowercase()))
             || has_borrowed_identity(properties)
-            || one(properties, MD, "Name").and_then(scalar).is_none()
+            || one(properties, MD, "Name")
+                .and_then(scalar)
+                .is_none_or(|name| name.trim().is_empty())
             || !one(properties, MD, "Type").is_some_and(existing_type)
         {
             return false;
@@ -443,6 +451,83 @@ mod tests {
     use crate::project::metadata_create::CreateType;
 
     #[test]
+    fn accumulation_dimension_requires_a_supported_pair_and_its_own_guards() {
+        let base = include_str!(
+            "../../../../../../../tests/fixtures/accumulation-dimension/F_AccumBalance.xml"
+        );
+        let admits = |xml: &str, kind| {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let item = one(doc.root_element(), MD, "AccumulationRegister").unwrap();
+            profile(item, "F_AccumBalance", kind).is_some()
+        };
+        for register in ["Balance", "Turnovers", "BalanceAndTurnovers", ""] {
+            for lock in ["Automatic", "Managed", "ManagedAndAutomatic", ""] {
+                let xml = base
+                    .replace(">Balance</", &format!(">{register}</"))
+                    .replace(">Automatic</", &format!(">{lock}</"));
+                let supported = matches!(register, "Balance" | "Turnovers")
+                    && matches!(lock, "Managed" | "Automatic");
+                assert_eq!(admits(&xml, CreationKind::Dimension), supported);
+                assert_eq!(admits(&xml, CreationKind::Resource), supported);
+                if !supported {
+                    continue;
+                }
+                for (key, value) in [
+                    ("RegisterType", register),
+                    ("DataLockControlMode", lock),
+                    ("EnableTotalsSplitting", "true"),
+                    ("FullTextSearch", "DontUse"),
+                    ("UseStandardCommands", "true"),
+                    ("IncludeHelpInContents", "false"),
+                ] {
+                    let field = format!("<{key}>{value}</{key}>");
+                    for replacement in [String::new(), field.repeat(2)] {
+                        let changed = xml.replace(&field, &replacement);
+                        assert!(
+                            !admits(&changed, CreationKind::Dimension),
+                            "{register}/{lock} {key}"
+                        );
+                    }
+                }
+                for (from, to) in [
+                    (
+                        "true</EnableTotalsSplitting>",
+                        "false</EnableTotalsSplitting>",
+                    ),
+                    ("DontUse</FullTextSearch>", "Use</FullTextSearch>"),
+                    ("true</UseStandardCommands>", "false</UseStandardCommands>"),
+                    (
+                        "false</IncludeHelpInContents>",
+                        "true</IncludeHelpInContents>",
+                    ),
+                    ("cfg:CatalogRef.F_Buckets", "xs:CatalogRef.F_Buckets"),
+                    ("xs:decimal", "cfg:decimal"),
+                    ("<Name>ProbeKey</Name>", "<Name> </Name>"),
+                    ("<Name>ProbeValue</Name>", "<Name/>"),
+                    // UUID comparisons include peers and the owner, irrespective of case.
+                    (
+                        "fa40ab4f-da6d-5548-9b09-4c81a7991ef5",
+                        "F9E9A089-E0BF-5AEA-9829-1B4392CBECC7",
+                    ),
+                    (
+                        "f9e9a089-e0bf-5aea-9829-1b4392cbecc7",
+                        "402b1ad0-b661-5ff9-9b49-372195fdad52",
+                    ),
+                    (
+                        "fa40ab4f-da6d-5548-9b09-4c81a7991ef5",
+                        "00000000-0000-0000-0000-000000000000",
+                    ),
+                ] {
+                    assert!(!admits(&xml.replace(from, to), CreationKind::Dimension));
+                }
+                let no_commands =
+                    xml.replace("true</UseStandardCommands>", "false</UseStandardCommands>");
+                assert!(admits(&no_commands, CreationKind::Resource));
+            }
+        }
+    }
+
+    #[test]
     fn accumulation_dimension_resolves_every_member_where_it_is_declared() {
         let valid = |members: &str| {
             let body = format!(
@@ -504,11 +589,17 @@ mod tests {
         );
         let doc = roxmltree::Document::parse(&body).unwrap();
         let children = doc.root_element();
-        assert!(existing_fields(children, "Dimension"));
-        assert!(!existing_fields(children, "Resource"));
+        let mut ids = BTreeSet::new();
+        assert!(existing_fields(children, "Dimension", &mut ids));
+        assert!(!existing_fields(children, "Resource", &mut ids));
+        assert!(!existing_fields(children, "Dimension", &mut ids));
         assert!(!declared_once(children, "Document", "Write"));
         let invalid = body.replace("<Type>", "<ObjectBelonging>Adopted</ObjectBelonging><Type>");
         let doc = roxmltree::Document::parse(&invalid).unwrap();
-        assert!(!existing_fields(doc.root_element(), "Dimension"));
+        assert!(!existing_fields(
+            doc.root_element(),
+            "Dimension",
+            &mut BTreeSet::new()
+        ));
     }
 }

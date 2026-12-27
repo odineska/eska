@@ -1,18 +1,25 @@
 use super::{Client, fs, json, support};
 #[path = "../../../../tests/fixtures/accumulation-dimension/mod.rs"]
 mod sample;
-use sample::{CATALOG, OWNER, TARGET, assert_files, populate, request};
+use sample::{CATALOG, PROFILES, Profile, TARGET};
 
 #[test]
 fn accumulation_dimension_rpc_requires_write_opt_in_and_a_live_target() {
+    for profile in &PROFILES {
+        check_creation(profile);
+    }
+}
+
+fn check_creation(profile: &Profile) {
     for write in [false, true] {
+        let owner = profile.owner;
         let stand = support::TestDir::new();
-        populate(&stand.0);
+        profile.populate(&stand.0);
         let mut client = Client::new(&stand.0, if write { "ru" } else { "en" });
         client.request("initialize", &json!({"apiVersion":{"major":1,"minor":135},"client":{"name":"accumulation-dimension","version":"1"},"allowPropertyEdits":write}));
         let session = client.request("workspace/open",&json!({"start":{"value":stand.0,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
         let project = &session["projects"][0];
-        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"dimension"});
+        let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":owner,"kind":"dimension"});
         let single = client.request("metadata/creationSchema", &args);
         assert_eq!(single["writable"], write);
         assert_eq!(single["references"][0]["object"], TARGET);
@@ -24,17 +31,25 @@ fn accumulation_dimension_rpc_requires_write_opt_in_and_a_live_target() {
         assert_eq!(all["referencesById"][TARGET], single["references"][0]);
         assert_eq!(all["kindOptions"][1]["writable"], write);
         args.as_object_mut().unwrap().remove("allKinds");
-        args["request"] = request(&single["snapshot"])["request"].clone();
+        args["request"] = profile.request(&single["snapshot"])["request"].clone();
         if !write {
             assert_eq!(all["availableKinds"], json!([]));
             assert!(all.get("requestSchemas").is_none());
             assert!(client.response("metadata/create", &args)["error"].is_object());
-            assert_files(&stand.0, None);
+            profile.assert_files(&stand.0, None);
             client.finish();
             continue;
         }
+        assert_eq!(all["availableKinds"], json!(["resource", "dimension"]));
+        let mut collision = args.clone();
+        collision["request"]["name"] = json!("ProbeKey");
+        assert_eq!(
+            client.response("metadata/previewCreate", &collision)["error"]["data"]["kind"],
+            "creation_collision"
+        );
         let plan = client.request("metadata/previewCreate", &args);
-        check_namespaces(&mut client, &stand.0, &args, &plan);
+        let expected = profile.expected_output(&stand.0, &plan);
+        check_namespaces(profile, &mut client, &stand.0, &args, &plan);
         args["prepared"] = plan["prepared"].clone();
         args["prepared"]["referenceSnapshots"][TARGET] = json!("wrong");
         assert_eq!(
@@ -50,14 +65,18 @@ fn accumulation_dimension_rpc_requires_write_opt_in_and_a_live_target() {
             "property_conflict"
         );
         fs::write(&catalog, original).unwrap();
-        assert_files(&stand.0, None);
+        profile.assert_files(&stand.0, None);
         let created = client.request("metadata/create", &args);
         assert_eq!(created["uuid"], plan["prepared"]["identity"]["uuid"]);
-        let uuid = created["uuid"].as_str();
-        assert_files(&stand.0, uuid);
+        profile.assert_files(&stand.0, Some(&expected));
+        args["generation"] = created["generation"].clone();
+        assert_eq!(
+            client.response("metadata/create", &args)["error"]["data"]["kind"],
+            "property_conflict"
+        );
         for name in ["ProbeKey", "SliceKey"] {
             let mut edit = json!({"sessionId":created["sessionId"],"projectId":created["projectId"],
-                "generation":created["generation"],"objectId":format!("{OWNER}/dimension:{name}")});
+                "generation":created["generation"],"objectId":format!("{owner}/dimension:{name}")});
             let editing = client.request("metadata/propertyEditing", &edit);
             for field in [
                 "Type",
@@ -83,18 +102,19 @@ fn accumulation_dimension_rpc_requires_write_opt_in_and_a_live_target() {
                 assert!(client.response("metadata/updateProperty", &edit)["error"].is_object());
             }
         }
-        assert_files(&stand.0, uuid);
+        profile.assert_files(&stand.0, Some(&expected));
         client.finish();
     }
 }
 
 fn check_namespaces(
+    profile: &Profile,
     client: &mut Client,
     root: &std::path::Path,
     args: &serde_json::Value,
     plan: &serde_json::Value,
 ) {
-    sample::invalid_namespaces(root, plan, |forged| {
+    sample::invalid_namespaces(profile, root, plan, |forged, kind| {
         let mut selector = args.clone();
         selector.as_object_mut().unwrap().remove("request");
         selector["kind"] = json!("dimension");
@@ -103,19 +123,16 @@ fn check_namespaces(
         selector["allKinds"] = json!(true);
         let all = client.request("metadata/creationSchema", &selector);
         sample::assert_blocked(&single, &all);
+        assert_eq!(all["availableKinds"], json!(["resource"]));
         let mut invalid = args.clone();
-        invalid["request"] = request(&single["snapshot"])["request"].clone();
+        invalid["request"] = profile.request(&single["snapshot"])["request"].clone();
         let error = client.response("metadata/previewCreate", &invalid);
-        let kind = &error["error"]["data"]["kind"];
-        assert!(matches!(
-            kind.as_str(),
-            Some("property_read_only" | "creation_invalid")
-        ));
+        assert_eq!(error["error"]["data"]["kind"], kind);
         for result in [plan, forged] {
             invalid["request"] = result["prepared"]["request"].clone();
             invalid["prepared"] = result["prepared"].clone();
             let refusal = client.response("metadata/create", &invalid);
-            assert_eq!(&refusal["error"]["data"]["kind"], kind);
+            assert_eq!(refusal["error"]["data"]["kind"], kind);
         }
     });
 }

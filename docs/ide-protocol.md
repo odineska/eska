@@ -3680,11 +3680,11 @@ CLI: `metadata role-direct-relations --object ID` либо `--role ID`.
 Допустим также собственный регистр накопления основной конфигурации,
 например `owner: "accumulation-register:Продажи"`. Для него в
 [подтверждённых профилях](metadata-coverage.md#числовой-ресурс-регистра-накопления)
-доступен `resource` с одной тройкой `numberQualifiers`. Для отдельного
-[профиля Balance / Automatic](metadata-coverage.md#измерение-регистра-накопления)
-может быть доступно и `dimension`. Выберите ровно один ID справочника из
-набора измерения. При наличии разрешения на запись и подходящих целей
-обе схемы измерения содержат `requestSchemas.add` для CLI и Tools.
+доступен `resource` с одной тройкой `numberQualifiers`. Для `Balance` и `Turnovers`
+при `Managed` или `Automatic` у регистра и `Managed` у корня отдельно проверяются
+[условия для `dimension`](metadata-coverage.md#измерение-регистра-накопления).
+Выберите ровно один ID справочника из набора измерения. При наличии разрешения
+на запись и подходящих целей обе схемы измерения содержат `requestSchemas.add` для CLI и Tools.
 Для `metadata/previewCreate` передайте внутренний `request`.
 Для `metadata/create` сохраните весь `prepared`, в том числе `projectSnapshot`
 и `referenceSnapshots` корня, регистратора и цели. Изменение этих исходников

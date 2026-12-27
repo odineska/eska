@@ -10,3 +10,5 @@
 
 # Native accumulation register controls include a BOM and CRLF.
 /tests/fixtures/accumulation-dimension/*.xml -text whitespace=cr-at-eol
+/tests/fixtures/accumulation-dimension/*.bsl -text whitespace=cr-at-eol
+/tests/fixtures/accumulation-dimension/eska.toml -text

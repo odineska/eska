@@ -296,8 +296,9 @@ eska metadata add resource --owner 'accumulation-register:Продажи' \
 
 ## Измерение регистра накопления
 
-Для [проверенного профиля «Остатки»](metadata-coverage.md#измерение-регистра-накопления)
-выберите `dimension` и один справочник из `references[].object`. В общей схеме
+Для [регистров «Остатки» и «Обороты»](metadata-coverage.md#измерение-регистра-накопления)
+допустимы режимы блокировок `Automatic` и `Managed` при `Managed` у корня.
+Выберите `dimension` и один справочник из `references[].object`. В общей схеме
 проверьте `availableKinds` и возьмите ID из `referenceIds` набора измерения.
 По умолчанию команда по-прежнему показывает только ресурс.
 
