@@ -147,6 +147,9 @@ impl ProjectSession {
     pub fn cancel_search_index(&mut self) {
         if self.search_index.state == IndexState::Building {
             self.search_index.state = IndexState::Cancelled;
+            if let Some(cache) = &mut self.source.disk_cache {
+                cache.flush();
+            }
         }
     }
 

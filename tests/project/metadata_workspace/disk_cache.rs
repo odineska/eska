@@ -260,3 +260,66 @@ fn concurrent_cache_writers_leave_readable_entries() {
     assert_eq!(session.cache_stats().parses, 0);
     assert_eq!(session.disk_cache_stats().unwrap().failures, 0);
 }
+
+/// The IDE schedules one owner at a time. A step is not a publication boundary.
+#[test]
+fn cooperative_index_publishes_groups_and_recovers_after_interruption() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let storage = directory.0.join(".eska/cache/metadata");
+    fs::create_dir_all(&storage).unwrap();
+    let mut first = MetadataWorkspace::open_cached(&directory.0, &[], false).unwrap();
+    let opened = bytes(&storage);
+    let session = first.project_mut(&ProjectScope::Standalone).unwrap();
+    session.start_search_index();
+    assert_eq!(session.index_search_step(0).state, IndexState::Building);
+    for _ in 0..5 {
+        assert_eq!(session.index_search_step(1).state, IndexState::Building);
+    }
+    assert_eq!(bytes(&storage), opened);
+    first.close();
+    assert_eq!(bytes(&storage), opened);
+
+    let mut second = MetadataWorkspace::open_cached(&directory.0, &[], false).unwrap();
+    let session = second.project_mut(&ProjectScope::Standalone).unwrap();
+    session.start_search_index();
+    while session.index_search_step(1).state == IndexState::Building {}
+    let cold = session.disk_cache_stats().unwrap();
+    assert!(cold.writes > 8);
+    assert_eq!(cold.failures, 0);
+    let filled = bytes(&storage);
+    assert_eq!(filled.len(), opened.len() + 1);
+    second.close();
+
+    let mut warm = MetadataWorkspace::open_cached(&directory.0, &[], false).unwrap();
+    let session = warm.project_mut(&ProjectScope::Standalone).unwrap();
+    index(session);
+    assert_eq!(session.cache_stats().parses, 0);
+    assert_eq!(session.disk_cache_stats().unwrap().writes, 0);
+    assert_eq!(bytes(&storage), filled);
+}
+
+/// Cancelling a running index publishes only completed work. Resuming must
+/// finish the tail and leave a complete warm cache even for incomplete XML.
+#[test]
+fn cancelled_index_flushes_completed_descriptors_and_resumes() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let mut workspace = MetadataWorkspace::open_cached(&directory.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    session.start_search_index();
+    let writes = session.disk_cache_stats().unwrap().writes;
+    for _ in 0..5 {
+        assert_eq!(session.index_search_step(1).state, IndexState::Building);
+    }
+    session.cancel_search_index();
+    assert_eq!(session.index_search_step(1).state, IndexState::Cancelled);
+    assert!(session.disk_cache_stats().unwrap().writes > writes);
+    session.resume_search_index();
+    while session.index_search_step(1).state == IndexState::Building {}
+    workspace.close();
+    let mut warm = MetadataWorkspace::open_cached(&directory.0, &[], false).unwrap();
+    let session = warm.project_mut(&ProjectScope::Standalone).unwrap();
+    index(session);
+    assert_eq!(session.cache_stats().parses, 0);
+}

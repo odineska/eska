@@ -272,8 +272,11 @@ impl ProjectSession {
         let cached = self
             .source
             .disk_cache
-            .as_ref()
-            .and_then(|cache| cache.get(&key, hash));
+            .as_mut()
+            .and_then(|cache| match mode {
+                PropertiesMode::Summary => cache.get_summary(&key, hash),
+                PropertiesMode::All => cache.get(&key, hash),
+            });
         let parsed = if let Some(parsed) = cached {
             parsed
         } else {
@@ -290,8 +293,14 @@ impl ProjectSession {
                     source,
                 })
             })?;
-            if let Some(cache) = &self.source.disk_cache {
-                cache.put(&key, hash, &parsed);
+            if let Some(cache) = &mut self.source.disk_cache {
+                if mode == PropertiesMode::Summary
+                    && self.search_index.state == super::search::IndexState::Building
+                {
+                    cache.queue_summary(&key, hash, &parsed);
+                } else {
+                    cache.put(&key, hash, &parsed);
+                }
             }
             parsed
         };
