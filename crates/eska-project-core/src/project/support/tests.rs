@@ -35,6 +35,45 @@ fn supplier_lock_overrides_rules_and_absent_ids() {
         (State::Locked, Reason::ConfigurationLocked)
     );
 }
+
+#[test]
+fn supplier_and_rule_ids_keep_canonical_shape_and_case_insensitive_identity() {
+    let upper = UUID.to_ascii_uppercase();
+    let valid = fixture(0, 0).replace(UUID, &upper);
+    let support = Support::parse(&valid).unwrap();
+    let supplier = &support.suppliers[0];
+    assert_eq!(supplier.id, UUID);
+    assert_eq!(supplier.configuration_uuid, UUID);
+    assert_eq!(supplier.rules.get(UUID), Some(&0));
+    assert_eq!(
+        support.object(&upper),
+        (State::Locked, Reason::VendorLocked)
+    );
+
+    // Both UUIDs in each rule are mandatory, even though only the first is stored.
+    let pair = format!("{upper},{upper}");
+    for (position, replacement) in [
+        (13, format!("{},{upper}", upper.replace('-', "0"))),
+        (14, format!("{upper},{}", upper.replacen('5', "G", 1))),
+    ] {
+        let error = Support::parse(&valid.replace(&pair, &replacement)).unwrap_err();
+        assert_eq!(error.code, "invalid_uuid");
+        assert_eq!(error.position, position);
+    }
+}
+
+#[test]
+fn duplicate_rule_ids_are_rejected_across_letter_case() {
+    let input = fixture(0, 0).replace(
+        &format!(",1,0,0,{UUID},{UUID},"),
+        &format!(
+            ",2,0,0,{UUID},{UUID},1,0,{},{UUID},",
+            UUID.to_ascii_uppercase()
+        ),
+    );
+    assert_eq!(Support::parse(&input).unwrap_err().code, "duplicate_uuid");
+}
+
 #[test]
 fn malformed_data_never_becomes_unrestricted() {
     let valid = fixture(0, 1);
