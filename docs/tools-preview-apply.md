@@ -57,9 +57,12 @@
    Сверьте `kind.const`, `owner.const` и `snapshot.const` в
    `properties.request.properties` с видом, владельцем и снимком ответа.
    Для ссылки сравните `types.items.properties.object.enum` с
-   `typeSets[typeSet].referenceIds`. Для даты в `types.items.properties`
-   обе константы `kind.const` и `fractions.const` равны `date`, а
-   `referenceIds` пуст. Передайте `"types":[{"kind":"date","fractions":"date"}]`.
+   `typeSets[typeSet].referenceIds`. У реквизита с `PriorDate` список
+   `referenceIds` пуст. Выберите одну ветку `types.items.oneOf` и сверьте
+   её константы с `capabilities.primitiveTypes[].default` того же набора.
+   Для Булево передайте `"types":[{"kind":"boolean"}]` без других полей элемента.
+   Для даты передайте `"types":[{"kind":"date","fractions":"date"}]`.
+   Если старый сервер вернул в `types.items` только дату, Булево недоступно.
    Если указателя нет, запросите явный `kind` и проверьте `requestSchemas.add`
    в этом ответе. При отсутствии схемы или несовпадении вида остановитесь.
    Здесь и далее пути вида `/result/…` — JSON Pointer. Проверьте доступность

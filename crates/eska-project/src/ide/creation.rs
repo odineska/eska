@@ -11,8 +11,7 @@ use eska_presentation::arguments::project::metadata::qualified_attribute;
 use eska_project_core::project::{
     metadata_create::{
         CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind, CreationPlan,
-        CreationReference, CreationResult, CreationSchema, DateFractions, PreparedCreate,
-        RegisterCreationSchema,
+        CreationReference, CreationResult, CreationSchema, PreparedCreate, RegisterCreationSchema,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_workspace::{ProjectSession, PropertyEditError},
@@ -177,32 +176,82 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
             &value.owner,
             &value.snapshot,
             &ids,
-            value.capabilities.date_fractions,
+            &value.capabilities,
         );
     }
     result
 }
 
-// The owner profile offers either one exact date choice or a set of live references.
+// Filter the typed choices before building either the picker or its request schema.
+// The same boundary applies to a prepared plan imported from another connection.
+fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &CreateType) -> bool {
+    !(minor < super::ACCUMULATION_BOOLEAN_MINOR
+        && kind == CreationKind::Attribute
+        && matches!(value, CreateType::Boolean {})
+        && owner.as_str().starts_with("accumulation-register:"))
+}
+
+fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) {
+    if let Some(kind) = accumulation_field(caps) {
+        caps.primitive_types
+            .retain(|choice| type_available(minor, owner, kind, &choice.default));
+    }
+}
+
+fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
+    if request
+        .types
+        .iter()
+        .all(|value| type_available(minor, &request.owner, request.kind, value))
+    {
+        return Ok(());
+    }
+    Err(failure(CreationError::Invalid {
+        field: "types",
+        reason: "unsupported_type",
+    }))
+}
+
+// Each accumulation scalar is an exact wire value. Derive the closed alternatives
+// from the same choices as the picker, including all required qualifiers.
 fn field_request(
     kind: CreationKind,
     owner: &ObjectId,
     snapshot: &str,
     ids: &[&ObjectId],
-    dates: &[DateFractions],
+    capabilities: &CreationCapabilities,
 ) -> Value {
-    let item = if let [fraction] = dates {
-        json!({
-            "type":"object","additionalProperties":false,"required":["kind","fractions"],
-            "properties":{"kind":{"const":"date"},"fractions":{"const":fraction}}
-        })
-    } else {
+    let item = if capabilities.primitive_types.is_empty() {
         json!({
             "type":"object","additionalProperties":false,"required":["kind","object"],
             "properties":{"kind":{"const":"reference"},"object":{"enum":ids}}
         })
+    } else if let [choice] = capabilities.primitive_types.as_slice() {
+        scalar_item(&choice.default)
+    } else {
+        let alternatives: Vec<_> = capabilities
+            .primitive_types
+            .iter()
+            .map(|choice| scalar_item(&choice.default))
+            .collect();
+        json!({"oneOf":alternatives})
     };
     add_request(kind, owner, snapshot, item)
+}
+
+fn scalar_item(value: &CreateType) -> Value {
+    match value {
+        CreateType::Date { fractions } => json!({
+            "type":"object","additionalProperties":false,"required":["kind","fractions"],
+            "properties":{"kind":{"const":"date"},"fractions":{"const":fractions}}
+        }),
+        CreateType::Boolean {} => json!({
+            "type":"object","additionalProperties":false,"required":["kind"],
+            "properties":{"kind":{"const":"boolean"}}
+        }),
+        // A new primitive needs its own closed schema before a client may submit it.
+        _ => Value::Bool(false),
+    }
 }
 
 fn add_request(kind: CreationKind, owner: &ObjectId, snapshot: &str, item: Value) -> Value {
@@ -299,9 +348,10 @@ pub fn schema_for(
     minor: u32,
     include_qualified: bool,
 ) -> Result<Value, Value> {
-    let (value, context, qualified) = project
+    let (mut value, context, qualified) = project
         .creation_schema_with_profile(owner, kind)
         .map_err(failure)?;
+    project_types(minor, owner, &mut value.capabilities);
     let mut result = schema(labels, &value);
     if include_qualified
         && qualified
@@ -321,6 +371,7 @@ pub fn register_schema(
     labels: &Labels,
     project: &ProjectSession,
     owner: &ObjectId,
+    minor: u32,
 ) -> Result<Value, Value> {
     let (schema, context) = project.register_creation_schema(owner).map_err(failure)?;
     let mut references = serde_json::Map::new();
@@ -336,7 +387,8 @@ pub fn register_schema(
         .any(|field| !field.capabilities.date_fractions.is_empty());
     let mut requests = serde_json::Map::new();
     let mut links = Vec::new();
-    for field in schema.fields {
+    for mut field in schema.fields {
+        project_types(minor, owner, &mut field.capabilities);
         let mut ids = Vec::with_capacity(field.references.len());
         for reference in field.references {
             references
@@ -365,7 +417,7 @@ pub fn register_schema(
                     &schema.owner,
                     &schema.snapshot,
                     &choices,
-                    field.capabilities.date_fractions,
+                    &field.capabilities,
                 ),
             );
             links.push((options.len(), key));
@@ -505,16 +557,15 @@ pub(super) fn query(
                 if kind.is_some() {
                     return Err(error(-32602));
                 }
-                return register_schema(labels, project, &owner);
+                return register_schema(labels, project, &owner, minor);
             }
             schema_for(labels, project, &owner, kind, minor, false)
         }
         "metadata/previewCreate" => {
             let request: CreateRequest = params::decode(&args["request"])?;
-            project
-                .preview_create(&request)
-                .map(|value| plan(&value))
-                .map_err(failure)
+            let value = project.preview_create(&request).map_err(failure)?;
+            check_types(minor, &request)?;
+            Ok(plan(&value))
         }
         _ => Err(error(-32601)),
     }
@@ -526,12 +577,21 @@ pub(super) fn apply(
     state: &mut ProjectState,
     project: &mut ProjectSession,
     args: &Value,
+    minor: u32,
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     if state.event == u64::MAX {
         return Err(domain("generation_exhausted", json!({})));
     }
     let prepared: PreparedCreate = params::decode(&args["prepared"])?;
+    if let Err(reason) = check_types(minor, &prepared.request) {
+        // Preserve core diagnostics for other profiles and stale inputs. A rejected
+        // plan never enters the publication path, even if it is otherwise valid.
+        project
+            .preview_prepared_create(&prepared)
+            .map_err(failure)?;
+        return Err(reason);
+    }
     let generation = project.generation();
     let created = project.apply_create(&prepared);
     if project.generation() != generation {

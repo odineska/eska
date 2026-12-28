@@ -14,8 +14,8 @@ use super::{
 use crate::project::{
     ProjectType,
     metadata_create::{
-        CORE, CreationError, CreationIdentity, CreationKind, MD, RegisterCreationSchema,
-        RegisterFieldSchema, XS,
+        CORE, CreateType, CreationError, CreationIdentity, CreationKind, MD,
+        RegisterCreationSchema, RegisterFieldSchema, XS,
     },
     metadata_edit::{EditError, snapshot, snapshot_digest, types},
     metadata_model::{MetadataKind, ObjectId},
@@ -403,11 +403,11 @@ fn configure_fields(fields: &mut [RegisterFieldSchema], context: Option<&Context
         capabilities.owner_kinds = vec![MetadataKind::AccumulationRegister];
         capabilities.kinds = vec![field.kind];
         capabilities.string_fixed_supported = false;
-        if field.kind == CreationKind::Attribute
-            && context.is_some_and(|ctx| {
-                ctx.attribute_profile == Some(DefinedTypeProfile::AccumulationDateAttribute220)
-            })
-        {
+        if field.kind == CreationKind::Attribute && !capabilities.primitive_types.is_empty() {
+            // Keep the original date choice first. Scalar attributes need no enum target.
+            capabilities
+                .primitive_types
+                .sort_by_key(|choice| !matches!(choice.default, CreateType::Date { .. }));
             continue;
         }
         capabilities.date_fractions = &[];
@@ -503,7 +503,7 @@ impl ProjectSession {
                 reason: "accumulation_attribute_dependencies",
             });
         }
-        // Hide the date choice as well as its request schema unless all dependencies
+        // Hide scalar choices as well as their request schema unless all dependencies
         // were reviewed. A protected owner never triggers these reads.
         for (kind, profile) in &mut profiles {
             if *kind == CreationKind::Attribute {

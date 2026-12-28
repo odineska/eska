@@ -1356,8 +1356,11 @@ printf '%s\n' '{"owner":"information-register:ИсторияЦен","allKinds":t
 доступны также `metadata.add_preview` по схеме `result.requestSchemas.add`
 из запроса с явным `kind`
 и `metadata.add_apply` с полным планом и `--allow-write`.
-Схема реквизита накопления разрешает одну ссылку на перечисление либо
-одну дату без времени для `Turnovers/Automatic` с `PriorDate`.
+Для реквизита накопления со ссылкой выберите один ID перечисления.
+У `Turnovers/Automatic` с одним `PriorDate` проверьте ветки `types.items.oneOf`.
+Передайте ровно один элемент в `types` — `{"kind":"date","fractions":"date"}`
+или `{"kind":"boolean"}`. Старая схема с единственным вариантом даты
+не разрешает Булево.
 [Условия профиля и снимки](metadata-creation.md#реквизит-регистра-накопления)
 одинаковы для Tools, CLI и RPC.
 Инструмент `metadata.create_preview` относится к другой

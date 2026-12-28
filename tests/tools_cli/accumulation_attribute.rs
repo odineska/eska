@@ -14,7 +14,8 @@ fn linked_schema<'a>(all: &'a Value, kind: &str) -> Option<&'a Value> {
     let fields = &schema["properties"]["request"]["properties"];
     let index = usize::try_from(option["typeSet"].as_u64()?).ok()?;
     let ids = result["typeSets"].get(index)?["referenceIds"].as_array()?;
-    let item = &fields["types"]["items"]["properties"];
+    let items = &fields["types"]["items"];
+    let item = &items["properties"];
     (schema["properties"]["schemaVersion"]["const"] == 1
         && fields["kind"]["const"] == kind
         && fields["owner"]["const"] == result["owner"].as_str()?
@@ -23,9 +24,12 @@ fn linked_schema<'a>(all: &'a Value, kind: &str) -> Option<&'a Value> {
             && item["object"]["enum"]
                 .as_array()
                 .is_some_and(|values| values == ids))
-            || (item["kind"]["const"] == "date"
-                && item["fractions"]["const"] == "date"
-                && ids.is_empty())))
+            || (items["oneOf"].as_array().is_some_and(|choices| {
+                choices.len() == 2
+                    && choices[0]["properties"]["kind"]["const"] == "date"
+                    && choices[0]["properties"]["fractions"]["const"] == "date"
+                    && choices[1]["properties"]["kind"]["const"] == "boolean"
+            }) && ids.is_empty())))
     .then_some(schema)
 }
 
@@ -44,10 +48,18 @@ fn one_register_discovery_builds_attribute_preview_in_either_locale() {
         let schema = linked_schema(&all, "attribute").unwrap();
         let properties = &schema["properties"];
         let fields = &properties["request"]["properties"];
-        let item = &fields["types"]["items"]["properties"];
+        let items = &fields["types"]["items"];
+        let item = if profile.is_primitive() {
+            &items["oneOf"][usize::from(profile.is_boolean())]["properties"]
+        } else {
+            &items["properties"]
+        };
         let member = if item["kind"]["const"] == "date" {
             assert!(item.get("object").is_none());
             json!({"kind":item["kind"]["const"],"fractions":item["fractions"]["const"]})
+        } else if item["kind"]["const"] == "boolean" {
+            assert_eq!(item.as_object().unwrap().len(), 1);
+            json!({"kind":item["kind"]["const"]})
         } else {
             assert_eq!(item["object"]["enum"], json!([sample::ENUM]));
             json!({"kind":item["kind"]["const"],"object":item["object"]["enum"][0]})
@@ -80,7 +92,7 @@ fn one_register_discovery_builds_attribute_preview_in_either_locale() {
         }
         all
     };
-    for profile in [&PROFILES[1], &PROFILES[3]] {
+    for profile in [&PROFILES[1], &PROFILES[3], &PROFILES[4]] {
         assert_eq!(run(profile, "ru"), run(profile, "en"));
     }
 }
@@ -213,7 +225,7 @@ fn tools_accumulation_attribute_uses_the_first_typed_plan_on_all_native_profiles
             preview["result"]["prepared"]["identity"]["uuid"]
         );
         profile.assert_files(root, Some(&expected));
-        if profile.is_date() {
+        if profile.is_primitive() {
             let schema = discover("en", &full);
             assert!(linked_schema(&schema, "attribute").is_none());
             assert!(
@@ -240,7 +252,10 @@ fn reject_invalid_requests(
         let mut invalid = args.clone();
         invalid["request"]["request"]["types"] = types;
         let error = call(root, &["call", tool, "--lang", "en"], Some(&invalid), false);
-        if invalid["request"]["request"]["types"][0]["kind"] != "typeSet" {
+        if sample::invalid_wire_types(&invalid["request"]["request"]["types"]) {
+            assert_eq!(error["error"]["kind"], "creation_input_invalid");
+            assert_eq!(error["error"]["details"]["reason"], "invalid_request");
+        } else {
             assert_eq!(error["error"]["kind"], "creation_invalid");
         }
         assert_eq!(

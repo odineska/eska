@@ -403,7 +403,7 @@ fn property_diagnostics_preserve_rpc_envelopes_and_reject_without_writes_or_even
                         "allowPropertyEdits":writable
                     }),
                 );
-                assert_eq!(hello["apiVersion"], json!({"major":1,"minor":136}));
+                assert_eq!(hello["apiVersion"], json!({"major":1,"minor":137}));
                 assert_eq!(hello["capabilities"]["propertyEditing"], writable);
                 let session = client.request(
                     "workspace/open",

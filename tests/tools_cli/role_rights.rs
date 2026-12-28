@@ -130,7 +130,7 @@ fn expected_pre_role_tools() -> (String, Value) {
         ),
         (
             "Preview a new accumulation register dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one reference ID offered by that dimension's schema.",
-            "Preview an accumulation register dimension or attribute (one reference or a date with fractions=date), or a qualified string or number in a catalog or document owned by the configuration, including a column in an existing tabular section. Pass the full schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Follow requestSchemas.add and supply every qualifier.",
+            "Preview an accumulation register dimension or attribute (one reference, date with fractions=date, or boolean without qualifiers as offered by the schema), or a qualified string or number in a catalog or document owned by the configuration, including a column in an existing tabular section. Pass the full schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Follow requestSchemas.add and supply every qualifier.",
         ),
         (
             "Add an accumulation register dimension in the same project",

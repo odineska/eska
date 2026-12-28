@@ -433,7 +433,7 @@ eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
 | Регистр | Блокировки | Реквизиты до добавления | Новый тип | Место вставки |
 | --- | --- | --- | --- | --- |
 | Turnovers | Automatic | Нет | EnumRef | После ресурса |
-| Turnovers | Automatic | Один `PriorDate` без времени | Date | После `PriorDate` |
+| Turnovers | Automatic | Один `PriorDate` без времени | Date или Boolean | После `PriorDate` |
 | Balance | Managed | Один `PriorState` с тем же EnumRef | EnumRef | После `PriorState` |
 | Turnovers | Managed | Один `PriorState` с тем же EnumRef | EnumRef | После `PriorState` |
 
@@ -464,13 +464,35 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 планирования. Меняется только дескриптор регистра. Загрузка в базу и проверка
 сохранности движений и итогов выполняются отдельно.
 
-В строке с `PriorDate` оба реквизита имеют тип `xs:dateTime` с
-`DateFractions=Date`, `Indexing=DontIndex` и `FillChecking=DontCheck`.
-Новый реквизит вставляется перед измерением. Время, дата со временем и
-составные типы недоступны. В схеме `references` пуст, а
-`capabilities.primitiveTypes` содержит только дату. CLI берёт значение
-`date` из `default.fractions`, если опустить `--date-fractions`. В JSON
-передайте `"types":[{"kind":"date","fractions":"date"}]` с явной точностью.
+В строке с `PriorDate` выберите **один** вариант из
+`capabilities.primitiveTypes`. Список `references` пуст. Оба варианта
+вставляют один реквизит после `PriorDate` перед измерением. После вставки
+ещё один реквизит по этому профилю добавить нельзя.
+CLI и Tools предлагают оба типа. В RPC для Булево нужен согласованный
+[API 1.137](ide-protocol.md#api-1137-булево-в-реквизите-регистра-накопления).
+
+| Новый тип | Элемент массива `types` | XML внутри `Type` |
+| --- | --- | --- |
+| Дата без времени | `{"kind":"date","fractions":"date"}` | `xs:dateTime` с `DateFractions=Date` |
+| Булево | `{"kind":"boolean"}` | Только `<v8:Type>xs:boolean</v8:Type>` |
+
+Для даты CLI берёт `date` из `default.fractions`, если опустить
+`--date-fractions`. В JSON точность обязательна. У Булево нет квалификаторов.
+Время, дата со временем и составные типы недоступны.
+
+Пример для Булево на исходном регистре с одним `PriorDate`.
+
+```sh
+eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
+  --name ProbeBoolean --type boolean --dry-run --no-input --format json > boolean-plan.json
+```
+
+После проверки примените именно этот ответ один раз командой
+`eska metadata add --plan boolean-plan.json --no-input --format json`.
+[Ручной контроль Булево](metadata-coverage.md#реквизит-регистра-накопления-типа-булево)
+пройден. Загрузка результата ESKA в 1С и приёмка в Explorer предстоят отдельно.
+
+Пример для даты на том же исходном регистре.
 
 ```sh
 eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
@@ -480,7 +502,7 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 
 После проверки примените тот же план командой
 `eska metadata add --plan date-attribute-plan.json --no-input --format json`.
-Для даты доступны CLI, Tools, RPC и Explorer. Нативная проверка описана
+Для даты ранее проверялись CLI, Tools, RPC и Explorer. Нативная проверка описана
 в [матрице покрытия](metadata-coverage.md#реквизит-регистра-накопления-типа-дата).
 
 У существующего реквизита можно [изменить в XML](metadata-editing.md#поддерживаемая-область)
@@ -496,7 +518,7 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 затем в `metadata.add_apply --allow-write` весь ответ preview в поле `plan`.
 Снимки включают каталог проекта и владельца. Для ссылки `referenceSnapshots`
 содержит корень, оба документа, справочник измерения и выбранное перечисление.
-Для даты в `referenceSnapshots` входят только корень конфигурации, оба
+Для даты и Булево в `referenceSnapshots` входят только корень конфигурации, оба
 документа-регистратора и справочник измерения.
 
 ## Виды полей регистра за один запрос

@@ -90,7 +90,9 @@ fn accumulation_attribute_preserves_the_first_plan_and_exact_native_bytes_on_all
             profile.name(),
             "--type",
         ];
-        if profile.is_date() {
+        if profile.is_boolean() {
+            flags.push("boolean");
+        } else if profile.is_date() {
             flags.extend(["date", "--date-fractions", "date"]);
         } else {
             flags.extend(["reference", "--reference", ENUM]);
@@ -110,7 +112,7 @@ fn accumulation_attribute_preserves_the_first_plan_and_exact_native_bytes_on_all
             saved["result"]["prepared"]["identity"]["uuid"]
         );
         profile.assert_files(&stand.0, Some(&expected));
-        if profile.is_date() {
+        if profile.is_primitive() {
             let schema = json_output(&stand, "en", &all(profile), None, true);
             assert!(
                 !schema["result"]["availableKinds"]
@@ -169,7 +171,10 @@ fn accumulation_attribute_accepts_only_the_offered_type_and_no_unreviewed_settin
             invalid["request"]["types"] = types;
             for args in [PREVIEW, DIRECT] {
                 let error = json_output(&stand, "en", args, Some(&invalid), false);
-                if invalid["request"]["types"][0]["kind"] != "typeSet" {
+                if sample::invalid_wire_types(&invalid["request"]["types"]) {
+                    assert_eq!(error["error"]["kind"], "creation_input_invalid");
+                    assert_eq!(error["error"]["details"]["reason"], "invalid_request");
+                } else {
                     assert_eq!(error["error"]["kind"], "creation_invalid");
                 }
                 assert_eq!(
@@ -202,7 +207,7 @@ fn accumulation_attribute_accepts_only_the_offered_type_and_no_unreviewed_settin
         if profile.offset != 4168 {
             structural.push(json!({
                 "operation":"copy","name":profile.name(),"parent":profile.owner,
-                "source":format!("{}/attribute:{}", profile.owner, if profile.is_date() { "PriorDate" } else { "PriorState" })
+                "source":format!("{}/attribute:{}", profile.owner, if profile.is_primitive() { "PriorDate" } else { "PriorState" })
             }));
         }
         for request in structural {
@@ -371,7 +376,7 @@ fn accumulation_attribute_does_not_cross_native_profile_boundaries_or_replace_re
             );
             json_output(&stand, "ru", APPLY, Some(&saved), false);
         });
-        if !profile.is_date() {
+        if !profile.is_primitive() {
             // Value text is part of the reviewed target bytes.
             let path = stand.0.join(ENUM_FILE);
             let original = fs::read_to_string(&path).unwrap();
@@ -389,7 +394,7 @@ fn accumulation_attribute_does_not_cross_native_profile_boundaries_or_replace_re
 #[test]
 fn accumulation_attribute_rechecks_each_dependency_lease_and_owner_permissions() {
     use eska_project_core::project::source_lock::SourceLease;
-    for profile in [&PROFILES[0], &PROFILES[3]] {
+    for profile in [&PROFILES[0], &PROFILES[3], &PROFILES[4]] {
         let stand = fixture(profile);
         let saved = first_plan(profile, &stand);
         for (_, file) in profile.dependencies() {
@@ -415,7 +420,7 @@ fn accumulation_attribute_rechecks_each_dependency_lease_and_owner_permissions()
 #[cfg(unix)]
 #[test]
 fn accumulation_attribute_requires_original_paths_even_for_identical_bytes() {
-    for profile in [&PROFILES[0], &PROFILES[3]] {
+    for profile in [&PROFILES[0], &PROFILES[3], &PROFILES[4]] {
         let stand = fixture(profile);
         let saved = first_plan(profile, &stand);
         let input = profile.request(&saved["result"]["snapshot"]);

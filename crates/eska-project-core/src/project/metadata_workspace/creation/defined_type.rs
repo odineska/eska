@@ -89,7 +89,7 @@ pub(super) enum DefinedTypeProfile {
     AccumulationResource220,
     AccumulationDimension220,
     AccumulationAttribute220,
-    AccumulationDateAttribute220,
+    AccumulationPriorDateAttribute220,
     RegisterResource220,
     DirectRegisterResource220,
     RecorderResource220(RecorderPeriod, bool),
@@ -146,7 +146,7 @@ pub(super) enum RecorderPeriod {
 impl DefinedTypeProfile {
     const fn date_choices(self) -> &'static [DateFractions] {
         match self {
-            Self::AccumulationDateAttribute220 => &[DateFractions::Date],
+            Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
             Self::PeriodicAttribute220(types) => types.dates,
             _ => &[],
         }
@@ -225,7 +225,10 @@ impl DefinedTypeProfile {
         let full = self.has_full_primitive_set();
         let resource = self.direct_periodic_resource();
         match value {
-            CreateType::Boolean {} | CreateType::Number { .. } => full || resource,
+            CreateType::Boolean {} => {
+                full || resource || self == Self::AccumulationPriorDateAttribute220
+            }
+            CreateType::Number { .. } => full || resource,
             CreateType::String { fixed, .. } => full || (!*fixed && resource),
             CreateType::Date { .. } => full || self.direct_recorder_resource(),
             _ => false,
@@ -280,7 +283,7 @@ impl DefinedTypeProfile {
             Self::AccumulationResource220
                 | Self::AccumulationDimension220
                 | Self::AccumulationAttribute220
-                | Self::AccumulationDateAttribute220
+                | Self::AccumulationPriorDateAttribute220
                 | Self::DirectRecorderDimension220
                 | Self::PeriodicAttribute220(PeriodicAttributeTypes {
                     named_catalog_pair: false,
@@ -407,7 +410,7 @@ impl DefinedTypeProfile {
             self,
             Self::AccumulationDimension220
                 | Self::AccumulationAttribute220
-                | Self::AccumulationDateAttribute220
+                | Self::AccumulationPriorDateAttribute220
         )
     }
 
@@ -417,7 +420,7 @@ impl DefinedTypeProfile {
             | Self::AccumulationResource220
             | Self::AccumulationDimension220
             | Self::AccumulationAttribute220
-            | Self::AccumulationDateAttribute220
+            | Self::AccumulationPriorDateAttribute220
             | Self::RegisterResource220
             | Self::DirectRegisterResource220
             | Self::RecorderResource220(..)
@@ -732,7 +735,7 @@ impl ProjectSession {
                 (
                     Some(
                         DefinedTypeProfile::AccumulationResource220
-                        | DefinedTypeProfile::AccumulationDateAttribute220,
+                        | DefinedTypeProfile::AccumulationPriorDateAttribute220,
                     ),
                     _,
                 )
@@ -1463,7 +1466,7 @@ fn reference_members<'a>(
         DefinedTypeProfile::AccumulationResource220
         | DefinedTypeProfile::AccumulationDimension220
         | DefinedTypeProfile::AccumulationAttribute220
-        | DefinedTypeProfile::AccumulationDateAttribute220
+        | DefinedTypeProfile::AccumulationPriorDateAttribute220
         | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
             named_catalog_pair: false,
@@ -1845,7 +1848,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::AccumulationResource220
         | DefinedTypeProfile::AccumulationDimension220
         | DefinedTypeProfile::AccumulationAttribute220
-        | DefinedTypeProfile::AccumulationDateAttribute220
+        | DefinedTypeProfile::AccumulationPriorDateAttribute220
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::IndependentRegisterResource222

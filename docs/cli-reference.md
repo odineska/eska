@@ -153,10 +153,12 @@ Tools возвращает `invalid_backend_response`, при превышени
 схема `result.requestSchemas.add`, задайте одну строку или одно число
 со [всеми квалификаторами](metadata-creation.md#строка-или-число-через-tools).
 Для нового измерения или [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления)
-укажите `kind` и проверьте наличие `result.requestSchemas.add`. Для даты без
-времени в профиле `Turnovers/Automatic` с `PriorDate` передайте в `types`
-массив `[{"kind":"date","fractions":"date"}]`. В CLI ему соответствуют
-`--type date --date-fractions date`.
+укажите `kind` и проверьте наличие `result.requestSchemas.add`.
+Для реквизита `Turnovers/Automatic` с одним `PriorDate` выберите один
+предложенный тип. Для даты без времени передайте в `types` массив
+`[{"kind":"date","fractions":"date"}]` (CLI `--type date --date-fractions date`).
+Для Булево передайте `[{"kind":"boolean"}]` (CLI `--type boolean`).
+Квалификаторы у Булево запрещены.
 Для остальных дочерних элементов используйте
 `metadata add` в CLI. Команды `copy` и `delete` также доступны через CLI. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
 

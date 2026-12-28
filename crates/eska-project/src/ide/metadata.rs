@@ -938,7 +938,7 @@ fn metadata_request(
         "metadata/creationSchema" | "metadata/previewCreate" => {
             super::creation::query(labels, project, method, args, minor)
         }
-        "metadata/create" => super::creation::apply(session, state, project, args, events),
+        "metadata/create" => super::creation::apply(session, state, project, args, minor, events),
         "metadata/objectSchema"
         | "metadata/documentFormWizard"
         | "metadata/previewObject"

@@ -65,21 +65,18 @@ fn accumulation_attribute_enum_only_accepts_the_three_complete_rows() {
 }
 
 #[test]
-fn accumulation_attribute_date_requires_the_exact_prior_and_mode() {
-    let date = DefinedTypeProfile::AccumulationDateAttribute220;
-    assert!(attribute_profile(DATE) == Some(date));
-    assert_eq!(date.direct_reference_kinds(), []);
-    assert!(!date.has_named_types());
-    for fractions in [
-        DateFractions::Date,
-        DateFractions::DateTime,
-        DateFractions::Time,
+fn accumulation_attribute_scalars_require_the_exact_prior_date_and_mode() {
+    let profile = DefinedTypeProfile::AccumulationPriorDateAttribute220;
+    assert!(attribute_profile(DATE) == Some(profile));
+    assert_eq!(profile.direct_reference_kinds(), []);
+    assert!(!profile.has_named_types());
+    for value in [
+        CreateType::Date {
+            fractions: DateFractions::Date,
+        },
+        CreateType::Boolean {},
     ] {
-        let value = CreateType::Date { fractions };
-        assert_eq!(
-            date.supports_register_primitive(&value),
-            fractions == DateFractions::Date
-        );
+        assert!(profile.supports_register_primitive(&value));
         for other in [
             DefinedTypeProfile::AccumulationAttribute220,
             DefinedTypeProfile::AccumulationDimension220,
@@ -88,12 +85,33 @@ fn accumulation_attribute_date_requires_the_exact_prior_and_mode() {
             assert!(!other.supports_register_primitive(&value));
         }
     }
-    assert!(
-        attribute_profile(fixture!(
-            "accumulation-attribute/Turnovers-Automatic-Date.v2.xml"
-        ))
-        .is_none()
-    );
+    for value in [
+        CreateType::Date {
+            fractions: DateFractions::Time,
+        },
+        CreateType::Date {
+            fractions: DateFractions::DateTime,
+        },
+        CreateType::Number {
+            digits: 10,
+            fraction_digits: 0,
+            non_negative: false,
+        },
+        CreateType::String {
+            length: 10,
+            fixed: false,
+        },
+        CreateType::Uuid {},
+        CreateType::ValueStorage {},
+    ] {
+        assert!(!profile.supports_register_primitive(&value));
+    }
+    for output in [
+        fixture!("accumulation-attribute/Turnovers-Automatic-Date.v2.xml"),
+        fixture!("accumulation-attribute/Turnovers-Automatic-Boolean.v2.xml"),
+    ] {
+        assert!(attribute_profile(output).is_none());
+    }
     for (from, to) in [
         (
             ">Automatic</DataLockControlMode>",
@@ -362,7 +380,33 @@ fn request(owner: &str, enumeration: &str) -> CreateRequest {
 }
 
 #[test]
-fn accumulation_attribute_date_pins_the_key_and_both_recorders_without_an_enum() {
+fn accumulation_attribute_scalars_pin_the_key_and_both_recorders_without_an_enum() {
+    for (name, ty, native, uuid) in [
+        (
+            "ProbeDate",
+            CreateType::Date {
+                fractions: DateFractions::Date,
+            },
+            fixture!("accumulation-attribute/Turnovers-Automatic-Date.v2.xml"),
+            "0ddcc120-7334-4ba0-be66-01ac024ac850",
+        ),
+        (
+            "ProbeBoolean",
+            CreateType::Boolean {},
+            fixture!("accumulation-attribute/Turnovers-Automatic-Boolean.v2.xml"),
+            "9af22e38-becb-4d43-978d-41f20e06e247",
+        ),
+    ] {
+        let input = CreateRequest {
+            name: name.into(),
+            types: vec![ty],
+            ..request(DATE, ENUM)
+        };
+        check_scalar_sources(&input, native, uuid);
+    }
+}
+
+fn check_scalar_sources(input: &CreateRequest, native: &str, uuid: &str) {
     let stand = Stand::new();
     let path = "AccumulationRegisters/F_AccumTurnovers.xml";
     stand.write(path, DATE);
@@ -377,18 +421,8 @@ fn accumulation_attribute_date_pins_the_key_and_both_recorders_without_an_enum()
     assert_eq!(field.capabilities.date_fractions, &[DateFractions::Date]);
     let mut workspace = MetadataWorkspace::open(&stand.0, &[], false).unwrap();
     let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
-    let input = CreateRequest {
-        name: "ProbeDate".into(),
-        types: vec![CreateType::Date {
-            fractions: DateFractions::Date,
-        }],
-        ..request(DATE, ENUM)
-    };
-    let plan = session.preview_create(&input).unwrap();
-    let expected = fixture!("accumulation-attribute/Turnovers-Automatic-Date.v2.xml").replace(
-        "0ddcc120-7334-4ba0-be66-01ac024ac850",
-        &plan.prepared.identity.uuid,
-    );
+    let plan = session.preview_create(input).unwrap();
+    let expected = native.replace(uuid, &plan.prepared.identity.uuid);
     assert_eq!(plan.output(), expected);
     assert_eq!(plan.prepared.reference_snapshots.len(), 4);
     for (file, from, to) in [
@@ -437,7 +471,7 @@ fn accumulation_attribute_date_pins_the_key_and_both_recorders_without_an_enum()
         let field = &schema.fields[0];
         assert!(!field.writable && field.capabilities.primitive_types.is_empty());
         assert_eq!(field.capabilities.date_fractions, []);
-        assert!(session.preview_create(&input).is_err());
+        assert!(session.preview_create(input).is_err());
         assert!(session.apply_create(&plan.prepared).is_err());
         assert_eq!(fs::read_to_string(&file_path).unwrap(), changed);
         stand.write(file, &original);
@@ -542,27 +576,40 @@ fn accumulation_attribute_rejects_rebound_dependency_uuid_collisions() {
 
 #[test]
 fn accumulation_attribute_rechecks_recorder_bytes_after_review_under_lease() {
-    let stand = Stand::new();
-    let mut workspace = MetadataWorkspace::open(&stand.0, &[], false).unwrap();
-    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
-    let plan = session.preview_create(&request(TURNOVERS, ENUM)).unwrap();
-    let recorder = "Documents/F_RecorderTwo.xml";
-    let file = stand.0.join("src").join(recorder);
-    let changed = format!("{}\n", fs::read_to_string(&file).unwrap());
-    // Preserve membership and change only the bytes between reconstruction and leasing.
-    let result = session.apply_create_checked(&plan.prepared, |_| {
-        stand.write(recorder, &changed);
-        true
-    });
-    assert!(matches!(
-        result,
-        Err(CreationError::Edit(EditError::Conflict))
-    ));
-    assert_eq!(fs::read_to_string(file).unwrap(), changed);
-    assert_eq!(
-        fs::read_to_string(stand.0.join("src").join(&plan.path)).unwrap(),
-        TURNOVERS
-    );
+    for (owner, input) in [
+        (TURNOVERS, request(TURNOVERS, ENUM)),
+        (
+            DATE,
+            CreateRequest {
+                name: "ProbeBoolean".into(),
+                types: vec![CreateType::Boolean {}],
+                ..request(DATE, ENUM)
+            },
+        ),
+    ] {
+        let stand = Stand::new();
+        stand.write("AccumulationRegisters/F_AccumTurnovers.xml", owner);
+        let mut workspace = MetadataWorkspace::open(&stand.0, &[], false).unwrap();
+        let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let plan = session.preview_create(&input).unwrap();
+        let recorder = "Documents/F_RecorderTwo.xml";
+        let file = stand.0.join("src").join(recorder);
+        let changed = format!("{}\n", fs::read_to_string(&file).unwrap());
+        // Preserve membership and change only the bytes between reconstruction and leasing.
+        let result = session.apply_create_checked(&plan.prepared, |_| {
+            stand.write(recorder, &changed);
+            true
+        });
+        assert!(matches!(
+            result,
+            Err(CreationError::Edit(EditError::Conflict))
+        ));
+        assert_eq!(fs::read_to_string(file).unwrap(), changed);
+        assert_eq!(
+            fs::read_to_string(stand.0.join("src").join(&plan.path)).unwrap(),
+            owner
+        );
+    }
 }
 
 #[test]

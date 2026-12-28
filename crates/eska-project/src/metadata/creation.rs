@@ -88,7 +88,7 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
                     .ok_or_else(|| arguments::required(&["owner"]))?,
             )?;
             if args.all_kinds {
-                return shared::register_schema(&labels, project, &id);
+                return shared::register_schema(&labels, project, &id, crate::ide::API_MINOR);
             }
             shared::schema_for(
                 &labels,

@@ -31,7 +31,7 @@ impl Prior<'_> {
     pub(super) const fn profile(self) -> DefinedTypeProfile {
         match self {
             Self::None | Self::State(_) => DefinedTypeProfile::AccumulationAttribute220,
-            Self::Date => DefinedTypeProfile::AccumulationDateAttribute220,
+            Self::Date => DefinedTypeProfile::AccumulationPriorDateAttribute220,
         }
     }
 
