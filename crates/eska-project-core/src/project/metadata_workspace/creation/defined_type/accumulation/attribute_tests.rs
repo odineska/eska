@@ -20,6 +20,11 @@ const TURNOVERS: &str = fixture!("accumulation-attribute/Turnovers-Managed.v1.xm
 const BALANCE: &str = fixture!("accumulation-attribute/Balance-Managed.v1.xml");
 const ENUM: &str = "СостоянияПроверки";
 const REGISTER: &str = "F_AccumTurnovers";
+const NUMBER: CreateType = CreateType::Number {
+    digits: 15,
+    fraction_digits: 2,
+    non_negative: false,
+};
 
 fn attribute_profile(xml: &str) -> Option<DefinedTypeProfile> {
     let doc = roxmltree::Document::parse(xml).unwrap();
@@ -109,6 +114,7 @@ fn accumulation_attribute_scalars_require_the_exact_prior_date_and_mode() {
     for output in [
         fixture!("accumulation-attribute/Turnovers-Automatic-Date.v2.xml"),
         fixture!("accumulation-attribute/Turnovers-Automatic-Boolean.v2.xml"),
+        fixture!("accumulation-attribute/Turnovers-Automatic-Number.v2.xml"),
     ] {
         assert!(attribute_profile(output).is_none());
     }
@@ -418,6 +424,12 @@ fn accumulation_attribute_scalars_pin_the_key_and_both_recorders_without_an_enum
             fixture!("accumulation-attribute/Turnovers-Automatic-Boolean.v2.xml"),
             "9af22e38-becb-4d43-978d-41f20e06e247",
         ),
+        (
+            "ProbeNumber",
+            NUMBER,
+            fixture!("accumulation-attribute/Turnovers-Automatic-Number.v2.xml"),
+            "6fd4e158-862c-4e0d-8752-fd379cc3efbd",
+        ),
     ] {
         let input = CreateRequest {
             name: name.into(),
@@ -448,6 +460,7 @@ fn check_scalar_sources(input: &CreateRequest, native: &str, uuid: &str) {
     assert_eq!(plan.output(), expected);
     assert_eq!(plan.prepared.reference_snapshots.len(), 4);
     for (file, from, to) in [
+        ("Configuration.xml", "version=\"2.20\"", "version=\"2.22\""),
         (
             "Configuration.xml",
             "<Document>F_RecorderTwo</Document>",
@@ -492,6 +505,7 @@ fn check_scalar_sources(input: &CreateRequest, native: &str, uuid: &str) {
         let (schema, _) = stand.discover(&[CreationKind::Attribute]);
         let field = &schema.fields[0];
         assert!(!field.writable && field.capabilities.primitive_types.is_empty());
+        assert_eq!(field.capabilities.number_qualifiers, []);
         assert_eq!(field.capabilities.date_fractions, []);
         assert!(session.preview_create(input).is_err());
         assert!(session.apply_create(&plan.prepared).is_err());
@@ -608,6 +622,14 @@ fn accumulation_attribute_rechecks_recorder_bytes_after_review_under_lease() {
             CreateRequest {
                 name: "ProbeBoolean".into(),
                 types: vec![CreateType::Boolean {}],
+                ..request(DATE, ENUM)
+            },
+        ),
+        (
+            DATE,
+            CreateRequest {
+                name: "ProbeNumber".into(),
+                types: vec![NUMBER],
                 ..request(DATE, ENUM)
             },
         ),

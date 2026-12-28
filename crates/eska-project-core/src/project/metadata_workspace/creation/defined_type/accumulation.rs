@@ -403,10 +403,14 @@ fn configure_fields(fields: &mut [RegisterFieldSchema], context: Option<&Context
         capabilities.kinds = vec![field.kind];
         capabilities.string_fixed_supported = false;
         if field.kind == CreationKind::Attribute && !capabilities.primitive_types.is_empty() {
-            // Keep the original date choice first. Scalar attributes need no enum target.
+            // Preserve the existing picker order when appending a new scalar.
             capabilities
                 .primitive_types
-                .sort_by_key(|choice| !matches!(choice.default, CreateType::Date { .. }));
+                .sort_by_key(|choice| match choice.default {
+                    CreateType::Date { .. } => 0,
+                    CreateType::Boolean {} => 1,
+                    _ => 2,
+                });
             continue;
         }
         capabilities.date_fractions = &[];

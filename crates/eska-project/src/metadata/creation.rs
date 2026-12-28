@@ -190,8 +190,11 @@ fn add(
             ],
         )?;
         qualified = take_qualified_route(&mut value, "request", args.dry_run)?;
-        let input: InputRequest =
-            serde_json::from_value(value).map_err(|_| input_error("input", "invalid_request"))?;
+        let input = InputRequest::deserialize(&value)
+            .map_err(|_| input_error("input", "invalid_request"))?;
+        if !shared::explicit_number_sign(&input.request, &value["request"]) {
+            return Err(input_error("input", "invalid_request"));
+        }
         if input.schema_version != 1 {
             return Err(input_error("schemaVersion", "unsupported_version"));
         }

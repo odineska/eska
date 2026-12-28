@@ -438,7 +438,7 @@ eska metadata add dimension --owner 'accumulation-register:F_AccumBalance' \
 | Регистр | Блокировки | Реквизиты до добавления | Новый тип | Место вставки |
 | --- | --- | --- | --- | --- |
 | Turnovers | Automatic | Нет | EnumRef | После ресурса |
-| Turnovers | Automatic | Один `PriorDate` без времени | Date или Boolean | После `PriorDate` |
+| Turnovers | Automatic | Один `PriorDate` без времени | Date, Boolean или Number(15,2,Any) | После `PriorDate` |
 | Balance | Managed | Один `PriorState` с тем же EnumRef | EnumRef | После `PriorState` |
 | Turnovers | Managed | Один `PriorState` с тем же EnumRef | EnumRef | После `PriorState` |
 
@@ -470,20 +470,36 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 сохранности движений и итогов выполняются отдельно.
 
 В строке с `PriorDate` выберите **один** вариант из
-`capabilities.primitiveTypes`. Список `references` пуст. Оба варианта
-вставляют один реквизит после `PriorDate` перед измерением. После вставки
+`capabilities.primitiveTypes`. Список `references` пуст. Новый реквизит
+вставляется после `PriorDate` перед измерением. После вставки
 ещё один реквизит по этому профилю добавить нельзя.
-CLI и Tools предлагают оба типа. В RPC для Булево нужен согласованный
-[API 1.137](ide-protocol.md#api-1137-булево-в-реквизите-регистра-накопления).
+CLI и Tools предлагают три типа. В RPC Булево доступно с
+[API 1.137](ide-protocol.md#api-1137-булево-в-реквизите-регистра-накопления),
+Число с [API 1.138](ide-protocol.md#api-1138-число-в-реквизите-регистра-накопления).
 
 | Новый тип | Элемент массива `types` | XML внутри `Type` |
 | --- | --- | --- |
 | Дата без времени | `{"kind":"date","fractions":"date"}` | `xs:dateTime` с `DateFractions=Date` |
 | Булево | `{"kind":"boolean"}` | Только `<v8:Type>xs:boolean</v8:Type>` |
+| Число | `{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}` | `xs:decimal` с `Digits=15`, `FractionDigits=2`, `AllowedSign=Any` |
 
 Для даты CLI берёт `date` из `default.fractions`, если опустить
 `--date-fractions`. В JSON точность обязательна. У Булево нет квалификаторов.
 Время, дата со временем и составные типы недоступны.
+
+Для Числа CLI берёт из схемы 15 цифр, из них две после запятой.
+В JSON передайте все три квалификатора, включая `nonNegative:false`.
+Другие точность, масштаб и ограничение знака недоступны.
+
+```sh
+eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
+  --name ProbeNumber --type number --digits 15 --fraction-digits 2 \
+  --dry-run --no-input --format json > number-plan.json
+```
+
+После проверки примените сохранённый ответ один раз командой
+`eska metadata add --plan number-plan.json --no-input --format json`.
+[Границы проверки Числа в 1С](metadata-coverage.md#реквизит-регистра-накопления-типа-число).
 
 Пример для Булево на исходном регистре с одним `PriorDate`.
 
@@ -524,7 +540,7 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 затем в `metadata.add_apply --allow-write` весь ответ preview в поле `plan`.
 Снимки включают каталог проекта и владельца. Для ссылки `referenceSnapshots`
 содержит корень, оба документа, справочник измерения и выбранное перечисление.
-Для даты и Булево в `referenceSnapshots` входят только корень конфигурации, оба
+Для даты, Булево и Числа в `referenceSnapshots` входят только корень конфигурации, оба
 документа-регистратора и справочник измерения.
 
 ## Виды полей регистра за один запрос

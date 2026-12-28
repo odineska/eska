@@ -25,10 +25,11 @@ fn linked_schema<'a>(all: &'a Value, kind: &str) -> Option<&'a Value> {
                 .as_array()
                 .is_some_and(|values| values == ids))
             || (items["oneOf"].as_array().is_some_and(|choices| {
-                choices.len() == 2
+                choices.len() == 3
                     && choices[0]["properties"]["kind"]["const"] == "date"
                     && choices[0]["properties"]["fractions"]["const"] == "date"
                     && choices[1]["properties"]["kind"]["const"] == "boolean"
+                    && choices[2]["properties"]["kind"]["const"] == "number"
             }) && ids.is_empty())))
     .then_some(schema)
 }
@@ -50,16 +51,23 @@ fn one_register_discovery_builds_attribute_preview_in_either_locale() {
         let fields = &properties["request"]["properties"];
         let items = &fields["types"]["items"];
         let item = if profile.is_primitive() {
-            &items["oneOf"][usize::from(profile.is_boolean())]["properties"]
+            let index = if profile.is_number() {
+                2
+            } else {
+                usize::from(profile.is_boolean())
+            };
+            &items["oneOf"][index]["properties"]
         } else {
             &items["properties"]
         };
-        let member = if item["kind"]["const"] == "date" {
-            assert!(item.get("object").is_none());
-            json!({"kind":item["kind"]["const"],"fractions":item["fractions"]["const"]})
-        } else if item["kind"]["const"] == "boolean" {
-            assert_eq!(item.as_object().unwrap().len(), 1);
-            json!({"kind":item["kind"]["const"]})
+        let member = if profile.is_primitive() {
+            Value::Object(
+                item.as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value["const"].clone()))
+                    .collect(),
+            )
         } else {
             assert_eq!(item["object"]["enum"], json!([sample::ENUM]));
             json!({"kind":item["kind"]["const"],"object":item["object"]["enum"][0]})
@@ -92,7 +100,7 @@ fn one_register_discovery_builds_attribute_preview_in_either_locale() {
         }
         all
     };
-    for profile in [&PROFILES[1], &PROFILES[3], &PROFILES[4]] {
+    for profile in [&PROFILES[1], &PROFILES[3], &PROFILES[4], &PROFILES[5]] {
         assert_eq!(run(profile, "ru"), run(profile, "en"));
     }
 }

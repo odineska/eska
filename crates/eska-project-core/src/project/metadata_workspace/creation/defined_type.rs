@@ -154,7 +154,9 @@ impl DefinedTypeProfile {
 
     const fn number_choices(self) -> &'static [NumberQualifiers] {
         match self {
-            Self::AccumulationResource220 => const { &[number(15, 2, false)] },
+            Self::AccumulationResource220 | Self::AccumulationPriorDateAttribute220 => {
+                const { &[number(15, 2, false)] }
+            }
             Self::PeriodicAttribute220(types) => types.numbers,
             _ => &[],
         }
@@ -199,7 +201,7 @@ impl DefinedTypeProfile {
         {
             return self.date_choices().contains(fractions);
         }
-        if self == Self::AccumulationResource220 {
+        if matches!(value, CreateType::Number { .. }) && !self.number_choices().is_empty() {
             return self
                 .number_choices()
                 .iter()
@@ -216,9 +218,6 @@ impl DefinedTypeProfile {
                     VariableString::Exact(expected) => *length == expected,
                 },
                 CreateType::Boolean {} => types.boolean,
-                CreateType::Number { .. } => {
-                    types.numbers.iter().any(|&q| CreateType::from(q) == *value)
-                }
                 _ => false,
             };
         }
@@ -2091,7 +2090,7 @@ mod tests {
     }
 
     #[test]
-    fn accumulation_resource_number_matrix_is_closed() {
+    fn accumulation_resource_and_prior_date_attribute_number_matrix_is_closed() {
         let profile = DefinedTypeProfile::AccumulationResource220;
         assert!(!profile.has_named_types());
         assert_eq!(profile.direct_reference_kinds(), []);
@@ -2103,14 +2102,17 @@ mod tests {
             CreateType::from(number(15, 2, false))
         );
         assert_eq!(caps.number_qualifiers, [number(15, 2, false)]);
+        let attribute = DefinedTypeProfile::AccumulationPriorDateAttribute220;
         for digits in 0..=38 {
             for fraction in 0..=digits {
                 for sign in [false, true] {
                     let value = CreateType::from(number(digits, fraction, sign));
-                    assert_eq!(
-                        profile.supports_register_primitive(&value),
-                        (digits, fraction, sign) == (15, 2, false)
-                    );
+                    for owner in [profile, attribute] {
+                        assert_eq!(
+                            owner.supports_register_primitive(&value),
+                            (digits, fraction, sign) == (15, 2, false)
+                        );
+                    }
                 }
             }
         }
