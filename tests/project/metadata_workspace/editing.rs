@@ -1104,6 +1104,87 @@ fn assert_decimal_type_fields(fields: &[crate::backend::project::metadata_edit::
 }
 
 #[test]
+fn document_column_digits_widening_preserves_scale_sign_and_neighboring_fields() {
+    use crate::backend::project::metadata_edit::Replacement;
+    let (directory, _, _, _) = editable_fixture("configuration");
+    let source = directory.0.join("src");
+    selector_file(
+        &source,
+        "Configuration.xml",
+        "Configuration",
+        "УчетЗаявок",
+        "",
+        "<Document>Заявка</Document>",
+    );
+    let xml = concat!(
+        "\u{feff}<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20' ",
+        "xmlns:v8='http://v8.1c.ru/8.1/data/core' xmlns:xs='http://www.w3.org/2001/XMLSchema'>\r\n",
+        "<Document uuid='84844445-cbe9-4d78-92e6-753f19b6344a'><Properties><Name>Заявка</Name></Properties><ChildObjects>\r\n",
+        "<TabularSection uuid='c2838ca0-9707-4571-8a0c-60d59220403e'><Properties><Name>Строки</Name></Properties><ChildObjects>\r\n",
+        "<Attribute uuid='6fa9b08a-89e2-437e-83c1-d8dff10bf0ce'><Properties><Name>СуммаСтроки</Name>\r\n",
+        "<Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers>\r\n",
+        "<v8:Digits>12</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign>\r\n",
+        "</v8:NumberQualifiers></Type><FillChecking>ShowError</FillChecking></Properties></Attribute>\r\n",
+        "<Attribute uuid='b38b9ed6-c513-4109-a6b5-bbf8f81f3363'><Properties><Name>ТолькоПоложительное</Name>\r\n",
+        "<Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers>\r\n",
+        "<v8:Digits>15</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Nonnegative</v8:AllowedSign>\r\n",
+        "</v8:NumberQualifiers></Type></Properties></Attribute>\r\n",
+        "</ChildObjects></TabularSection></ChildObjects></Document></MetaDataObject>\r\n",
+    );
+    let file = Path::new("Documents/Заявка.xml");
+    fs::create_dir(source.join("Documents")).unwrap();
+    fs::write(source.join(file), xml).unwrap();
+    let before = bytes(&source);
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let document = object(MetadataKind::Document, "Заявка", None);
+    let rows = object(MetadataKind::TabularSection, "Строки", Some(document));
+    let id = object(MetadataKind::Attribute, "СуммаСтроки", Some(rows));
+    let editing = project.property_editing(&id).unwrap().properties;
+    assert_decimal_type_fields(&editing.fields);
+    let digits = editing
+        .fields
+        .iter()
+        .find(|field| {
+            field.path.iter().map(|step| step.key.name.as_str()).eq([
+                "Type",
+                "NumberQualifiers",
+                "Digits",
+            ])
+        })
+        .unwrap();
+    assert_eq!(digits.value, "12");
+    let change = PropertyChange::Text { value: "15".into() };
+    let plan = project
+        .preview_property(&id, &editing.snapshot, None, &digits.path, &change)
+        .unwrap();
+    let start = xml.find("12</v8:Digits>").unwrap();
+    assert_eq!(plan.files().count(), 1);
+    assert_eq!(
+        plan.replacements(),
+        &[Replacement {
+            range: start..start + 2,
+            text: "15".into()
+        }]
+    );
+    let widened = xml.replace("<v8:Digits>12</v8:Digits>", "<v8:Digits>15</v8:Digits>");
+    assert_eq!(plan.output(), widened);
+    assert_eq!(bytes(&source), before);
+
+    project
+        .update_property(&id, &editing.snapshot, None, &digits.path, &change)
+        .unwrap();
+    let mut after = before.clone();
+    after.insert(file.into(), widened.into_bytes());
+    assert_eq!(bytes(&source), after);
+    for (undo, expected) in [(true, &before), (false, &after)] {
+        let snapshot = project.property_editing(&id).unwrap().properties.snapshot;
+        project.undo_property(&id, &snapshot, None, undo).unwrap();
+        assert_eq!(&bytes(&source), expected);
+    }
+}
+
+#[test]
 fn existing_attribute_type_uses_declared_choices_and_validates_qualifier_dependencies() {
     use crate::backend::project::metadata_edit::ScalarSchema;
     let (directory, _, _, root_path) = editable_fixture("configuration");
