@@ -490,7 +490,8 @@ eska metadata add attribute --owner 'accumulation-register:F_AccumTurnovers' \
 После проверки примените именно этот ответ один раз командой
 `eska metadata add --plan boolean-plan.json --no-input --format json`.
 [Ручной контроль Булево](metadata-coverage.md#реквизит-регистра-накопления-типа-булево)
-пройден. Загрузка результата ESKA в 1С и приёмка в Explorer предстоят отдельно.
+пройден, как и загрузка точного результата первого плана ESKA в 1С
+8.3.27.2342 и приёмка в VS Code на этом профиле.
 
 Пример для даты на том же исходном регистре.
 

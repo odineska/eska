@@ -14,7 +14,12 @@ SHA-256 её описи — `2d1d058fb274f3661d6897d0c601cf70ed3d1451d09c6cdf17f
 Ручной контроль подтверждён файлом `native-boolean-once/result.json`.
 SHA-256 описи `native-boolean-once/SHA256SUMS` —
 `959209db94ec225f652197ece11a0b8fb69e00927809785793abcf17cf7d0e35`.
-Точный результат ESKA в 1С пока не проверен.
+Точный результат первого плана ESKA с UUID `841f2df4-a86f-489b-b211-0dd576b655b9`
+загружен в 1С 8.3.27.2342; SHA-256 выгрузки входного XML v2 —
+`b15d824198a763276a1fe40b2650fe915e3be52d11f9053beab0661d2c9ab153`.
+SHA-256 описи `exact-boolean-once/SHA256SUMS` —
+`641a6b2f4a34a9db2249f1b08bf9086e159b01531a7275e401e11d73ccfd6ed9`.
+Проверено совпадение результата первого плана в финальном совместимом CLI.
 
 Файлы `*.v1.xml` взяты из `fixture/v1/src/AccumulationRegisters`,
 `*.v2.xml` — из обратной выгрузки `after/AccumulationRegisters` соответствующей
