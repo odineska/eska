@@ -303,17 +303,16 @@ pub(super) fn declarations(children: Node<'_, '_>) -> bool {
 
 // With exactly two declarations, the root and these two reviewed files
 // completely determine recorder membership. No unpinned scan can change it.
-pub(super) fn second_name<'a>(children: Node<'a, '_>, first: &str) -> Option<&'a str> {
+pub(super) fn recorder_names<'a>(children: Node<'a, '_>) -> Option<[&'a str; 2]> {
     let mut documents = children
         .children()
         .filter(|node| node.tag_name().name() == "Document");
     let a = documents.next()?;
     let b = documents.next()?;
-    let name = scalar(b)?;
+    let names = [scalar(a)?, scalar(b)?];
     (a.has_tag_name((MD, "Document"))
         && b.has_tag_name((MD, "Document"))
-        && scalar(a)? == first
-        && !same_name(first, name)
+        && !same_name(names[0], names[1])
         && documents.next().is_none())
-    .then_some(name)
+    .then_some(names)
 }

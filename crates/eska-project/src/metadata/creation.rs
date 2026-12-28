@@ -108,15 +108,16 @@ fn saved_plan(project: &mut ProjectSession, path: &Path, dry_run: bool) -> Resul
     let mut value = read_json(path)?;
     let qualified = take_qualified_route(&mut value, "plan", !dry_run)?;
     let (prepared, reviewed) = read_plan(value)?;
-    let root_dependency = prepared.project_snapshot.is_none()
-        && prepared
+    let exact_plan = prepared.project_snapshot.is_some()
+        || prepared
             .reference_snapshots
             .keys()
-            .any(|id| id.as_str().starts_with("configuration:"));
-    let owner = prepared.request.owner.as_str();
-    let indexed =
-        root_dependency && (owner.starts_with("document:") || owner.starts_with("catalog:"));
-    if !dry_run && (qualified || indexed) {
+            .any(|id| id.as_str().starts_with("configuration:"))
+        || reviewed["objectId"].as_str().is_some_and(|id| {
+            id.starts_with("accumulation-register:")
+                && (id.contains("/dimension:") || id.contains("/attribute:"))
+        });
+    if !dry_run && (qualified || exact_plan) {
         // Compare the complete result against the single reconstruction under the write guard.
         return project
             .apply_create_checked(&prepared, |plan| {
@@ -125,13 +126,7 @@ fn saved_plan(project: &mut ProjectSession, path: &Path, dry_run: bool) -> Resul
             .map(|result| shared::result(&result))
             .map_err(shared::failure);
     }
-    let exact_plan = root_dependency
-        || prepared.project_snapshot.is_some()
-        || reviewed["objectId"].as_str().is_some_and(|id| {
-            id.starts_with("accumulation-register:")
-                && (id.contains("/dimension:") || id.contains("/attribute:"))
-        });
-    if exact_plan || dry_run {
+    if dry_run {
         let rebuilt = project
             .preview_prepared_create(&prepared)
             .map(|plan| shared::plan(&plan))
@@ -139,9 +134,7 @@ fn saved_plan(project: &mut ProjectSession, path: &Path, dry_run: bool) -> Resul
         if exact_plan && rebuilt != reviewed {
             return Err(input_error("plan", "invalid_result"));
         }
-        if dry_run {
-            return Ok(rebuilt);
-        }
+        return Ok(rebuilt);
     }
     project
         .apply_create(&prepared)

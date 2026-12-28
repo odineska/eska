@@ -4,7 +4,7 @@ use super::*;
 use crate::project::{
     metadata_create::{CreateRequest, CreateType, DateFractions, kinds_for_owner},
     metadata_model::ProjectScope,
-    metadata_workspace::MetadataWorkspace,
+    metadata_workspace::{MetadataWorkspace, creation::tests::PLANS},
 };
 use std::{fs, path::PathBuf};
 
@@ -365,6 +365,28 @@ fn accumulation_attribute_shares_reads_and_skips_dependencies_when_locked() {
     }
 }
 
+#[test]
+fn accumulation_attribute_skips_recorder_reads_without_a_pair_of_declarations() {
+    let stand = Stand::new();
+    let (_, resource) = stand.discover(&[CreationKind::Resource]);
+    let config = fixture!("accumulation-dimension/Enum.Configuration.xml");
+    let first = "<Document>F_RecorderOne</Document>";
+    let extra = fixture!("accumulation-dimension/F_RecorderOne.xml")
+        .replace("F_RecorderOne", "Other")
+        .replace(">Allow</Posting>", ">Deny</Posting>");
+    stand.write("Documents/Other.xml", &extra);
+    for replacement in [String::new(), format!("<Document>Other</Document>{first}")] {
+        stand.write("Configuration.xml", &config.replace(first, &replacement));
+        let (single, reads) = stand.discover(&[CreationKind::Attribute]);
+        assert!(!single.fields[0].writable);
+        // The clean resource probe reads exactly one document in addition to the common files.
+        assert_eq!(reads + 1, resource);
+        let (all, _) = stand.discover(kinds_for_owner(MetadataKind::AccumulationRegister));
+        assert_eq!(all.fields.len(), 2);
+        assert!(all.fields.iter().all(|field| field.writable));
+    }
+}
+
 fn request(owner: &str, enumeration: &str) -> CreateRequest {
     CreateRequest {
         owner: ObjectId::from_parts(None, "accumulation-register", REGISTER),
@@ -480,11 +502,14 @@ fn check_scalar_sources(input: &CreateRequest, native: &str, uuid: &str) {
         fs::read_to_string(stand.0.join("src").join(path)).unwrap(),
         DATE
     );
+    PLANS.set(0);
+    let applied = session
+        .apply_create_checked(&plan.prepared, |fresh| fresh.output() == expected)
+        .unwrap();
+    assert_eq!(PLANS.get(), 1);
+    assert_eq!(applied.uuid, plan.prepared.identity.uuid);
     assert_eq!(
-        session
-            .preview_prepared_create(&plan.prepared)
-            .unwrap()
-            .output(),
+        fs::read_to_string(stand.0.join("src").join(path)).unwrap(),
         expected
     );
 }

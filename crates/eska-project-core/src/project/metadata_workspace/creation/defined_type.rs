@@ -1742,7 +1742,8 @@ fn accumulation_owner(item: Node<'_, '_>, name: &str) -> bool {
         return false;
     };
     let value = |key| one(properties, MD, key).and_then(scalar);
-    !has_borrowed_identity(properties)
+    !has_borrowed_identity(item)
+        && !has_borrowed_identity(properties)
         && value("Name") == Some(name)
         && value("RegisterType")
             .zip(value("DataLockControlMode"))
@@ -1801,8 +1802,8 @@ fn ownership_marker(namespace: Option<&str>, name: &str) -> bool {
     namespace == Some(MD) && matches!(name, "ObjectBelonging" | "ExtendedConfigurationObject")
 }
 
-fn has_borrowed_identity(properties: Node<'_, '_>) -> bool {
-    properties.children().any(|child| {
+fn has_borrowed_identity(node: Node<'_, '_>) -> bool {
+    node.children().any(|child| {
         let tag = child.tag_name();
         ownership_marker(tag.namespace(), tag.name())
     })

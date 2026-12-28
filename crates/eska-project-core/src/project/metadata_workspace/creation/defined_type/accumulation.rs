@@ -115,7 +115,6 @@ pub(super) fn profile(
             let mut ids = BTreeSet::from([identity(item)?.to_ascii_lowercase()]);
             (value("UseStandardCommands") == Some("true")
                 && value("IncludeHelpInContents") == Some("false")
-                && !has_borrowed_identity(item)
                 && dimension_namespaces(item.document().root_element())
                 && existing_fields(children, "Resource", &mut ids)
                 && existing_fields(children, "Dimension", &mut ids))
@@ -448,7 +447,8 @@ impl ProjectSession {
         {
             return Err(WorkspaceError::SourceChanged(location.path).into());
         }
-        let attribute_plan = kinds == [CreationKind::Attribute] && proposed.is_some();
+        let attribute_only = kinds == [CreationKind::Attribute];
+        let attribute_plan = attribute_only && proposed.is_some();
         if attribute_plan && proposed.is_some_and(|(_, expected)| expected != snapshot) {
             return Err(EditError::Conflict.into());
         }
@@ -488,6 +488,7 @@ impl ProjectSession {
             self.accumulation_sources(
                 &object.name,
                 dimension && exact,
+                attribute_only,
                 peers.filter(|_| exact),
                 enumerate,
                 proposed,
@@ -536,6 +537,7 @@ impl ProjectSession {
         &self,
         name: &str,
         dimension: bool,
+        attribute_only: bool,
         peers: Option<attribute::Peers<'_>>,
         enumerate: bool,
         proposed: Option<&CreationIdentity>,
@@ -547,6 +549,7 @@ impl ProjectSession {
         let config = one(root, MD, "Configuration")?;
         let properties = one(config, MD, "Properties")?;
         if root.attribute("version") != Some("2.20")
+            || has_borrowed_identity(config)
             || has_borrowed_identity(properties)
             || one(properties, MD, "DataLockControlMode").and_then(scalar) != Some("Managed")
             || one(properties, MD, "CompatibilityMode").and_then(scalar) != Some("Version8_3_27")
@@ -557,9 +560,16 @@ impl ProjectSession {
         if !declared_once(children, "AccumulationRegister", name) {
             return None;
         }
+        // Only attributes require exactly two declarations. Other fields still
+        // need the first live recorder even when the pair is unavailable.
+        let recorders = peers
+            .as_ref()
+            .and_then(|_| attribute::recorder_names(children));
+        if attribute_only && recorders.is_none() {
+            return None;
+        }
         let mut qualified = (dimension || peers.is_some())
             && identity(config).is_some()
-            && !has_borrowed_identity(config)
             && dimension_namespaces(root)
             && self.exact_descriptor(path);
         let target = format!("AccumulationRegister.{name}");
@@ -580,14 +590,15 @@ impl ProjectSession {
             return Some(Err(error));
         }
         let pair = peers
-            .filter(|_| {
+            .zip(recorders)
+            .filter(|(_, [expected, _])| {
                 qualified
+                    && first.source.member.1 == *expected
                     && one(properties, MD, "Name").and_then(scalar)
                         == Some(self.source.root().name())
                     && attribute::declarations(children)
             })
-            .and_then(|mut peers| {
-                let second = attribute::second_name(children, &first.source.member.1)?;
+            .and_then(|(mut peers, [_, second])| {
                 let mut ids = first
                     .attribute_ids?
                     .into_iter()
@@ -661,6 +672,7 @@ impl ProjectSession {
                 let item = one(doc.root_element(), MD, "Document")?;
                 let properties = one(item, MD, "Properties")?;
                 let valid = document_records_register(&doc, name, target)
+                    && !has_borrowed_identity(item)
                     && !has_borrowed_identity(properties)
                     && identity(item).is_some()
                     && declared_once(children, "Document", name);
@@ -674,7 +686,6 @@ impl ProjectSession {
                     })
                 {
                     *qualified = valid
-                        && !has_borrowed_identity(item)
                         && dimension_namespaces(doc.root_element())
                         && self.exact_descriptor(&source.path);
                 }

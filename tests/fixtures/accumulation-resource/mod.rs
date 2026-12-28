@@ -36,3 +36,29 @@ pub fn request(snapshot: &serde_json::Value) -> serde_json::Value {
         "kind":"resource","name":"NewAmount","types":[{"kind":"number","digits":15,
         "fractionDigits":2,"nonNegative":false}]}})
 }
+
+// Mutate one dependency after preview. Check all three files before restoring the fixture.
+pub fn with_direct_markers(root: &Path, mut check: impl FnMut()) {
+    let paths = [
+        TARGET,
+        "src/Configuration.xml",
+        "src/Documents/Recorder.xml",
+    ]
+    .map(|relative| root.join(relative));
+    let read = || paths.each_ref().map(|path| fs::read(path).unwrap());
+    for path in &paths {
+        let original = fs::read_to_string(path).unwrap();
+        for marker in [
+            "<ObjectBelonging>Adopted</ObjectBelonging>",
+            r#"<m:ExtendedConfigurationObject xmlns:m="http://v8.1c.ru/8.3/MDClasses"/>"#,
+        ] {
+            let marked = original.replacen("<Properties>", &format!("{marker}<Properties>"), 1);
+            assert_ne!(marked, original);
+            fs::write(path, marked).unwrap();
+            let before = read();
+            check();
+            assert_eq!(read(), before, "{} {marker}", path.display());
+        }
+        fs::write(path, original).unwrap();
+    }
+}

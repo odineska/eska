@@ -274,6 +274,15 @@ fn check_profile_dependencies(register_type: &str, owner_lock: &str) {
     let schema = json_output(&root, "en", SCHEMA, None, true);
     let request = sample::request(&schema["result"]["snapshot"]);
     let plan = json_output(&root, "en", PREVIEW, Some(&request), true);
+    sample::with_direct_markers(&root.0, || {
+        let blocked = json_output(&root, "ru", SCHEMA, None, true);
+        assert_eq!(blocked["result"]["writable"], false);
+        let current = sample::request(&blocked["result"]["snapshot"]);
+        let error = json_output(&root, "en", PREVIEW, Some(&current), false);
+        assert_eq!(error["error"]["kind"], "property_read_only");
+        let stale = json_output(&root, "ru", APPLY, Some(&plan), false);
+        assert_eq!(stale["error"]["kind"], "property_read_only");
+    });
     for (relative, from, to) in [
         (
             sample::TARGET,
@@ -346,6 +355,49 @@ fn check_profile_dependencies(register_type: &str, owner_lock: &str) {
         fs::write(&path, original).unwrap();
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
+}
+
+#[test]
+fn accumulation_resource_ignores_foreign_markers_and_uses_the_next_owned_recorder() {
+    let root = fixture("Balance", "Automatic");
+    let config = root.0.join("src/Configuration.xml");
+    let recorder = root.0.join("src/Documents/Recorder.xml");
+    let owner = root.0.join(sample::TARGET);
+    let vendor = concat!(
+        r#"<ObjectBelonging xmlns="urn:vendor">Adopted</ObjectBelonging>"#,
+        r#"<ExtendedConfigurationObject xmlns="urn:vendor"/>"#,
+    );
+    for path in [&owner, &config, &recorder] {
+        let xml = fs::read_to_string(path).unwrap();
+        let marked = xml.replacen("<Properties>", &format!("{vendor}<Properties>{vendor}"), 1);
+        fs::write(path, marked).unwrap();
+    }
+    let schema = json_output(&root, "en", SCHEMA, None, true);
+    assert_eq!(schema["result"]["writable"], true);
+    let request = sample::request(&schema["result"]["snapshot"]);
+    let plan = json_output(&root, "ru", PREVIEW, Some(&request), true);
+    let first = fs::read_to_string(&recorder)
+        .unwrap()
+        .replace(">Recorder<", ">Other<")
+        .replace("-000000000002", "-000000000008")
+        .replace("<Properties>", "<ExtendedConfigurationObject/><Properties>");
+    fs::write(root.0.join("src/Documents/Other.xml"), first).unwrap();
+    let declarations = fs::read_to_string(&config).unwrap().replace(
+        "<Document>Recorder",
+        "<Document>Other</Document><Document>Recorder",
+    );
+    fs::write(config, declarations).unwrap();
+    let before = fs::read_to_string(&owner).unwrap();
+    let result = json_output(&root, "en", APPLY, Some(&plan), true);
+    assert_eq!(
+        result["result"]["uuid"],
+        plan["result"]["prepared"]["identity"]["uuid"]
+    );
+    insertion::assert_insertion(
+        &before,
+        &fs::read_to_string(owner).unwrap(),
+        result["result"]["uuid"].as_str().unwrap(),
+    );
 }
 
 #[test]

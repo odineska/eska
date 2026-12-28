@@ -149,6 +149,11 @@ fn accumulation_attribute_rejects_stale_sources_old_wire_and_forged_plans_withou
             for args in [REVIEW, APPLY] {
                 let error = json_output(&stand, "en", args, Some(&forged), false);
                 sample::assert_collision_error(plan, &error["error"]);
+                if plan["prepared"] == saved["result"]["prepared"] {
+                    assert_eq!(error["error"]["kind"], "creation_input_invalid");
+                    assert_eq!(error["error"]["details"]["field"], "plan");
+                    assert_eq!(error["error"]["details"]["reason"], "invalid_result");
+                }
                 assert_eq!(error, json_output(&stand, "ru", args, Some(&forged), false));
                 profile.assert_files(&stand.0, None);
             }

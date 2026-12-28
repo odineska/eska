@@ -204,6 +204,16 @@ pub fn role_rights_request_schemas(
     if editable_names.is_empty() {
         return json!({"preview": {"not": {}}, "apply": {"not": {}}});
     }
+    let unique_names = editable_names
+        .iter()
+        .map(|name| {
+            json!({
+                "contains": {"properties": {"name": {"const": name}}},
+                "minContains": 0,
+                "maxContains": 1
+            })
+        })
+        .collect::<Vec<_>>();
     let preview = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -225,7 +235,8 @@ pub fn role_rights_request_schemas(
                 },
                 "minItems": 1,
                 "maxItems": editable_names.len(),
-                "uniqueItems": true
+                "uniqueItems": true,
+                "allOf": unique_names
             }
         },
         "required": ["schemaVersion", "objectId", "roleId", "snapshot", "changes"],
@@ -815,6 +826,21 @@ mod tests {
             assert_eq!(schema["properties"]["roleId"]["const"], "role:Operator");
             assert_eq!(schema["properties"]["snapshot"]["const"], "exact");
             assert_eq!(schema["properties"]["changes"]["maxItems"], 2);
+            assert_eq!(
+                schema["properties"]["changes"]["allOf"],
+                json!([
+                    {
+                        "contains": {"properties": {"name": {"const": "Edit"}}},
+                        "minContains": 0,
+                        "maxContains": 1
+                    },
+                    {
+                        "contains": {"properties": {"name": {"const": "Update"}}},
+                        "minContains": 0,
+                        "maxContains": 1
+                    }
+                ])
+            );
             assert_eq!(schema["additionalProperties"], false);
             assert_eq!(
                 schema["properties"]["changes"]["items"]["additionalProperties"],

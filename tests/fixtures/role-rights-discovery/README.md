@@ -21,6 +21,13 @@ The input schema of `project.new` and all other fields keep their captured value
 outcomes additionally classify `object_committed_refresh_required` immediately after
 `property_committed_refresh_required`, because the existing shared publication path
 reports the former after a committed XML write whose refresh failed.
+The example request schemas additionally enforce unique right names with
+Draft 2020-12 `contains` constraints, including opposite `enabled` values.
+
+To validate an actual `metadata.role_rights` JSON response, pipe it to
+`python3 tests/role_rights_schema.py` (requires the Python `jsonschema` package).
+It checks preview and apply, both kinds of duplicate, distinct names and an
+empty change list. A response with no editable names checks the closed schemas.
 
 These inputs contain no production access rules or platform observations. They do
 not establish effective user access or native Designer validity. Tests use no 1C

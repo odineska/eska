@@ -55,17 +55,9 @@ fn check_rpc_profile(register_type: &str, owner_lock: &str) {
         assert_eq!(schema["kinds"], json!(["resource"]));
         assert_eq!(schema["references"], json!([]));
         let number = json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false});
-        assert_eq!(
-            schema["capabilities"]["primitiveTypes"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            schema["capabilities"]["primitiveTypes"][0]["default"],
-            number
-        );
+        let types = &schema["capabilities"]["primitiveTypes"];
+        assert_eq!(types.as_array().unwrap().len(), 1);
+        assert_eq!(types[0]["default"], number);
         assert_eq!(
             schema["capabilities"]["numberQualifiers"],
             json!([{"digits":15,"fractionDigits":2,"nonNegative":false}])
@@ -96,6 +88,7 @@ fn check_rpc_profile(register_type: &str, owner_lock: &str) {
         let mut expected = before.clone();
         expected.insert_str(offset, insertion);
         args["prepared"] = plan["prepared"].clone();
+        check_direct_markers(&stand, &mut client, &args);
         let stale = format!("{before}<!-- external edit -->");
         fs::write(&path, &stale).unwrap();
         assert_eq!(
@@ -140,6 +133,22 @@ fn check_rpc_profile(register_type: &str, owner_lock: &str) {
         check_resource_edits(&mut client, &path, &expected, &created);
         client.finish();
     }
+}
+
+fn check_direct_markers(stand: &support::TestDir, client: &mut Client, args: &serde_json::Value) {
+    fixture::with_direct_markers(&stand.0, || {
+        let blocked = client.request("metadata/creationSchema", args);
+        assert_eq!(blocked["writable"], false);
+        let mut current = args.clone();
+        current["request"] = fixture::request(&blocked["snapshot"])["request"].take();
+        for (method, input) in [
+            ("metadata/previewCreate", &current),
+            ("metadata/create", args),
+        ] {
+            let error = client.response(method, input);
+            assert_eq!(error["error"]["data"]["kind"], "property_read_only");
+        }
+    });
 }
 
 fn check_resource_edits(

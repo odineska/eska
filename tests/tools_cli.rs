@@ -1245,6 +1245,23 @@ fn check_accumulation_resource(register_type: &str, owner_lock: &str) {
         json!([{"digits":15,"fractionDigits":2,"nonNegative":false}])
     );
     let request = accumulation_sample::request(&all["result"]["snapshot"]);
+    accumulation_sample::with_direct_markers(root, || {
+        let blocked = call(
+            root,
+            &["call", "metadata.create_schema"],
+            Some(&query),
+            true,
+        );
+        assert_eq!(blocked["result"]["availableKinds"], json!([]));
+        assert_eq!(blocked["result"]["writable"], false);
+    });
+    let forbidden = call(
+        root,
+        &["call", "metadata.add_preview"],
+        Some(&json!({"request":request})),
+        false,
+    );
+    assert_eq!(forbidden["error"]["kind"], "creation_input_invalid");
     for input in [
         json!({"request":request}),
         json!({"request":{"schemaVersion":1,"request":{

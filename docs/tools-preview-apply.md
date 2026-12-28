@@ -163,7 +163,9 @@ printf '%s\n' '{"objectId":"catalog:Items","roleId":"role:Operator"}' |
    у preview и apply, затем фактические ID, `result.discovery.version: 1` и
    `directOnly: true`. Версия JSON-конверта остаётся 1. При несовместимом
    компоненте, отказе парсера или отсутствии схем остановитесь. Tools не
-   повторяет команду без `--discovery-version 1`.
+   повторяет команду без `--discovery-version 1`. Используйте `eska` и
+   `eska-project` из одного комплекта. Если компоненты ожидают разные схемы
+   запроса прав, чтение может вернуть `invalid_backend_response`.
 2. В `result.rights[]` поле `declared` отличает отсутствие записи от явного
    запрета. `enabled` показывает записанное значение. `editable` относится
    к строке, `writable` к источнику и профилю. Строки с `restricted:true`
@@ -181,7 +183,8 @@ printf '%s\n' '{"objectId":"catalog:Items","roleId":"role:Operator"}' |
    имён получаются схемы `{"not":{}}`. Остановитесь. Иначе сохраните
    `schemaVersion:1`, оба ID и `snapshot` по `const` из чтения. Для `changes`
    задайте от одной до `maxItems` записей с разными именами из `enum` и
-   логическим `enabled`. Лишние поля и повторяющиеся ключи на любой глубине
+   логическим `enabled`. Обе схемы запрещают повтор одного `name` даже
+   при разных значениях `enabled`. Лишние поля и повторяющиеся ключи на любой глубине
    отклоняются. Снимок из `metadata.inspect` не подходит.
 
 Например, если включены `Read`, `View`, `Update` и `Edit`, попытка снять только
