@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     fs,
     path::{Path, PathBuf},
 };
@@ -249,16 +250,13 @@ impl DesignerSource {
 
     /// Translate logical ancestry to candidate descriptors without scanning object collections.
     fn locations(&self, id: &ObjectId) -> Result<Locations, SourceError> {
-        let parts = decode(id)?;
-        let first = parts.first().ok_or_else(|| SourceError::InvalidIdentity {
-            value: id.to_string(),
-        })?;
-        let root_parts = decode(self.root.id())?;
+        let (first, children) = split_location(id)?;
+        let (root_part, _) = split_location(self.root.id())?;
         let external = matches!(
             self.project.configuration().project_type(),
             ProjectType::Processing | ProjectType::Report
         );
-        let root = first == &root_parts[0];
+        let root = first == root_part;
         if external && !root {
             return Err(SourceError::UnsupportedLocation {
                 value: id.to_string(),
@@ -273,13 +271,19 @@ impl DesignerSource {
                         value: id.to_string(),
                     }
                 })?;
-                vec![Path::new(folder).join(format!("{}.xml", first.name))]
+                let mut path = PathBuf::with_capacity(folder.len() + 1 + first.name.len() + 4);
+                path.push(folder);
+                path.push(first.name.as_ref());
+                path.as_mut_os_string().push(".xml");
+                vec![path]
             };
         let mut kind = first.kind;
         let mut inline = Vec::new();
         let mut command_bases = None;
-        for child in &parts[1..] {
-            if child.kind == MetadataKind::PredefinedItem {
+        let at_root = root && children.is_empty();
+        for child in children {
+            let child_kind = child.kind;
+            if child_kind == MetadataKind::PredefinedItem {
                 if inline.is_empty() {
                     descriptors = descriptors
                         .iter()
@@ -293,11 +297,11 @@ impl DesignerSource {
                         value: id.to_string(),
                     });
                 }
-                inline.push(child.clone());
-                kind = child.kind;
+                inline.push(child.into_owned());
+                kind = child_kind;
                 continue;
             }
-            if let Some(folder) = child_folder(kind, child.kind, id)? {
+            if let Some(folder) = child_folder(kind, child_kind, id)? {
                 if !inline.is_empty() {
                     return Err(SourceError::UnsupportedLocation {
                         value: id.to_string(),
@@ -309,7 +313,7 @@ impl DesignerSource {
                     folder,
                     &child.name,
                 );
-                if child.kind == MetadataKind::Command
+                if child_kind == MetadataKind::Command
                     && self.unique_existing(&candidates)?.is_none()
                 {
                     // Commands in ordinary Designer exports are inline; their BSL still has its own directory.
@@ -319,20 +323,20 @@ impl DesignerSource {
                             .map(|path| path.with_extension(""))
                             .collect(),
                     );
-                    inline.push(child.clone());
+                    inline.push(child.into_owned());
                 } else {
                     descriptors = candidates;
                 }
             } else {
-                inline.push(child.clone());
+                inline.push(child.into_owned());
             }
-            kind = child.kind;
+            kind = child_kind;
         }
         Ok(Locations {
             descriptors,
             inline,
             kind,
-            root: root && parts.len() == 1,
+            root: at_root,
             command_bases,
         })
     }
@@ -514,35 +518,71 @@ fn child_folder(
     })
 }
 
-/// Decode only identifiers constructed by the metadata model; path separators remain invalid names.
+/// Most descriptors have a single segment and need no owned logical ancestry.
+#[derive(PartialEq)]
+struct Segment<'a> {
+    kind: MetadataKind,
+    name: Cow<'a, str>,
+}
+
+impl Segment<'_> {
+    fn into_owned(self) -> LogicalLocation {
+        LogicalLocation {
+            kind: self.kind,
+            name: self.name.into_owned(),
+        }
+    }
+}
+
+/// Validate the entire hierarchy before resolving any path or probing command files.
+fn split_location(id: &ObjectId) -> Result<(Segment<'_>, Vec<Segment<'_>>), SourceError> {
+    let mut parts = segments(id);
+    let first = parts
+        .next()
+        .transpose()?
+        .ok_or_else(|| SourceError::InvalidIdentity {
+            value: id.to_string(),
+        })?;
+    Ok((first, parts.collect::<Result<_, _>>()?))
+}
+
 pub fn decode(id: &ObjectId) -> Result<Vec<LogicalLocation>, SourceError> {
-    id.as_str()
-        .split('/')
-        .map(|part| {
-            let invalid = || SourceError::InvalidIdentity {
-                value: id.to_string(),
-            };
-            let (key, name) = part.split_once(':').ok_or_else(invalid)?;
-            let kind = MetadataKind::ALL
-                .iter()
-                .copied()
-                .find(|kind| kind.as_str() == key)
-                .ok_or_else(invalid)?;
-            let name = name
-                .replace("%3A", ":")
-                .replace("%2F", "/")
-                .replace("%25", "%");
-            if name.is_empty()
-                || matches!(name.as_str(), "." | "..")
-                || name.contains(['/', '\\', ':', '\0'])
-            {
-                return Err(SourceError::UnsupportedLocation {
-                    value: id.to_string(),
-                });
-            }
-            Ok(LogicalLocation { kind, name })
-        })
+    segments(id)
+        .map(|part| part.map(Segment::into_owned))
         .collect()
+}
+
+/// Decode only identifiers constructed by the metadata model; path separators remain invalid names.
+fn segments(id: &ObjectId) -> impl Iterator<Item = Result<Segment<'_>, SourceError>> {
+    id.as_str().split('/').map(|part| {
+        let invalid = || SourceError::InvalidIdentity {
+            value: id.to_string(),
+        };
+        let (key, name) = part.split_once(':').ok_or_else(invalid)?;
+        let kind = MetadataKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.as_str() == key)
+            .ok_or_else(invalid)?;
+        let name = if name.contains('%') {
+            Cow::Owned(
+                name.replace("%3A", ":")
+                    .replace("%2F", "/")
+                    .replace("%25", "%"),
+            )
+        } else {
+            Cow::Borrowed(name)
+        };
+        if name.is_empty()
+            || matches!(name.as_ref(), "." | "..")
+            || name.contains(['/', '\\', ':', '\0'])
+        {
+            return Err(SourceError::UnsupportedLocation {
+                value: id.to_string(),
+            });
+        }
+        Ok(Segment { kind, name })
+    })
 }
 
 fn module_paths(

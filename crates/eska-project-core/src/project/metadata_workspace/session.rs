@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
 };
 
@@ -40,7 +40,8 @@ pub struct ProjectSession {
     probe_unopened_leaves: bool,
     pub(super) cache: DescriptorCache,
     pub(super) search_index: super::search::SearchIndex,
-    pub(super) by_path: BTreeMap<PathBuf, ObjectId>,
+    /// Reverse lookup only. Refresh orders affected owners separately by identity.
+    pub(super) by_path: HashMap<PathBuf, ObjectId>,
     pub(super) generation: u64,
     /// A root setting belongs to the session even when its descriptor leaves the bounded LRU.
     pub(super) standard_attribute_compatibility: String,
@@ -118,7 +119,7 @@ impl ProjectSession {
             probe_unopened_leaves,
             cache: DescriptorCache::default(),
             search_index: super::search::SearchIndex::default(),
-            by_path: BTreeMap::new(),
+            by_path: HashMap::new(),
             generation: 0,
             standard_attribute_compatibility: String::new(),
             root_xml: super::xml_context::DescriptorContext::default(),

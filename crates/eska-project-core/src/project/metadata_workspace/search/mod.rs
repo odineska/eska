@@ -7,7 +7,7 @@ use crate::project::{
     metadata_model::{LocalizedText, MetadataKind, NodeId, ObjectId, ProjectScope},
     metadata_parser::Diagnostic,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 /// Incomplete work and failed XML are never represented as a successful empty index.
@@ -111,7 +111,8 @@ pub(crate) struct SearchIndex {
     /// Fall back to typed scans if a projection breaks the logical ID hierarchy.
     non_hierarchical: bool,
     pub(super) state: IndexState,
-    pub(crate) paths: BTreeMap<PathBuf, ObjectId>,
+    /// Path order is irrelevant to both search ranking and descriptor scheduling.
+    pub(crate) paths: HashMap<PathBuf, ObjectId>,
 }
 
 impl SearchIndex {
