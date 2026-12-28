@@ -26,11 +26,15 @@
 | `metadata.add_preview` для [обычного реквизита или колонки](metadata-creation.md#строка-или-число-через-tools) | `metadata.create_schema` с `kind: "attribute"` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.add_preview` для [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления) | `metadata.create_schema` с `kind: "attribute"` → `/result/requestSchemas/add`, с `allKinds: true` → `/result/requestSchemas/addAttribute` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.add_preview` для [измерения регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
-| `metadata.form_preview` | `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
+| `metadata.form_preview` | [Без полной схемы](#как-проверить-обработчик-перед-привязкой-события) через `metadata.object_schema` и состояние формы или через полную `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
 | `metadata.property_preview` | `metadata.inspect` → `/result/editing/requestSchemas/change` | `metadata.property_apply` | `request` из исходных аргументов preview |
 | `metadata.role_rights_preview` | `metadata.role_rights` → `/result/discovery/requestSchemas/preview` | `metadata.role_rights_apply` | Исходный `request` с добавленным `outputSnapshot` |
 
-1. Возьмите источник схемы из `workflow.previewInput.schemaFrom`. Для `metadata.create_preview`
+1. Возьмите источник схемы из `workflow.previewInput.schemaFrom`. Для формы этот
+   путь по-прежнему указывает на полную схему. Можно сразу выбрать
+   `workflow.previewInput.splitDiscovery` и получить схему запроса и состояние
+   раздельно. Тогда `previewInput.snapshots[].from` относится к ответу
+   `stateFrom`. Для `metadata.create_preview`
    выберите запись в `workflow.previewInput.schemaFromByOperation` по значению
    `operation`. Она указывает на ту же схему, что и `inputSchemaFromByOperation`
    у preview. Вызовите указанный `tool` и найдите схему по `pointer` в
@@ -239,9 +243,8 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
 отдельно от исходного `request.snapshot` формы и ожидаемого снимка результата.
 
 Проекция и `writable: true` не разрешают запись. Для следующего изменения
-получите свежую полную схему без `sections` и `typeOwnerId` либо используйте
-[данные конкретного свойства](#как-подготовить-setproperty-без-полной-схемы-формы)
-с известной целью и достаточным описанием значения.
+снова проверьте [схему запроса и состояние формы](#как-проверить-обработчик-перед-привязкой-события).
+При необходимости уточните [данные конкретного свойства](#как-подготовить-setproperty-без-полной-схемы-формы).
 
 ### Как получить тип для реквизита формы
 
@@ -269,26 +272,75 @@ printf '%s\n' '{"formId":"document:Order/form:Main","typeOwnerId":"catalog:То�
 
 ### Как проверить обработчик перед привязкой события
 
-1. Вызовите `metadata.form_schema` без `sections` и `typeOwnerId`. Найдите в
-   `result.requestSchemas["form-edit"].$defs.formOperation.oneOf` ветку с
-   `properties.kind.const == "setEvent"`. Проверьте наличие
-   `properties.requireExisting` типа `boolean`. Если компонент не объявляет
-   поле, остановитесь. Каталог `tools list` не подтверждает версию компонента.
-2. Для [поддержанных событий корня](metadata-authoring.md#привязка-события-к-существующей-процедуре)
-   укажите имя процедуры и `requireExisting: true`. Замените `S` свежим
-   `result.snapshot` формы. Пример входа `metadata.form_preview` для одного проекта
+В `eska tools list` у `metadata.form_preview` и `metadata.form_apply` есть
+необязательное поле `workflow.previewInput.splitDiscovery` версии 1.
+Оно описывает два чтения для правок формы без полной `metadata.form_schema`.
+Вызывающая сторона выполняет каждый шаг через `eska tools call`.
+Этот порядок подходит и со старым каталогом без подсказки, если доступны
+оба чтения и компонент возвращает все нужные поля. Сохраните одни и те же
+`--project-dir`, `project` (если задан) и компонент во всех вызовах.
+Ни каталог, ни эти чтения не подтверждают существование процедуры и не дают
+разрешения на запись.
+
+1. Вызовите `metadata.object_schema` (`editRequestSchemaFrom`) без `parent`
+   и `kind`. Ниже приведён полный вход для одного проекта. В workspace
+   добавьте только `project` на верхнем уровне каждого примера.
 
    ```json
-   {"request":{"schemaVersion":1,"request":{"form":"document:Order/form:Main","snapshot":"S","operations":[{"kind":"setEvent","target":{"kind":"root"},"event":"OnOpen","handler":"OpenCard","requireExisting":true}]}}}
+   {}
    ```
 
-3. В `result.inputs` проверьте пути формы и её `Ext/Form/Module.bsl`, в
-   `result.prepared.request.operations` сверяйте имя и `requireExisting: true`.
-   Передайте полный согласованный ответ в `plan` для `metadata.form_apply`
-   с `--allow-write`. Проверяется снимок всего модуля, записывается только XML.
-   При `property_conflict` перечитайте форму и получите новый preview.
-   Не повторяйте запрос без флага. Обычный `setEvent` допускает отсутствующую
-   процедуру, а пропуск `handler` или `null` снимает привязку.
+   По `/result/requestSchemas/form-edit` возьмите схему **всего** значения
+   `metadata.form_preview.request`. От неё отсчитайте `operationsPointer`
+   (`/$defs/formOperation/oneOf`). Найдите ровно одну ветку нужной операции.
+   Для существующей процедуры примените `existingHandler.select` и
+   `existingHandler.require` внутри ветки. У неё `/properties/kind/const`
+   должно быть `"setEvent"`, а `/properties/requireExisting/type` должно быть
+   `"boolean"`. Если ветки нет, она повторяется, флаг не объявлен или тип
+   другой, **остановитесь до preview**. Не запрашивайте состояние формы.
+2. Отдельно вызовите `metadata.form_schema` (`stateFrom`) для точного ID формы
+   без `typeOwnerId`.
+
+   ```json
+   {"formId":"document:Sale/form:Card","sections":["nodes"]}
+   ```
+
+   В свежем ответе проверьте `/result/projection` на точное равенство
+   `{"version":1,"sections":["nodes"]}`, `/result/form` на совпадение с
+   `formId` и путь `/result/path` к XML этой формы. Сверьте контекст проекта
+   в `/result/xmlContext` с первым ответом. Для формы нужен `targetKind: "formPayload"`,
+   для события корня — ровно одна цель `{"kind":"root"}` в `/result/nodes`.
+   Если `/result/writable` не равно `true`, остановитесь. Только из свежего
+   ответа формы берите `/result/snapshot`. Проекция не содержит
+   схем запросов. Для других операций отдельно проверьте необходимые
+   [свойства](#как-подготовить-setproperty-без-полной-схемы-формы) или
+   [типы](#как-получить-тип-для-реквизита-формы). Не угадывайте значения.
+3. Только после обеих проверок вызовите `metadata.form_preview`. Замените
+   `S` снимком формы в `/request/snapshot` относительно значения поля `request`.
+   Для [события корня](metadata-authoring.md#привязка-события-к-существующей-процедуре)
+   укажите имя процедуры и `requireExisting: true`. Для `OnOpen` нужна клиентская
+   процедура с одним параметром, для `OnCreateAtServer` — серверная с двумя.
+
+   ```json
+   {"request":{"schemaVersion":1,"request":{"form":"document:Sale/form:Card","snapshot":"S","operations":[{"kind":"setEvent","target":{"kind":"root"},"event":"OnOpen","handler":"OpenCard","requireExisting":true}]}}}
+   ```
+
+4. По `existingHandler.previewChecks` проверьте ответ preview. Сверьте
+   `/result/prepared/request` с внутренним запросом, включая форму и снимок,
+   а в `/result/prepared/request/operations` — событие, имя и `requireExisting: true`. В
+   `/result/inputs` нужны пути именно этой формы и её `Ext/Form/Module.bsl`.
+   Сохраните `/result/prepared/sourceSnapshot` со всем планом. Он учитывает
+   точные байты модуля и XML. При `changed: false` остановитесь. После проверки
+   и согласования изменений передайте весь ответ в `plan` для `metadata.form_apply`
+   с `--allow-write`. Записывается только XML.
+
+При пропуске данных, расхождении, ошибке или превышении лимита остановитесь.
+Даже отдельное чтение может превысить лимит Tools в 8 МиБ на поток компонента.
+Не повторяйте вызовы автоматически, в том числе с полной схемой. Никогда не
+убирайте `requireExisting` и не заменяйте его на `false` для обхода отказа.
+Обычный `setEvent` допускает отсутствующую процедуру, а пропуск `handler`
+или `null` снимает привязку. При смене компонента или `property_conflict`
+для нового плана заново пройдите оба чтения, preview и согласование.
 
 ### Как подготовить setProperty без полной схемы формы
 

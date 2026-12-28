@@ -953,9 +953,11 @@ eska metadata form-schema --form 'document:Order/form:Main' --format json |
 Обычный `setEvent` сам по себе не читает BSL.
 
 Для проверки существующего обработчика найдите ветку `setEvent` в
-`result.requestSchemas["form-edit"].$defs.formOperation.oneOf` полной схемы
-CLI. Если в её `properties` нет `requireExisting`, остановитесь. Эта проверка
-доступна через CLI и Tools. Схема согласованной версии RPC не изменилась.
+`result.requestSchemas["form-edit"].$defs.formOperation.oneOf` ответа
+`object-schema` без родителя или полной `form-schema`. Если в её `properties`
+нет `requireExisting` типа `boolean`, остановитесь. В Tools можно получить
+[схему запроса и снимок формы раздельно](tools-preview-apply.md#как-проверить-обработчик-перед-привязкой-события).
+Схема согласованной версии RPC не изменилась.
 
 Пример одной операции в `request.operations` для формы с процедурой `OpenCard`.
 

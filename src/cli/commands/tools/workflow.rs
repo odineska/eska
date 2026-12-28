@@ -4,11 +4,11 @@ mod schema;
 pub(super) use schema::error as error_schema;
 
 use eska_presentation::arguments::project::metadata::{
-    AUTHORING_PLAN_LIMIT_BYTES, REQUEST_LIMIT_BYTES,
+    AUTHORING_PLAN_LIMIT_BYTES, FormSchemaSection, REQUEST_LIMIT_BYTES,
 };
 use serde_json::{Value, json};
 
-use super::{LIMIT, POLICY, role_rights};
+use super::{LIMIT, POLICY, form_schema, role_rights};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -131,7 +131,7 @@ impl Family {
                 json!([]),
             ),
             Self::Form => (
-                "metadata.form_schema",
+                form_schema::NAME,
                 "/result/requestSchemas/form-edit",
                 json!([
                     {"from":"/result/snapshot","to":"/request/snapshot"}
@@ -153,6 +153,9 @@ impl Family {
             ),
         };
         let mut input = json!({"field":"request","schemaFrom":{"tool":tool,"pointer":pointer},"snapshots":snapshots});
+        if self == Self::Form {
+            input["splitDiscovery"] = form_discovery(pointer);
+        }
         if self == Self::Create {
             for operation in CREATE_OPERATIONS {
                 input["schemaFromByOperation"][operation] =
@@ -199,6 +202,38 @@ impl Family {
             Self::Property | Self::RoleRights => "property_invalid",
         }
     }
+}
+
+// Каталог не знает версию компонента. Схему операции и свежий снимок формы
+// клиент получает отдельно, а существование процедуры проверяет preview.
+fn form_discovery(schema_pointer: &str) -> Value {
+    json!({
+        "version":1,"requireBoth":true,"previewRequired":true,"writableIsAuthorization":false,
+        "onMissingOrMismatch":"stop","automaticRetry":false,
+        "editRequestSchemaFrom":{
+            "tool":"metadata.object_schema","copyIfPresent":["project"],"omit":["parent","kind"],
+            "pointer":schema_pointer,"operationsPointer":"/$defs/formOperation/oneOf"
+        },
+        "stateFrom":{
+            "tool":form_schema::NAME,"copyIfPresent":["project"],"field":"formId",
+            "sections":[form_schema::SECTION],"omit":["typeOwnerId"],"fresh":true,"matchFormId":true,
+            "require":{"/result/projection":FormSchemaSection::Nodes.projection(),
+                "/result/xmlContext/targetKind":"formPayload","/result/writable":true},
+            "formPointer":"/result/form","pathPointer":"/result/path","nodesPointer":"/result/nodes",
+            "xmlContextPointer":"/result/xmlContext","snapshotPointer":"/result/snapshot"
+        },
+        "existingHandler":{
+            "select":{"/properties/kind/const":"setEvent"},
+            "require":{"/properties/requireExisting/type":"boolean"},
+            "operationFields":{"kind":"setEvent","target":{"kind":"root"},"requireExisting":true},
+            "events":["OnOpen","OnCreateAtServer"],"handlerRequired":true,"allowDowngrade":false,
+            "previewChecks":{
+                "operationsPointer":"/result/prepared/request/operations",
+                "inputsPointer":"/result/inputs","module":"Ext/Form/Module.bsl",
+                "sourceSnapshotPointer":"/result/prepared/sourceSnapshot"
+            }
+        }
+    })
 }
 
 /// Ordered matches use exact values at JSON pointers into the full response. The fallback also

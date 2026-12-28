@@ -38,13 +38,52 @@ fn discovery(lang: &str) -> Value {
     )
 }
 
-fn tool<'a>(list: &'a Value, name: &str) -> &'a Value {
+pub fn tool<'a>(list: &'a Value, name: &str) -> &'a Value {
     list["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .find(|tool| tool["name"] == name)
         .unwrap()
+}
+
+#[test]
+fn split_discovery_leaves_both_legacy_form_descriptors_intact() {
+    let legacy: Value = serde_json::from_str(include_str!(
+        "../fixtures/role-rights-discovery/legacy-tools.json"
+    ))
+    .unwrap();
+    let preview = "metadata.form_preview";
+    let apply = "metadata.form_apply";
+    for lang in ["ru-RU", "en-US"] {
+        let list = discovery(lang);
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let names: std::collections::BTreeSet<_> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), tools.len());
+        let workflow = &tool(&list, preview)["workflow"];
+        assert_eq!(workflow, &tool(&list, apply)["workflow"]);
+        for descriptor in tools {
+            let name = descriptor["name"].as_str().unwrap();
+            if name == preview || name == apply {
+                let mut original = descriptor.clone();
+                let input = original["workflow"]["previewInput"]
+                    .as_object_mut()
+                    .unwrap();
+                assert_eq!(input.remove("splitDiscovery").unwrap()["version"], 1);
+                assert_eq!(&original, tool(&legacy, name));
+            } else {
+                assert!(
+                    descriptor
+                        .pointer("/workflow/previewInput/splitDiscovery")
+                        .is_none(),
+                    "{name}"
+                );
+            }
+        }
+    }
 }
 
 /// Interpret only the advertised ordered outcome rules, without invoking any operation.

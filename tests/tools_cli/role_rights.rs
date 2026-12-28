@@ -171,7 +171,7 @@ fn expected_pre_role_tools() -> (String, Value) {
 #[test]
 fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales() {
     let root = Path::new("not-a-project");
-    let (baseline, mut legacy) = expected_pre_role_tools();
+    let (mut baseline, mut legacy) = expected_pre_role_tools();
     // The frozen proposal adds the actual common object publication error to apply outcomes.
     let contract: Value = serde_json::from_str(include_str!(
         "../fixtures/role-rights-discovery/contract.json"
@@ -182,6 +182,21 @@ fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales(
         current,
         call(root, &["list", "--lang", "ru-RU"], None, true)
     );
+    // Сравниваем весь префикс побайтно, включая отдельный эталон для обеих команд формы.
+    let split: Value =
+        serde_json::from_str(include_str!("../fixtures/form-split-discovery.json")).unwrap();
+    for name in ["metadata.form_preview", "metadata.form_apply"] {
+        let descriptor = legacy["result"]["tools"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|tool| tool["name"] == name)
+            .unwrap();
+        let original = descriptor.to_string();
+        assert_eq!(baseline.matches(&original).count(), 1);
+        descriptor["workflow"]["previewInput"]["splitDiscovery"] = split.clone();
+        baseline = baseline.replacen(&original, &descriptor.to_string(), 1);
+    }
     // Keep the audited bytes intact. Overlay the two independently pinned readouts.
     let standalone: Value =
         serde_json::from_str(include_str!("../fixtures/project-new.json")).unwrap();

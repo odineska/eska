@@ -13,6 +13,8 @@ and owner constraints and adds the [qualified attribute branch](../qualified-att
 It also takes the description, output
 and error schemas and outcomes of `project.new` from [its standalone contract](../project-new.json).
 The form schema descriptor comes from the [owner projection contract](../form-schema.json).
+Для `metadata.form_preview` и `metadata.form_apply` тест добавляет в памяти
+только [описание раздельного чтения](../form-split-discovery.json) в `workflow.previewInput`.
 The input schema of `project.new` and all other fields keep their captured values.
 
 `contract.json` freezes the proposed three descriptors and examples. The apply

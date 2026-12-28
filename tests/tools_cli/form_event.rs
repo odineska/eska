@@ -1,8 +1,9 @@
 use std::{fs, path::Path};
 
+use eska_project_core::project::metadata_edit::snapshot_bytes;
 use serde_json::{Value, json};
 
-use super::{apply_form_plan, call, card_form_fixture, property_sample};
+use super::{apply_form_plan, call, card_form_fixture, property_sample, workflow::tool};
 use crate::support::TestDir;
 
 const FORM: &str = "document:Sale/form:Card";
@@ -61,6 +62,212 @@ fn checked_event(name: &str) -> Value {
     let mut operation = event(name, Some(HANDLER));
     operation["requireExisting"] = json!(true);
     operation
+}
+
+fn at<'a>(value: &'a Value, pointer: &Value) -> &'a Value {
+    value.pointer(pointer.as_str().unwrap()).unwrap()
+}
+
+fn matches_pointers(value: &Value, rules: &Value) -> bool {
+    rules
+        .as_object()
+        .unwrap()
+        .iter()
+        .all(|(pointer, expected)| value.pointer(pointer) == Some(expected))
+}
+
+// Клиент проверяет единственную ветку операции до запроса состояния формы.
+fn advertises_handler(split: &Value, response: &Value) -> bool {
+    let source = &split["editRequestSchemaFrom"];
+    let handler = &split["existingHandler"];
+    let Some(branches) = response
+        .pointer(source["pointer"].as_str().unwrap())
+        .and_then(|schema| schema.pointer(source["operationsPointer"].as_str().unwrap()))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    let mut selected = branches
+        .iter()
+        .filter(|branch| matches_pointers(branch, &handler["select"]));
+    selected
+        .next()
+        .is_some_and(|branch| matches_pointers(branch, &handler["require"]))
+        && selected.next().is_none()
+}
+
+fn handler_examples() -> [Value; 3] {
+    let recipe = include_str!("../../docs/tools-preview-apply.md")
+        .split_once("### Как проверить обработчик перед привязкой события")
+        .unwrap()
+        .1
+        .split_once("\n### ")
+        .unwrap()
+        .0;
+    let mut examples = recipe
+        .split("```json")
+        .skip(1)
+        .map(|block| serde_json::from_str(block.split_once("```").unwrap().0).unwrap());
+    let result = std::array::from_fn(|_| examples.next().unwrap());
+    assert!(examples.next().is_none());
+    result
+}
+
+#[test]
+fn existing_handler_requires_one_matching_operation_with_a_boolean_flag() {
+    let list = call(Path::new("not-a-project"), &["list"], None, true);
+    let split = &tool(&list, "metadata.form_preview")["workflow"]["previewInput"]["splitDiscovery"];
+    let advertised = |variants: Value| {
+        advertises_handler(
+            split,
+            &json!({"result":{"requestSchemas":{
+                "form-edit":{"$defs":{"formOperation":{"oneOf":variants}}}
+            }}}),
+        )
+    };
+    let mut event = json!({"properties":{"kind":{"const":"setEvent"}}});
+    let other =
+        json!({"properties":{"kind":{"const":"setProperty"},"requireExisting":{"type":"boolean"}}});
+    assert!(!advertised(json!([other, event])));
+    event["properties"]["requireExisting"] = json!({"type":"string"});
+    assert!(!advertised(json!([event])));
+    event["properties"]["requireExisting"]["type"] = json!("boolean");
+    assert!(advertised(json!([other, event])));
+    assert!(!advertised(json!([event, event])));
+    assert!(!advertises_handler(split, &json!({"result":{}})));
+}
+
+fn check_handler_inputs(inputs: &Value) {
+    let inputs = inputs.as_array().unwrap();
+    assert_eq!(inputs.len(), 2);
+    for path in [XML, MODULE] {
+        let relative = Path::new(path).strip_prefix("src").unwrap();
+        assert!(inputs.iter().any(|file| file["encoding"] == "utf-8"
+            && Path::new(file["value"].as_str().unwrap()) == relative));
+    }
+}
+
+fn check_handler_plan(reply: &Value, args: &Value, read: &Value, split: &Value) {
+    let state = &split["stateFrom"];
+    let checks = &split["existingHandler"]["previewChecks"];
+    assert_eq!(reply["result"]["changed"], true);
+    assert_eq!(
+        &reply["result"]["prepared"]["request"],
+        &args["request"]["request"]
+    );
+    assert_eq!(
+        at(reply, &checks["operationsPointer"])[0]["requireExisting"],
+        true
+    );
+    assert_eq!(reply["result"]["source"], *at(read, &state["pathPointer"]));
+    check_handler_inputs(at(reply, &checks["inputsPointer"]));
+    assert_eq!(
+        at(reply, &checks["sourceSnapshotPointer"])
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+}
+
+#[test]
+fn documented_split_discovery_previews_a_pinned_handler_in_both_locales() {
+    let dir = fixture();
+    let root = &dir.0;
+    fs::write(
+        root.join(MODULE),
+        "&AtClient\nProcedure OpenCard(Stop)\nEndProcedure\n",
+    )
+    .unwrap();
+    let before = property_sample::files(root);
+    let run = |lang: &str| {
+        let list = call(root, &["list", "--lang", lang], None, true);
+        let flow = &tool(&list, "metadata.form_preview")["workflow"];
+        let input = &flow["previewInput"];
+        let split = &input["splitDiscovery"];
+        let [schema_args, state_args, mut args] = handler_examples();
+        let invoke = |name: &Value, body: &Value| {
+            call(
+                root,
+                &["call", name.as_str().unwrap(), "--lang", lang],
+                Some(body),
+                true,
+            )
+        };
+        let contract = &split["editRequestSchemaFrom"];
+        assert_eq!(schema_args, json!({}));
+        let schema = invoke(&contract["tool"], &schema_args);
+        assert!(advertises_handler(split, &schema));
+        let branches = at(
+            at(&schema, &contract["pointer"]),
+            &contract["operationsPointer"],
+        );
+        assert!(
+            branches
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|branch| branch["properties"]["kind"]["const"] == "setProperty")
+        );
+
+        let state = &split["stateFrom"];
+        assert_eq!(
+            state_args,
+            json!({"formId":FORM,"sections":state["sections"]})
+        );
+        let read = invoke(&state["tool"], &state_args);
+        assert!(matches_pointers(&read, &state["require"]));
+        assert!(read["result"].get("requestSchemas").is_none());
+        assert_eq!(
+            at(&read, &state["snapshotPointer"]),
+            &snapshot_bytes(EMPTY.as_bytes())
+        );
+        let path = at(&read, &state["pathPointer"]);
+        assert_eq!(
+            Path::new(path["value"].as_str().unwrap()),
+            Path::new(XML).strip_prefix("src").unwrap()
+        );
+        assert_eq!(
+            at(&read, &state["formPointer"]),
+            &state_args[state["field"].as_str().unwrap()]
+        );
+        assert_eq!(
+            at(&read, &state["xmlContextPointer"])["targetXmlVersion"],
+            "2.20"
+        );
+        let handler = &split["existingHandler"];
+        let fields = &handler["operationFields"];
+        assert_eq!(
+            at(&read, &state["nodesPointer"])
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|node| node["target"] == fields["target"])
+                .count(),
+            1
+        );
+        let envelope = &mut args[input["field"].as_str().unwrap()];
+        let mapping = &input["snapshots"][0];
+        assert_eq!(mapping["from"], state["snapshotPointer"]);
+        let snapshot = envelope
+            .pointer_mut(mapping["to"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(*snapshot, "S");
+        *snapshot = at(&read, &mapping["from"]).clone();
+        let request = &envelope["request"];
+        assert_eq!(request["form"], FORM);
+        let operation = &request["operations"][0];
+        for (key, value) in fields.as_object().unwrap() {
+            assert_eq!(&operation[key], value);
+        }
+        assert_eq!(operation["handler"], "OpenCard");
+        assert_eq!(operation["event"], "OnOpen");
+        let reply = invoke(&flow["previewTool"], &args);
+        check_handler_plan(&reply, &args, &read, split);
+        assert_eq!(property_sample::files(root), before);
+        reply
+    };
+    assert_eq!(run("ru-RU"), run("en-US"));
 }
 
 #[test]
@@ -167,13 +374,7 @@ fn existing_root_handlers_use_the_published_contract_and_only_write_xml() {
             plan["result"]["prepared"]["request"]["operations"][0]["requireExisting"],
             true
         );
-        let inputs = plan["result"]["inputs"].as_array().unwrap();
-        assert_eq!(inputs.len(), 2);
-        for path in [XML, MODULE] {
-            let relative = Path::new(path).strip_prefix("src").unwrap();
-            assert!(inputs.iter().any(|input| input["encoding"] == "utf-8"
-                && Path::new(input["value"].as_str().unwrap()) == relative));
-        }
+        check_handler_inputs(&plan["result"]["inputs"]);
         let before = property_sample::files(&root.join("src"));
         let applied = apply_form_plan(root, &plan, "en", true);
         assert_eq!(applied["result"]["changed"], true);
@@ -339,6 +540,22 @@ fn old_backend_schema_and_rejections_never_downgrade_or_retry_existing_handlers(
     let properties = &read["result"]["requestSchemas"]["form-edit"]["$defs"]["formOperation"]["oneOf"]
         [0]["properties"];
     assert!(properties.get("requireExisting").is_none());
+    let list = call(&dir.0, &["list"], None, true);
+    let split = &tool(&list, "metadata.form_preview")["workflow"]["previewInput"]["splitDiscovery"];
+    let object =
+        json!({"schema_version":1,"result":{"requestSchemas":old["result"]["requestSchemas"]}});
+    fs::write(dir.0.join("stdout"), object.to_string()).unwrap();
+    fs::write(dir.0.join("calls"), []).unwrap();
+    let read = invoke(
+        &mut command("metadata.object_schema", false),
+        Some(&json!({})),
+        true,
+    );
+    assert_eq!(read, object);
+    assert!(!advertises_handler(split, &read));
+    assert_eq!(fs::read_to_string(dir.0.join("calls")).unwrap(), "call\n");
+
+    // Отдельно проверяем транспорт на случай, если клиент всё же отправит строгий запрос.
     let request = json!({"schemaVersion":1,"request":{
         "form":FORM,"snapshot":"a".repeat(64),"operations":[checked_event("OnOpen")]
     }});
