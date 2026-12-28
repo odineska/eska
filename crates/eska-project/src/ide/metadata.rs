@@ -1291,7 +1291,9 @@ fn metadata_children(
             writable,
         )
         .map_err(|failure| errors::workspace(&failure))?;
-    Ok(json!({"nodes":nodes.into_iter().map(|node|labels.node(node)).collect::<Vec<_>>()}))
+    let mut result = json!({});
+    result["nodes"] = Value::Array(nodes.into_iter().map(|node| labels.node(node)).collect());
+    Ok(result)
 }
 
 fn metadata_read(

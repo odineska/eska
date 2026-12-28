@@ -392,7 +392,27 @@ fn process_locales_preserve_identical_dtos() {
                 json!({"node":open["projects"][0]["root"],"hideEmptyRootSections":false}),
             ),
         );
-        snapshots.push(json!([init, open, nodes]));
+        let catalogs = nodes["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"]["collection"]["metadataKind"] == "catalog")
+            .unwrap();
+        let children = client.ok(
+            "metadata/children",
+            context(&open, json!({"node":catalogs["id"]})),
+        );
+        let objects = children["nodes"].as_array().unwrap();
+        assert_eq!(objects.len(), 2);
+        for (object, name) in objects.iter().zip(["Контрагенты", "БезФайла"]) {
+            assert_eq!(object["parent"], catalogs["id"]);
+            assert_eq!(
+                object["id"],
+                json!({"kind":"object","objectId":format!("catalog:{name}")})
+            );
+            assert_eq!(object["label"], json!({"kind":"name","text":name}));
+        }
+        snapshots.push(json!([init, open, nodes, children]));
         client.finish();
     }
     assert_eq!(snapshots[0], snapshots[1]);

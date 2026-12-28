@@ -463,6 +463,7 @@ fn path_dtos_decode_reversibly() {
 #[test]
 fn tree_node_dto_exposes_authoritative_kind() {
     use eska_project_core::project::configurator::{ChildrenState, TreeLabel, TreeNode};
+    use eska_project_core::project::metadata_parser::{Diagnostic, ParseIssue};
     let labels = dto::Labels::new().unwrap();
     for kind in MetadataKind::ALL {
         let object =
@@ -479,8 +480,23 @@ fn tree_node_dto_exposes_authoritative_kind() {
             module_creation: false,
             diagnostics: Vec::new(),
         };
-        assert_eq!(labels.node(&node)["metadataKind"], kind.as_str());
+        let root = labels.node(&node);
+        assert_eq!(root["metadataKind"], kind.as_str());
+        assert_eq!(root.get("parent"), Some(&serde_json::Value::Null));
+        assert_eq!(root["diagnostics"], json!([]));
         node.metadata_kind = None;
-        assert!(labels.node(&node)["metadataKind"].is_null());
+        node.diagnostics.push(Diagnostic {
+            range: 3..17,
+            issue: ParseIssue::InvalidObject,
+        });
+        let projected = labels.node(&node);
+        assert_eq!(
+            projected.get("metadataKind"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            projected["diagnostics"],
+            json!([{"code":"invalid_object","range":{"start":3,"end":17},"details":{}}])
+        );
     }
 }

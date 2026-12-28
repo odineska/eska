@@ -63,14 +63,23 @@ impl Labels {
     }
     /// Project one node without serializing its potentially large children list.
     pub fn node(&self, value: &TreeNode) -> Value {
-        let label = self.label(&value.label);
         let state = match value.state {
             ChildrenState::Empty => "empty",
             ChildrenState::NonEmpty => "non_empty",
             ChildrenState::Unloaded => "unloaded",
             ChildrenState::Error => "error",
         };
-        let mut result = json!({"id":node_id(&value.id),"metadataKind":value.metadata_kind.map(MetadataKind::as_str),"parent":value.parent.as_ref().map(node_id),"label":label,"state":state,"expandedByDefault":value.expanded_by_default,"rootSection":value.root_section,"diagnostics":value.diagnostics.iter().map(diagnostic).collect::<Vec<_>>()});
+        let mut result = json!({
+            "metadataKind": value.metadata_kind.map(MetadataKind::as_str),
+            "state": state,
+            "expandedByDefault": value.expanded_by_default,
+            "rootSection": value.root_section,
+        });
+        // Move nested values directly to avoid serializing each subtree again via json!.
+        result["id"] = node_id(&value.id);
+        result["parent"] = value.parent.as_ref().map_or(Value::Null, node_id);
+        result["label"] = self.label(&value.label);
+        result["diagnostics"] = Value::Array(value.diagnostics.iter().map(diagnostic).collect());
         if let Some(kind) = value.metadata_kind {
             let kinds = eska_project_core::project::metadata_create::kinds_for_owner(kind);
             // Keep the old lightweight hints stable; resource discovery uses an explicit capability.
