@@ -280,9 +280,18 @@ fn object_metadata<'a, 'i>(
     Ok((metadata, properties))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static XML_ENVELOPE_CHECKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Bound nesting before entering roxmltree's recursive tokenizer, including debug builds.
 pub(super) fn check_envelope(input: &str) -> Result<(), ParseError> {
     use quick_xml::events::Event;
+    #[cfg(test)]
+    XML_ENVELOPE_CHECKS.set(XML_ENVELOPE_CHECKS.get() + 1);
+
     if input.len() > MAX_DESCRIPTOR_BYTES {
         return Err(ParseError::TooLarge);
     }

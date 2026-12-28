@@ -198,7 +198,7 @@ fn object_and_form_authoring_negotiate_permissions_and_publish_invalidation() {
 #[test]
 fn authoring_never_writes_for_old_or_read_only_clients_and_hides_new_property_shapes() {
     let directory = source();
-    for (minor, writable) in [(48, true), (49, false)] {
+    for (minor, writable) in [(48, true), (49, false), (130, false)] {
         let mut client = Client::new("en-US");
         let hello = initialize(&mut client, minor, writable);
         let open = client.open(&directory.0);
@@ -210,6 +210,15 @@ fn authoring_never_writes_for_old_or_read_only_clients_and_hides_new_property_sh
             );
         } else {
             assert_eq!(hello["capabilities"]["metadataObjects"]["enabled"], false);
+            assert_eq!(hello["capabilities"]["formAuthoring"]["enabled"], false);
+            if minor == 130 {
+                for key in ["formUseAlways", "formChoiceLinkSource", "formChoiceLinkAdd"] {
+                    assert_eq!(hello["capabilities"][key], false);
+                }
+                for key in ["renameAttribute", "layout"] {
+                    assert_eq!(hello["capabilities"]["formAuthoring"][key], false);
+                }
+            }
             let schema = client.ok("metadata/objectSchema", context(&open, json!({})));
             assert_eq!(schema["operations"], json!([]));
             for method in ["metadata/applyObject", "metadata/applyFormEdit"] {
@@ -321,6 +330,10 @@ fn conditional_appearance_requires_minor_51_and_discovery_negotiates_editor() {
         assert_eq!(schema["conditionalAppearance"].is_object(), minor >= 51);
         assert_eq!(schema["dynamicListAppearance"].is_array(), minor >= 52);
         let object_schema = client.ok("metadata/objectSchema", context(&opened, json!({})));
+        assert_eq!(
+            schema["requestSchemas"]["form-edit"],
+            object_schema["requestSchemas"]["form-edit"]
+        );
         assert_eq!(
             object_schema["requestSchemas"]["form-edit"]["$defs"]["appearanceRule"].is_object(),
             minor >= 51

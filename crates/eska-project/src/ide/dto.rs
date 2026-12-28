@@ -74,8 +74,10 @@ impl Labels {
         if let Some(kind) = value.metadata_kind {
             let kinds = eska_project_core::project::metadata_create::kinds_for_owner(kind);
             // Keep the old lightweight hints stable; resource discovery uses an explicit capability.
-            if kind != MetadataKind::InformationRegister
-                && !kinds.is_empty()
+            if !matches!(
+                kind,
+                MetadataKind::InformationRegister | MetadataKind::AccumulationRegister
+            ) && !kinds.is_empty()
                 && matches!(value.id, NodeId::Object(_))
             {
                 result["creationKinds"] = json!(kinds);

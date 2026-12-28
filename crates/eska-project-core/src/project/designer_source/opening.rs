@@ -10,6 +10,7 @@ use crate::project::{
     Project, ProjectType, designer_xml,
     discovery::discover_context,
     metadata_model::{MetadataKind, MetadataObject, MetadataProject, ProjectScope},
+    metadata_parser::{self, ParsedDescriptor, PropertiesMode},
     selection::{SelectionIntent, select_projects},
 };
 use sha2::{Digest, Sha256};
@@ -92,7 +93,7 @@ fn open_project_root(
     let disk_cache = cached.then(|| DiskCache::new(&project));
     let mut stats = SourceIoStats::default();
     let (descriptor, root, compatibility) =
-        read_root(&project, disk_cache.as_ref(), &mut stats, analysis)?;
+        read_root(&project, disk_cache.as_ref(), &mut stats, analysis, None)?;
     Ok((
         DesignerSource {
             project,
@@ -102,8 +103,90 @@ fn open_project_root(
             disk_cache,
             io_stats: std::cell::Cell::new(stats),
             files,
+            scoped_xml: None,
         },
         compatibility,
+    ))
+}
+
+/// Select and revalidate one project before opening its XML, retaining the parsed root.
+pub fn open_form_properties_project(
+    start: &Path,
+    names: &[String],
+) -> Result<Option<(DesignerSource, ParsedDescriptor, String)>, SourceError> {
+    let Some((project, scope)) = select_scoped_project(start, names)? else {
+        return Ok(None);
+    };
+    check_selection(&project, &scope)?;
+    open_selected_root(project, scope).map(Some)
+}
+
+/// Resolve the selection before taking a write guard or reading any XML.
+pub fn select_scoped_project(
+    start: &Path,
+    names: &[String],
+) -> Result<Option<(Project, ProjectScope)>, SourceError> {
+    let context = discover_context(start).map_err(SourceError::Discovery)?;
+    let selection = select_projects(&context, names, false, SelectionIntent::ReadOnly)
+        .map_err(SourceError::Selection)?;
+    let [selected] = selection.projects() else {
+        return Ok(None);
+    };
+    let project = selected.project().clone();
+    let scope = selected.name().map_or(ProjectScope::Standalone, |name| {
+        ProjectScope::Member(name.clone())
+    });
+    Ok(Some((project, scope)))
+}
+
+fn check_selection(project: &Project, scope: &ProjectScope) -> Result<(), SourceError> {
+    // Match reopen's manifest and scope guard without opening any provisional XML.
+    let current_context = discover_context(project.root()).map_err(SourceError::Discovery)?;
+    let current = select_projects(&current_context, &[], false, SelectionIntent::ReadOnly)
+        .map_err(SourceError::Selection)?;
+    let [current] = current.projects() else {
+        return Err(SourceError::InvalidMetadata {
+            path: PathBuf::from(crate::config::FILE_NAME),
+            reason: "project settings changed",
+        });
+    };
+    let current_scope = current.name().map_or(ProjectScope::Standalone, |name| {
+        ProjectScope::Member(name.clone())
+    });
+    if current.project() != project || &current_scope != scope {
+        return Err(SourceError::InvalidMetadata {
+            path: PathBuf::from(crate::config::FILE_NAME),
+            reason: "project settings changed",
+        });
+    }
+    Ok(())
+}
+
+/// Open the root from a fresh selection without repeating manifest discovery.
+fn open_selected_root(
+    project: Project,
+    scope: ProjectScope,
+) -> Result<(DesignerSource, ParsedDescriptor, String), SourceError> {
+    let mut stats = SourceIoStats::default();
+    let mut prepared = None;
+    let (descriptor, root, _) = read_root(&project, None, &mut stats, false, Some(&mut prepared))?;
+    let (parsed, input) = prepared.ok_or_else(|| SourceError::InvalidMetadata {
+        path: descriptor.clone(),
+        reason: "missing parsed root descriptor",
+    })?;
+    Ok((
+        DesignerSource {
+            project,
+            scope,
+            root,
+            descriptor,
+            disk_cache: None,
+            io_stats: std::cell::Cell::new(stats),
+            files: None,
+            scoped_xml: None,
+        },
+        parsed,
+        input,
     ))
 }
 
@@ -132,6 +215,7 @@ fn read_root(
     cache: Option<&DiskCache>,
     stats: &mut SourceIoStats,
     analysis: bool,
+    mut prepared: Option<&mut Option<(ParsedDescriptor, String)>>,
 ) -> Result<(PathBuf, MetadataObject, Option<String>), SourceError> {
     let candidates = root_candidates(project, stats)?;
     let mut roots = Vec::new();
@@ -165,40 +249,9 @@ fn read_root(
             continue;
         }
         stats.root_parses += 1;
-        crate::project::metadata_parser::check_envelope(&input).map_err(|source| {
-            SourceError::Parse {
-                path: path.clone(),
-                source,
-            }
-        })?;
-        let document = roxmltree::Document::parse_with_options(
-            &input,
-            roxmltree::ParsingOptions {
-                nodes_limit: 1_000_000,
-                ..Default::default()
-            },
-        )
-        .map_err(|source| SourceError::InvalidRoot {
-            path: path.clone(),
-            source: crate::project::metadata_model::MetadataProjectError::InvalidXml(source),
-        })?;
-        let detected = designer_xml::project_type_from_root(document.root_element());
-        let Some(detected) = detected else {
-            if path == Path::new("Configuration.xml") {
-                return Err(SourceError::InvalidMetadata {
-                    path,
-                    reason: "unsupported root descriptor",
-                });
-            }
+        let Some((document, root)) = parse_root(project, &path, &input)? else {
             continue;
         };
-        MetadataProject::from_detected_type(project.configuration(), detected).map_err(
-            |source| SourceError::InvalidRoot {
-                path: path.clone(),
-                source,
-            },
-        )?;
-        let root = root_metadata(&path, document.root_element())?;
         let compatibility = if analysis {
             analysis_compatibility(project, &path, document.root_element(), &root)?
         } else {
@@ -206,6 +259,14 @@ fn read_root(
         };
         if let Some((cache, (key, hash))) = cache.zip(cache_input.as_ref()) {
             cache.put(key, *hash, &root);
+        }
+        if let Some(prepared) = prepared.as_deref_mut() {
+            let parsed = metadata_parser::parse_descriptor(&document, None, PropertiesMode::All)
+                .map_err(|source| SourceError::Parse {
+                    path: path.clone(),
+                    source,
+                })?;
+            *prepared = Some((parsed, input));
         }
         roots.push((path, root, compatibility));
     }
@@ -215,6 +276,89 @@ fn read_root(
         });
     }
     roots.pop().ok_or(SourceError::MissingRoot)
+}
+
+fn parse_root<'a>(
+    project: &Project,
+    path: &Path,
+    input: &'a str,
+) -> Result<Option<(roxmltree::Document<'a>, MetadataObject)>, SourceError> {
+    crate::project::metadata_parser::check_envelope(input).map_err(|source| {
+        SourceError::Parse {
+            path: path.to_owned(),
+            source,
+        }
+    })?;
+    let document = roxmltree::Document::parse_with_options(
+        input,
+        roxmltree::ParsingOptions {
+            nodes_limit: 1_000_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|source| SourceError::InvalidRoot {
+        path: path.to_owned(),
+        source: crate::project::metadata_model::MetadataProjectError::InvalidXml(source),
+    })?;
+    let detected = designer_xml::project_type_from_root(document.root_element());
+    let Some(detected) = detected else {
+        if path == Path::new("Configuration.xml") {
+            return Err(SourceError::InvalidMetadata {
+                path: path.to_owned(),
+                reason: "unsupported root descriptor",
+            });
+        }
+        return Ok(None);
+    };
+    MetadataProject::from_detected_type(project.configuration(), detected).map_err(|source| {
+        SourceError::InvalidRoot {
+            path: path.to_owned(),
+            source,
+        }
+    })?;
+    let root = root_metadata(path, document.root_element())?;
+    Ok(Some((document, root)))
+}
+
+/// Keep the checked document alive for one scoped operation. Both configuration
+/// and extension projects have exactly one possible root path.
+pub fn open_role_root(
+    project: Project,
+    scope: ProjectScope,
+    revalidate: bool,
+    input: &mut String,
+) -> Result<(DesignerSource, roxmltree::Document<'_>), SourceError> {
+    if revalidate {
+        check_selection(&project, &scope)?;
+    }
+    let mut stats = SourceIoStats::default();
+    let descriptor = PathBuf::from("Configuration.xml");
+    let physical = existing_file(project.source(), &descriptor, &mut stats)?
+        .ok_or(SourceError::MissingRoot)?;
+    if physical != project.source().join(&descriptor) {
+        return Err(SourceError::OutsideSource { path: descriptor });
+    }
+    let started = std::time::Instant::now();
+    *input = read_descriptor(&physical)?;
+    stats.xml_reads += 1;
+    stats.xml_bytes += input.len() as u64;
+    stats.xml_read_nanos += started.elapsed().as_nanos();
+    stats.root_parses += 1;
+    let (document, root) =
+        parse_root(&project, &descriptor, input)?.ok_or(SourceError::MissingRoot)?;
+    Ok((
+        DesignerSource {
+            project,
+            scope,
+            root,
+            descriptor,
+            disk_cache: None,
+            io_stats: std::cell::Cell::new(stats),
+            files: None,
+            scoped_xml: None,
+        },
+        document,
+    ))
 }
 
 /// Locate root candidates without opening child directories or guessing external-object filenames.

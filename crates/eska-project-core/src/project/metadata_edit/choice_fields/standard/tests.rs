@@ -69,6 +69,42 @@ fn standard_attribute_catalog_covers_reference_owners() {
 }
 
 #[test]
+fn document_number_requires_an_unambiguous_length_or_the_native_default() {
+    let without = ["Ref", "DeletionMark", "Date", "Posted"];
+    let with = ["Ref", "DeletionMark", "Date", "Posted", "Number"];
+    for properties in [
+        "",
+        "<Numerator/>",
+        "<NumberLength xmlns='urn:other'>0</NumberLength>",
+        "<Other><NumberLength>0</NumberLength></Other>",
+        "<NumberType>Number</NumberType><NumberLength>38</NumberLength>",
+        "<NumberType>String</NumberType><NumberLength>50</NumberLength>",
+    ] {
+        check_fields("Document", properties, &with);
+    }
+    for properties in [
+        "<NumberLength>0</NumberLength>",
+        "<NumberLength/>",
+        "<NumberLength>-1</NumberLength>",
+        "<NumberLength>51</NumberLength>",
+        "<NumberLength>4294967296</NumberLength>",
+        "<NumberLength>9<!-- split -->0</NumberLength>",
+        "<NumberLength flag='unknown'>9</NumberLength>",
+        "<NumberLength><Unknown/></NumberLength>",
+        "<NumberLength>9</NumberLength><NumberLength>0</NumberLength>",
+        "<NumberType>Unknown</NumberType><NumberLength>9</NumberLength>",
+        "<NumberType>Number</NumberType><NumberLength>39</NumberLength>",
+        "<NumberType>String</NumberType><NumberLength>51</NumberLength>",
+        "<Numerator>DocumentNumerator.Shared</Numerator>",
+        "<Numerator><Unknown/></Numerator>",
+        "<Numerator><!-- unknown -->DocumentNumerator.Shared</Numerator>",
+        "<Numerator/><Numerator>DocumentNumerator.Shared</Numerator>",
+    ] {
+        check_fields("Document", properties, &without);
+    }
+}
+
+#[test]
 fn standard_attribute_catalog_covers_register_conditions_and_non_data_owners() {
     let cases = [
         (

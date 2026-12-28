@@ -90,6 +90,156 @@ fn id(kind: MetadataKind, name: &str, parent: Option<&ObjectId>) -> ObjectId {
         .id()
         .clone()
 }
+
+#[test]
+fn scoped_form_read_does_not_probe_unrelated_modules() {
+    use crate::project::{
+        designer_source::open_form_properties_project,
+        metadata_form_edit::{FormPropertiesSelector, FormTarget},
+        metadata_workspace::ProjectSession,
+    };
+
+    let stand = Stand::new();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let read = || {
+        let (source, parsed, input) = open_form_properties_project(&stand.0, &[])
+            .unwrap()
+            .unwrap();
+        let mut session = ProjectSession::open_with_root(source, parsed, input).unwrap();
+        let selector = FormPropertiesSelector::Target(FormTarget::Root {});
+        session
+            .form_properties_with_context(&form, &selector)
+            .unwrap();
+        assert_eq!(session.cache_stats().parses, 3);
+        session.source_io_stats()
+    };
+    let before = read();
+    let path = stand.source().join("Configuration.xml");
+    let root = fs::read_to_string(&path).unwrap();
+    let extra = "<CommonModule>Unrelated</CommonModule></ChildObjects>";
+    fs::write(path, root.replace("</ChildObjects>", extra)).unwrap();
+    stand.write("CommonModules/Unrelated.xml", "must not be read");
+    stand.write("CommonModules/Unrelated/Ext/Module.bsl", "");
+    let after = read();
+    assert_eq!(after.path_checks, before.path_checks);
+    assert_eq!(after.metadata_checks, before.metadata_checks);
+    assert_eq!(after.directory_reads, before.directory_reads);
+    assert_eq!(after.xml_reads, before.xml_reads);
+}
+
+#[test]
+fn scoped_form_types_skip_full_catalogs_and_unrelated_descriptors() {
+    use crate::project::metadata_form_edit::{
+        FULL_FORM_SCHEMAS, FULL_TYPE_CATALOGS, GENERATED_OPTIONS,
+    };
+
+    let stand = Stand::new();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let read = || {
+        FULL_TYPE_CATALOGS.set(0);
+        FULL_FORM_SCHEMAS.set(0);
+        GENERATED_OPTIONS.set(0);
+        let mut session = MetadataWorkspace::open_form_read_session(&stand.0, &[])
+            .unwrap()
+            .unwrap();
+        let (schema, context) = session.form_types_with_context(&form, &owner).unwrap();
+        assert_eq!(FULL_TYPE_CATALOGS.get(), 0);
+        assert_eq!(FULL_FORM_SCHEMAS.get(), 0);
+        assert_eq!(GENERATED_OPTIONS.get(), schema.choices.len());
+        assert_eq!(schema.form, form);
+        assert_eq!(schema.type_owner_id, owner);
+        assert!(schema.writable);
+        assert_eq!(schema.choices.len(), 5);
+        assert_eq!(session.cache_stats().parses, 3);
+        (
+            schema,
+            serde_json::to_value(context).unwrap(),
+            session.source_io_stats(),
+        )
+    };
+    let (before, context, before_io) = read();
+    let path = stand.source().join("Configuration.xml");
+    let root = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        root.replace(
+            "</ChildObjects>",
+            "<Catalog>Unrelated</Catalog><Document>Other</Document></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    stand.write("Catalogs/Unrelated.xml", "must not be read");
+    stand.write("Documents/Other.xml", "must not be read");
+    let (after, after_context, after_io) = read();
+    assert_eq!(before.snapshot, after.snapshot);
+    assert_eq!(context, after_context);
+    assert_eq!(before_io.path_checks, after_io.path_checks);
+    assert_eq!(before_io.metadata_checks, after_io.metadata_checks);
+    assert_eq!(before_io.directory_reads, after_io.directory_reads);
+    assert_eq!(before_io.xml_reads, after_io.xml_reads);
+    // An emitted type is a declaration, even if that object's descriptor cannot be parsed.
+    let unrelated = id(MetadataKind::Catalog, "Unrelated", None);
+    GENERATED_OPTIONS.set(0);
+    let (selected, _) = MetadataWorkspace::form_types(&stand.0, &[], &form, &unrelated)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.choices[1].key.name, "CatalogRef.Unrelated");
+    assert_eq!(GENERATED_OPTIONS.get(), 5);
+    assert_eq!(FULL_TYPE_CATALOGS.get(), 0);
+    assert_eq!(FULL_FORM_SCHEMAS.get(), 0);
+}
+
+#[test]
+fn scoped_form_types_recheck_form_source_and_reject_invalid_owners() {
+    use crate::project::metadata_form_edit::FormEditError;
+
+    let stand = Stand::new();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let read = || {
+        MetadataWorkspace::form_types(&stand.0, &[], &form, &owner)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let before = read();
+    let xml_path = stand.source().join(&before.path);
+    let xml = fs::read_to_string(&xml_path).unwrap();
+    fs::write(&xml_path, format!("{xml}\n")).unwrap();
+    let changed = read();
+    assert_ne!(changed.snapshot, before.snapshot);
+
+    let original_permissions = fs::metadata(&xml_path).unwrap().permissions();
+    let mut protected_permissions = original_permissions.clone();
+    protected_permissions.set_readonly(true);
+    fs::set_permissions(&xml_path, protected_permissions).unwrap();
+    let protected = read();
+    fs::set_permissions(&xml_path, original_permissions).unwrap();
+    assert!(!protected.writable);
+    assert_eq!(protected.snapshot, changed.snapshot);
+    assert_eq!(protected.choices.len(), changed.choices.len());
+    let nested = id(MetadataKind::Attribute, "Unknown", Some(&owner));
+    let missing = id(MetadataKind::Catalog, "Missing", None);
+    let error = MetadataWorkspace::form_types(&stand.0, &[], &form, &missing).unwrap_err();
+    assert!(
+        matches!(error, FormEditError::Workspace(error) if matches!(*error, WorkspaceError::UnknownObject(_)))
+    );
+    let unsupported = id(MetadataKind::HTTPService, "Api", None);
+    for invalid in [nested, unsupported] {
+        assert!(matches!(
+            MetadataWorkspace::form_types(&stand.0, &[], &form, &invalid),
+            Err(FormEditError::Invalid {
+                field: "typeOwnerId",
+                reason: "unsupported_object"
+            })
+        ));
+    }
+    fs::write(&xml_path, "<Form>malformed").unwrap();
+    assert!(MetadataWorkspace::form_types(&stand.0, &[], &form, &owner).is_err());
+}
+
 fn copy_request(source: ObjectId, name: &str) -> ObjectRequest {
     ObjectRequest::Copy {
         source,
@@ -410,6 +560,334 @@ fn structural_mutations_share_reserved_names_and_attribute_table_namespace() {
     }
 }
 
+fn accumulation_field_stand() -> (Stand, String) {
+    let stand = Stand::new();
+    stand.write(
+        "Configuration.xml",
+        &descriptor(
+            "Configuration",
+            "Demo",
+            1,
+            "",
+            "<AccumulationRegister>Sales</AccumulationRegister>",
+        ),
+    );
+    let register = descriptor(
+        "AccumulationRegister",
+        "Sales",
+        2,
+        "<RegisterType>Turnovers</RegisterType>",
+        concat!(
+            r#"<Resource uuid="00000000-0000-4000-8000-000000000003"><Properties><Name>Amount</Name></Properties></Resource>"#,
+            r#"<Attribute uuid="00000000-0000-4000-8000-000000000005"><Properties><Name>PriorState</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Прежнее состояние</v8:content></v8:item></Synonym><Comment>keep legacy attribute</Comment><Type xmlns:xs="http://www.w3.org/2001/XMLSchema"><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>30</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><FillChecking>DontCheck</FillChecking><Indexing>DontIndex</Indexing></Properties></Attribute>"#,
+            r#"<Dimension uuid="00000000-0000-4000-8000-000000000004"><Properties><Name>ProbeKey</Name></Properties></Dimension>"#,
+        ),
+    );
+    let path = "AccumulationRegisters/Sales.xml";
+    stand.write(path, &register);
+    (stand, register)
+}
+
+#[test]
+fn accumulation_fields_block_generic_creation_and_copy_but_keep_name_guards() {
+    use crate::project::{metadata_rename::NameError, metadata_workspace::RenameError};
+    let (stand, register) = accumulation_field_stand();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
+    for (kind, name, reserved) in [
+        (MetadataKind::Resource, "Amount", "Регистратор"),
+        (MetadataKind::Dimension, "ProbeKey", "Period"),
+        (MetadataKind::Attribute, "PriorState", "Period"),
+    ] {
+        let source = id(kind, name, Some(&owner));
+        assert!(
+            !project
+                .object_schema(Some(&owner))
+                .unwrap()
+                .kinds
+                .contains(&kind)
+        );
+        let mut from_template = create_request(kind, "Other", Some(owner.clone()));
+        if let ObjectRequest::Create { template, .. } = &mut from_template {
+            *template = Some(source.clone());
+        }
+        for request in [
+            create_request(kind, "Other", Some(owner.clone())),
+            copy_request(source.clone(), "Other"),
+            from_template,
+        ] {
+            assert!(matches!(
+                project.preview_object(&request),
+                Err(ObjectError::Unsupported(rejected)) if rejected == kind
+            ));
+            let forged = PreparedObject {
+                request,
+                source_snapshot: String::new(),
+                identities: BTreeMap::new(),
+                expected_output_snapshot: String::new(),
+            };
+            let forged: PreparedObject =
+                serde_json::from_value(serde_json::to_value(forged).unwrap()).unwrap();
+            assert!(matches!(
+                project.preview_prepared_object(&forged),
+                Err(ObjectError::Unsupported(rejected)) if rejected == kind
+            ));
+            assert!(matches!(
+                project.apply_object(&forged),
+                Err(ObjectError::Unsupported(rejected)) if rejected == kind
+            ));
+        }
+        assert!(matches!(
+            project.preview_rename(&source, reserved),
+            Err(RenameError::Name(NameError::ReservedProperty))
+        ));
+        let collision = if kind == MetadataKind::Resource {
+            "probekey"
+        } else {
+            "amount"
+        };
+        assert!(matches!(
+            project.preview_rename(&source, collision),
+            Err(RenameError::Collision(_))
+        ));
+    }
+    assert_eq!(
+        fs::read_to_string(stand.source().join("AccumulationRegisters/Sales.xml")).unwrap(),
+        register
+    );
+}
+
+#[test]
+fn accumulation_generic_guard_preserves_existing_attribute_editing_and_undo() {
+    use crate::project::metadata_edit::PropertyChange;
+
+    let (stand, register) = accumulation_field_stand();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
+    let attribute = id(MetadataKind::Attribute, "PriorState", Some(&owner));
+    let editing = project.property_editing(&attribute).unwrap();
+    assert!(editing.writable);
+    for name in ["Synonym", "Comment", "FillChecking", "Indexing"] {
+        assert!(
+            editing
+                .properties
+                .fields
+                .iter()
+                .any(|field| field.path[0].key.name == name),
+            "existing {name} editing must remain available"
+        );
+    }
+    assert!(
+        editing
+            .properties
+            .read_only_properties
+            .iter()
+            .any(|property| property.key.name == "Type")
+    );
+    // The whole type, its members and string qualifiers share the same root.
+    assert!(
+        !editing
+            .properties
+            .fields
+            .iter()
+            .any(|field| field.path[0].key.name == "Type")
+    );
+    let comment = editing
+        .properties
+        .fields
+        .iter()
+        .find(|field| field.path[0].key.name == "Comment")
+        .unwrap()
+        .path
+        .clone();
+    let path = stand.source().join("AccumulationRegisters/Sales.xml");
+    let generation = project.generation();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    project
+        .update_property(
+            &attribute,
+            &editing.properties.snapshot,
+            editing.context_snapshot.as_deref(),
+            &comment,
+            &PropertyChange::Text {
+                value: "keep legacy attribute".to_owned(),
+            },
+        )
+        .unwrap();
+    assert_eq!(project.generation(), generation);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::read_to_string(&path).unwrap(), register);
+    assert!(project.property_editing(&attribute).unwrap().undo.is_none());
+    project
+        .update_property(
+            &attribute,
+            &editing.properties.snapshot,
+            editing.context_snapshot.as_deref(),
+            &comment,
+            &PropertyChange::Text {
+                value: "updated legacy comment".to_owned(),
+            },
+        )
+        .unwrap();
+    let updated = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        updated,
+        register.replace("keep legacy attribute", "updated legacy comment")
+    );
+    // A rejected structural request must not discard unrelated scalar history.
+    assert!(matches!(
+        project.preview_object(&create_request(
+            MetadataKind::Attribute,
+            "Other",
+            Some(owner)
+        )),
+        Err(ObjectError::Unsupported(MetadataKind::Attribute))
+    ));
+    for (undo, expected) in [(true, &register), (false, &updated)] {
+        let now = project.property_editing(&attribute).unwrap();
+        project
+            .undo_property(&attribute, &now.properties.snapshot, None, undo)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), *expected);
+    }
+}
+
+#[test]
+fn accumulation_attribute_flags_and_synonym_preserve_the_string_type() {
+    use crate::project::metadata_edit::PropertyChange;
+
+    let (stand, register) = accumulation_field_stand();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
+    let attribute = id(MetadataKind::Attribute, "PriorState", Some(&owner));
+    let file = stand.source().join("AccumulationRegisters/Sales.xml");
+    for (name, before, after) in [
+        ("Indexing", "DontIndex", "Index"),
+        ("FillChecking", "DontCheck", "ShowError"),
+        ("Synonym", "Прежнее состояние", "Состояние до записи"),
+    ] {
+        let editing = project.property_editing(&attribute).unwrap();
+        let field = editing
+            .properties
+            .fields
+            .iter()
+            .find(|field| field.path[0].key.name == name)
+            .unwrap();
+        assert_eq!(field.value, before);
+        if name == "Synonym" {
+            assert_eq!(field.language.as_deref(), Some("ru"));
+        }
+        let expected = register.replace(before, after);
+        let change = PropertyChange::Text {
+            value: after.to_owned(),
+        };
+        let snapshot = &editing.properties.snapshot;
+        let generation = project.generation();
+        let plan = project
+            .preview_property(&attribute, snapshot, None, &field.path, &change)
+            .unwrap();
+        assert_eq!(plan.files().count(), 1);
+        assert_eq!(plan.replacements().len(), 1);
+        assert_eq!(plan.output(), expected);
+        assert_eq!(project.generation(), generation);
+        assert_eq!(fs::read_to_string(&file).unwrap(), register);
+        project
+            .update_property(&attribute, snapshot, None, &field.path, &change)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+        let updated = project.property_editing(&attribute).unwrap();
+        project
+            .undo_property(&attribute, &updated.properties.snapshot, None, true)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), register);
+    }
+}
+
+#[test]
+fn accumulation_attribute_cannot_insert_a_missing_type() {
+    use crate::project::{
+        metadata_edit::{FieldStep, PropertyChange},
+        metadata_model::PropertyKey,
+        metadata_workspace::PropertyEditError,
+    };
+
+    let (stand, mut register) = accumulation_field_stand();
+    let start = register.find("<Type ").unwrap();
+    let end = register.find("</Type>").unwrap() + "</Type>".len();
+    register.replace_range(start..end, "");
+    let file = stand.source().join("AccumulationRegisters/Sales.xml");
+    fs::write(&file, &register).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::AccumulationRegister, "Sales", None);
+    let attribute = id(MetadataKind::Attribute, "PriorState", Some(&owner));
+    let editing = project.property_editing(&attribute).unwrap();
+    assert!(editing.writable);
+    let path = [FieldStep {
+        key: PropertyKey {
+            namespace: Some(xml::MD.to_owned()),
+            name: "Type".to_owned(),
+        },
+        occurrence: 0,
+    }];
+    let change = PropertyChange::Types {
+        keys: vec![PropertyKey {
+            namespace: Some("http://www.w3.org/2001/XMLSchema".to_owned()),
+            name: "boolean".to_owned(),
+        }],
+    };
+    let snapshot = &editing.properties.snapshot;
+    assert!(matches!(
+        project.property_type_choices(&attribute, &path),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
+    assert!(matches!(
+        project.preview_property(&attribute, snapshot, None, &path, &change),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
+    assert!(matches!(
+        project.update_property(&attribute, snapshot, None, &path, &change),
+        Err(PropertyEditError::Edit(EditError::UnsupportedValue))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), register);
+    assert!(project.property_editing(&attribute).unwrap().undo.is_none());
+}
+
+#[test]
+fn accumulation_generic_guard_keeps_information_register_attribute_creation_and_copy() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = create_with_properties(
+        project,
+        MetadataKind::InformationRegister,
+        "Records",
+        None,
+        &[],
+    );
+    assert!(
+        project
+            .object_schema(Some(&owner))
+            .unwrap()
+            .kinds
+            .contains(&MetadataKind::Attribute)
+    );
+    let attribute =
+        create_with_properties(project, MetadataKind::Attribute, "State", Some(&owner), &[]);
+    let plan = project
+        .preview_object(&copy_request(attribute, "OtherState"))
+        .unwrap();
+    project.preview_prepared_object(&plan.prepared).unwrap();
+    let result = project.apply_object(&plan.prepared).unwrap();
+    assert_eq!(
+        result.object_id,
+        Some(id(MetadataKind::Attribute, "OtherState", Some(&owner)))
+    );
+}
+
 #[test]
 fn owner_fields_reserve_disabled_standard_fields() {
     use crate::project::{metadata_rename::NameError, metadata_workspace::RenameError};
@@ -417,16 +895,6 @@ fn owner_fields_reserve_disabled_standard_fields() {
     let mut workspace = stand.workspace();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     for (owner_kind, field_kind, name) in [
-        (
-            MetadataKind::AccumulationRegister,
-            MetadataKind::Dimension,
-            "Period",
-        ),
-        (
-            MetadataKind::AccumulationRegister,
-            MetadataKind::Resource,
-            "Регистратор",
-        ),
         (
             MetadataKind::InformationRegister,
             MetadataKind::Resource,
@@ -522,6 +990,126 @@ fn subconto_flags_and_commands_keep_separate_namespaces() {
     project.apply_object(&copied.prepared).unwrap();
     let command = create_with_properties(project, MetadataKind::Command, "Ref", Some(&owner), &[]);
     project.preview_rename(&command, "Description").unwrap();
+}
+
+#[test]
+fn fresh_module_properties_agree_with_the_structural_writer() {
+    use crate::project::metadata_edit::ScalarSchema;
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let (schema, context) = project.object_schema_with_context(None).unwrap();
+    let kind = MetadataKind::CommonModule;
+    let before = project.source_io_stats();
+    assert!(
+        project
+            .object_initial_fields_for_schema(&schema, kind)
+            .unwrap()
+            .is_empty()
+    );
+    let properties = project
+        .object_creation_properties(&schema, &context, kind)
+        .unwrap();
+    let after = project.source_io_stats();
+    assert_eq!(after.xml_reads, before.xml_reads);
+    assert_eq!(after.xml_bytes, before.xml_bytes);
+    assert_eq!(after.directory_reads, before.directory_reads);
+    assert_eq!(after.path_checks, before.path_checks);
+    let request = create_request(kind, "Helpers", None);
+    let preview = project.preview_object(&request).unwrap();
+    let xml = preview
+        .files
+        .iter()
+        .find(|file| file.path == Path::new("CommonModules/Helpers.xml"))
+        .and_then(|file| file.after.as_deref())
+        .unwrap();
+    let doc = xml::document(std::str::from_utf8(xml).unwrap()).unwrap();
+    for (key, property) in &properties {
+        assert!(!property.required);
+        let default = doc
+            .descendants()
+            .find(|node| node.has_tag_name((xml::MD, key.as_str())))
+            .map(|node| node.text().unwrap_or_default());
+        assert_eq!(property.default.as_deref(), default, "{key}");
+        let values: Vec<&str> = match &property.schema {
+            ScalarSchema::Boolean => ScalarSchema::BOOLEAN_VALUES.to_vec(),
+            ScalarSchema::Enum { values, .. } => values.iter().map(String::as_str).collect(),
+            ScalarSchema::Text { .. } => vec!["A&B"],
+            other => panic!("unexpected module property {key}: {other:?}"),
+        };
+        for value in values {
+            let plan = project.preview_object(&property_values(request.clone(), &[(key, value)]));
+            assert!(plan.is_ok(), "{key}={value}: {:?}", plan.err());
+        }
+    }
+    assert_eq!(properties["Server"].default.as_deref(), Some("true"));
+    assert_eq!(properties["Global"].default.as_deref(), Some("false"));
+    assert!(properties["ServerCall"].default.is_none());
+    assert!(properties["Privileged"].default.is_none());
+    for (key, value) in [("Server", "True"), ("ReturnValuesReuse", "Guess")] {
+        assert!(
+            project
+                .preview_object(&property_values(request.clone(), &[(key, value)]))
+                .is_err()
+        );
+    }
+    assert!(!stand.source().join("CommonModules").exists());
+}
+
+#[test]
+fn creation_properties_retain_numeric_limits_and_skip_inactive_writers() {
+    use crate::project::metadata_edit::ScalarSchema;
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let (schema, context) = project.object_schema_with_context(None).unwrap();
+    let catalog = project
+        .object_creation_properties(&schema, &context, MetadataKind::Catalog)
+        .unwrap();
+    assert!(matches!(
+        catalog["DescriptionLength"].schema,
+        ScalarSchema::Integer { min: 0, max: 150 }
+    ));
+    for key in [
+        "HierarchyType",
+        "LimitLevelCount",
+        "LevelCount",
+        "CodeLength",
+    ] {
+        assert!(!catalog.contains_key(key), "{key}");
+    }
+    let http = project
+        .object_creation_properties(&schema, &context, MetadataKind::HTTPService)
+        .unwrap();
+    assert!(matches!(
+        http["SessionMaxAge"].schema,
+        ScalarSchema::UnsignedInteger {
+            min: 0,
+            max: u64::MAX
+        }
+    ));
+    assert!(http["RootURL"].default.is_none());
+    for (kind, key, valid, invalid) in [
+        (MetadataKind::Catalog, "DescriptionLength", "150", "151"),
+        (
+            MetadataKind::HTTPService,
+            "SessionMaxAge",
+            "18446744073709551615",
+            "18446744073709551616",
+        ),
+    ] {
+        let request = create_request(kind, "Example", None);
+        project
+            .preview_object(&property_values(request.clone(), &[(key, valid)]))
+            .unwrap();
+        assert!(
+            project
+                .preview_object(&property_values(request, &[(key, invalid)]))
+                .is_err()
+        );
+    }
 }
 
 #[test]
@@ -2164,6 +2752,29 @@ fn extension_stand(version: &str) -> Stand {
 }
 
 #[test]
+fn xml_context_follows_extension_profile_before_watcher_refresh() {
+    let stand = extension_stand("Version8_3_10");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    assert_eq!(
+        project.object_schema(None).unwrap().kinds,
+        Vec::<MetadataKind>::new()
+    );
+    let path = "Configuration.xml";
+    let xml = fs::read_to_string(stand.source().join(path))
+        .unwrap()
+        .replace("Version8_3_10", "Version8_3_27")
+        .replace("2.20", "2.21");
+    stand.write(path, &xml);
+    let (schema, facts) = project.object_schema_with_context(None).unwrap();
+    assert!(schema.kinds.contains(&MetadataKind::Document));
+    assert!(!schema.kinds.contains(&MetadataKind::CommonModule));
+    let facts = serde_json::json!(facts);
+    assert_eq!(facts["compatibilityMode"], "Version8_3_27");
+    assert_eq!(facts["rootXmlVersion"], "2.21");
+}
+
+#[test]
 fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
     for (compatibility, expected) in [
         ("Version8_3_10", 0),
@@ -2173,7 +2784,8 @@ fn extension_compatibility_and_preview_agree_for_each_advertised_root_kind() {
         let stand = extension_stand(compatibility);
         let mut workspace = stand.workspace();
         let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
-        let schema = project.object_schema(None).unwrap();
+        let (schema, facts) = project.object_schema_with_context(None).unwrap();
+        assert_eq!(serde_json::json!(facts)["compatibilityMode"], compatibility);
         assert_eq!(schema.kinds.len(), expected, "{compatibility}");
         for kind in schema.kinds {
             let name = format!("F_{}", kind.designer_tag());
@@ -3617,6 +4229,77 @@ fn xdto_creation_couples_registration_descriptor_and_payload() {
 }
 
 #[test]
+fn xml_context_uses_the_index_without_reloading_evicted_descriptors() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let inline = id(MetadataKind::Attribute, "Self", Some(&owner));
+    project.reveal_declared_object(&inline).unwrap();
+    let before = project.source_io_stats();
+    let cache = project.cache_stats();
+    let indexed =
+        serde_json::json!(project.object_xml_context(Some(&inline), project.root_xml.clone()));
+    assert_eq!(indexed["targetXmlVersion"], "2.20");
+    assert_eq!(indexed["mixedXml"], false);
+    let stale = serde_json::json!(project.creation_xml_context(&owner, "different"));
+    assert_eq!(stale["targetXmlStatus"], "unavailable");
+    project.set_cache_limits(crate::project::metadata_workspace::CacheLimits {
+        descriptors: 0,
+        source_bytes: 0,
+    });
+    let evicted =
+        serde_json::json!(project.object_xml_context(Some(&inline), project.root_xml.clone()));
+    assert_eq!(evicted["rootXmlVersion"], "2.20");
+    assert_eq!(evicted["targetXmlStatus"], "unavailable");
+    assert_eq!(evicted["mixedXml"], serde_json::Value::Null);
+    let after = project.source_io_stats();
+    assert_eq!(after.xml_reads, before.xml_reads);
+    assert_eq!(after.xml_bytes, before.xml_bytes);
+    assert_eq!(after.directory_reads, before.directory_reads);
+    assert_eq!(after.path_checks, before.path_checks);
+    assert_eq!(project.cache_stats().parses, cache.parses);
+    assert_eq!(project.cache_stats().hits, cache.hits);
+}
+
+#[test]
+fn xml_context_follows_live_root_and_reopened_owner_and_form() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let root = "Configuration.xml";
+    let next = fs::read_to_string(stand.source().join(root))
+        .unwrap()
+        .replace("2.20", "2.22")
+        .replace(
+            "</Properties>",
+            "<CompatibilityMode>DontUse</CompatibilityMode></Properties>",
+        );
+    stand.write(root, &next);
+    let (schema, context) = project.object_schema_with_context(None).unwrap();
+    assert!(schema.kinds.contains(&MetadataKind::Queue));
+    let observed = serde_json::json!(context);
+    assert_eq!(observed["profileOrigin"], "fallbackMissing");
+    assert_eq!(observed["rootXmlVersion"], "2.22");
+    assert_eq!(observed["compatibilityMode"], "DontUse");
+    let (_, creation) = project.creation_schema_with_context(&owner, None).unwrap();
+    let (_, payload) = project
+        .form_edit_schema_with_context(&form, false, false, false)
+        .unwrap();
+    for value in [creation, payload] {
+        let value = serde_json::json!(value);
+        assert_eq!(value["rootXmlVersion"], "2.22");
+        assert_eq!(value["targetXmlVersion"], "2.20");
+        assert_eq!(value["mixedXml"], true);
+    }
+    project.changed_paths(&[PathBuf::from(root)]).unwrap();
+    let (_, parent) = project.object_schema_with_context(Some(&owner)).unwrap();
+    assert_eq!(serde_json::json!(parent)["rootXmlVersion"], "2.22");
+}
+
+#[test]
 fn palette_metadata_profiles_and_color_edit_preserve_descriptor_identity() {
     for (version, target, allowed) in [
         ("2.20", "8.5.4.2072", false),
@@ -3639,7 +4322,10 @@ fn palette_metadata_profiles_and_color_edit_preserve_descriptor_identity() {
         let scope = workspace.projects()[0].scope().clone();
         let project = workspace.project_mut(&scope).unwrap();
         let kind = MetadataKind::PaletteColor;
-        let schema = project.object_schema(None).unwrap();
+        let (schema, context) = project.object_schema_with_context(None).unwrap();
+        let context = serde_json::json!(context);
+        assert_eq!(context["rootXmlVersion"], version);
+        assert_eq!(context["configuredPlatformVersion"], target);
         assert_eq!(schema.kinds.contains(&kind), allowed, "{version}, {target}");
         let mut request = create_request(kind, "Акцент", None);
         let ObjectRequest::Create {
@@ -3764,10 +4450,18 @@ fn queue_creation_requires_222_compatible_configuration() {
         let mut workspace = stand.workspace();
         let scope = workspace.projects()[0].scope().clone();
         let project = workspace.project_mut(&scope).unwrap();
-        assert_eq!(
-            project.object_schema(None).unwrap().kinds.contains(&Queue),
-            allowed
-        );
+        let (schema, context) = project.object_schema_with_context(None).unwrap();
+        let fields = project.object_creation_properties(&schema, &context, Queue);
+        assert_eq!(fields.is_some(), allowed);
+        if let Some(fields) = fields {
+            assert_eq!(fields["Transactioned"].default.as_deref(), Some("true"));
+            assert!(!fields.contains_key("ProcessingPortionSize"));
+        }
+        let context = serde_json::json!(context);
+        assert_eq!(context["rootXmlVersion"], version);
+        assert_eq!(context["configuredPlatformVersion"], platform);
+        assert_eq!(context["compatibilityMode"], compatibility);
+        assert_eq!(schema.kinds.contains(&Queue), allowed);
         let create = project.preview_object(&create_request(Queue, "Почта", None));
         assert_eq!(
             create.is_ok(),
@@ -5205,4 +5899,429 @@ fn extension_own_information_register_modules_are_profile_bound() {
     }
     assert_eq!(fs::read_to_string(descriptor).unwrap(), native_shape);
     assert_eq!(schema(project), [] as [ModuleRole; 0]);
+}
+
+#[test]
+fn document_form_presets_match_wizard_and_hash_exact_bom_bytes() {
+    use crate::project::{metadata_edit, metadata_objects::DocumentFormPreset};
+
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    for (path, actual) in [
+        ("Documents/Origin.xml", &discovery.owner_snapshot),
+        ("Configuration.xml", &discovery.configuration_snapshot),
+    ] {
+        let bytes = fs::read(stand.source().join(path)).unwrap();
+        assert!(bytes.starts_with(b"\xef\xbb\xbf"));
+        assert_eq!(actual, &metadata_edit::snapshot_bytes(&bytes));
+        assert_ne!(actual, &metadata_edit::snapshot_bytes(&bytes[3..]));
+    }
+    assert_eq!(
+        discovery
+            .presets
+            .iter()
+            .map(|(preset, _)| *preset)
+            .collect::<Vec<_>>(),
+        [DocumentFormPreset::Card, DocumentFormPreset::List]
+    );
+    for (preset, state) in discovery.presets {
+        assert!(state.supported);
+        let wizard = project.document_form_wizard(&owner, preset, true).unwrap();
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::to_value(wizard).unwrap()
+        );
+    }
+}
+
+fn wizard_numbering(stand: &Stand, shared: bool, length: &str) -> String {
+    let mut settings = format!(
+        "<NumberType>String</NumberType>{length}<NumberAllowedLength>Variable</NumberAllowedLength>\
+         <NumberPeriodicity>Year</NumberPeriodicity><CheckUnique>false</CheckUnique>"
+    );
+    if shared {
+        let config = stand.source().join("Configuration.xml");
+        let source = fs::read_to_string(&config).unwrap();
+        fs::write(
+            config,
+            source.replace(
+                "<Document>Origin",
+                "<DocumentNumerator>Shared</DocumentNumerator><Document>Origin",
+            ),
+        )
+        .unwrap();
+        stand.write(
+            "DocumentNumerators/Shared.xml",
+            &descriptor("DocumentNumerator", "Shared", 30, &settings, ""),
+        );
+        settings.push_str("<Numerator>DocumentNumerator.Shared</Numerator>");
+    }
+    settings.push_str("<Autonumbering>false</Autonumbering><InputByString/>");
+    settings
+}
+
+#[test]
+fn document_form_number_follows_the_owner_in_discovery_and_live_plans() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    for (shared, length, numbered) in [
+        (false, "", true),
+        (false, "<NumberLength>9</NumberLength>", true),
+        (false, "<NumberLength>0</NumberLength>", false),
+        (true, "<NumberLength>12</NumberLength>", true),
+        (true, "<NumberLength>0</NumberLength>", false),
+        (true, "", false),
+        (false, "<NumberLength/>", false),
+        (false, "<NumberLength>bad</NumberLength>", false),
+    ] {
+        let stand = Stand::new();
+        let properties = wizard_numbering(&stand, shared, length);
+        let path = stand.source().join("Documents/Origin.xml");
+        let original = fs::read_to_string(&path).unwrap();
+        let xml = original.replacen("</Properties>", &format!("{properties}</Properties>"), 1);
+        fs::write(&path, &xml).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let owner = id(MetadataKind::Document, "Origin", None);
+        let discovery = project.document_form_presets(&owner, true).unwrap();
+        assert_eq!(discovery.presets.len(), 2);
+        for (preset, state) in discovery.presets {
+            let direct = project.document_form_wizard(&owner, preset, false).unwrap();
+            let expected = match (numbered, preset) {
+                (false, _) => vec!["Date", "Self"],
+                (true, DocumentFormPreset::Card) => vec!["Number", "Date", "Self"],
+                (true, DocumentFormPreset::List) => vec!["Date", "Number", "Self"],
+            };
+            for wizard in [&state, &direct] {
+                let keys: Vec<_> = wizard.fields.iter().map(|f| f.key.as_str()).collect();
+                assert_eq!(keys, expected, "{properties} {preset:?}");
+            }
+            let preview = project.preview_object(&ObjectRequest::CreateDocumentForm {
+                owner: owner.clone(),
+                name: "Probe".into(),
+                preset,
+                fields: vec!["Date".into(), "Number".into()],
+                make_default: false,
+                expected_default: None,
+            });
+            if numbered {
+                let plan = preview.unwrap();
+                let payload = plan
+                    .files
+                    .iter()
+                    .find(|file| file.path.ends_with("Ext/Form.xml"))
+                    .unwrap();
+                let content = std::str::from_utf8(payload.after.as_deref().unwrap()).unwrap();
+                let form = xml::document(content).unwrap();
+                let path = match preset {
+                    DocumentFormPreset::Card => "Object.Number",
+                    DocumentFormPreset::List => "List.Number",
+                };
+                assert!(
+                    form.descendants()
+                        .any(|node| node.has_tag_name("DataPath") && node.text() == Some(path))
+                );
+            } else {
+                assert!(
+                    matches!(
+                        preview,
+                        Err(ObjectError::Invalid {
+                            field: "fields",
+                            reason: "unknown_field"
+                        })
+                    ),
+                    "{properties} {preset:?}"
+                );
+            }
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), xml);
+        assert!(
+            !stand
+                .source()
+                .join("Documents/Origin/Forms/Probe.xml")
+                .exists()
+        );
+        assert!(!stand.source().join("Documents/Origin/Forms/Probe").exists());
+    }
+}
+
+#[test]
+fn disabled_document_number_cannot_be_reintroduced_by_a_colliding_attribute() {
+    for name in ["Number", "number", "Номер"] {
+        let stand = Stand::new();
+        let path = stand.source().join("Documents/Origin.xml");
+        let xml = fs::read_to_string(&path)
+            .unwrap()
+            .replacen(
+                "</Properties>",
+                "<NumberLength>0</NumberLength></Properties>",
+                1,
+            )
+            .replace("<Name>Self</Name>", &format!("<Name>{name}</Name>"));
+        fs::write(path, xml).unwrap();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let owner = id(MetadataKind::Document, "Origin", None);
+        assert!(
+            project.document_form_presets(&owner, true).is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn document_form_presets_keep_list_when_card_default_is_ambiguous() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    let path = stand.source().join("Documents/Origin.xml");
+    let input = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        input.replacen("</Properties>", "<DefaultObjectForm/></Properties>", 1),
+    )
+    .unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    assert!(
+        project
+            .document_form_wizard(&owner, DocumentFormPreset::Card, true)
+            .is_err()
+    );
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    assert_eq!(discovery.presets.len(), 1);
+    assert_eq!(discovery.presets[0].0, DocumentFormPreset::List);
+    assert!(discovery.presets[0].1.supported);
+}
+
+#[test]
+fn document_form_presets_do_not_advertise_unsupported_xml() {
+    let stand = Stand::new();
+    let path = stand.source().join("Documents/Origin.xml");
+    let input = fs::read_to_string(&path).unwrap();
+    fs::write(&path, input.replace("version=\"2.20\"", "version=\"2.19\"")).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    assert!(
+        project
+            .document_form_presets(&id(MetadataKind::Document, "Origin", None), true)
+            .is_none()
+    );
+}
+
+#[test]
+fn document_form_presets_mark_protected_descriptors_read_only() {
+    for protected in ["Documents/Origin.xml", "Configuration.xml"] {
+        let stand = Stand::new();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let project_root = project.project().root().to_path_buf();
+        let source_root = project.project().source().to_path_buf();
+        let _restriction = project
+            .source_protections
+            .acquire(
+                &project_root,
+                &source_root,
+                Path::new(protected),
+                Path::new(protected),
+            )
+            .unwrap();
+        let discovery = project
+            .document_form_presets(&id(MetadataKind::Document, "Origin", None), true)
+            .unwrap();
+        assert_eq!(discovery.presets.len(), 2);
+        assert!(
+            discovery.presets.iter().all(|(_, state)| !state.supported),
+            "{protected}"
+        );
+    }
+}
+
+#[test]
+fn document_form_presets_do_not_mix_changed_bytes_with_session_context() {
+    for path in ["Configuration.xml", "Documents/Origin.xml"] {
+        let stand = Stand::new();
+        let mut workspace = stand.workspace();
+        let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+        let owner = id(MetadataKind::Document, "Origin", None);
+        project.object_schema_with_context(Some(&owner)).unwrap();
+        let source = stand.source().join(path);
+        let original = fs::read_to_string(&source).unwrap();
+        fs::write(&source, format!("{original}\r\n")).unwrap();
+        assert!(
+            project.document_form_presets(&owner, true).is_none(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn document_form_discovery_respects_another_sessions_lease() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let lease = SourceLease::acquire(
+        project.project().root(),
+        &[stand.source().join("Configuration.xml")],
+    )
+    .unwrap();
+    let locked = project.document_form_presets(&owner, true).unwrap();
+    assert!(locked.presets.iter().all(|(_, state)| !state.supported));
+    drop(lease);
+    let released = project.document_form_presets(&owner, true).unwrap();
+    assert!(released.presets.iter().all(|(_, state)| state.supported));
+}
+
+#[test]
+fn document_form_read_only_reuses_schema_and_reads_just_the_two_snapshots() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    stand.write("HTTPServices/Api.xml", "unrelated invalid descriptor");
+    stand.write("Documents/Origin/Forms/Main.xml", "unrelated invalid form");
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    project.object_schema_with_context(Some(&owner)).unwrap();
+    let bytes = ["Documents/Origin.xml", "Configuration.xml"]
+        .map(|path| fs::metadata(stand.source().join(path)).unwrap().len())
+        .iter()
+        .sum::<u64>();
+    for preset in [
+        None,
+        Some(DocumentFormPreset::Card),
+        Some(DocumentFormPreset::List),
+    ] {
+        let before = project.source_io_stats();
+        let cache = project.cache_stats();
+        if let Some(preset) = preset {
+            let direct = project.document_form_wizard(&owner, preset, false).unwrap();
+            assert!(!direct.supported);
+            assert_eq!(direct.fields.len(), 3);
+        } else {
+            let discovery = project.document_form_presets(&owner, false).unwrap();
+            assert_eq!(discovery.presets.len(), 2);
+            assert!(
+                discovery
+                    .presets
+                    .iter()
+                    .all(|(_, item)| !item.supported && item.fields.len() == 3)
+            );
+        }
+        let after = project.source_io_stats();
+        assert_eq!(after.xml_reads - before.xml_reads, 2);
+        assert_eq!(after.xml_bytes - before.xml_bytes, bytes);
+        assert_eq!(after.directory_reads, before.directory_reads);
+        assert_eq!(project.cache_stats().parses, cache.parses);
+        assert_eq!(project.cache_stats().hits, cache.hits);
+    }
+}
+
+#[test]
+fn document_form_checked_variant_survives_eviction_and_requires_refresh() {
+    use crate::project::metadata_workspace::CacheLimits;
+
+    let stand = Stand::new();
+    let path = stand.source().join("Configuration.xml");
+    let original = fs::read_to_string(&path).unwrap().replace(
+        "</Properties>",
+        "<ScriptVariant xmlns='urn:ignored'>English</ScriptVariant><ScriptVariant>Russian</ScriptVariant></Properties>",
+    );
+    fs::write(&path, &original).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    for descriptors in [32, 0] {
+        project.set_cache_limits(CacheLimits {
+            descriptors,
+            ..CacheLimits::default()
+        });
+        let discovery = project.document_form_presets(&owner, false).unwrap();
+        assert_eq!(discovery.presets[0].1.default_name, "ФормаДокумента");
+        assert_eq!(discovery.presets[1].1.default_name, "ФормаСписка");
+    }
+    fs::write(&path, original.replace("Russian", "English")).unwrap();
+    assert!(project.document_form_presets(&owner, false).is_none());
+    project
+        .changed_paths(&[PathBuf::from("Configuration.xml")])
+        .unwrap();
+    let updated = project.document_form_presets(&owner, false).unwrap();
+    assert_eq!(updated.presets[0].1.default_name, "DocumentForm");
+    assert_eq!(updated.presets[1].1.default_name, "ListForm");
+}
+
+#[test]
+fn document_form_file_support_includes_inline_objects_only_when_advertising_creation() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    let child = "00000000-0000-4000-8000-000000000003";
+    stand.write("Ext/ParentConfigurations.bin", &format!(
+        "{{6,0,1,{child},0,{child},\"1.0\",\"Vendor\",\"Configuration\",1,0,0,{child},{child},0,0,0,1,0,0,0,1,0,1,0,1,1,1,1}}"
+    ));
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let direct = project
+        .document_form_wizard(&owner, DocumentFormPreset::Card, true)
+        .unwrap();
+    assert!(direct.supported);
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    assert!(discovery.presets.iter().all(|(_, item)| !item.supported));
+    stand.write("Ext/ParentConfigurations.bin", "{6,0,0,0,0,0}");
+    let unlocked = project.document_form_presets(&owner, true).unwrap();
+    assert!(unlocked.presets.iter().all(|(_, item)| item.supported));
+}
+
+#[test]
+fn document_form_requires_declared_identity_and_respects_script_text_nodes() {
+    use crate::project::metadata_objects::DocumentFormPreset;
+
+    let stand = Stand::new();
+    stand.write(
+        "Documents/Hidden.xml",
+        &descriptor("Document", "Hidden", 200, "", ""),
+    );
+    let path = stand.source().join("Configuration.xml");
+    let original = fs::read_to_string(&path).unwrap();
+    let config = original.replace(
+        "</Properties>",
+        "<ScriptVariant>Rus<!-- split -->sian</ScriptVariant></Properties>",
+    );
+    fs::write(&path, &config).unwrap();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let hidden = id(MetadataKind::Document, "Hidden", None);
+    assert!(project.document_form_presets(&hidden, true).is_none());
+    assert!(
+        project
+            .document_form_wizard(&hidden, DocumentFormPreset::Card, false)
+            .is_err()
+    );
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let discovery = project.document_form_presets(&owner, true).unwrap();
+    assert_eq!(discovery.presets[0].1.default_name, "DocumentForm");
+    fs::write(&path, config.replace("<!-- split -->", "")).unwrap();
+    assert!(project.document_form_presets(&owner, true).is_none());
+    // The direct method can resolve live XML independently of the schema generation.
+    let direct = project
+        .document_form_wizard(&owner, DocumentFormPreset::Card, false)
+        .unwrap();
+    assert_eq!(direct.default_name, "ФормаДокумента");
+    assert!(!direct.supported);
+    stand.write(
+        "Documents/Origin.xml",
+        &descriptor("Document", "Hidden", 200, "", ""),
+    );
+    assert!(project.document_form_presets(&owner, true).is_none());
+    assert!(
+        project
+            .document_form_wizard(&owner, DocumentFormPreset::Card, true)
+            .is_err()
+    );
 }

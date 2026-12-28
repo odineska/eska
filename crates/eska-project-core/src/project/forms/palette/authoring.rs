@@ -5,7 +5,7 @@ use super::{
     checkbox, command, common, display_field, input_field, pages, root_form, table,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AuthoringSource {
     Property,

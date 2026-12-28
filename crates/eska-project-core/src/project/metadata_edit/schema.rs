@@ -90,6 +90,9 @@ pub enum ScalarSchema {
 }
 
 impl ScalarSchema {
+    /// Lexical forms accepted by the scalar writer, including in object creation requests.
+    pub const BOOLEAN_VALUES: &[&str] = &["true", "false", "1", "0"];
+
     /// Validate a submitted scalar independently of the UI controls.
     pub(super) fn validate(&self, value: &str) -> Result<(), EditError> {
         if value.len() > 1_048_576 {
@@ -115,7 +118,7 @@ impl ScalarSchema {
             Self::Text {
                 domain: Some(TextDomain::StyleFontHeight),
             } => super::style_font_height::canonical(value).is_some(),
-            Self::Boolean => matches!(value, "true" | "false" | "1" | "0"),
+            Self::Boolean => Self::BOOLEAN_VALUES.contains(&value),
             Self::Integer { min, max } => value
                 .parse::<i64>()
                 .is_ok_and(|number| (*min..=*max).contains(&number)),
@@ -219,6 +222,18 @@ pub(super) fn decimal(value: &str) -> bool {
         }
     }
     digits > 0 && dots <= 1
+}
+
+/// Type migration is unverified. Both the type-set editor and scalar traversal must skip it.
+pub(super) fn read_only_accumulation_property(class: &str, property: &str) -> bool {
+    match class {
+        "AccumulationRegisterAttribute" => property == "Type",
+        "AccumulationRegisterResource" | "AccumulationRegisterDimension" => matches!(
+            property,
+            "Type" | "Indexing" | "FillChecking" | "DenyIncompleteValues" | "UseInTotals"
+        ),
+        _ => false,
+    }
 }
 
 /// The XML tag of inline objects is less specific than their metadata class.

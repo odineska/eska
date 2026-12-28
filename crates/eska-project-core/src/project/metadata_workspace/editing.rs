@@ -10,8 +10,8 @@ use super::{
 use crate::project::{
     designer_source::SourceLocation,
     metadata_edit::{
-        EditError, EditPlan, EditingDocument, FieldStep, PropertyChange, PropertyEditing,
-        PropertyFileEdit, numbering,
+        DocumentFailure, EditError, EditPlan, EditingDocument, FieldStep, PropertyChange,
+        PropertyDiagnostic, PropertyEditing, PropertyFileEdit, numbering,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_rename::transaction::Guard,
@@ -29,6 +29,15 @@ pub struct EditingSnapshot {
     pub redo: Option<super::HistoryOperation>,
     pub context_snapshot: Option<String>,
     pub linked_objects: usize,
+}
+
+/// Reuse the planner's path predicates. A token on the owner does not bind every field.
+#[must_use]
+pub fn property_requires_context(owner: MetadataKind, path: &[FieldStep]) -> bool {
+    numbering::linked_field(owner, path)
+        || super::editing_characteristic::path_is_characteristic_type(path)
+        || super::editing_dimensions::path_is_dimensions(path)
+        || super::editing_calculation_links::calculation_list(path).is_some()
 }
 
 /// A type choice carries semantic identity and optional metadata context for presentation.
@@ -64,6 +73,50 @@ impl From<EditError> for PropertyEditError {
     /// Keep mutation diagnostics independent of localization and transport.
     fn from(value: EditError) -> Self {
         Self::Edit(value)
+    }
+}
+
+/// Only the primary document planner can attach evidence to a property rejection.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PropertyFailure {
+    Other(PropertyEditError),
+    Diagnosed(PropertyDiagnostic),
+}
+
+impl From<PropertyFailure> for PropertyEditError {
+    fn from(failure: PropertyFailure) -> Self {
+        match failure {
+            PropertyFailure::Other(error) => error,
+            PropertyFailure::Diagnosed(reason) => Self::Edit(reason.into()),
+        }
+    }
+}
+
+impl From<DocumentFailure> for PropertyFailure {
+    fn from(failure: DocumentFailure) -> Self {
+        match failure {
+            DocumentFailure::Other(error) => error.into(),
+            DocumentFailure::Diagnosed(reason) => Self::Diagnosed(reason),
+        }
+    }
+}
+
+impl From<WorkspaceError> for PropertyFailure {
+    fn from(error: WorkspaceError) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<EditError> for PropertyFailure {
+    fn from(error: EditError) -> Self {
+        Self::Other(error.into())
+    }
+}
+
+impl From<PropertyEditError> for PropertyFailure {
+    fn from(error: PropertyEditError) -> Self {
+        Self::Other(error)
     }
 }
 
@@ -337,10 +390,25 @@ impl ProjectSession {
         path: &[FieldStep],
         change: &PropertyChange,
     ) -> Result<PropertyEditPlan, PropertyEditError> {
-        self.plan_property(id, expected, context, path, change)
+        self.preview_property_detailed(id, expected, context, path, change)
+            .map_err(Into::into)
     }
 
     /// Preview and publication always reconstruct the same complete dependent-file plan.
+    ///
+    /// # Errors
+    /// Preserves the specific rejection when proven during primary document planning.
+    pub fn preview_property_detailed(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        context: Option<&str>,
+        path: &[FieldStep],
+        change: &PropertyChange,
+    ) -> Result<PropertyEditPlan, PropertyFailure> {
+        self.plan_property(id, expected, context, path, change)
+    }
+
     fn plan_property(
         &mut self,
         id: &ObjectId,
@@ -348,7 +416,7 @@ impl ProjectSession {
         context: Option<&str>,
         path: &[FieldStep],
         change: &PropertyChange,
-    ) -> Result<PropertyEditPlan, PropertyEditError> {
+    ) -> Result<PropertyEditPlan, PropertyFailure> {
         self.reveal_declared_object(id)?;
         let (location, input) = self.editing_source(id)?;
         if !self.can_edit(id, &location.path)? {
@@ -386,7 +454,7 @@ impl ProjectSession {
         path: &[FieldStep],
         change: &PropertyChange,
         source: (SourceLocation, String),
-    ) -> Result<PropertyEditPlan, PropertyEditError> {
+    ) -> Result<PropertyEditPlan, PropertyFailure> {
         let (location, input) = source;
         if let PropertyChange::DataType { key } = change {
             self.validate_property_type(key)?;
@@ -448,7 +516,7 @@ impl ProjectSession {
                 }
             }
         }
-        let plan = document.update(expected, path, change)?;
+        let plan = document.update_detailed(expected, path, change)?;
         let plan = if document.predefined && path.len() == 1 && path[0].key.name == "Code" {
             let (kind, owner) = crate::project::metadata_edit::predefined::OwnerKind::from_id(id)
                 .ok_or(EditError::UnsupportedValue)?;
@@ -629,12 +697,30 @@ impl ProjectSession {
         path: &[FieldStep],
         change: &PropertyChange,
     ) -> Result<RefreshReport, PropertyEditError> {
+        self.update_property_detailed(id, expected, context, path, change)
+            .map_err(Into::into)
+    }
+
+    /// Apply under the same write guard, preserving primary planner diagnostics.
+    ///
+    /// # Errors
+    /// Publication, dependency and refresh failures retain their ordinary error category.
+    pub fn update_property_detailed(
+        &mut self,
+        id: &ObjectId,
+        expected: &str,
+        context: Option<&str>,
+        path: &[FieldStep],
+        change: &PropertyChange,
+    ) -> Result<RefreshReport, PropertyFailure> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
         let plan = self.plan_property(id, expected, context, path, change)?;
         if plan.context_before.is_some() {
             let kind = self.object(id)?.kind;
-            return self.save_linked_property(&guard, &plan, kind);
+            return self
+                .save_linked_property(&guard, &plan, kind)
+                .map_err(Into::into);
         }
         let (location, _) = self.editing_source(id)?;
         let history = plan.primary.plan.history();
@@ -643,7 +729,7 @@ impl ProjectSession {
         if changed && (report.is_ok() || matches!(report, Err(PropertyEditError::Committed(_)))) {
             self.record_property(id, HistoryStep::Scalar(history));
         }
-        report
+        report.map_err(Into::into)
     }
 
     /// Replay the previous backend-generated replacement without accepting arbitrary XML.
@@ -766,7 +852,21 @@ impl ProjectSession {
         id: &ObjectId,
         path: &std::path::Path,
     ) -> Result<bool, WorkspaceError> {
-        if self.source_protections.blocks(path, None) {
+        self.can_edit_paths(id, &[path.to_path_buf()])
+    }
+
+    /// Check a descriptor and its payload against one supplier policy. Every file
+    /// must independently belong to the requested object, even in a mixed batch.
+    pub(super) fn can_edit_paths(
+        &mut self,
+        id: &ObjectId,
+        paths: &[PathBuf],
+    ) -> Result<bool, WorkspaceError> {
+        if paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| self.source_protections.blocks(path, None))
+        {
             return Ok(false);
         }
         if id.as_str().starts_with("queue:")
@@ -779,7 +879,13 @@ impl ProjectSession {
         {
             return Ok(false);
         }
-        let policy = self.support_files(&[path.to_path_buf()])?;
+        let policy = self.support_files(paths)?;
+        if paths.len() > 1
+            && (policy.files.len() != paths.len()
+                || policy.files.iter().any(|file| !file.objects.contains(id)))
+        {
+            return Ok(false);
+        }
         let editable = |id: &ObjectId| {
             policy.objects.iter().any(|object| {
                 &object.object_id == id
@@ -1004,4 +1110,57 @@ fn predefined_owner_fields(
         })
         .ok_or(EditError::InvalidXml)?;
     OwnerFields::read(kind, properties)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{
+        metadata_edit::{
+            predefined_calculation_links::List, predefined_characteristic, predefined_dimensions,
+        },
+        metadata_model::PropertyKey,
+    };
+
+    #[test]
+    fn property_discovery_uses_the_exact_dependency_paths() {
+        let direct = |key| FieldStep { key, occurrence: 0 };
+        let md = |name: &str| {
+            direct(PropertyKey {
+                namespace: Some("http://v8.1c.ru/8.3/MDClasses".to_owned()),
+                name: name.to_owned(),
+            })
+        };
+        assert!(property_requires_context(
+            MetadataKind::Document,
+            &[md("Numerator")]
+        ));
+        assert!(property_requires_context(
+            MetadataKind::DocumentNumerator,
+            &[md("NumberLength")]
+        ));
+        assert!(!property_requires_context(
+            MetadataKind::Document,
+            &[md("NumberLength")]
+        ));
+        assert!(!property_requires_context(
+            MetadataKind::Document,
+            &[md("Type")]
+        ));
+        for key in List::ALL.into_iter().map(List::key).chain([
+            predefined_characteristic::key(),
+            predefined_dimensions::key(),
+        ]) {
+            let mut path = [direct(key)];
+            assert!(property_requires_context(
+                MetadataKind::PredefinedItem,
+                &path
+            ));
+            path[0].occurrence = 1;
+            assert!(!property_requires_context(
+                MetadataKind::PredefinedItem,
+                &path
+            ));
+        }
+    }
 }

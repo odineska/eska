@@ -21,24 +21,35 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
     fs::write(src.join("Configuration.xml"), &config).unwrap();
     fs::write(src.join("Catalogs/F_Catalog.xml"), xml(r#"<Catalog uuid="33333333-3333-4333-8333-333333333333"><Properties><Name>F_Catalog</Name></Properties></Catalog>"#)).unwrap();
     fs::write(src.join("Roles/F_Role.xml"), xml(r#"<Role uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>F_Role</Name></Properties></Role>"#)).unwrap();
-    let read = || {
-        command(root, "en")
-            .args([
-                "metadata",
-                "role-rights",
-                "--object",
-                "catalog:F_Catalog",
-                "--role",
-                "role:F_Role",
-            ])
-            .output()
-            .unwrap()
+    let read = |discovery: bool| {
+        let mut cmd = command(root, "en");
+        cmd.args([
+            "metadata",
+            "role-rights",
+            "--object",
+            "catalog:F_Catalog",
+            "--role",
+            "role:F_Role",
+        ]);
+        if discovery {
+            cmd.arg("--discovery-version=1");
+        }
+        cmd.output().unwrap()
     };
-    assert!(!read().status.success());
+    for discovery in [false, true] {
+        let output = read(discovery);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stderr, [] as [u8; 0]);
+        let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            failure["error"]["details"]["reason"],
+            "unsupported_role_rights"
+        );
+    }
     assert!(!rights.exists());
     let old = r#"<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.20"><setForNewObjects>false</setForNewObjects><object><name>Catalog.F_Catalog</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right></object></Rights>"#;
     fs::write(&rights, old).unwrap();
-    let state = success(&read());
+    let state = success(&read(false));
     assert!(
         state["result"]["rights"]
             .as_array()
@@ -47,6 +58,7 @@ fn cli_role_rights_requires_review_preserves_files_and_never_materializes_missin
             .all(|row| row["declared"] == true)
     );
     assert_eq!(state["result"]["rights"].as_array().unwrap().len(), 2);
+    check_extension_discovery(root, &state);
     let mut args = json!({"schemaVersion":1,"objectId":"catalog:F_Catalog","roleId":"role:F_Role","snapshot":state["result"]["snapshot"],"changes":[{"name":"View","enabled":false}]});
     let path = root.join("request.json");
     let run = |op, input: &serde_json::Value| {
@@ -724,5 +736,566 @@ fn cli_role_direct_relations_reads_explicit_false_rls_without_writes() {
             fs::read(root.join("src").join(rel)).unwrap(),
             text.as_bytes()
         );
+    }
+}
+
+/// Synthetic files only: the negotiated route never needs a platform or analyzer.
+fn discovery_fixture() -> (TestDir, std::path::PathBuf, String) {
+    let stand = TestDir::new();
+    let src = stand.0.join("src");
+    let rights = src.join("Roles/Operator/Ext/Rights.xml");
+    fs::create_dir_all(rights.parent().unwrap()).unwrap();
+    fs::create_dir_all(src.join("Catalogs")).unwrap();
+    fs::write(
+        stand.0.join("eska.toml"),
+        "[project]\ntype='configuration'\n[build]\nplatform_version='8.5.4.2072'\n",
+    )
+    .unwrap();
+    let xml = |inner: &str| {
+        format!(
+            "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.22'>{inner}</MetaDataObject>"
+        )
+    };
+    fs::write(src.join("Configuration.xml"), xml("<Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name><CompatibilityMode>Version8_5_4</CompatibilityMode><ConfigurationExtensionCompatibilityMode>Version8_5_4</ConfigurationExtensionCompatibilityMode><InterfaceCompatibilityMode>Taxi</InterfaceCompatibilityMode></Properties><ChildObjects><Role>Operator</Role><Catalog>Items</Catalog></ChildObjects></Configuration>")).unwrap();
+    fs::write(src.join("Catalogs/Items.xml"), xml("<Catalog uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Items</Name></Properties></Catalog>")).unwrap();
+    fs::write(src.join("Roles/Operator.xml"), xml("<Role uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Operator</Name></Properties></Role>")).unwrap();
+    let initial = "\u{feff}<Rights xmlns='http://v8.1c.ru/8.2/roles' version='2.22'>\r\n<setForNewObjects>false</setForNewObjects><object><name>Catalog.Items</name><right><name>Read</name><value>true</value></right><right><name>View</name><value>true</value></right><right><name>Update</name><value>true</value></right><right><name>Edit</name><value>true</value></right><right><name>Delete</name><value>false</value></right></object>\r\n<!-- neighbor -->\r\n<object><name>Document.Neighbor</name><right><name>Read</name><value>true</value><restriction><condition>Secret</condition></restriction></right></object></Rights>".to_owned();
+    fs::write(&rights, &initial).unwrap();
+    (stand, rights, initial)
+}
+
+fn discovery_read(root: &std::path::Path, locale: &str, discovery: bool) -> std::process::Output {
+    let mut cmd = command(root, locale);
+    cmd.args([
+        "metadata",
+        "role-rights",
+        "--object",
+        "catalog:Items",
+        "--role",
+        "role:Operator",
+    ]);
+    if discovery {
+        cmd.args(["--discovery-version", "1"]);
+    }
+    cmd.output().unwrap()
+}
+
+#[test]
+fn discovery_cli_refines_only_the_opt_in_source_errors_on_xml_222() {
+    let (stand, rights, initial) = discovery_fixture();
+    let role = stand.0.join("src/Roles/Operator.xml");
+    let descriptor = fs::read_to_string(&role).unwrap();
+    let check = |reason: &str| {
+        for locale in ["ru", "en"] {
+            for (opt_in, expected) in [(false, "unsupported_role_rights"), (true, reason)] {
+                let output = discovery_read(&stand.0, locale, opt_in);
+                assert_eq!(output.status.code(), Some(1));
+                assert_eq!(output.stderr, [] as [u8; 0]);
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+                    json!({"schema_version":1,"error":{"kind":"object_invalid",
+                        "details":{"field":"rights","reason":expected}}})
+                );
+            }
+        }
+    };
+    fs::remove_file(&rights).unwrap();
+    check("role_rights_source_missing");
+    assert!(!rights.exists());
+    fs::write(&role, descriptor.replace("2.22", "2.20")).unwrap();
+    check("role_rights_descriptor_version_mismatch");
+    assert!(!rights.exists());
+    fs::write(&role, &descriptor).unwrap();
+    let wrong_version = initial.replace("2.22", "2.20");
+    fs::write(&rights, &wrong_version).unwrap();
+    check("role_rights_source_version_mismatch");
+    assert_eq!(fs::read_to_string(&rights).unwrap(), wrong_version);
+    assert_eq!(fs::read_to_string(&role).unwrap(), descriptor);
+}
+
+#[test]
+fn discovery_help_is_localized_only_on_the_three_ordinary_rights_commands() {
+    let dir = TestDir::new();
+    for (locale, label) in [("en", "Select version 1"), ("ru", "Выбрать версию 1")] {
+        for (operation, supported) in [
+            ("role-rights", true),
+            ("role-rights-preview", true),
+            ("role-rights-apply", true),
+            ("role-direct-relations", false),
+            ("role-restriction-preview", false),
+            ("role-restriction-apply", false),
+        ] {
+            let output = command(&dir.0, locale)
+                .args(["metadata", operation, "--help"])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0));
+            assert_eq!(output.stderr, [] as [u8; 0]);
+            let help = String::from_utf8(output.stdout).unwrap();
+            let normalized = help.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(normalized.contains("--discovery-version"), supported);
+            assert_eq!(normalized.contains(label), supported);
+        }
+    }
+}
+
+fn discovery_edit(
+    root: &std::path::Path,
+    locale: &str,
+    operation: &str,
+    input: &[u8],
+    discovery: bool,
+    stdin: bool,
+) -> std::process::Output {
+    let path = root.join("role-discovery-request.json");
+    let mut cmd = command(root, locale);
+    cmd.args(["metadata", operation]);
+    if stdin {
+        cmd.arg("-");
+        cmd.stdin(std::process::Stdio::piped());
+    } else {
+        fs::write(&path, input).unwrap();
+        cmd.arg(&path);
+    }
+    if discovery {
+        cmd.args(["--discovery-version", "1"]);
+    }
+    if stdin {
+        use std::io::Write;
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    } else {
+        cmd.output().unwrap()
+    }
+}
+
+#[test]
+fn discovery_cli_preserves_legacy_bytes_and_explains_one_pair_in_both_locales() {
+    let (stand, rights, initial) = discovery_fixture();
+    let old = discovery_read(&stand.0, "en", false);
+    let old_state = success(&old);
+    let state = success(&discovery_read(&stand.0, "en", true));
+    assert_eq!(state, success(&discovery_read(&stand.0, "ru", true)));
+    assert_eq!(state["result"]["snapshot"], old_state["result"]["snapshot"]);
+    assert_eq!(state["result"]["scope"], "object");
+    assert_eq!(state["result"]["discovery"]["version"], 1);
+    assert_eq!(state["result"]["discovery"]["directOnly"], true);
+    assert_eq!(state["result"]["discovery"]["unmodeledEnabled"], false);
+    assert!(state["result"].get("restrictions").is_none());
+    let rows = state["result"]["rights"].as_array().unwrap();
+    let update = rows.iter().find(|row| row["name"] == "Update").unwrap();
+    assert_eq!(update["requires"], json!(["Read"]));
+    assert_eq!(update["enabledDependents"], json!(["Edit"]));
+    assert!(
+        rows.iter()
+            .all(|row| row.get("objectId").is_none() && row.get("caption").is_none())
+    );
+    let schemas = &state["result"]["discovery"]["requestSchemas"];
+    assert_eq!(
+        schemas["preview"]["properties"]["snapshot"]["const"],
+        state["result"]["snapshot"]
+    );
+    assert_eq!(discovery_read(&stand.0, "ru", false).stdout, old.stdout);
+
+    let request = json!({"schemaVersion":1,"objectId":"catalog:Items","roleId":"role:Operator","snapshot":state["result"]["snapshot"],"changes":[{"name":"Update","enabled":false}]});
+    for locale in ["ru", "en"] {
+        let legacy = discovery_edit(
+            &stand.0,
+            locale,
+            "role-rights-preview",
+            request.to_string().as_bytes(),
+            false,
+            false,
+        );
+        assert_eq!(legacy.status.code(), Some(1));
+        assert_eq!(legacy.stdout, b"{\"error\":{\"details\":{\"field\":\"rights\",\"reason\":\"role_right_dependencies\"},\"kind\":\"object_invalid\"},\"schema_version\":1}\n");
+        let explained = discovery_edit(
+            &stand.0,
+            locale,
+            "role-rights-preview",
+            request.to_string().as_bytes(),
+            true,
+            true,
+        );
+        assert_eq!(explained.status.code(), Some(1));
+        assert_eq!(explained.stderr, [] as [u8; 0]);
+        let error: serde_json::Value = serde_json::from_slice(&explained.stdout).unwrap();
+        assert_eq!(
+            error["error"]["details"],
+            json!({"field":"rights","reason":"role_right_dependencies","right":"Edit","missing":["Update"],"blockers":[{"prerequisite":"Update","state":"disabled"}]})
+        );
+    }
+    assert_eq!(discovery_read(&stand.0, "en", false).stdout, old.stdout);
+    assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
+}
+
+#[test]
+fn discovery_cli_strict_json_limits_and_opt_in_edges_leave_sources_unchanged() {
+    let (stand, rights, initial) = discovery_fixture();
+    let state = success(&discovery_read(&stand.0, "en", true));
+    let valid = json!({"schemaVersion":1,"objectId":"catalog:Items","roleId":"role:Operator","snapshot":state["result"]["snapshot"],"changes":[{"name":"Edit","enabled":false}]});
+    let text = valid.to_string();
+    let mut invalid = vec![
+        text.replace(
+            "\"schemaVersion\":1",
+            "\"schemaVersion\":1,\"schemaVersion\":1",
+        ),
+        text.replace("\"enabled\":false", "\"enabled\":false,\"enabled\":true"),
+        text.replace(
+            "\"changes\":[",
+            "\"unknown\":{\"x\":0,\"x\":1},\"changes\":[",
+        ),
+    ];
+    for changes in [
+        json!([]),
+        json!([["Edit", false]]),
+        json!([{"name":"Edit","enabled":false},{"name":"Edit","enabled":true}]),
+        json!([{"name":"Edit","enabled":false,"before":true}]),
+        json!([{"name":"Edit","enabled":0}]),
+    ] {
+        let mut request = valid.clone();
+        request["changes"] = changes;
+        invalid.push(request.to_string());
+    }
+    for output in [json!(null), json!("proof")] {
+        let mut request = valid.clone();
+        request["outputSnapshot"] = output;
+        invalid.push(request.to_string());
+    }
+    for locale in ["ru", "en"] {
+        for (index, input) in invalid.iter().enumerate() {
+            let output = discovery_edit(
+                &stand.0,
+                locale,
+                "role-rights-preview",
+                input.as_bytes(),
+                true,
+                index % 2 == 0,
+            );
+            assert_eq!(output.status.code(), Some(1), "{input}");
+            assert_eq!(output.stderr, [] as [u8; 0]);
+            let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(error["error"]["kind"], "invalid_request");
+        }
+        let absent_proof = discovery_edit(
+            &stand.0,
+            locale,
+            "role-rights-apply",
+            text.as_bytes(),
+            true,
+            false,
+        );
+        assert_eq!(absent_proof.status.code(), Some(1));
+        let mut bounded = text.as_bytes().to_vec();
+        bounded.resize(1024 * 1024, b' ');
+        success(&discovery_edit(
+            &stand.0,
+            locale,
+            "role-rights-preview",
+            &bounded,
+            true,
+            false,
+        ));
+        bounded.push(b' ');
+        for stdin in [false, true] {
+            let oversized = discovery_edit(
+                &stand.0,
+                locale,
+                "role-rights-preview",
+                &bounded,
+                true,
+                stdin,
+            );
+            assert_eq!(oversized.status.code(), Some(1));
+            let error: serde_json::Value = serde_json::from_slice(&oversized.stdout).unwrap();
+            assert_eq!(error["error"]["kind"], "input_too_large");
+        }
+        check_invalid_discovery_arguments(&stand.0, locale);
+    }
+    assert_eq!(fs::read_to_string(rights).unwrap(), initial);
+}
+
+#[test]
+fn discovery_cli_applies_only_reviewed_delta_and_rejects_noop_write() {
+    let (stand, rights, initial) = discovery_fixture();
+    let state = success(&discovery_read(&stand.0, "en", true));
+    let mut request = json!({"schemaVersion":1,"objectId":"catalog:Items","roleId":"role:Operator","snapshot":state["result"]["snapshot"],"changes":[{"name":"Insert","enabled":false}]});
+    let preview = success(&discovery_edit(
+        &stand.0,
+        "en",
+        "role-rights-preview",
+        request.to_string().as_bytes(),
+        true,
+        false,
+    ));
+    assert_eq!(preview["result"]["changed"], false);
+    request["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
+    let no_op = discovery_edit(
+        &stand.0,
+        "ru",
+        "role-rights-apply",
+        request.to_string().as_bytes(),
+        true,
+        false,
+    );
+    assert_eq!(no_op.status.code(), Some(1));
+    let no_op: serde_json::Value = serde_json::from_slice(&no_op.stdout).unwrap();
+    assert_eq!(
+        no_op["error"]["details"]["reason"],
+        "role_rights_no_changes"
+    );
+    assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
+    let legacy = discovery_edit(
+        &stand.0,
+        "en",
+        "role-rights-apply",
+        request.to_string().as_bytes(),
+        false,
+        false,
+    );
+    assert_eq!(success(&legacy), preview);
+    assert_eq!(fs::read_to_string(&rights).unwrap(), initial);
+
+    request.as_object_mut().unwrap().remove("outputSnapshot");
+    request["changes"] = json!([{"name":"Update","enabled":false},{"name":"Edit","enabled":false}]);
+    let preview = success(&discovery_edit(
+        &stand.0,
+        "ru",
+        "role-rights-preview",
+        request.to_string().as_bytes(),
+        true,
+        true,
+    ));
+    assert_eq!(preview["result"]["changes"].as_array().unwrap().len(), 2);
+    request["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
+    success(&discovery_edit(
+        &stand.0,
+        "en",
+        "role-rights-apply",
+        request.to_string().as_bytes(),
+        true,
+        true,
+    ));
+    let expected = initial
+        .replace(
+            "<name>Update</name><value>true",
+            "<name>Update</name><value>false",
+        )
+        .replace(
+            "<name>Edit</name><value>true",
+            "<name>Edit</name><value>false",
+        );
+    assert_eq!(fs::read_to_string(&rights).unwrap(), expected);
+    let replay = discovery_edit(
+        &stand.0,
+        "en",
+        "role-rights-apply",
+        request.to_string().as_bytes(),
+        true,
+        false,
+    );
+    assert_eq!(replay.status.code(), Some(1));
+    let after = success(&discovery_read(&stand.0, "en", true));
+    for name in ["Update", "Edit"] {
+        assert!(
+            after["result"]["rights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == name && row["enabled"] == false)
+        );
+    }
+}
+
+// Windows joins the role's Ext/Rights.xml suffix as a single path component.
+// Keep the JSON text and all bytes outside the three native path spellings frozen.
+fn legacy_wire_paths(mut expected: String) -> String {
+    if cfg!(windows) {
+        expected = expected
+            .replace("Catalogs/Items.xml", r"Catalogs\\Items.xml")
+            .replace("Roles/Operator.xml", r"Roles\\Operator.xml")
+            .replace(
+                "Roles/Operator/Ext/Rights.xml",
+                r"Roles\\Operator\\Ext/Rights.xml",
+            );
+    }
+    expected
+}
+
+#[test]
+fn legacy_role_rights_matches_frozen_audit_bytes_in_both_locales() {
+    let files: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/role-rights-discovery/synthetic.json"
+    ))
+    .unwrap();
+    let frozen: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/role-rights-discovery/legacy-responses.json"
+    ))
+    .unwrap();
+    let old_read: serde_json::Value =
+        serde_json::from_str(frozen["rights.read"]["stdout"].as_str().unwrap()).unwrap();
+    let old_preview: serde_json::Value =
+        serde_json::from_str(frozen["rights.both"]["stdout"].as_str().unwrap()).unwrap();
+    let old_snapshot = old_read["result"]["snapshot"].as_str().unwrap();
+    let old_proof = old_preview["result"]["outputSnapshot"].as_str().unwrap();
+    for locale in ["ru", "en"] {
+        let stand = TestDir::new();
+        for (path, content) in files.as_object().unwrap() {
+            let path = stand.0.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content.as_str().unwrap()).unwrap();
+        }
+        let read = discovery_read(&stand.0, locale, false);
+        let read_state = success(&read);
+        let snapshot = read_state["result"]["snapshot"].as_str().unwrap();
+        // Substitute only the opaque tokens bound to this physical workspace.
+        let expected = frozen["rights.read"]["stdout"]
+            .as_str()
+            .unwrap()
+            .replace(old_snapshot, snapshot);
+        assert_eq!(read.stdout, legacy_wire_paths(expected).as_bytes());
+        let mut proof = String::new();
+        for (key, operation) in [
+            ("rights.control", "role-rights-preview"),
+            ("rights.updateOnly", "role-rights-preview"),
+            ("rights.both", "role-rights-preview"),
+            ("rights.apply", "role-rights-apply"),
+        ] {
+            let input = frozen[key]["stdin"]
+                .as_str()
+                .unwrap()
+                .replace(old_snapshot, snapshot)
+                .replace(old_proof, &proof);
+            let output =
+                discovery_edit(&stand.0, locale, operation, input.as_bytes(), false, false);
+            assert_eq!(
+                output.status.code().map(i64::from),
+                frozen[key]["exit"].as_i64()
+            );
+            assert_eq!(output.stderr, [] as [u8; 0]);
+            if key == "rights.both" {
+                let preview = success(&output);
+                proof = preview["result"]["outputSnapshot"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            let expected = frozen[key]["stdout"]
+                .as_str()
+                .unwrap()
+                .replace(old_snapshot, snapshot)
+                .replace(old_proof, &proof);
+            assert_eq!(
+                output.stdout,
+                legacy_wire_paths(expected).as_bytes(),
+                "{key}, {locale}"
+            );
+        }
+        let rights = "src/Roles/Operator/Ext/Rights.xml";
+        let expected = files[rights]
+            .as_str()
+            .unwrap()
+            .replace(
+                "<name>Update</name><value>true</value>",
+                "<name>Update</name><value>false</value>",
+            )
+            .replace(
+                "<name>Edit</name><value>true</value>",
+                "<name>Edit</name><value>false</value>",
+            );
+        for (path, content) in files.as_object().unwrap() {
+            let expected = if path == rights {
+                expected.as_str()
+            } else {
+                content.as_str().unwrap()
+            };
+            assert_eq!(fs::read(stand.0.join(path)).unwrap(), expected.as_bytes());
+        }
+    }
+}
+
+fn check_extension_discovery(root: &std::path::Path, state: &serde_json::Value) {
+    let discover = |object: &str| {
+        command(root, "ru")
+            .args([
+                "metadata",
+                "role-rights",
+                "--discovery-version=1",
+                "--object",
+                object,
+                "--role",
+                "role:F_Role",
+            ])
+            .output()
+            .unwrap()
+    };
+    let scoped = success(&discover("catalog:F_Catalog"));
+    assert_eq!(scoped["result"]["snapshot"], state["result"]["snapshot"]);
+    let rows = scoped["result"]["rights"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["declared"] == true));
+    assert_eq!(rows[0]["name"], "Read");
+    assert_eq!(rows[0]["enabledDependents"], json!(["View"]));
+    assert!(!discover("configuration:Fixed").status.success());
+}
+
+fn check_invalid_discovery_arguments(root: &std::path::Path, locale: &str) {
+    for args in [
+        vec!["role-rights", "--discovery-version", "1"],
+        vec![
+            "role-rights",
+            "--object",
+            "catalog:Items",
+            "--discovery-version",
+            "1",
+        ],
+        vec![
+            "role-rights",
+            "--object",
+            "catalog:Items",
+            "--role",
+            "role:Operator",
+            "--discovery-version",
+            "2",
+        ],
+        vec![
+            "role-rights",
+            "--object",
+            "catalog:Items",
+            "--role",
+            "role:Operator",
+            "--discovery-version",
+            "01",
+        ],
+        vec![
+            "role-rights",
+            "--object",
+            "catalog:Items",
+            "--role",
+            "role:Operator",
+            "--discovery-version",
+            "+1",
+        ],
+        vec![
+            "role-rights",
+            "--object",
+            "catalog:Items",
+            "--role",
+            "role:Operator",
+            "--restrictions",
+            "--discovery-version",
+            "1",
+        ],
+        vec!["role-restriction-preview", "-", "--discovery-version", "1"],
+    ] {
+        let output = command(root, locale)
+            .arg("metadata")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
     }
 }

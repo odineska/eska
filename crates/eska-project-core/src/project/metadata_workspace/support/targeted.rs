@@ -40,6 +40,21 @@ pub(in crate::project::metadata_workspace) struct SupportDescriptors {
 }
 
 impl ProjectSession {
+    /// The single-use form reader has just resolved this payload's owners. Share
+    /// those bounded parses with the policy check, which still verifies each
+    /// declaration, physical path and live content hash before using an entry.
+    pub(in crate::project::metadata_workspace) fn share_form_descriptors(&mut self) {
+        debug_assert!(self.support_descriptors.entries.is_empty());
+        for (path, hash) in &self.fingerprints {
+            if let Some((parsed, bytes)) = self.cache.shared(path) {
+                self.support_descriptors
+                    .entries
+                    .insert((path.clone(), *hash), (parsed, bytes));
+                self.support_descriptors.bytes += bytes;
+            }
+        }
+    }
+
     /// Read rules for the requested declared objects without listing files or expanding the tree.
     ///
     /// These presentation states do not authorize a file edit; file checks still verify all physical owners.

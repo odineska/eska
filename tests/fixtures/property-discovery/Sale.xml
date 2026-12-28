@@ -1,0 +1,24 @@
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"
+ xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+ xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"
+ xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">
+  <Document uuid="22222222-2222-4222-8222-222222222222">
+    <Properties>
+      <Name>Sale</Name><Comment>Demo</Comment><UseStandardCommands>true</UseStandardCommands>
+      <Numerator/><NumberType>String</NumberType><NumberLength>9</NumberLength>
+      <NumberAllowedLength>Variable</NumberAllowedLength><NumberPeriodicity>Nonperiodical</NumberPeriodicity>
+      <CheckUnique>true</CheckUnique><Autonumbering>true</Autonumbering>
+      <RegisterRecords/><UnknownFlag>true</UnknownFlag>
+    </Properties>
+    <ChildObjects>
+      <Attribute uuid="33333333-3333-4333-8333-333333333333">
+        <Properties>
+          <Name>Target</Name>
+          <Type><v8:Type>cfg:DocumentRef.Sale</v8:Type><v8:Type>xs:boolean</v8:Type></Type>
+          <FillValue xsi:nil="true"/>
+          <ChoiceParameters><app:item name="Filter.Target"><app:value xsi:type="xs:boolean">true</app:value></app:item></ChoiceParameters>
+        </Properties>
+      </Attribute>
+    </ChildObjects>
+  </Document>
+</MetaDataObject>

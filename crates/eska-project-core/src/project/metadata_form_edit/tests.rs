@@ -1009,6 +1009,196 @@ fn move_preserves_namespace_bindings_and_refuses_cycles_and_invalid_page_nesting
 }
 
 #[test]
+fn opaque_properties_survive_edits_but_do_not_authorize_set_or_reset() {
+    let input = source(concat!(
+        "<ChildItems><Table name='Rows' id='1'>",
+        "<RowFilter/><Period><c:Bound>1</c:Bound></Period><TopLevelParent/>",
+        "<Unknown flag='1'>opaque &amp; data</Unknown><c:Visible>true</c:Visible>",
+        "<Bare xmlns=''/><OnChange>NotAnEvent</OnChange>",
+        "<DisplayImportance>NotAnAttribute</DisplayImportance><Visible>true</Visible>",
+        "</Table></ChildItems>",
+        "<Attributes><Attribute name='Rows' id='1'><Type/><Visible>true</Visible></Attribute></Attributes>"
+    ));
+    let schema = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap();
+    let mut blocked = 0;
+    for node in &schema.nodes {
+        for field in &node.properties {
+            let key = &field.property.key;
+            if (node.kind == "Table" && *key == render::key(FORM_NAMESPACE, "Visible"))
+                || (node.kind == "Attribute" && key.name == "Type")
+            {
+                assert!(field.writable);
+                assert_eq!(field.reason, None);
+                continue;
+            }
+            blocked += 1;
+            assert!(!field.writable, "{key:?}");
+            assert_eq!(field.reason, Some("unverified_property"), "{key:?}");
+            for operation in [
+                FormOperation::SetProperty {
+                    target: node.target.clone(),
+                    property: MetadataProperty {
+                        key: key.clone(),
+                        qualifiers: field.property.qualifiers.clone(),
+                        value: MetadataValue::Text("arbitrary".into()),
+                    },
+                },
+                FormOperation::RemoveProperty {
+                    target: node.target.clone(),
+                    key: key.clone(),
+                },
+            ] {
+                assert!(
+                    matches!(
+                        plan(&input, &request(&input, vec![operation])),
+                        Err(FormEditError::Invalid {
+                            field: "property",
+                            reason: "unverified_property"
+                        })
+                    ),
+                    "{key:?}"
+                );
+            }
+        }
+    }
+    // Eight table properties, Attribute.Visible and the fixture's foreign root property.
+    assert_eq!(blocked, 10);
+    let (edit, _) = plan(
+        &input,
+        &request(
+            &input,
+            vec![FormOperation::SetProperty {
+                target: FormTarget::Element { id: 1 },
+                property: property("Visible", "false"),
+            }],
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        edit.output(),
+        input.replacen("<Visible>true", "<Visible>false", 1)
+    );
+    let draft = super::inspect_draft(edit.output(), false).unwrap();
+    assert!(
+        draft
+            .nodes
+            .iter()
+            .flat_map(|node| &node.properties)
+            .all(|field| !field.writable)
+    );
+}
+
+#[test]
+fn property_source_and_identity_control_authoring() {
+    let input = source(concat!(
+        "<ChildItems><Table name='Rows' id='1' DisplayImportance='Auto'>",
+        "<Visible>true</Visible><Visible>false</Visible><Events/>",
+        "<AutoMaxRowsCount>true</AutoMaxRowsCount></Table></ChildItems>"
+    ));
+    let draft = super::inspect_draft(&input, true).unwrap();
+    let fields = &draft.nodes[1].properties;
+    for field in &fields[..2] {
+        assert!(!field.writable);
+        assert_eq!(field.reason, Some("duplicate_property"));
+    }
+    assert_eq!(fields[2].reason, Some("structural_property"));
+    assert!(fields[3].writable);
+    let set = |name, value| FormOperation::SetProperty {
+        target: FormTarget::Element { id: 1 },
+        property: property(name, value),
+    };
+    for (operation, expected) in [
+        (set("Visible", "false"), "duplicate_property"),
+        (set("Events", "text"), "structural_property"),
+        (set("Absent", "x"), "unknown_property"),
+        (set("AutoMaxRowsCount", "notBoolean"), "invalid_boolean"),
+    ] {
+        assert!(matches!(
+            plan(&input, &request(&input, vec![operation])),
+            Err(FormEditError::Invalid { reason, .. }) if reason == expected
+        ));
+    }
+    let (edit, _) = plan(
+        &input,
+        &request(&input, vec![set("DisplayImportance", "High")]),
+    )
+    .unwrap();
+    assert_eq!(edit.output(), input.replace("'Auto'", "'High'"));
+    let reset = |name| FormOperation::RemoveProperty {
+        target: FormTarget::Element { id: 1 },
+        key: render::key(FORM_NAMESPACE, name),
+    };
+    let (edit, _) = plan(&input, &request(&input, vec![reset("DisplayImportance")])).unwrap();
+    assert!(!edit.output().contains("DisplayImportance"));
+    let (same, _) = plan(&input, &request(&input, vec![reset("Absent")])).unwrap();
+    assert!(same.is_empty());
+}
+
+#[test]
+fn checked_event_requires_a_real_root_event_and_a_project_module() {
+    use serde_json::json;
+
+    let operation = json!({
+        "kind":"setEvent","target":{"kind":"root"},"event":"OnOpen",
+        "handler":"OpenCard","requireExisting":true
+    });
+    let input = source("<Events><Event name='OnOpen'>OpenCard</Event></Events>");
+    let decode = |op| serde_json::from_value::<FormOperation>(op).unwrap();
+    let strict = request(&input, vec![decode(operation.clone())]);
+    assert!(matches!(
+        plan(&input, &strict),
+        Err(FormEditError::Invalid {
+            reason: "module_required",
+            ..
+        })
+    ));
+    let verify =
+        |xml: &str, op| document::plan_with_steps(xml, &request(xml, vec![decode(op)]), &[]);
+    for handler in [
+        None,
+        Some(json!(null)),
+        Some(json!("")),
+        Some(json!("Mod.OpenCard")),
+    ] {
+        let mut op = operation.clone();
+        if let Some(handler) = handler {
+            op["handler"] = handler;
+        } else {
+            op.as_object_mut().unwrap().remove("handler");
+        }
+        assert!(verify(&input, op).is_err());
+    }
+    for (field, value) in [
+        ("module", json!("../Module.bsl")),
+        ("path", json!("Other/Module.bsl")),
+        ("requireExisting", json!("true")),
+        ("requireExisting", json!(null)),
+    ] {
+        let mut op = operation.clone();
+        op[field] = value;
+        assert!(serde_json::from_value::<FormOperation>(op).is_err());
+    }
+    let mut unknown = operation.clone();
+    unknown["event"] = json!("Imaginary");
+    let existing = input.replace("OnOpen", "Imaginary");
+    assert!(verify(&existing, unknown.clone()).is_err());
+    unknown.as_object_mut().unwrap().remove("requireExisting");
+    assert!(verify(&existing, unknown).unwrap().edit.is_empty());
+    for body in [
+        "<Events><Event name='OnOpen' callType='After'>OpenCard</Event></Events>",
+        "<Events><Event name='OnOpen'>A</Event><Event name='OnOpen'>B</Event></Events>",
+        "<Events/><Events><Event name='OnOpen'>OpenCard</Event></Events>",
+    ] {
+        assert!(verify(&source(body), operation.clone()).is_err());
+    }
+    let mut element = operation;
+    element["target"] = json!({"kind":"element","id":1});
+    element["event"] = json!("OnChange");
+    let field = source("<ChildItems><InputField name='Value' id='1'/></ChildItems>");
+    assert!(verify(&field, element).is_err());
+}
+
+#[test]
 fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
     let input = source(
         "<ChildItems><InputField name='Value' id='1'><Visible>true</Visible><Events><Event name='OnChange'>OldHandler</Event></Events></InputField></ChildItems>",
@@ -1026,6 +1216,7 @@ fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
                     target: FormTarget::Element { id: 1 },
                     event: "OnChange".into(),
                     handler: Some("NewHandler".into()),
+                    require_existing: false,
                 },
             ],
         ),
@@ -1046,6 +1237,7 @@ fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
             target: FormTarget::Element { id: 1 },
             event: "ImaginaryEvent".into(),
             handler: Some("Handler".into()),
+            require_existing: false,
         },
         FormOperation::SetProperty {
             target: FormTarget::Element { id: 1 },
@@ -1069,6 +1261,195 @@ fn scalar_property_and_events_keep_other_bytes_and_validate_known_domains() {
     )
     .unwrap();
     assert!(same.is_empty());
+}
+
+fn visible_source(marker: &str) -> String {
+    source(&format!(
+        "<ChildItems xmlns:f='{FORM_NAMESPACE}'>\
+         <InputField name='Первое' id='1'><c:Visible>true</c:Visible>\
+         <f:Visible>true</f:Visible></InputField>\r\n<!--KEEP{marker}-->\r\n\
+         <InputField name='Второе' id='2'><Visible>false</Visible>\
+         <Enabled>true</Enabled></InputField></ChildItems>"
+    ))
+}
+
+fn visible(id: i64, value: &str) -> FormOperation {
+    FormOperation::SetProperty {
+        target: FormTarget::Element { id },
+        property: property("Visible", value),
+    }
+}
+
+#[test]
+fn visible_batch_uses_original_utf8_ranges_and_matches_sequential_bytes() {
+    use crate::project::metadata_parser::XML_ENVELOPE_CHECKS;
+
+    for (size, old, new) in [(4096, "true", "false"), (8 * 1024 * 1024, "false", "true")] {
+        let mut input = visible_source(&"x".repeat(size));
+        let first = input.find(">true</f:Visible>").unwrap() + 1;
+        let second = input.find(">false</Visible>").unwrap() + 1;
+        input.replace_range(second..second + 5, old);
+        let change = request(&input, vec![visible(2, new), visible(1, "false")]);
+        XML_ENVELOPE_CHECKS.set(0);
+        let (edit, assigned) = plan(&input, &change).unwrap();
+        // Both the form parser and the scalar patch parser check the XML envelope.
+        assert_eq!(XML_ENVELOPE_CHECKS.get(), 2);
+        assert_eq!(assigned, []);
+        let [left, right] = edit.replacements() else {
+            panic!("expected two independent replacements");
+        };
+        assert_eq!(left.range, first..first + 4);
+        assert_eq!(left.text, "false");
+        assert_eq!(right.range, second..second + old.len());
+        assert_eq!(right.text, new);
+        assert!(left.range.end < right.range.start);
+        let history = edit.history();
+        assert_eq!(history.bytes(), 18);
+        assert_eq!(history.replay(edit.output(), true).unwrap().output(), input);
+
+        // Explicit undo boundaries force the original, operation-by-operation planner.
+        XML_ENVELOPE_CHECKS.set(0);
+        let sequential = document::plan_with_steps(&input, &change, &[1, 2]).unwrap();
+        assert!(XML_ENVELOPE_CHECKS.get() > 2);
+        assert_eq!(sequential.steps.len(), 2);
+        assert!(edit.output().as_bytes() == sequential.edit.output().as_bytes());
+        assert_eq!(snapshot(edit.output()), snapshot(sequential.edit.output()));
+    }
+}
+
+#[test]
+fn visible_batch_preserves_no_ops_and_rejects_stale_sources() {
+    let input = visible_source("нет изменений").replace(">true</f:", ">&#116;rue</f:");
+    let change = request(&input, vec![visible(1, "true"), visible(2, "false")]);
+    let (edit, _) = plan(&input, &change).unwrap();
+    assert!(edit.is_empty());
+    assert_eq!(edit.output(), input);
+    assert!(matches!(
+        plan(&format!("{input}\n"), &change),
+        Err(FormEditError::Edit(EditError::Conflict))
+    ));
+    let change = request(&input, vec![visible(1, "true"), visible(2, "1")]);
+    let (edit, _) = plan(&input, &change).unwrap();
+    assert_eq!(edit.replacements().len(), 1);
+    assert_eq!(
+        edit.output(),
+        input.replace(">false</Visible>", ">1</Visible>")
+    );
+}
+
+#[test]
+fn visible_batch_keeps_sequential_edits_for_unproven_requests() {
+    let input = visible_source("");
+    let check = |xml: &str, operations: Vec<FormOperation>| {
+        let change = request(xml, operations);
+        let (edit, _) = plan(xml, &change).unwrap();
+        let steps = [change.operations.len()];
+        let sequential = document::plan_with_steps(xml, &change, &steps).unwrap();
+        assert_eq!(edit.output(), sequential.edit.output());
+        assert_eq!(edit.replacements(), sequential.edit.replacements());
+        assert_eq!(edit.replacements().len(), 1);
+        assert!(edit.replacements()[0].text.contains("KEEP"));
+    };
+    check(
+        &input,
+        vec![visible(1, "false"), visible(2, "true"), visible(1, "0")],
+    );
+    check(
+        &input,
+        vec![
+            visible(1, "false"),
+            FormOperation::SetProperty {
+                target: FormTarget::Element { id: 2 },
+                property: property("Enabled", "false"),
+            },
+        ],
+    );
+    let pair = || vec![visible(1, "false"), visible(2, "true")];
+    for other in [
+        "",
+        "<Visible/>",
+        "<Visible flag='1'>false</Visible>",
+        "<Visible><!--before-->false</Visible>",
+    ] {
+        check(&input.replace("<Visible>false</Visible>", other), pair());
+    }
+    let nested = source(
+        "<ChildItems><Table name='Таблица' id='1'><Visible>true</Visible><!--KEEP-->\
+         <ChildItems><InputField name='Поле' id='2'><Visible>false</Visible></InputField>\
+         </ChildItems></Table></ChildItems>",
+    );
+    check(&nested, pair());
+}
+
+#[test]
+fn visible_batch_keeps_domain_and_form_validation() {
+    let input = visible_source("");
+    let missing = request(&input, vec![visible(1, "false"), visible(3, "true")]);
+    assert!(matches!(
+        plan(&input, &missing),
+        Err(FormEditError::MissingTarget(FormTarget::Element { id: 3 }))
+    ));
+    let mut foreign = property("Visible", "false");
+    foreign.key.namespace = Some("urn:custom".to_owned());
+    let foreign = FormOperation::SetProperty {
+        target: FormTarget::Element { id: 1 },
+        property: foreign,
+    };
+    for (xml, operation, expected) in [
+        (input.clone(), visible(1, "perhaps"), "invalid_boolean"),
+        (input.clone(), foreign, "unverified_property"),
+        (
+            input.replace("</f:Visible>", "</f:Visible><Visible>0</Visible>"),
+            visible(1, "false"),
+            "duplicate_property",
+        ),
+        (
+            input.replace("id='2'", "id='1'"),
+            visible(1, "false"),
+            "ambiguous_structure",
+        ),
+    ] {
+        let change = request(&xml, vec![visible(2, "true"), operation]);
+        assert!(matches!(
+            plan(&xml, &change),
+            Err(FormEditError::Invalid { reason, .. }) if reason == expected
+        ));
+    }
+}
+
+#[test]
+fn visible_batch_keeps_scalar_decoding_and_ambiguity_checks() {
+    for content in [
+        "<![CDATA[false]]>",
+        "<![CDATA[fa]]><![CDATA[lse]]>",
+        "fa<!--split-->lse",
+        "<?keep value?>false",
+    ] {
+        let input = visible_source("").replace(">false</", &format!(">{content}</"));
+        let change = request(&input, vec![visible(1, "false"), visible(2, "true")]);
+        let sequential = document::plan_with_steps(&input, &change, &[2]);
+        match (plan(&input, &change), sequential) {
+            (Ok((edit, _)), Ok(reference)) => assert_eq!(edit.output(), reference.edit.output()),
+            (
+                Err(FormEditError::Edit(EditError::UnsupportedValue)),
+                Err(FormEditError::Edit(EditError::UnsupportedValue)),
+            ) => {}
+            _ => panic!("unexpected scalar result for {content}"),
+        }
+    }
+}
+
+#[test]
+fn visible_batch_cannot_hide_an_oversized_intermediate_form() {
+    use crate::project::forms::{FormParseError, MAX_FORM_BYTES};
+
+    let padding = MAX_FORM_BYTES - visible_source("").len();
+    let input = visible_source(&"x".repeat(padding));
+    let change = request(&input, vec![visible(1, "false"), visible(2, "true")]);
+    assert!(matches!(
+        plan(&input, &change),
+        Err(FormEditError::Parse(FormParseError::TooLarge))
+    ));
 }
 
 #[test]
@@ -1513,9 +1894,15 @@ fn type_descriptions_share_numeric_validation_and_resolve_namespaces_by_identity
     );
 }
 
+// Exercise the XML codec independently of which top-level properties have a semantic editor.
+fn render_in_form(property: &MetadataProperty) -> String {
+    let input = source("");
+    let xml = document::xml(&input).unwrap();
+    source(&render::property(property, xml.root_element()).unwrap())
+}
+
 #[test]
 fn structured_attributes_escape_both_quotes_and_preserve_whitespace() {
-    let input = source("<c:Custom><c:Child value='before'/></c:Custom>");
     let value = "double\" single' & < >\t\n\r";
     let property = MetadataProperty {
         key: render::key("urn:custom", "Custom"),
@@ -1532,18 +1919,8 @@ fn structured_attributes_escape_both_quotes_and_preserve_whitespace() {
             value: MetadataValue::Text(String::new()),
         }]),
     };
-    let (edit, _) = plan(
-        &input,
-        &request(
-            &input,
-            vec![FormOperation::SetProperty {
-                target: FormTarget::Root {},
-                property,
-            }],
-        ),
-    )
-    .unwrap();
-    let xml = document::xml(edit.output()).unwrap();
+    let rendered = render_in_form(&property);
+    let xml = document::xml(&rendered).unwrap();
     let child = xml
         .descendants()
         .find(|node| node.has_tag_name(("urn:custom", "Child")))
@@ -1553,7 +1930,6 @@ fn structured_attributes_escape_both_quotes_and_preserve_whitespace() {
 
 #[test]
 fn structured_values_inherit_the_rendered_namespace_scope() {
-    let input = source("<c:Custom/>");
     let property = MetadataProperty {
         key: render::key("urn:custom", "Custom"),
         qualifiers: Vec::new(),
@@ -1577,18 +1953,8 @@ fn structured_values_inherit_the_rendered_namespace_scope() {
             ]),
         }]),
     };
-    let (edit, _) = plan(
-        &input,
-        &request(
-            &input,
-            vec![FormOperation::SetProperty {
-                target: FormTarget::Root {},
-                property,
-            }],
-        ),
-    )
-    .unwrap();
-    let xml = document::xml(edit.output()).unwrap();
+    let rendered = render_in_form(&property);
+    let xml = document::xml(&rendered).unwrap();
     for (name, namespace) in [
         ("Custom", Some("urn:custom")),
         ("Bare", None),
@@ -1735,6 +2101,7 @@ fn new_definitions_and_events_use_the_destination_container_namespace() {
                     target: FormTarget::Root {},
                     event: "OnOpen".into(),
                     handler: Some("Open".into()),
+                    require_existing: false,
                 },
             ],
         ),
@@ -2249,4 +2616,207 @@ fn replacing_appearance_properties_preserves_local_reference_namespaces() {
             assert_eq!(edited.text(), original.text());
         }
     }
+}
+
+#[test]
+fn scoped_properties_preserve_complete_nodes_and_one_catalog() {
+    use super::{FormNodeKind, FormPropertiesSelector, inspect_properties_with_version};
+    let input = source(
+        "<ChildItems><UsualGroup name='Group' id='1'><ChildItems>\
+         <InputField name='Field' id='-2'><Visible>true</Visible>\
+         <c:Visible>false</c:Visible><Visible>false</Visible>\
+         <Events><Event name='OnChange'>Changed</Event></Events></InputField>\
+         <Table name='Table' id='3'/></ChildItems></UsualGroup></ChildItems>\
+         <Attributes><Attribute name='Data' id='1'><Columns>\
+         <Column name='Value' id='2'><Title>Caption</Title></Column>\
+         </Columns></Attribute></Attributes><Commands><Command name='Do' id='1'/>\
+         </Commands><Parameters><Parameter name='Parameter' id='1'/></Parameters>",
+    );
+    for writable in [true, false] {
+        let full = inspect(&form_id(), "Form.xml".into(), &input, writable).unwrap();
+        for expected in &full.nodes {
+            let (scoped, _) = inspect_properties_with_version(
+                &form_id(),
+                "Form.xml".into(),
+                &input,
+                writable,
+                &FormPropertiesSelector::Target(expected.target.clone()),
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(scoped.node).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
+            assert_eq!(scoped.snapshot, full.snapshot);
+            assert_eq!(scoped.writable, full.writable);
+            let catalog = full
+                .element_kinds
+                .iter()
+                .find(|kind| kind.kind.xml_name() == scoped.node_kind.as_str())
+                .map(|kind| &kind.catalog)
+                .or_else(|| {
+                    full.definition_kinds
+                        .iter()
+                        .find(|kind| kind.kind == scoped.node_kind.as_str())
+                        .map(|kind| &kind.catalog)
+                })
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&scoped.catalog).unwrap(),
+                serde_json::to_value(catalog).unwrap()
+            );
+        }
+        for kind in FormNodeKind::all() {
+            let (scoped, _) = inspect_properties_with_version(
+                &form_id(),
+                "Form.xml".into(),
+                &input,
+                writable,
+                &FormPropertiesSelector::NodeKind(kind),
+            )
+            .unwrap();
+            assert!(scoped.node.is_none());
+            assert_eq!(scoped.node_kind, kind);
+        }
+    }
+}
+
+#[test]
+fn scoped_properties_preserve_structural_guards_and_exact_kinds() {
+    use super::{FormNodeKind, FormPropertiesSelector, inspect_properties_with_version};
+    for input in [
+        source(
+            "<ChildItems><InputField name='One' id='1'/><InputField name='Two' id='1'/></ChildItems>",
+        ),
+        source(
+            "<Attributes><Attribute name='Data' id='1'/><Attribute name='Data' id='2'/></Attributes>",
+        ),
+        source("<BaseForm/>"),
+    ] {
+        let full = inspect(&form_id(), "Form.xml".into(), &input, true).unwrap_err();
+        let scoped = inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::NodeKind(FormNodeKind::Element(ElementKind::InputField)),
+        )
+        .unwrap_err();
+        assert!(
+            matches!((full, scoped), (FormEditError::Invalid { field, reason }, FormEditError::Invalid { field: other, reason: cause }) if field == other && reason == cause)
+        );
+    }
+    for kind in FormNodeKind::all() {
+        assert_eq!(kind.as_str().parse::<FormNodeKind>().unwrap(), kind);
+        assert_eq!(
+            serde_json::from_value::<FormNodeKind>(serde_json::to_value(kind).unwrap()).unwrap(),
+            kind
+        );
+    }
+    assert!("inputField".parse::<FormNodeKind>().is_err());
+    assert!("Unknown".parse::<FormNodeKind>().is_err());
+    let input = source("");
+    assert!(matches!(
+        inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::Target(FormTarget::Element { id: 0 }),
+        ),
+        Err(FormEditError::MissingTarget(_))
+    ));
+}
+
+#[test]
+fn authoring_structure_checks_match_document_parser_diagnostics() {
+    use crate::project::forms::{FormIssue, authoring_structure};
+    for body in [
+        "",
+        "<ChildItems><InputField name='One' id='1'/><InputField name='Two' id='1'/></ChildItems>",
+        "<ChildItems><InputField name='One'/></ChildItems>",
+        "<ChildItems/><ChildItems/>",
+        "<Attributes/><Attributes/>",
+        "<Commands/><Commands/>",
+        "<Parameters/><Parameters/>",
+        "<ChildItems><c:Unknown id='1'><ChildItems><InputField name='Nested' id='1'/></ChildItems></c:Unknown></ChildItems>",
+        "<ChildItems><Table name='Table' id='1'><ContextMenu name='Menu' id='1'/></Table></ChildItems>",
+        "<BaseForm/>",
+        "<BaseForm><ChildItems><InputField name='Base' id='1'/></ChildItems></BaseForm>",
+        "<c:ChildItems><InputField name='Ignored'/></c:ChildItems>",
+        "<Unknown><InputField name='Ignored'/></Unknown>",
+    ] {
+        let input = source(body);
+        let parsed = parse("authoring", input.clone()).unwrap();
+        let xml = crate::project::forms::parse_payload(&input).unwrap();
+        let (ambiguous, borrowed) = authoring_structure(&xml).unwrap();
+        assert_eq!(
+            ambiguous,
+            parsed.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic.issue,
+                FormIssue::InvalidIdentity
+                    | FormIssue::DuplicateIdentity
+                    | FormIssue::RepeatedSection
+            )),
+            "{body}"
+        );
+        assert_eq!(borrowed, parsed.base.is_some(), "{body}");
+    }
+}
+
+#[test]
+fn scoped_properties_reject_foreign_or_misclassified_element_targets() {
+    use super::{FormPropertiesSelector, inspect_properties_with_version};
+    for child in [
+        "<c:InputField name='Foreign' id='7'/>",
+        "<Attribute name='WrongCategory' id='7'/>",
+        "<Column name='WrongCategory' id='7'/>",
+        "<Command name='WrongCategory' id='7'/>",
+        "<Parameter name='WrongCategory' id='7'/>",
+        "<Form name='WrongRoot' id='7'/>",
+    ] {
+        let input = source(&format!("<ChildItems>{child}</ChildItems>"));
+        // Existing full inspection continues to represent these unknown XML nodes.
+        assert!(inspect(&form_id(), "Form.xml".into(), &input, true).is_ok());
+        assert!(
+            matches!(
+                inspect_properties_with_version(
+                    &form_id(),
+                    "Form.xml".into(),
+                    &input,
+                    true,
+                    &FormPropertiesSelector::Target(FormTarget::Element { id: 7 }),
+                ),
+                Err(FormEditError::Invalid {
+                    field: "target",
+                    reason: "unsupported_kind"
+                })
+            ),
+            "{child}"
+        );
+    }
+    let input = source("").replacen("<Form xmlns=", "<Form id='7' xmlns=", 1);
+    assert!(matches!(
+        inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::Target(FormTarget::Element { id: 7 }),
+        ),
+        Err(FormEditError::Invalid {
+            field: "target",
+            reason: "unsupported_kind"
+        })
+    ));
+    assert!(
+        inspect_properties_with_version(
+            &form_id(),
+            "Form.xml".into(),
+            &input,
+            true,
+            &FormPropertiesSelector::Target(FormTarget::Root {}),
+        )
+        .is_ok()
+    );
 }

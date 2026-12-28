@@ -9,7 +9,7 @@ use super::{
     invalid,
 };
 use crate::project::{
-    forms::{self, ElementKind, FORM_NAMESPACE, FormIssue},
+    forms::{self, ElementKind, FORM_NAMESPACE},
     metadata_edit::{
         EditError, EditPlan, MAX_SOURCE_HISTORY_BYTES, MAX_SOURCE_HISTORY_STEPS, Replacement,
         SavedEdit, snapshot, xml_replacements,
@@ -42,17 +42,17 @@ pub fn empty_form_for_script_variant(
 /// Compute semantic changes without writing files or allocating nondeterministic identities.
 ///
 /// # Errors
-/// Rejects stale snapshots, ambiguous source identities and unsupported semantic changes.
+/// Rejects stale snapshots, ambiguous identities and operations requiring a project module.
 pub fn plan(
     input: &str,
     request: &FormEditRequest,
 ) -> Result<(EditPlan, Vec<AssignedFormId>), FormEditError> {
-    let changes = plan_complete(input, request)?;
+    // Only the workspace can resolve the module and retain it as a checked plan input.
+    if request.requires_existing_handler() {
+        return Err(invalid("requireExisting", "module_required"));
+    }
+    let changes = plan_with_steps(input, request, &[])?;
     Ok((changes.edit, changes.assigned_ids))
-}
-
-pub fn plan_complete(input: &str, request: &FormEditRequest) -> Result<FormChanges, FormEditError> {
-    plan_with_steps(input, request, &[])
 }
 
 pub fn plan_with_steps(
@@ -73,7 +73,19 @@ pub fn plan_with_steps(
     {
         return Err(invalid("steps", "invalid_boundaries"));
     }
-    validate(input)?;
+    let original = validate(input)?;
+    if steps.is_empty()
+        && request.operations.len() > 1
+        && let Some(edit) = super::operations::visible_batch(&original, &request.operations)?
+    {
+        return Ok(FormChanges {
+            edit,
+            assigned_ids: Vec::new(),
+            removed: Vec::new(),
+            steps: Vec::new(),
+        });
+    }
+    drop(original);
     let mut output = input.to_owned();
     let mut assigned = Vec::new();
     let mut removed = Vec::new();
@@ -120,21 +132,21 @@ pub fn plan_with_steps(
     })
 }
 
-pub(super) fn validate(input: &str) -> Result<(), FormEditError> {
-    let form = forms::parse("authoring", input.to_owned())?;
-    if form.diagnostics.iter().any(|diagnostic| {
-        matches!(
-            diagnostic.issue,
-            FormIssue::InvalidIdentity | FormIssue::DuplicateIdentity | FormIssue::RepeatedSection
-        )
-    }) {
+pub(super) fn validate(input: &str) -> Result<Document<'_>, FormEditError> {
+    let document = forms::parse_payload(input)?;
+    validate_document(&document)?;
+    Ok(document)
+}
+
+pub(super) fn validate_document(document: &Document<'_>) -> Result<(), FormEditError> {
+    let (ambiguous, borrowed) = forms::authoring_structure(document)?;
+    if ambiguous {
         return Err(invalid("form", "ambiguous_structure"));
     }
     // A borrowed extension form is a delta plus a stored baseline, not an ordinary editable tree.
-    if form.base.is_some() {
+    if borrowed {
         return Err(invalid("form", "borrowed_form"));
     }
-    let document = xml(input)?;
     let mut targets = HashSet::new();
     for node in document.descendants() {
         if let Some(

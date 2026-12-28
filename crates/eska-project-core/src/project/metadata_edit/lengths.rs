@@ -7,6 +7,14 @@ use crate::project::metadata_model::PropertyKey;
 
 const PREDEF: &str = "http://v8.1c.ru/8.3/xcf/predef";
 
+pub(super) fn max_number_length(number_type: &str) -> Option<i64> {
+    match number_type {
+        "String" => Some(50),
+        "Number" => Some(38),
+        _ => None,
+    }
+}
+
 /// EDT domains are narrowed by the actual Designer 8.3.27 import constraints.
 pub(super) fn range(node: Node<'_, '_>) -> Option<(i64, i64)> {
     let properties = node
@@ -26,11 +34,7 @@ pub(super) fn range(node: Node<'_, '_>) -> Option<(i64, i64)> {
             }
         }
         ("Document" | "DocumentNumerator" | "Task" | "BusinessProcess", "NumberLength") => {
-            match text(properties, "NumberType")? {
-                "String" => 50,
-                "Number" => 38,
-                _ => return None,
-            }
+            max_number_length(text(properties, "NumberType")?)?
         }
         ("ChartOfAccounts" | "ChartOfCharacteristicTypes" | "ExchangePlan", "CodeLength") => 50,
         ("ChartOfAccounts", "DescriptionLength" | "OrderLength") => 628,

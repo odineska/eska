@@ -1,19 +1,21 @@
 //! Structural overrides reuse existing scalar schemas; they cannot inject XML or change identity.
 
+use std::collections::BTreeMap;
+
 use super::{ProjectSession, WorkspaceError};
-use crate::project::metadata_edit::EditingProfile;
 use crate::project::{
     metadata_edit::{
-        EditError, EditPlan, EditableField, EditingDocument, PropertyChange, Replacement,
-        ScalarSchema, escape_attribute, escape_xml, snapshot,
+        EditError, EditPlan, EditableField, EditingDocument, EditingProfile, PropertyChange,
+        Replacement, ScalarSchema, escape_attribute, escape_xml, snapshot,
     },
     metadata_model::{MetadataKind, NodeId, ObjectId},
     metadata_objects::{
-        ObjectError, ObjectPlan, ObjectRequest, invalid,
+        ObjectCreationProperty, ObjectError, ObjectPlan, ObjectRequest, ObjectSchema, invalid,
         inventory::{Inputs, target_directories, text},
-        xml,
+        templates, xml,
     },
     metadata_parser::{self, PropertiesMode},
+    metadata_workspace::XmlContext,
     metadata_write::FileChange,
 };
 
@@ -49,7 +51,118 @@ fn keep_generated_value(request: &ObjectRequest, key: &str, value: &str) -> bool
             && *kind == MetadataKind::ExternalDataTable)
 }
 
+fn scalar_key(key: &str) -> bool {
+    !matches!(key, "Name" | "uuid" | "InternalInfo" | "ObjectBelonging")
+        && crate::project::metadata_rename::validate_name(key).is_ok()
+}
+
 impl ProjectSession {
+    fn object_editing_profile(&self) -> EditingProfile {
+        EditingProfile::for_platform(
+            self.project()
+                .configuration()
+                .build_settings()
+                .platform_version(),
+        )
+    }
+
+    /// Discover overrides only for a selected standalone declaration. No project reads,
+    /// identity allocation, reference expansion or preview are needed for this projection.
+    /// An absent result means that the creation path has no verified projection.
+    #[must_use]
+    pub fn object_creation_properties(
+        &self,
+        schema: &ObjectSchema,
+        context: &XmlContext,
+        kind: MetadataKind,
+    ) -> Option<BTreeMap<String, ObjectCreationProperty>> {
+        // These local slots only let the descriptor parser bind the template to an ID.
+        // Neither an identity nor the placeholder name is a property default.
+        const NAME: &str = "EskaDiscoveryObject";
+        if schema.parent.is_some() || !schema.kinds.contains(&kind) {
+            return None;
+        }
+        kind.collection_folder()?;
+        let slots = templates::identity_slots(kind)
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| (key, format!("00000000-0000-4000-8000-{index:012}")))
+            .collect();
+        let input = templates::descriptor(
+            kind,
+            NAME,
+            &slots,
+            MetadataKind::Configuration,
+            &[],
+            None,
+            context
+                .root_version()
+                .filter(|_| super::creating::inherits_owner_version(kind)),
+        )
+        .ok()?;
+        let doc = xml::document(&input).ok()?;
+        let owner = doc
+            .root_element()
+            .children()
+            .find(roxmltree::Node::is_element)?;
+        let properties = xml::properties(owner).ok()?;
+        let id = ObjectId::from_parts(None, kind.as_str(), NAME);
+        let target = Target {
+            id: &id,
+            parent: None,
+            profile: self.object_editing_profile(),
+        };
+        let editing = target.editing(&input);
+        let required = templates::required_properties_at(kind, &id);
+        let mut result = BTreeMap::new();
+        let mut add = |key: &str, mut schema: ScalarSchema, default: Option<String>| {
+            if !scalar_key(key)
+                || matches!(
+                    schema,
+                    ScalarSchema::Value { .. } | ScalarSchema::DataType { .. }
+                )
+            {
+                return;
+            }
+            let required = required.contains(&key);
+            if required && let ScalarSchema::Reference { nullable, .. } = &mut schema {
+                // A reference that can be cleared later must still pass validate_required.
+                *nullable = false;
+            }
+            result
+                .entry(key.to_owned())
+                .or_insert(ObjectCreationProperty {
+                    schema,
+                    required,
+                    default,
+                });
+        };
+        for field in editing.inspect().ok()?.fields {
+            let [step] = field.path.as_slice() else {
+                continue;
+            };
+            let key = step.key.name.as_str();
+            if step.key.namespace.as_deref() != Some(xml::MD) {
+                continue;
+            }
+            let default = match &field.schema {
+                ScalarSchema::Types { .. } | ScalarSchema::References { .. } => None,
+                _ if properties
+                    .children()
+                    .any(|node| node.has_tag_name((xml::MD, key))) =>
+                {
+                    (!field.value.contains(NAME)).then_some(field.value)
+                }
+                _ => continue,
+            };
+            add(key, field.schema, default);
+        }
+        for (key, scalar) in editing.insertable_scalars(properties) {
+            add(key, scalar, None);
+        }
+        Some(result)
+    }
+
     pub(super) fn object_properties(
         &mut self,
         plan: &mut ObjectPlan,
@@ -86,12 +199,7 @@ impl ProjectSession {
         let target = Target {
             id,
             parent: owner.parent(),
-            profile: EditingProfile::for_platform(
-                self.project()
-                    .configuration()
-                    .build_settings()
-                    .platform_version(),
-            ),
+            profile: self.object_editing_profile(),
         };
         for (key, keys) in types {
             input = self.override_types(&input, &target, key, keys, inputs)?;
@@ -237,9 +345,7 @@ impl ProjectSession {
         value: &str,
         inputs: &mut Inputs,
     ) -> Result<String, ObjectError> {
-        if matches!(key, "Name" | "uuid" | "InternalInfo" | "ObjectBelonging")
-            || crate::project::metadata_rename::validate_name(key).is_err()
-        {
+        if !scalar_key(key) {
             return Err(invalid("propertyValues", "structural_property"));
         }
         let input = insert_scalar(input, target, key, value)?;

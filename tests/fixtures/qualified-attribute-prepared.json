@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["expectedOutputSnapshot", "identity", "request"],
+  "properties": {
+    "expectedOutputSnapshot": {"type": "string"},
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uuid"],
+      "properties": {"uuid": {"type": "string"}}
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["comment", "kind", "name", "owner", "snapshot", "synonyms", "types"],
+      "properties": {
+        "comment": {"type": "string"},
+        "kind": {"const": "attribute"},
+        "name": {"type": "string"},
+        "owner": {"type": "string", "pattern": "^(catalog|document):[^/\\\\:\\u0000]+(/tabular-section:[^/\\\\:\\u0000]+)?$"},
+        "snapshot": {"type": "string"},
+        "synonyms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["content", "language"],
+            "properties": {"content": {"type": "string"}, "language": {"type": "string"}}
+          }
+        },
+        "types": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "length", "fixed"],
+                "properties": {
+                  "kind": {"const": "string"},
+                  "length": {"type": "integer", "minimum": 0},
+                  "fixed": {"type": "boolean"}
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "digits", "fractionDigits", "nonNegative"],
+                "properties": {
+                  "kind": {"const": "number"},
+                  "digits": {"type": "integer", "minimum": 0},
+                  "fractionDigits": {"type": "integer", "minimum": 0},
+                  "nonNegative": {"type": "boolean"}
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

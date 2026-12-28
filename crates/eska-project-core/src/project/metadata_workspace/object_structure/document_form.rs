@@ -1,20 +1,28 @@
 //! Atomic document-form wizard using the same semantic managed-form writer as the editor.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
-use super::{ProjectSession, context::Context, creating::CreationData};
+use super::{ProjectSession, WorkspaceError, creating::CreationData};
 use crate::project::{
     ProjectType,
     forms::FORM_NAMESPACE as FORM,
-    metadata_edit::{self, EditError, EditingDocument, EditingProfile, PropertyChange},
+    metadata_edit::{
+        self, EditError, EditingDocument, EditingProfile, PropertyChange, choice_fields::standard,
+    },
     metadata_form_edit::{
         self, FormDefinitionKind, FormEditRequest, FormElementSpec, FormOperation, FormTarget,
     },
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey},
     metadata_objects::{
-        DocumentFormField, DocumentFormPreset, DocumentFormWizard, ObjectError, ObjectPlan,
-        ObjectRequest, invalid, inventory::Inputs, xml,
+        DocumentFormDiscovery, DocumentFormField, DocumentFormPreset, DocumentFormWizard,
+        ObjectError, ObjectPlan, ObjectRequest, invalid,
+        inventory::{Inputs, checked_ancestry},
+        xml,
     },
+    metadata_parser::descriptor_identity,
     metadata_rename::{same_name, validate_name},
 };
 
@@ -45,11 +53,58 @@ struct Discovery {
     next_name: String,
     default: Option<String>,
     fields: Vec<Field>,
-    owner: Context,
+    owner_path: PathBuf,
+    russian: bool,
+}
+
+struct WizardSource {
+    path: PathBuf,
+    input: String,
+    owner_snapshot: String,
+    configuration_snapshot: String,
     russian: bool,
 }
 
 impl ProjectSession {
+    /// One failed preset must not hide the other or ordinary empty form creation.
+    /// Read-only callers still get the fields but need no write permission probes.
+    pub fn document_form_presets(
+        &mut self,
+        owner: &ObjectId,
+        writable: bool,
+    ) -> Option<DocumentFormDiscovery> {
+        let source = self.document_form_source(owner).ok()??;
+        let document = xml::document(&source.input).ok()?;
+        let node = document_node(&document, owner).ok()??;
+        let mut presets = Vec::new();
+        for preset in [DocumentFormPreset::Card, DocumentFormPreset::List] {
+            if let Ok(found) = discover_preset(node, &source.path, preset, source.russian) {
+                presets.push((preset, found));
+            }
+        }
+        if presets.is_empty() {
+            return None;
+        }
+        // Registration rewrites the whole document descriptor. Its file policy
+        // covers the owner and all inline children, including mixed support.
+        let supported = writable
+            && self
+                .check_object_inputs(&[source.path.clone(), self.source.descriptor().to_owned()])
+                .is_ok()
+            && self.source_owner(&source.path).as_ref() == Some(owner)
+            && self
+                .check_object_files(std::slice::from_ref(&source.path))
+                .is_ok();
+        Some(DocumentFormDiscovery {
+            owner_snapshot: source.owner_snapshot,
+            configuration_snapshot: source.configuration_snapshot,
+            presets: presets
+                .into_iter()
+                .map(|(preset, found)| (preset, found.into_wizard(supported)))
+                .collect(),
+        })
+    }
+
     /// Discover a deterministic schema for a managed form owned by a declared main document.
     ///
     /// # Errors
@@ -58,9 +113,24 @@ impl ProjectSession {
         &mut self,
         owner: &ObjectId,
         preset: DocumentFormPreset,
+        writable: bool,
     ) -> Result<DocumentFormWizard, ObjectError> {
-        let Some(found) = self.document_form_discovery(owner, preset, &mut Inputs::default())?
-        else {
+        let found = match self.document_form_source(owner) {
+            Ok(Some(source)) => {
+                let document = xml::document(&source.input)?;
+                document_node(&document, owner)?
+                    .map(|node| discover_preset(node, &source.path, preset, source.russian))
+                    .transpose()?
+            }
+            Ok(None) => None,
+            // Unlike objectSchema, the original standalone method has no generation-bound
+            // XML context. Resolve changed inputs afresh with its live validation rules.
+            Err(ObjectError::Edit(EditError::Conflict)) => {
+                self.document_form_discovery(owner, preset, &mut Inputs::default())?
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(found) = found else {
             return Ok(DocumentFormWizard {
                 supported: false,
                 default_name: String::new(),
@@ -68,23 +138,99 @@ impl ProjectSession {
                 fields: Vec::new(),
             });
         };
-        let supported = self.can_edit(owner, &found.owner.path)?;
-        Ok(DocumentFormWizard {
-            supported,
-            default_name: found.next_name,
-            default_form: found.default,
-            fields: found
-                .fields
-                .into_iter()
-                .map(|field| DocumentFormField {
-                    key: field.stable,
-                    caption: BTreeMap::from([("ru-RU", field.ru), ("en-US", field.en)]),
-                    selected: true,
-                })
-                .collect(),
-        })
+        let supported = writable && self.can_edit(owner, &found.owner_path)?;
+        Ok(found.into_wizard(supported))
     }
 
+    fn document_form_source(&mut self, id: &ObjectId) -> Result<Option<WizardSource>, ObjectError> {
+        if self.project().configuration().project_type() != ProjectType::Configuration {
+            return Ok(None);
+        }
+        // Top-level declarations are registered at open. A standalone wizard
+        // request may arrive before objectSchema has validated the descriptor.
+        if !self
+            .object(id)
+            .is_ok_and(|object| object.kind == MetadataKind::Document && object.parent.is_none())
+        {
+            // Preserve errors for malformed IDs and undeclared or broken ancestors.
+            self.reveal_declared_object(id)?;
+            return Ok(None);
+        }
+        let path = self
+            .source
+            .object_descriptor(id)
+            .map_err(WorkspaceError::Source)?
+            .ok_or(EditError::Conflict)?
+            .path;
+        if !self.fingerprints.contains_key(&path) {
+            self.reveal_declared_object(id)?;
+        }
+        let (input, owner_snapshot) = self.wizard_xml(&path)?;
+        let (configuration, configuration_snapshot) = self.wizard_xml(self.source.descriptor())?;
+        let Some(russian) = self.wizard_language(&configuration)? else {
+            return Ok(None);
+        };
+        Ok(Some(WizardSource {
+            path,
+            input,
+            owner_snapshot,
+            configuration_snapshot,
+            russian,
+        }))
+    }
+
+    /// Only a byte-for-byte match may reuse the generation's declaration and XML facts.
+    fn wizard_xml(&self, path: &Path) -> Result<(String, String), ObjectError> {
+        checked_ancestry(self.project().source(), path)?;
+        let input = self
+            .source
+            .read_xml(path)
+            .map_err(WorkspaceError::Source)?
+            .ok_or(EditError::Conflict)?;
+        let snapshot = metadata_edit::snapshot(&input);
+        if self
+            .fingerprints
+            .get(path)
+            .is_none_or(|hash| metadata_edit::snapshot_digest(hash) != snapshot)
+        {
+            return Err(EditError::Conflict.into());
+        }
+        Ok((input, snapshot))
+    }
+
+    fn wizard_language(&self, input: &str) -> Result<Option<bool>, ObjectError> {
+        // The root was projected with full properties. Use its scalar only
+        // when normalization preserved the writer's first XML text node.
+        if let Some(root) = self.cache.peek(self.source.descriptor())
+            && let Some(object) = root.objects.first()
+            && let Some(properties) = &object.properties
+            && standard::property(object, "ObjectBelonging").is_none()
+        {
+            if !wizard_version(root.version.as_deref()) {
+                return Ok(None);
+            }
+            let variant = properties.iter().find(|field| {
+                field.property.key.namespace.as_deref() == Some(xml::MD)
+                    && field.property.key.name == "ScriptVariant"
+            });
+            let Some(variant) = variant else {
+                return Ok(Some(false));
+            };
+            if let Some(value) = standard::scalar(object, "ScriptVariant")
+                && let Some(raw) = input.get(variant.range.clone())
+                && !raw.contains("<!--")
+                && !raw.contains("<?")
+            {
+                return Ok(Some(value == "Russian"));
+            }
+        }
+        // Eviction or a non-scalar property requires the original XML semantics.
+        let document = xml::document(input)?;
+        configuration_language(&document)
+    }
+
+    // Planning still resolves live source coordinates and captures both inputs
+    // in the reviewed transaction, independently of discovery.
     fn document_form_discovery(
         &mut self,
         id: &ObjectId,
@@ -100,88 +246,15 @@ impl ProjectSession {
         }
         let owner = self.object_context(id, inputs)?;
         let parsed = xml::document(&owner.input)?;
-        let root = parsed.root_element();
         let root_id = self.source.root().id().clone();
         let configuration = self.object_context(&root_id, inputs)?;
         let configuration = xml::document(&configuration.input)?;
-        let valid_version = |version| matches!(version, Some("2.20" | "2.21" | "2.22"));
-        if !valid_version(root.attribute("version"))
-            || !valid_version(configuration.root_element().attribute("version"))
-        {
+        let Some(russian) = configuration_language(&configuration)? else {
             return Ok(None);
-        }
-        let node = root
-            .children()
-            .find(|n| n.has_tag_name((xml::MD, "Document")))
-            .ok_or(EditError::InvalidXml)?;
-        let properties = xml::properties(node)?;
-        if properties.children().any(|n| {
-            n.has_tag_name((xml::MD, "ObjectBelonging"))
-                || n.has_tag_name((xml::MD, "ExtendedConfigurationObject"))
-        }) {
-            return Ok(None);
-        }
-        let name = xml::name(node)?
-            .text()
-            .ok_or(EditError::InvalidXml)?
-            .to_owned();
-        let russian = configuration
-            .root_element()
-            .children()
-            .find(|node| node.has_tag_name((xml::MD, "Configuration")))
-            .and_then(|node| xml::properties(node).ok())
-            .and_then(|props| {
-                props
-                    .children()
-                    .find(|node| node.has_tag_name((xml::MD, "ScriptVariant")))
-            })
-            .and_then(|node| node.text())
-            == Some("Russian");
-        let (fields, occupied) = discover_fields(node, preset, russian)?;
-        let mut defaults = properties
-            .children()
-            .filter(|n| n.has_tag_name((xml::MD, preset.default_property())));
-        let default = defaults
-            .next()
-            .map(|n| {
-                if n.attributes().len() != 0 || n.children().any(|n| !n.is_text()) {
-                    return Err(EditError::UnsupportedValue);
-                }
-                Ok(n.text().filter(|t| !t.is_empty()).map(str::to_owned))
-            })
-            .transpose()?
-            .flatten();
-        if defaults.next().is_some() {
-            return Err(EditError::UnsupportedValue.into());
-        }
-        let base = match (preset, russian) {
-            (DocumentFormPreset::List, true) => "ФормаСписка",
-            (DocumentFormPreset::List, false) => "ListForm",
-            (DocumentFormPreset::Card, true) => "ФормаДокумента",
-            (DocumentFormPreset::Card, false) => "DocumentForm",
         };
-        let mut next_name = base.to_owned();
-        let mut n = 2;
-        while occupied.iter().any(|name| same_name(name, &next_name)) {
-            next_name = format!("{base}{n}");
-            n += 1;
-        }
-        let mut keys = BTreeSet::new();
-        if fields.len() > MAX_FIELDS
-            || fields
-                .iter()
-                .any(|field| !keys.insert(field.stable.to_lowercase()))
-        {
-            return Err(invalid("fields", "too_many_or_ambiguous"));
-        }
-        Ok(Some(Discovery {
-            name,
-            next_name,
-            default,
-            fields,
-            owner,
-            russian,
-        }))
+        document_node(&parsed, id)?
+            .map(|node| discover_preset(node, &owner.path, preset, russian))
+            .transpose()
     }
 
     pub(super) fn create_document_form(
@@ -268,7 +341,7 @@ impl ProjectSession {
         let file = plan
             .files
             .iter_mut()
-            .find(|file| file.path == found.owner.path)
+            .find(|file| file.path == found.owner_path)
             .ok_or(EditError::Conflict)?;
         let bytes = file.after.as_deref().ok_or(EditError::Conflict)?;
         let input = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
@@ -304,24 +377,175 @@ impl ProjectSession {
     }
 }
 
+fn wizard_version(version: Option<&str>) -> bool {
+    matches!(version, Some("2.20" | "2.21" | "2.22"))
+}
+
+fn configuration_language(document: &roxmltree::Document<'_>) -> Result<Option<bool>, ObjectError> {
+    let root = document.root_element();
+    if !wizard_version(root.attribute("version")) {
+        return Ok(None);
+    }
+    let node = root
+        .children()
+        .find(|n| n.has_tag_name((xml::MD, "Configuration")))
+        .ok_or(EditError::InvalidXml)?;
+    let properties = xml::properties(node)?;
+    reject_adopted(properties)?;
+    let variant = properties
+        .children()
+        .find(|n| n.has_tag_name((xml::MD, "ScriptVariant")))
+        .and_then(|n| n.text());
+    Ok(Some(variant == Some("Russian")))
+}
+
+fn reject_adopted(properties: roxmltree::Node<'_, '_>) -> Result<(), ObjectError> {
+    if properties.children().any(|node| {
+        node.has_tag_name((xml::MD, "ObjectBelonging")) && node.text() == Some("Adopted")
+    }) {
+        return Err(EditError::ReadOnly.into());
+    }
+    Ok(())
+}
+
+fn document_node<'a>(
+    document: &'a roxmltree::Document<'_>,
+    owner: &ObjectId,
+) -> Result<Option<roxmltree::Node<'a, 'a>>, ObjectError> {
+    if &descriptor_identity(document).map_err(|_| EditError::InvalidXml)? != owner {
+        return Err(EditError::Conflict.into());
+    }
+    let root = document.root_element();
+    if !wizard_version(root.attribute("version")) {
+        return Ok(None);
+    }
+    let node = root
+        .children()
+        .find(|n| n.has_tag_name((xml::MD, "Document")))
+        .ok_or(EditError::InvalidXml)?;
+    let properties = xml::properties(node)?;
+    reject_adopted(properties)?;
+    if properties.children().any(|n| {
+        n.has_tag_name((xml::MD, "ObjectBelonging"))
+            || n.has_tag_name((xml::MD, "ExtendedConfigurationObject"))
+    }) {
+        return Ok(None);
+    }
+    Ok(Some(node))
+}
+
+fn discover_preset(
+    node: roxmltree::Node<'_, '_>,
+    path: &Path,
+    preset: DocumentFormPreset,
+    russian: bool,
+) -> Result<Discovery, ObjectError> {
+    let properties = xml::properties(node)?;
+    let name = xml::name(node)?
+        .text()
+        .ok_or(EditError::InvalidXml)?
+        .to_owned();
+    let (fields, occupied) = discover_fields(node, preset, russian)?;
+    let mut defaults = properties
+        .children()
+        .filter(|n| n.has_tag_name((xml::MD, preset.default_property())));
+    let default = defaults
+        .next()
+        .map(|n| {
+            if n.attributes().len() != 0 || n.children().any(|n| !n.is_text()) {
+                return Err(EditError::UnsupportedValue);
+            }
+            Ok(n.text().filter(|t| !t.is_empty()).map(str::to_owned))
+        })
+        .transpose()?
+        .flatten();
+    if defaults.next().is_some() {
+        return Err(EditError::UnsupportedValue.into());
+    }
+    let base = match (preset, russian) {
+        (DocumentFormPreset::List, true) => "ФормаСписка",
+        (DocumentFormPreset::List, false) => "ListForm",
+        (DocumentFormPreset::Card, true) => "ФормаДокумента",
+        (DocumentFormPreset::Card, false) => "DocumentForm",
+    };
+    let mut next_name = base.to_owned();
+    let mut n = 2;
+    while occupied.iter().any(|name| same_name(name, &next_name)) {
+        next_name = format!("{base}{n}");
+        n += 1;
+    }
+    let mut keys = BTreeSet::new();
+    if fields.len() > MAX_FIELDS
+        || fields
+            .iter()
+            .any(|field| !keys.insert(field.stable.to_lowercase()))
+    {
+        return Err(invalid("fields", "too_many_or_ambiguous"));
+    }
+    Ok(Discovery {
+        name,
+        next_name,
+        default,
+        fields,
+        owner_path: path.to_owned(),
+        russian,
+    })
+}
+
+impl Discovery {
+    fn into_wizard(self, supported: bool) -> DocumentFormWizard {
+        DocumentFormWizard {
+            supported,
+            default_name: self.next_name,
+            default_form: self.default,
+            fields: self
+                .fields
+                .into_iter()
+                .map(|field| DocumentFormField {
+                    key: field.stable,
+                    caption: BTreeMap::from([("ru-RU", field.ru), ("en-US", field.en)]),
+                    selected: true,
+                })
+                .collect(),
+        }
+    }
+}
+
 fn discover_fields<'a>(
     node: roxmltree::Node<'a, 'a>,
     preset: DocumentFormPreset,
     russian: bool,
 ) -> Result<(Vec<Field>, Vec<&'a str>), ObjectError> {
-    let standard = |stable: &str, ru: &str, en: &str, table: Option<&str>| Field {
+    let standard_field = |stable: &str, ru: &str, en: &str, table: Option<&str>| Field {
         stable: table.map_or_else(|| stable.to_owned(), |table| format!("{table}.{stable}")),
         native: if russian { ru } else { stable }.to_owned(),
         ru: table.map_or_else(|| ru.to_owned(), |table| format!("{table}: {ru}")),
         en: table.map_or_else(|| en.to_owned(), |table| format!("{table}: {en}")),
         table: table.map(str::to_owned),
     };
-    let date = || standard("Date", "Дата", "Date", None);
-    let number = || standard("Number", "Номер", "Number", None);
-    let mut fields = match preset {
-        DocumentFormPreset::List => vec![date(), number()],
-        DocumentFormPreset::Card => vec![number(), date()],
+    // The wizard controls ordering, while the owner determines which data paths exist.
+    let available = standard::fields(node, "");
+    let date = ("Date", "Дата");
+    let number = ("Number", "Номер");
+    let order = match preset {
+        DocumentFormPreset::List => [date, number],
+        DocumentFormPreset::Card => [number, date],
     };
+    // A disabled standard name is still reserved in both script variants.
+    let check_name = |name: &str| {
+        if order
+            .iter()
+            .any(|(key, ru)| same_name(name, key) || same_name(name, ru))
+        {
+            return Err(invalid("fields", "too_many_or_ambiguous"));
+        }
+        Ok(())
+    };
+    let mut fields: Vec<_> = order
+        .into_iter()
+        .filter(|(key, _)| available.contains(key))
+        .map(|(key, ru)| standard_field(key, ru, key, None))
+        .collect();
     let children = node
         .children()
         .find(|n| n.has_tag_name((xml::MD, "ChildObjects")));
@@ -329,7 +553,10 @@ fn discover_fields<'a>(
     if let Some(children) = children {
         for child in children.children().filter(roxmltree::Node::is_element) {
             if child.has_tag_name((xml::MD, "Attribute")) {
-                fields.extend(attribute(child, None)?);
+                if let Some(field) = attribute(child, None)? {
+                    check_name(&field.stable)?;
+                    fields.push(field);
+                }
             } else if child.has_tag_name((xml::MD, "Form")) {
                 if let Some(name) = child.text() {
                     occupied.push(name);
@@ -339,7 +566,8 @@ fn discover_fields<'a>(
             {
                 let table = xml::name(child)?.text().ok_or(EditError::InvalidXml)?;
                 validate_name(table).map_err(ObjectError::Name)?;
-                fields.push(standard(
+                check_name(table)?;
+                fields.push(standard_field(
                     "LineNumber",
                     "НомерСтроки",
                     "Line number",

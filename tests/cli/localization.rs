@@ -64,6 +64,87 @@ fn english_help_is_fully_localized() {
 }
 
 #[test]
+fn discovery_help_is_localized_and_needs_no_project() {
+    for (locale, help_label, register, template) in [
+        (
+            "ru",
+            "Показать справку",
+            "регистр сведений",
+            "макета отчёта",
+        ),
+        (
+            "en",
+            "Print help",
+            "information register",
+            "report text template",
+        ),
+    ] {
+        let tools = stdout(&eska(&["--lang", locale, "tools", "--help"], None));
+        for token in [
+            "workflow",
+            "outcomes",
+            "kind=attribute",
+            "requestSchemas.add",
+            "metadata.add_preview",
+            "metadata.add_apply",
+            "create-module",
+            "metadata.object_schema",
+            "moduleRoles",
+            "metadata.create_preview",
+            "metadata.create_apply",
+            if locale == "ru" {
+                "ID владельца"
+            } else {
+                "owner ID"
+            },
+            "writeOutcomeUnknown",
+            "_committed_refresh_required",
+        ] {
+            assert!(tools.contains(token), "{tools}");
+        }
+        for (group, name, expected) in [
+            ("tools", "list", "preview"),
+            ("tools", "call", "result.tools[].name"),
+            ("metadata", "create-schema", register),
+            ("metadata", "object-schema", "--kind form"),
+            ("metadata", "rename-apply", "reviewedUncertain"),
+            ("metadata", "report-text-template-preview", template),
+            (
+                "metadata",
+                "form-edit",
+                "metadata form-edit --dry-run --format json",
+            ),
+        ] {
+            let output = eska(&["--lang", locale, group, name, "--help"], None);
+            let text = stdout(&output);
+            assert!(output.stderr.is_empty(), "{text}");
+            if name == "create-schema" {
+                assert!(
+                    text.contains("--all-kinds") && text.contains("--kind"),
+                    "{text}"
+                );
+            }
+            assert!(
+                text.contains(help_label) && text.contains(expected),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reference_lists_the_tools_exposed_by_the_cli() {
+    let output = eska(&["tools", "list"], None);
+    let catalog: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("catalog JSON");
+    let reference = include_str!("../../docs/cli-reference.md");
+    for tool in catalog["result"]["tools"].as_array().expect("tools") {
+        let name = tool["name"].as_str().expect("tool name");
+        assert!(reference.contains(&format!("`{name}`")), "{name}");
+    }
+    assert!(include_str!("../../README.md").contains("`eska tools list`"));
+}
+
+#[test]
 fn environment_selects_russian() {
     let help = stdout(&eska(&["--help"], Some("ru")));
     assert!(help.contains("Использование"));

@@ -417,6 +417,47 @@ fn incremental_events_preserve_independent_cached_branches() {
     assert_eq!(session.cache_stats().parses, before + 1);
 }
 
+/// A direct read after invalidation should cost no more parses than expanding the owner first.
+#[test]
+fn lazy_properties_only_expand_the_declared_branch() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let before = bytes(&directory.0);
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let catalog = object(MetadataKind::Catalog, "Контрагенты", None);
+    let table = object(
+        MetadataKind::TabularSection,
+        "Контакты",
+        Some(catalog.clone()),
+    );
+    let phone = object(MetadataKind::Attribute, "Телефон", Some(table));
+    let owner = NodeId::Object(catalog);
+    session.children(&owner, TreeOptions::default()).unwrap();
+    let expected = session.properties(&phone).unwrap();
+    let refresh = session.refresh(&owner).unwrap();
+    let parses = session.cache_stats().parses;
+    let unknown = object(MetadataKind::Catalog, "НеОбъявлен", None);
+    let child = object(MetadataKind::Attribute, "Телефон", Some(unknown.clone()));
+    for id in [&unknown, &child] {
+        assert!(matches!(
+            session.properties(id),
+            Err(WorkspaceError::UnknownObject(_))
+        ));
+    }
+    assert!(matches!(
+        session.object(&phone),
+        Err(WorkspaceError::UnknownObject(_))
+    ));
+    assert_eq!(session.cache_stats().parses, parses);
+    assert_eq!(session.properties(&phone).unwrap(), expected);
+    assert_eq!(session.cache_stats().parses, parses + 1);
+    assert_eq!(session.properties(&phone).unwrap(), expected);
+    assert_eq!(session.cache_stats().parses, parses + 1);
+    assert_eq!(session.generation(), refresh.generation);
+    assert_eq!(bytes(&directory.0), before);
+}
+
 /// Module creation and deletion update the group without changing object identity.
 #[test]
 fn incremental_module_events_and_missing_descriptor_recovery() {

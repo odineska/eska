@@ -7,10 +7,11 @@ use super::{
     metadata, params,
     server::{ProjectState, Server},
 };
+use eska_presentation::arguments::project::metadata::qualified_attribute;
 use eska_project_core::project::{
     metadata_create::{
-        CreateRequest, CreationCapabilities, CreationError, CreationKind, CreationPlan,
-        CreationResult, CreationSchema, PreparedCreate,
+        CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind, CreationPlan,
+        CreationReference, CreationResult, CreationSchema, PreparedCreate, RegisterCreationSchema,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_workspace::{ProjectSession, PropertyEditError},
@@ -19,19 +20,8 @@ use serde_json::{Value, json};
 
 /// Captions enrich the existing machine vocabulary without making it depend on a locale.
 pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
-    let mut result = json!(value);
+    let mut result = labeled_capabilities(labels, value);
     result["kindOptions"] = kind_options(labels, &value.kinds);
-    if let Some(combinations) = result
-        .get_mut("sameFamilyReferenceCombinations")
-        .and_then(Value::as_array_mut)
-    {
-        for (choice, native) in combinations
-            .iter_mut()
-            .zip(&value.same_family_reference_combinations)
-        {
-            choice["caption"] = kind_caption(labels, native.kind);
-        }
-    }
     result["ownerOptions"] = json!(
         value
             .owner_kinds
@@ -39,6 +29,32 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
             .map(|kind| { json!({"value":kind,"caption":kind_caption(labels, *kind)}) })
             .collect::<Vec<_>>()
     );
+    result["fieldCaptions"] = field_captions(
+        labels,
+        value.owner_kinds == [MetadataKind::AccumulationRegister],
+        accumulation_field(value),
+        !value.date_fractions.is_empty(),
+    );
+    result
+}
+
+fn accumulation_field(value: &CreationCapabilities) -> Option<CreationKind> {
+    match value.kinds.as_slice() {
+        [kind @ (CreationKind::Attribute | CreationKind::Dimension)]
+            if value.owner_kinds == [MetadataKind::AccumulationRegister] =>
+        {
+            Some(*kind)
+        }
+        _ => None,
+    }
+}
+
+fn field_captions(
+    labels: &Labels,
+    accumulation: bool,
+    field: Option<CreationKind>,
+    has_dates: bool,
+) -> Value {
     let properties = [
         ("name", "md", "Name"),
         ("synonym", "md", "Synonym"),
@@ -51,9 +67,15 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
         ("nonNegative", "core", "AllowedSign"),
         ("fractions", "core", "DateFractions"),
     ];
-    result["fieldCaptions"] = Value::Object(
+    Value::Object(
         properties
             .into_iter()
+            .filter(|(key, _, _)| match *key {
+                "length" | "fixed" => !accumulation,
+                "fractions" => !accumulation || has_dates,
+                "digits" | "fractionDigits" | "nonNegative" => field.is_none(),
+                _ => true,
+            })
             .map(|(key, namespace, property)| {
                 (
                     key.to_owned(),
@@ -61,18 +83,43 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
                 )
             })
             .collect(),
-    );
+    )
+}
+
+fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
+    let mut result = json!(value);
+    let accumulation = value.owner_kinds == [MetadataKind::AccumulationRegister];
+    if accumulation && let Some(limits) = result["limits"].as_object_mut() {
+        limits.retain(|key, _| {
+            !key.starts_with("string")
+                && (!key.starts_with("number") || !value.number_qualifiers.is_empty())
+        });
+    }
+    if let Some(combinations) = result
+        .get_mut("sameFamilyReferenceCombinations")
+        .and_then(Value::as_array_mut)
+    {
+        for (choice, native) in combinations
+            .iter_mut()
+            .zip(&value.same_family_reference_combinations)
+        {
+            choice["caption"] = kind_caption(labels, native.kind);
+        }
+    }
     result["dateFractions"] = json!(
-        [("date", "Date"), ("time", "Time"), ("dateTime", "DateTime"),]
-            .into_iter()
-            .map(|(value, token)| json!({"value":value,
-        "caption":enum_caption(labels,"DateFractions",token)}))
+        value
+            .date_fractions
+            .iter()
+            .map(|fraction| json!({
+                "value":fraction,
+                "caption":enum_caption(labels,"DateFractions",fraction.designer_token())
+            }))
             .collect::<Vec<_>>()
     );
     result["allowedLength"] = json!(
         [(false, "Variable"), (true, "Fixed"),]
             .into_iter()
-            .filter(|(fixed, _)| !fixed || value.string_fixed_supported)
+            .filter(|(fixed, _)| !accumulation && (!fixed || value.string_fixed_supported))
             .map(|(value, token)| json!({"value":value,
         "caption":enum_caption(labels,"AllowedLength",token)}))
             .collect::<Vec<_>>()
@@ -80,6 +127,13 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result["allowedSign"] = json!(
         [(false, "Any"), (true, "Nonnegative"),]
             .into_iter()
+            .filter(|(sign, _)| {
+                (!accumulation && value.number_qualifiers.is_empty())
+                    || value
+                        .number_qualifiers
+                        .iter()
+                        .any(|q| q.non_negative == *sign)
+            })
             .map(|(value, token)| json!({"value":value,
         "caption":enum_caption(labels,"AllowedSign",token)}))
             .collect::<Vec<_>>()
@@ -95,6 +149,13 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result
 }
 
+fn label_reference(labels: &Labels, choice: &mut Value, native: &CreationReference) {
+    choice["caption"] = labels.type_caption(&native.key);
+    if native.single_only() {
+        choice["singleOnly"] = json!(true);
+    }
+}
+
 /// Discovery carries the same defaults, limits and reference identities to every client.
 pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
     let mut result = json!(value);
@@ -103,10 +164,304 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
     result["kindOptions"] = kind_options(labels, &value.kinds);
     if let Some(references) = result["references"].as_array_mut() {
         for (choice, native) in references.iter_mut().zip(&value.references) {
-            choice["caption"] = labels.type_caption(&native.key);
+            label_reference(labels, choice, native);
         }
     }
+    if value.writable
+        && let Some(kind) = accumulation_field(&value.capabilities)
+    {
+        let ids: Vec<_> = value.references.iter().map(|r| &r.object).collect();
+        result["requestSchemas"]["add"] = field_request(
+            kind,
+            &value.owner,
+            &value.snapshot,
+            &ids,
+            &value.capabilities,
+        );
+    }
     result
+}
+
+// Filter the typed choices before building either the picker or its request schema.
+// The same boundary applies to a prepared plan imported from another connection.
+fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &CreateType) -> bool {
+    !(minor < super::ACCUMULATION_BOOLEAN_MINOR
+        && kind == CreationKind::Attribute
+        && matches!(value, CreateType::Boolean {})
+        && owner.as_str().starts_with("accumulation-register:"))
+}
+
+fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) {
+    if let Some(kind) = accumulation_field(caps) {
+        caps.primitive_types
+            .retain(|choice| type_available(minor, owner, kind, &choice.default));
+    }
+}
+
+fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
+    if request
+        .types
+        .iter()
+        .all(|value| type_available(minor, &request.owner, request.kind, value))
+    {
+        return Ok(());
+    }
+    Err(failure(CreationError::Invalid {
+        field: "types",
+        reason: "unsupported_type",
+    }))
+}
+
+// Each accumulation scalar is an exact wire value. Derive the closed alternatives
+// from the same choices as the picker, including all required qualifiers.
+fn field_request(
+    kind: CreationKind,
+    owner: &ObjectId,
+    snapshot: &str,
+    ids: &[&ObjectId],
+    capabilities: &CreationCapabilities,
+) -> Value {
+    let item = if capabilities.primitive_types.is_empty() {
+        json!({
+            "type":"object","additionalProperties":false,"required":["kind","object"],
+            "properties":{"kind":{"const":"reference"},"object":{"enum":ids}}
+        })
+    } else if let [choice] = capabilities.primitive_types.as_slice() {
+        scalar_item(&choice.default)
+    } else {
+        let alternatives: Vec<_> = capabilities
+            .primitive_types
+            .iter()
+            .map(|choice| scalar_item(&choice.default))
+            .collect();
+        json!({"oneOf":alternatives})
+    };
+    add_request(kind, owner, snapshot, item)
+}
+
+fn scalar_item(value: &CreateType) -> Value {
+    match value {
+        CreateType::Date { fractions } => json!({
+            "type":"object","additionalProperties":false,"required":["kind","fractions"],
+            "properties":{"kind":{"const":"date"},"fractions":{"const":fractions}}
+        }),
+        CreateType::Boolean {} => json!({
+            "type":"object","additionalProperties":false,"required":["kind"],
+            "properties":{"kind":{"const":"boolean"}}
+        }),
+        // A new primitive needs its own closed schema before a client may submit it.
+        _ => Value::Bool(false),
+    }
+}
+
+fn add_request(kind: CreationKind, owner: &ObjectId, snapshot: &str, item: Value) -> Value {
+    let mut envelope = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object","additionalProperties":false,"required":["schemaVersion","request"],
+        "properties":{"schemaVersion":{"const":1},"request":{
+            "type":"object","additionalProperties":false,
+            "required":["owner","snapshot","kind","name","types"],
+            "properties":{
+                "owner":{"const":owner},"snapshot":{"const":snapshot},
+                "kind":{"const":kind},"name":{"type":"string","minLength":1},
+                "comment":{"type":"string"},
+                "synonyms":{"type":"array","items":{"type":"object","additionalProperties":false,
+                    "required":["language","content"],"properties":{"language":{"type":"string"},"content":{"type":"string"}}}},
+                "types":{"type":"array","minItems":1,"maxItems":1}
+            }
+        }}
+    });
+    envelope["properties"]["request"]["properties"]["types"]["items"] = item;
+    envelope
+}
+
+fn qualified_request(schema: &CreationSchema) -> Option<Value> {
+    let caps = &schema.capabilities;
+    let limits = &caps.limits;
+    let mut choices = Vec::new();
+    for choice in &caps.primitive_types {
+        match &choice.default {
+            CreateType::String { .. } => {
+                let mut string = qualified_attribute::string_schema();
+                string["properties"]["length"]["minimum"] = json!(limits.string_length_min);
+                string["properties"]["length"]["maximum"] = json!(limits.string_length_max);
+                if caps.string_fixed_supported {
+                    string["if"] = json!({"properties":{"fixed":{"const":true}}});
+                    string["then"] = json!({"properties":{"length":{
+                        "minimum":limits.string_fixed_length_min,"maximum":limits.string_fixed_length_max
+                    }}});
+                } else {
+                    string["properties"]["fixed"] = json!({"const":false});
+                }
+                choices.push(string);
+            }
+            CreateType::Number { .. } if caps.number_qualifiers.is_empty() => {
+                // JSON Schema has no comparison between sibling values. The
+                // finite precision range lets us express scale <= digits exactly.
+                let scales = (limits.number_digits_min..=limits.number_digits_max)
+                    .map(|digits| {
+                        json!({"properties":{
+                            "digits":{"const":digits},"fractionDigits":{"maximum":digits}
+                        }})
+                    })
+                    .collect();
+                let mut number = qualified_attribute::number_schema();
+                number["properties"]["digits"]["minimum"] = json!(limits.number_digits_min);
+                number["properties"]["digits"]["maximum"] = json!(limits.number_digits_max);
+                number["properties"]["fractionDigits"]["maximum"] = json!(limits.number_digits_max);
+                number["oneOf"] = Value::Array(scales);
+                choices.push(number);
+            }
+            _ => (),
+        }
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    let mut item = json!({});
+    item["oneOf"] = Value::Array(choices);
+    let mut request = add_request(
+        CreationKind::Attribute,
+        &schema.owner,
+        &schema.snapshot,
+        item,
+    );
+    let fields = &mut request["properties"]["request"]["properties"];
+    fields["name"]["maxLength"] = json!(limits.name_utf16_max);
+    if !schema.languages.is_empty() {
+        fields["synonyms"]["items"]["properties"]["language"]["enum"] = Value::Array(
+            schema
+                .languages
+                .iter()
+                .map(|lang| json!(lang.code))
+                .collect(),
+        );
+    }
+    Some(request)
+}
+
+pub fn schema_for(
+    labels: &Labels,
+    project: &ProjectSession,
+    owner: &ObjectId,
+    kind: Option<CreationKind>,
+    minor: u32,
+    include_qualified: bool,
+) -> Result<Value, Value> {
+    let (mut value, context, qualified) = project
+        .creation_schema_with_profile(owner, kind)
+        .map_err(failure)?;
+    project_types(minor, owner, &mut value.capabilities);
+    let mut result = schema(labels, &value);
+    if include_qualified
+        && qualified
+        && let Some(request) = qualified_request(&value)
+    {
+        result["requestSchemas"]["add"] = request;
+    }
+    if minor >= super::XML_CONTEXT_MINOR {
+        result["xmlContext"] = json!(context);
+    }
+    Ok(result)
+}
+
+/// Each kind links to one complete set of constraints. A shared reference
+/// descriptor alone never grants that reference to a different field kind.
+pub fn register_schema(
+    labels: &Labels,
+    project: &ProjectSession,
+    owner: &ObjectId,
+    minor: u32,
+) -> Result<Value, Value> {
+    let (schema, context) = project.register_creation_schema(owner).map_err(failure)?;
+    let mut references = serde_json::Map::new();
+    let mut sets = Vec::new();
+    let mut options = Vec::new();
+    let mut available = Vec::new();
+    let accumulation = schema.fields.first().is_some_and(|field| {
+        field.capabilities.owner_kinds == [MetadataKind::AccumulationRegister]
+    });
+    let has_dates = schema
+        .fields
+        .iter()
+        .any(|field| !field.capabilities.date_fractions.is_empty());
+    let mut requests = serde_json::Map::new();
+    let mut links = Vec::new();
+    for mut field in schema.fields {
+        project_types(minor, owner, &mut field.capabilities);
+        let mut ids = Vec::with_capacity(field.references.len());
+        for reference in field.references {
+            references
+                .entry(reference.object.as_str())
+                .or_insert_with(|| {
+                    let mut result = json!(reference);
+                    label_reference(labels, &mut result, &reference);
+                    result
+                });
+            ids.push(reference.object);
+        }
+        if field.writable
+            && let Some(kind) = accumulation_field(&field.capabilities)
+        {
+            // Preserve the dimension contract at its original pointer.
+            let key = if kind == CreationKind::Attribute {
+                "addAttribute"
+            } else {
+                "add"
+            };
+            let choices: Vec<_> = ids.iter().collect();
+            requests.insert(
+                key.to_owned(),
+                field_request(
+                    kind,
+                    &schema.owner,
+                    &schema.snapshot,
+                    &choices,
+                    &field.capabilities,
+                ),
+            );
+            links.push((options.len(), key));
+        }
+        let mut types = labeled_capabilities(labels, &field.capabilities);
+        if let Some(fields) = types.as_object_mut() {
+            fields.remove("ownerKinds");
+            fields.remove("kinds");
+        }
+        let set = json!({"capabilities":types,"referenceIds":ids});
+        let index = sets
+            .iter()
+            .position(|known| *known == set)
+            .unwrap_or_else(|| {
+                sets.push(set);
+                sets.len() - 1
+            });
+        if field.writable {
+            available.push(field.kind);
+        }
+        let mut option = kind_option(labels, field.kind);
+        option["writable"] = json!(field.writable);
+        option["typeSet"] = json!(index);
+        options.push(option);
+    }
+    // Preserve the legacy response when add is the only possible route.
+    if requests.keys().any(|key| key != "add") {
+        for (index, key) in links {
+            options[index]["requestSchemaPointer"] = format!("/result/requestSchemas/{key}").into();
+        }
+    }
+    let mut result = json!({
+        "schemaVersion":1, "owner":schema.owner, "snapshot":schema.snapshot,
+        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels, accumulation, None, has_dates),
+        "defaultKind":RegisterCreationSchema::DEFAULT_KIND, "kindRequired":true,
+        "writable":!available.is_empty(), "availableKinds":available,
+        "kindOptions":options,
+    });
+    if !requests.is_empty() {
+        result["requestSchemas"] = Value::Object(requests);
+    }
+    result["typeSets"] = Value::Array(sets);
+    result["referencesById"] = Value::Object(references);
+    Ok(result)
 }
 
 /// Preview exposes computed replacements; only its typed prepared input can be applied.
@@ -136,6 +491,10 @@ pub fn result(value: &CreationResult) -> Value {
 pub fn failure(value: CreationError) -> Value {
     match value {
         CreationError::Workspace(error) => editing::failure(PropertyEditError::Workspace(error)),
+        CreationError::ReviewMismatch => domain(
+            "creation_input_invalid",
+            json!({"field":"plan","reason":"invalid_result"}),
+        ),
         CreationError::Committed(_) => domain("creation_committed_refresh_required", json!({})),
         CreationError::Edit(error) => editing::failure(PropertyEditError::Edit(error)),
         CreationError::Name(reason) => domain("creation_invalid_name", json!({"reason":reason})),
@@ -151,15 +510,19 @@ pub fn failure(value: CreationError) -> Value {
 }
 
 fn kind_options(labels: &Labels, kinds: &[CreationKind]) -> Value {
-    json!(
+    Value::Array(
         kinds
             .iter()
-            .map(|kind| json!({
-                "value":kind,"metadataKind":kind.metadata_kind(),
-                "caption":kind_caption(labels,kind.metadata_kind()),
-            }))
-            .collect::<Vec<_>>()
+            .map(|&kind| kind_option(labels, kind))
+            .collect(),
     )
+}
+
+fn kind_option(labels: &Labels, kind: CreationKind) -> Value {
+    json!({
+        "value":kind,"metadataKind":kind.metadata_kind(),
+        "caption":kind_caption(labels,kind.metadata_kind()),
+    })
 }
 
 fn kind_caption(labels: &Labels, kind: MetadataKind) -> Value {
@@ -179,23 +542,30 @@ pub(super) fn query(
     project: &mut ProjectSession,
     method: &str,
     args: &Value,
+    minor: u32,
 ) -> Result<Value, Value> {
     match method {
         "metadata/creationSchema" => {
             let owner: ObjectId = params::decode(&args["owner"])?;
-            let result = if let Some(kind) = args.get("kind") {
-                project.creation_schema_for_kind(&owner, params::decode(kind)?)
-            } else {
-                project.creation_schema(&owner)
-            };
-            result.map(|value| schema(labels, &value)).map_err(failure)
+            let kind = args.get("kind").map(params::decode).transpose()?;
+            if args
+                .get("allKinds")
+                .map(params::decode::<bool>)
+                .transpose()?
+                .unwrap_or(false)
+            {
+                if kind.is_some() {
+                    return Err(error(-32602));
+                }
+                return register_schema(labels, project, &owner, minor);
+            }
+            schema_for(labels, project, &owner, kind, minor, false)
         }
         "metadata/previewCreate" => {
             let request: CreateRequest = params::decode(&args["request"])?;
-            project
-                .preview_create(&request)
-                .map(|value| plan(&value))
-                .map_err(failure)
+            let value = project.preview_create(&request).map_err(failure)?;
+            check_types(minor, &request)?;
+            Ok(plan(&value))
         }
         _ => Err(error(-32601)),
     }
@@ -207,12 +577,21 @@ pub(super) fn apply(
     state: &mut ProjectState,
     project: &mut ProjectSession,
     args: &Value,
+    minor: u32,
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     if state.event == u64::MAX {
         return Err(domain("generation_exhausted", json!({})));
     }
     let prepared: PreparedCreate = params::decode(&args["prepared"])?;
+    if let Err(reason) = check_types(minor, &prepared.request) {
+        // Preserve core diagnostics for other profiles and stale inputs. A rejected
+        // plan never enters the publication path, even if it is otherwise valid.
+        project
+            .preview_prepared_create(&prepared)
+            .map_err(failure)?;
+        return Err(reason);
+    }
     let generation = project.generation();
     let created = project.apply_create(&prepared);
     if project.generation() != generation {

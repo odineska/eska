@@ -11,7 +11,7 @@ pub const CORE: &str = "http://v8.1c.ru/8.1/data/core";
 pub const XS: &str = "http://www.w3.org/2001/XMLSchema";
 pub(super) const XR: &str = "http://v8.1c.ru/8.3/xcf/readable";
 
-/// Only kinds whose minimal Designer declarations are accepted by the native platform are exposed.
+/// Potential owners. Only the live descriptor schema grants a particular operation.
 #[must_use]
 pub const fn supported_owner_kinds() -> &'static [MetadataKind] {
     &[
@@ -21,6 +21,7 @@ pub const fn supported_owner_kinds() -> &'static [MetadataKind] {
         MetadataKind::Report,
         MetadataKind::TabularSection,
         MetadataKind::InformationRegister,
+        MetadataKind::AccumulationRegister,
     ]
 }
 
@@ -33,7 +34,7 @@ pub const fn kinds_for_owner(kind: MetadataKind) -> &'static [CreationKind] {
         | MetadataKind::DataProcessor
         | MetadataKind::Report => &[CreationKind::Attribute, CreationKind::TablePart],
         MetadataKind::TabularSection => &[CreationKind::Attribute],
-        MetadataKind::InformationRegister => &[
+        MetadataKind::AccumulationRegister | MetadataKind::InformationRegister => &[
             CreationKind::Resource,
             CreationKind::Dimension,
             CreationKind::Attribute,
@@ -60,7 +61,13 @@ pub fn capabilities() -> CreationCapabilities {
             CreationKind::Resource,
         ],
         same_family_reference_combinations: Vec::new(),
+        number_qualifiers: Vec::new(),
         string_fixed_supported: true,
+        date_fractions: &[
+            DateFractions::Date,
+            DateFractions::Time,
+            DateFractions::DateTime,
+        ],
         primitive_types: vec![
             primitive(
                 "string",
@@ -116,4 +123,39 @@ where
             content: synonym.content,
         })
         .collect())
+}
+
+/// Designer order for both writing a field and checking the peers of an
+/// accumulation attribute. A missing scalar denotes an `xsi:nil` bound.
+pub fn accumulation_controls(
+    kind: CreationKind,
+) -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    let dimension = kind == CreationKind::Dimension;
+    let indexed = matches!(kind, CreationKind::Dimension | CreationKind::Attribute);
+    [
+        ("PasswordMode", Some("false")),
+        ("Format", Some("")),
+        ("EditFormat", Some("")),
+        ("ToolTip", Some("")),
+        ("MarkNegatives", Some("false")),
+        ("Mask", Some("")),
+        ("MultiLine", Some("false")),
+        ("ExtendedEdit", Some("false")),
+        ("MinValue", None),
+        ("MaxValue", None),
+        ("FillChecking", Some("DontCheck")),
+        ("ChoiceFoldersAndItems", Some("Items")),
+        ("ChoiceParameterLinks", Some("")),
+        ("ChoiceParameters", Some("")),
+        ("QuickChoice", Some("Auto")),
+        ("CreateOnInput", Some("Auto")),
+        ("ChoiceForm", Some("")),
+        ("LinkByType", Some("")),
+        ("ChoiceHistoryOnInput", Some("Auto")),
+    ]
+    .into_iter()
+    .chain(dimension.then_some(("DenyIncompleteValues", Some("false"))))
+    .chain(indexed.then_some(("Indexing", Some("DontIndex"))))
+    .chain([("FullTextSearch", Some("Use"))])
+    .chain(dimension.then_some(("UseInTotals", Some("true"))))
 }

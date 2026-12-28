@@ -114,6 +114,9 @@ pub struct ContextArgs {
 #[derive(Debug, Args)]
 pub struct NewArgs {
     pub path: PathBuf,
+    // Tools must fail closed even when an older component parses the command.
+    #[arg(long, hide = true)]
+    pub standalone_only: bool,
     #[arg(long)]
     pub application: Option<String>,
     #[arg(long = "type", required = true)]

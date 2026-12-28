@@ -195,22 +195,26 @@ fn template_for(
         } else {
             signature.russian_parameters
         },
-        directive: match (
-            english,
-            event == "OnGetDataAtServer",
-            event.ends_with("AtServer"),
-        ) {
-            (true, true, _) => "&AtServerNoContext",
-            (false, true, _) => "&НаСервереБезКонтекста",
-            (true, _, true) => "&AtServer",
-            (false, _, true) => "&НаСервере",
-            (true, _, _) => "&AtClient",
-            (false, _, _) => "&НаКлиенте",
-        },
+        directive: directive(event, english),
         region,
         alternate_region,
         english,
     })
+}
+
+pub(super) fn directive(event: &str, english: bool) -> &'static str {
+    match (
+        english,
+        event == "OnGetDataAtServer",
+        event.ends_with("AtServer"),
+    ) {
+        (true, true, _) => "&AtServerNoContext",
+        (false, true, _) => "&НаСервереБезКонтекста",
+        (true, _, true) => "&AtServer",
+        (false, _, true) => "&НаСервере",
+        (true, _, _) => "&AtClient",
+        (false, _, _) => "&НаКлиенте",
+    }
 }
 
 fn region_names(target: &FormTarget, table: Option<&str>) -> (String, String) {

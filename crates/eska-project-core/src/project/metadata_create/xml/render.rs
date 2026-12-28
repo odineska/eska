@@ -6,7 +6,7 @@ use roxmltree::Node;
 
 use crate::project::{
     metadata_create::{
-        CreateType, CreationError, CreationKind, DateFractions, GeneratedIdentity, PreparedCreate,
+        CreateType, CreationError, CreationKind, GeneratedIdentity, PreparedCreate,
         schema::{CORE, MD, XR, XS},
     },
     metadata_edit::{
@@ -163,6 +163,12 @@ impl Xml<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Defaults {
+    pub fill_check: bool,
+    pub indexing: bool,
+}
+
 pub(super) fn declaration(
     owner: Node<'_, '_>,
     namespace_context: Node<'_, '_>,
@@ -170,9 +176,18 @@ pub(super) fn declaration(
     type_keys: &[PropertyKey],
     layout: &Layout<'_>,
     missing_group: bool,
-    fill_check_default: bool,
+    defaults: Defaults,
 ) -> Result<String, CreationError> {
-    let names = Names::new(namespace_context, prepared);
+    let mut names = Names::new(namespace_context, prepared);
+    let accumulation = owner.has_tag_name((MD, "AccumulationRegister"));
+    let xsi = accumulation.then(|| {
+        bind(
+            namespace_context,
+            "http://www.w3.org/2001/XMLSchema-instance",
+            "xsi",
+            &mut names.declarations,
+        )
+    });
     let mut xml = Xml {
         value: String::new(),
         depth: 0,
@@ -202,10 +217,12 @@ pub(super) fn declaration(
     if prepared.request.kind != CreationKind::TablePart {
         value_types(&mut xml, &names, prepared, type_keys)?;
     }
-    if fill_check_default {
+    if defaults.fill_check {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
-    if prepared.request.kind == CreationKind::Dimension {
+    if let Some(xsi) = xsi {
+        accumulation_field(&mut xml, &names.md, &xsi, prepared.request.kind)?;
+    } else if prepared.request.kind == CreationKind::Dimension {
         for (name, value) in [
             ("Master", "false"),
             ("MainFilter", "true"),
@@ -215,9 +232,12 @@ pub(super) fn declaration(
         ] {
             xml.scalar(&format!("{}{name}", names.md), value)?;
         }
-    } else if prepared.request.kind == CreationKind::Resource
-        || (prepared.request.kind == CreationKind::Attribute
-            && owner.has_tag_name((MD, "InformationRegister")))
+    } else if defaults.indexing
+        || (owner.has_tag_name((MD, "InformationRegister"))
+            && matches!(
+                prepared.request.kind,
+                CreationKind::Resource | CreationKind::Attribute
+            ))
     {
         xml.scalar(&format!("{}Indexing", names.md), "DontIndex")?;
     }
@@ -230,6 +250,22 @@ pub(super) fn declaration(
         xml.close(&group);
     }
     Ok(xml.value)
+}
+
+fn accumulation_field(
+    xml: &mut Xml<'_, '_>,
+    md: &str,
+    xsi: &str,
+    kind: CreationKind,
+) -> Result<(), EditError> {
+    for (key, value) in super::super::accumulation_controls(kind) {
+        if let Some(value) = value {
+            xml.scalar(&format!("{md}{key}"), value)?;
+        } else {
+            xml.line(&format!(r#"<{md}{key} {xsi}nil="true"/>"#));
+        }
+    }
+    Ok(())
 }
 
 fn internal_info(
@@ -376,16 +412,11 @@ fn value_types(
                     )?;
                 }
                 (2, CreateType::Date { fractions }) => {
-                    let value = match fractions {
-                        DateFractions::Date => "Date",
-                        DateFractions::Time => "Time",
-                        DateFractions::DateTime => "DateTime",
-                    };
                     qualifier(
                         xml,
                         names,
                         "DateQualifiers",
-                        &[("DateFractions", value.to_owned())],
+                        &[("DateFractions", fractions.designer_token().to_owned())],
                     )?;
                 }
                 _ => (),

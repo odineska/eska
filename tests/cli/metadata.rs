@@ -91,7 +91,20 @@ fn metadata_json_schema_preview_apply_and_conflict_are_locale_independent() {
     let expected = original.replace("A&amp;B", "&lt;New&gt;");
     assert_eq!(fs::read_to_string(&path).unwrap(), expected);
     let conflict = call(&root, "en-US", "apply", Some(&request), false);
-    assert_eq!(conflict["error"]["kind"], "property_conflict");
+    assert_eq!(
+        conflict,
+        call(&root, "ru-RU", "check", Some(&request), false)
+    );
+    assert_eq!(
+        conflict,
+        json!({"schema_version":1,"error":{
+            "kind":"property_conflict","details":{
+                "reason":"source_snapshot_mismatch","objectId":object,
+                "expectedSnapshot":editing["snapshot"],
+                "actualSnapshot":eska_project_core::project::metadata_edit::snapshot(&expected)
+            }
+        }})
+    );
     let current = call(&root, "ru-RU", "inspect", None, true);
     let field = fields
         .iter()
@@ -99,8 +112,8 @@ fn metadata_json_schema_preview_apply_and_conflict_are_locale_independent() {
         .unwrap();
     let invalid = json!({"schemaVersion":1,"objectId":object,"snapshot":current["result"]["editing"]["snapshot"],"path":field["path"],"change":{"kind":"text","value":"InventedByAI"}});
     assert_eq!(
-        call(&root, "en-US", "apply", Some(&invalid), false)["error"]["kind"],
-        "property_invalid"
+        call(&root, "en-US", "apply", Some(&invalid), false)["error"],
+        json!({"kind":"property_invalid","details":{}})
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), expected);
     assert!(!root.0.join(".eska/metadata/rename").exists());
@@ -268,6 +281,22 @@ fn metadata_rename_preview_is_locale_independent_and_never_applies_edits() {
     let en = call(&root, "en-US", "rename-preview", Some(&request), true);
     assert_eq!(ru, en);
     assert_eq!(ru["result"]["applyAvailable"], true);
+    assert_eq!(
+        ru["result"]["requestSchemas"]["rename-apply"],
+        json!({
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object",
+            "additionalProperties":false,
+            "required":["schemaVersion","objectId","newName","snapshot","reviewedUncertain"],
+            "properties":{
+                "schemaVersion":{"const":1},
+                "objectId":{"type":"string"},
+                "newName":{"type":"string"},
+                "snapshot":{"type":"string"},
+                "reviewedUncertain":{"type":"boolean"}
+            }
+        })
+    );
     assert_eq!(ru["result"]["plan"]["newObjectId"], "configuration:Новая");
     assert_eq!(
         ru["result"]["plan"]["files"][0]["replacements"][0]["after"],
@@ -318,6 +347,21 @@ fn metadata_rename_apply_requires_review_and_rejects_external_changes() {
     assert_eq!(state["result"]["applyAvailable"], true);
     let mut request = preview.clone();
     request["snapshot"] = state["result"]["plan"]["snapshot"].clone();
+    for locale in ["ru-RU", "en-US"] {
+        assert_eq!(
+            call(&root, locale, "rename-apply", Some(&request), false)["error"]["kind"],
+            "invalid_request"
+        );
+        for invalid in [Value::Null, json!("true"), json!(1), json!({})] {
+            let mut invalid_request = request.clone();
+            invalid_request["reviewedUncertain"] = invalid;
+            assert_eq!(
+                call(&root, locale, "rename-apply", Some(&invalid_request), false)["error"]["kind"],
+                "invalid_request"
+            );
+        }
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
     request["reviewedUncertain"] = json!(false);
     let ru = call(&root, "ru-RU", "rename-apply", Some(&request), false);
     assert_eq!(ru["error"]["kind"], "rename_review_required");

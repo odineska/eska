@@ -1,0 +1,23 @@
+[
+  {"kind":"setConditionalAppearance","rules":[{"fields":[],"conditions":[],"format":[{"parameter":"background","enabled":true,"value":{"kind":"color","value":"#C0FFEE"}}]}]},
+  {"kind":"setListConditionalAppearance","attribute":"List","rules":[]},
+  {"kind":"addChoiceLink","target":{"kind":"element","id":3},"parameter":"Отбор.Group","source":"Object.Another"},
+  {"kind":"removeChoiceLink","target":{"kind":"element","id":3},"parameter":"Отбор.Group"},
+  {"kind":"setChoiceLinkSource","target":{"kind":"element","id":3},"parameter":"Отбор.Group","source":"Object.Another"},
+  {"kind":"setUseAlways","path":"Object.One","enabled":false},
+  {"kind":"setProperty","target":{"kind":"element","id":1},"property":{"key":{"namespace":"http://v8.1c.ru/8.3/xcf/logform","name":"DataPath"},"qualifiers":[],"value":{"Text":"Object.One"}}},
+  {"kind":"removeProperty","target":{"kind":"element","id":1},"key":{"name":"DataPath"}},
+  {"kind":"setEvent","target":{"kind":"root"},"event":"OnOpen","handler":"Open"},
+  {"kind":"addElement","parent":{"kind":"root"},"element":{"kind":"UsualGroup","name":"Totals","children":[{"kind":"InputField","name":"Amount"}]}},
+  {"kind":"addTablePart","table":{"kind":"element","id":1},"part":"ContextMenu","name":"RowsMenu"},
+  {"kind":"copyElement","target":{"kind":"element","id":1},"parent":{"kind":"root"},"before":2,"name":"Copy"},
+  {"kind":"copyElements","targets":[{"kind":"element","id":1},{"kind":"element","id":2}],"parent":{"kind":"root"},"before":null},
+  {"kind":"pasteElements","fragment":"<Form xmlns='http://v8.1c.ru/8.3/xcf/logform'><ChildItems><InputField name='A' id='1'><DataPath>Source.Value</DataPath><Events><Event name='OnChange'>SourceChanged</Event></Events></InputField><Button name='B' id='2'><CommandName>Form.Command.Run</CommandName></Button></ChildItems></Form>","bindings":{"data":{"Source.Value":"Target.Total"},"commands":{"Run":"RunTarget"},"handlers":{"SourceChanged":"TargetChanged"}},"parent":{"kind":"root"},"before":null},
+  {"kind":"moveElement","target":{"kind":"element","id":1},"parent":{"kind":"root"},"before":null},
+  {"kind":"moveElements","targets":[{"kind":"element","id":2},{"kind":"element","id":1}],"parent":{"kind":"element","id":3}},
+  {"kind":"groupElements","targets":[{"kind":"element","id":2},{"kind":"element","id":1}],"name":"Details","group":"Horizontal"},
+  {"kind":"ungroupElements","targets":[{"kind":"element","id":4}]},
+  {"kind":"addDefinition","section":"attribute","parent":{"kind":"attribute","name":"Object"},"table":"Object.Rows","name":"Kind","properties":[]},
+  {"kind":"renameAttribute","target":{"kind":"attribute","name":"Сумма"},"name":"Итог"},
+  {"kind":"remove","target":{"kind":"command","name":"Run"},"force":false}
+]

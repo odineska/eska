@@ -1,30 +1,119 @@
-use roxmltree::Node;
+use std::collections::HashSet;
 
-use super::super::{FormEditError, document, invalid, render, schema};
+use roxmltree::{Document, Node};
+
+use super::super::{FormEditError, FormOperation, FormTarget, document, invalid, render, schema};
 use crate::project::{
-    forms::{AuthoringSource, FORM_NAMESPACE},
-    metadata_edit::{Replacement, escape_attribute, text_plan},
+    forms::{AuthoringProperty, AuthoringSource, FORM_NAMESPACE, MAX_FORM_BYTES, PaletteEditor},
+    metadata_edit::{
+        EditError, EditPlan, Replacement, escape_attribute, text_plan, text_replacement,
+    },
     metadata_model::{MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser,
 };
+
+fn checked_property<'a, 'input>(
+    node: Node<'a, 'input>,
+    property: &MetadataProperty,
+) -> Result<(Option<Node<'a, 'input>>, AuthoringProperty), FormEditError> {
+    let current = unique_property(node, &property.key)?;
+    let definition = schema::property_definition(node, &property.key, current.is_some())?
+        .ok_or(invalid("property", "unknown_property"))?;
+    schema::validate_value(&definition, &property.value)?;
+    validate_command_dependencies(node, property)?;
+    if schema::defines_data_type(node) {
+        validate_type(property, node)?;
+    }
+    Ok((current, definition))
+}
+
+/// Only independent boolean text edits can share the validated source tree.
+/// Any unproven operation leaves the entire request to the sequential planner.
+pub(in crate::project::metadata_form_edit) fn visible_batch(
+    xml: &Document<'_>,
+    operations: &[FormOperation],
+) -> Result<Option<EditPlan>, FormEditError> {
+    let mut targets = HashSet::new();
+    let mut fields = Vec::new();
+    for operation in operations {
+        let FormOperation::SetProperty { target, property } = operation else {
+            return Ok(None);
+        };
+        let MetadataValue::Text(value) = &property.value else {
+            return Ok(None);
+        };
+        if !matches!(target, FormTarget::Element { .. })
+            || property.key.name != "Visible"
+            || property.key.namespace.as_deref() != Some(FORM_NAMESPACE)
+            || !property.qualifiers.is_empty()
+            || !targets.insert(target)
+        {
+            return Ok(None);
+        }
+        fields.push((target, property, value));
+    }
+
+    let input = xml.input_text();
+    let mut bytes = input.len();
+    let mut replacements = Vec::new();
+    for &(target, property, value) in &fields {
+        let Ok(owner) = document::target(xml, target) else {
+            return Ok(None);
+        };
+        if document::target_of(owner).as_ref() != Some(target)
+            || owner
+                .ancestors()
+                .skip(1)
+                .filter_map(document::target_of)
+                .any(|ancestor| targets.contains(&ancestor))
+        {
+            return Ok(None);
+        }
+        let Ok((Some(current), definition)) = checked_property(owner, property) else {
+            return Ok(None);
+        };
+        if definition.source != AuthoringSource::Property
+            || !matches!(definition.editor, PaletteEditor::Boolean)
+            || current.first_child() != current.last_child()
+            || !current.first_child().is_some_and(|child| child.is_text())
+        {
+            return Ok(None);
+        }
+        let existing = metadata_parser::values::property(current, &mut Vec::new());
+        if !existing.qualifiers.is_empty()
+            || schema::validate_value(&definition, &existing.value).is_err()
+        {
+            return Ok(None);
+        }
+        if let Some(change) = text_replacement(input, current, value)? {
+            // A later shrink must not hide an oversized intermediate form.
+            bytes = bytes - change.range.len() + change.text.len();
+            if bytes > MAX_FORM_BYTES {
+                return Ok(None);
+            }
+            replacements.push(change);
+        }
+    }
+
+    let edit = EditPlan::from_replacements(input, replacements)?;
+    let updated = document::validate(edit.output())?;
+    for (target, property, _) in fields {
+        let owner = document::target(&updated, target)?;
+        let current = unique_property(owner, &property.key)?.ok_or(EditError::InvalidXml)?;
+        if metadata_parser::values::property(current, &mut Vec::new()) != *property {
+            return Err(EditError::UnsupportedValue.into());
+        }
+    }
+    Ok(Some(edit))
+}
 
 pub(super) fn set(
     input: &str,
     node: Node<'_, '_>,
     property: &MetadataProperty,
 ) -> Result<Vec<Replacement>, FormEditError> {
-    unique_property(node, &property.key)?;
-    let definition = schema::validate_property(node, property)?;
-    if definition.is_some() {
-        validate_command_dependencies(node, property)?;
-    }
-    if schema::defines_data_type(node) {
-        validate_type(property, node)?;
-    }
-    if definition
-        .as_ref()
-        .is_some_and(|definition| definition.source == AuthoringSource::Qualifier)
-    {
+    let (current, definition) = checked_property(node, property)?;
+    if definition.source == AuthoringSource::Qualifier {
         let MetadataValue::Text(text) = &property.value else {
             return Err(invalid("property", "invalid_qualifier"));
         };
@@ -33,9 +122,7 @@ pub(super) fn set(
         }
         return qualifier(input, node, &property.key.name, text);
     }
-    let current = schema::find_property(node, &property.key);
-    let reference = definition
-        .and_then(|definition| render::reference_namespace(property, definition.editor, current));
+    let reference = render::reference_namespace(property, definition.editor, current);
     let render_property = || render::property_with_reference(property, node, reference);
     if let Some(current) = current {
         let namespace_ready = reference
@@ -184,15 +271,11 @@ pub(super) fn remove(
     node: Node<'_, '_>,
     key: &PropertyKey,
 ) -> Result<Vec<Replacement>, FormEditError> {
-    unique_property(node, key)?;
-    if schema::structural_property(node, key) {
-        return Err(invalid("property", "structural_property"));
-    }
-    if key.namespace.as_deref() == Some(FORM_NAMESPACE)
-        && schema::catalog(node).iter().any(|definition| {
-            definition.name == key.name && definition.source == AuthoringSource::Qualifier
-        })
-    {
+    let current = unique_property(node, key)?;
+    let Some(definition) = schema::property_definition(node, key, current.is_some())? else {
+        return Ok(Vec::new());
+    };
+    if definition.source == AuthoringSource::Qualifier {
         return Ok(node
             .attribute_node(key.name.as_str())
             .map(|attribute| Replacement {
@@ -202,7 +285,7 @@ pub(super) fn remove(
             .into_iter()
             .collect());
     }
-    Ok(schema::find_property(node, key)
+    Ok(current
         .map(|node| Replacement {
             range: node.range(),
             text: String::new(),
@@ -211,31 +294,38 @@ pub(super) fn remove(
         .collect())
 }
 
-fn unique_property(node: Node<'_, '_>, key: &PropertyKey) -> Result<(), FormEditError> {
-    if node
-        .children()
-        .filter(|child| {
-            child.is_element()
-                && child.tag_name().namespace() == key.namespace.as_deref()
-                && child.tag_name().name() == key.name
-        })
-        .take(2)
-        .count()
-        > 1
-    {
+fn unique_property<'a, 'input>(
+    node: Node<'a, 'input>,
+    key: &PropertyKey,
+) -> Result<Option<Node<'a, 'input>>, FormEditError> {
+    let mut matches = node.children().filter(|child| {
+        child.is_element()
+            && child.tag_name().namespace() == key.namespace.as_deref()
+            && child.tag_name().name() == key.name
+    });
+    let current = matches.next();
+    if matches.next().is_some() {
         return Err(invalid("property", "duplicate_property"));
     }
-    Ok(())
+    Ok(current)
 }
 
 pub(super) fn event(
     input: &str,
-    node: Node<'_, '_>,
+    xml: &Document<'_>,
+    target: &FormTarget,
     name: &str,
     handler: Option<&str>,
+    require_existing: bool,
 ) -> Result<Vec<Replacement>, FormEditError> {
+    if require_existing && !matches!(target, FormTarget::Root {}) {
+        return Err(invalid("target", "unsupported_event_target"));
+    }
+    let node = document::target(xml, target)?;
     if let Some(handler) = handler {
         crate::project::metadata_rename::validate_name(handler).map_err(FormEditError::Name)?;
+    } else if require_existing {
+        return Err(invalid("handler", "handler_required"));
     }
     if node.has_tag_name((FORM_NAMESPACE, "Command")) && name == "Action" {
         let key = render::key(FORM_NAMESPACE, "Action");
@@ -254,7 +344,11 @@ pub(super) fn event(
             },
         );
     }
-    let events = document::child(node, "Events");
+    let events = if require_existing {
+        unique_property(node, &render::key(FORM_NAMESPACE, "Events"))?
+    } else {
+        document::child(node, "Events")
+    };
     let existing: Vec<_> = events
         .into_iter()
         .flat_map(|events| events.children())
@@ -268,9 +362,15 @@ pub(super) fn event(
     if !schema::catalog(node)
         .iter()
         .any(|definition| definition.source == AuthoringSource::Event && definition.name == name)
-        && existing.is_empty()
+        && (require_existing || existing.is_empty())
     {
         return Err(invalid("event", "unknown_event"));
+    }
+    if require_existing
+        && (!matches!(name, "OnOpen" | "OnCreateAtServer")
+            || existing.iter().any(|event| event.attributes().len() != 1))
+    {
+        return Err(invalid("event", "unsupported_event_binding"));
     }
     match (existing.first(), handler) {
         (Some(event), Some(handler)) => Ok(text_plan(input, event.range(), handler)?

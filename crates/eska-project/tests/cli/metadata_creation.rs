@@ -10,6 +10,27 @@ use serde_json::{Value, json};
 
 use super::{TestDir, command};
 
+#[path = "../../../../tests/fixtures/periodic-attribute/mod.rs"]
+mod periodic_sample;
+
+#[path = "accumulation_attribute.rs"]
+mod accumulation_attribute;
+
+#[path = "accumulation_dimension.rs"]
+mod accumulation_dimension;
+
+#[path = "accumulation_resource.rs"]
+mod accumulation_resource;
+
+#[path = "form_projection.rs"]
+mod form_projection;
+
+#[path = "register_discovery.rs"]
+mod register_discovery;
+
+#[path = "xml_context.rs"]
+mod xml_context;
+
 fn fixture() -> TestDir {
     let directory = TestDir::new();
     fs::write(
@@ -229,25 +250,39 @@ fn new_own_fixed_string_can_be_made_required_without_platform_export() {
     check_fill_for_new_field(&["--type", "string", "--length", "10", "--fixed-length"]);
 }
 
+const VARIABLE_STRING_19: &str = "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>19</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>";
+
+fn declare_shared_primitive(root: &TestDir, id: u8, types: &str) {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let xml = fs::read_to_string(&config).unwrap().replace(
+        "<Document>Sale</Document>",
+        "<DefinedType>SharedPrimitive</DefinedType><Document>Sale</Document>",
+    );
+    fs::write(config, xml).unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    fs::write(
+        source.join("DefinedTypes/SharedPrimitive.xml"),
+        descriptor("DefinedType", "SharedPrimitive", id, types, ""),
+    )
+    .unwrap();
+}
+
 #[test]
 fn new_own_named_primitive_fields_have_native_fill_check_without_platform_export() {
     for types in [
-        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>19</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),
+        VARIABLE_STRING_19.to_owned(),
         named_decimal_xml("Any", 15, 2),
         named_decimal_xml("Nonnegative", 15, 2),
     ] {
         check_fill_for_new_field_with_setup(
-            &["--type", "reference", "--reference", "defined-type:SharedPrimitive"],
-            |root| {
-                let source = root.0.join("src");
-                let config = source.join("Configuration.xml");
-                fs::write(&config, fs::read_to_string(&config).unwrap().replace(
-                    "<Document>Sale</Document>", "<DefinedType>SharedPrimitive</DefinedType><Document>Sale</Document>"
-                )).unwrap();
-                fs::create_dir_all(source.join("DefinedTypes")).unwrap();
-                fs::write(source.join("DefinedTypes/SharedPrimitive.xml"),
-                    descriptor("DefinedType", "SharedPrimitive", 6, &types, "")).unwrap();
-            },
+            &[
+                "--type",
+                "reference",
+                "--reference",
+                "defined-type:SharedPrimitive",
+            ],
+            |root| declare_shared_primitive(root, 6, &types),
         );
     }
 }
@@ -775,6 +810,124 @@ fn append_named_reference_members(single: &str, members: &[&str]) -> String {
         write!(extra, "<v8:Type>own:{member}</v8:Type>").unwrap();
     }
     single.replace("</Type>", &format!("{extra}</Type>"))
+}
+
+fn defined_type_choices(root: &TestDir) {
+    let (path, single) = declare_shared_reference_type(root, "CatalogRef.Goods");
+    let pair = append_named_reference_members(&single, &["DocumentRef.Sale"]);
+    fs::write(path, pair).unwrap();
+    declare_shared_primitive(root, 7, VARIABLE_STRING_19);
+}
+
+#[test]
+fn defined_type_choices_are_exclusive_for_attributes_and_columns() {
+    check_fill_for_new_field_created(defined_type_choices, |root, owner| {
+        let files = [
+            "Configuration.xml",
+            "Documents/Sale.xml",
+            "Catalogs/Goods.xml",
+            "DefinedTypes/SharedPrimitive.xml",
+            "DefinedTypes/SharedReference.xml",
+        ];
+        let read = || files.map(|path| fs::read(root.0.join("src").join(path)).unwrap());
+        let before = read();
+        let query = ["create-schema", "--owner", owner];
+        let schema = json_output(root, "ru", &query, None, true);
+        assert_eq!(schema, json_output(root, "en", &query, None, true));
+        let choices = schema["result"]["references"].as_array().unwrap();
+        let reference = |id: &str, single: bool| {
+            let choice = choices.iter().find(|item| item["object"] == id).unwrap();
+            let flag = choice.get("singleOnly");
+            assert_eq!(flag, single.then_some(&Value::Bool(true)));
+            json!({"kind":"reference","object":id})
+        };
+        let text = reference("defined-type:SharedPrimitive", true);
+        let pair = reference("defined-type:SharedReference", true);
+        let direct = reference("catalog:Goods", false);
+        let add = ["add", "--input", "-", "--no-input", "--format", "json"];
+        let request = |types: Value| {
+            json!({"schemaVersion":1,"request":{"owner":owner,"kind":"attribute",
+                "snapshot":schema["result"]["snapshot"],"name":"NewField","types":types}})
+        };
+        for other in [json!({"kind":"boolean"}), direct, pair] {
+            for types in [json!([text, other]), json!([other, text])] {
+                let rejected = json_output(root, "ru", &add, Some(&request(types)), false);
+                assert_eq!(rejected["error"]["kind"], "creation_invalid");
+                assert_eq!(rejected["error"]["details"]["field"], "types");
+                assert_eq!(rejected["error"]["details"]["reason"], "unknown_reference");
+            }
+        }
+        assert_eq!(read(), before);
+        json_output(root, "en", &add, Some(&request(json!([text]))), true);
+    });
+}
+
+#[test]
+fn defined_type_choices_keep_exact_xml_and_dependency_snapshots() {
+    use eska_project_core::project::metadata_edit::snapshot;
+
+    let root = fixture();
+    defined_type_choices(&root);
+    let source = root.0.join("src");
+    let owner = source.join("Documents/Sale.xml");
+    let before = fs::read_to_string(&owner).unwrap();
+    let read = |path: &str| fs::read_to_string(source.join(path)).unwrap();
+    let goods = read("Catalogs/Goods.xml");
+    let targets = json!({"document:Sale":snapshot(&before),"catalog:Goods":snapshot(&goods)});
+    let text = read("DefinedTypes/SharedPrimitive.xml");
+    let pair = read("DefinedTypes/SharedReference.xml");
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    for (types, members, definition, dependencies) in [
+        (
+            json!([reference("defined-type:SharedPrimitive")]),
+            "<v8:TypeSet>cfg:DefinedType.SharedPrimitive</v8:TypeSet>",
+            Some(json!(snapshot(&text))),
+            None,
+        ),
+        (
+            json!([reference("defined-type:SharedReference")]),
+            "<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>",
+            Some(json!(snapshot(&pair))),
+            Some(&targets),
+        ),
+        (
+            json!([reference("catalog:Goods"), reference("document:Sale")]),
+            "<v8:Type>cfg:CatalogRef.Goods</v8:Type><v8:Type>cfg:DocumentRef.Sale</v8:Type>",
+            None,
+            Some(&targets),
+        ),
+    ] {
+        let input = json!({"schemaVersion":1,"request":{"owner":"document:Sale",
+            "snapshot":snapshot(&before),"kind":"attribute","name":"Related","types":types}});
+        let preview = ["add", "--input", "-", "--dry-run", "--format", "json"];
+        let plan = json_output(&root, "en", &preview, Some(&input), true);
+        let prepared = &plan["result"]["prepared"];
+        assert_eq!(prepared["request"]["types"], types);
+        assert_eq!(prepared.get("definedTypeSnapshot"), definition.as_ref());
+        assert_eq!(prepared.get("referenceSnapshots"), dependencies);
+        assert!(prepared.get("definedTypeTargetSnapshot").is_none());
+        assert!(prepared.get("projectSnapshot").is_none());
+        let uuid = prepared["identity"]["uuid"].as_str().unwrap();
+        let attribute = format!(
+            r#"<Attribute uuid="{uuid}" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"><Properties><Name>Related</Name><Synonym/><Comment/><Type>{members}</Type><FillChecking>DontCheck</FillChecking></Properties></Attribute>"#
+        );
+        let expected = before.replace("</ChildObjects>", &format!("{attribute}</ChildObjects>"));
+        let revision = snapshot(&expected);
+        assert_eq!(plan["result"]["changes"][0]["replacement"], attribute);
+        assert_eq!(prepared["expectedOutputSnapshot"], revision);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+        let applied = json_output(&root, "ru", &apply, Some(&plan), true);
+        assert_eq!(applied["result"]["snapshot"], revision);
+        let inspect = ["inspect", "--object", "document:Sale/attribute:Related"];
+        let reopened = json_output(&root, "en", &inspect, None, true);
+        assert_eq!(reopened["result"]["editing"]["snapshot"], revision);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), expected);
+        assert_eq!(read("Catalogs/Goods.xml"), goods);
+        assert_eq!(read("DefinedTypes/SharedPrimitive.xml"), text);
+        assert_eq!(read("DefinedTypes/SharedReference.xml"), pair);
+        fs::write(&owner, &before).unwrap();
+    }
 }
 
 #[test]
@@ -1860,6 +2013,7 @@ fn named_document_reference_preview_preserves_typeset_and_native_fill_check() {
         .unwrap();
     assert!(replacement.contains("<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>"));
     assert!(replacement.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(!replacement.contains("<Indexing>"));
     assert!(plan["result"]["prepared"]["definedTypeTargetSnapshot"].is_string());
 }
 
@@ -2367,9 +2521,13 @@ const DIRECT_RESOURCE_SCHEMA: &[&str] = &[
 ];
 
 fn direct_resource_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    direct_register_args("resource", args)
+}
+
+fn direct_register_args<'a>(kind: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     let mut full = vec![
         "add",
-        "resource",
+        kind,
         "--owner",
         "information-register:Codes",
         "--name",
@@ -3111,7 +3269,20 @@ fn direct_reference_plans_reject_replaced_targets_and_missing_snapshots() {
             true,
         );
         let snapshots = &plan["result"]["prepared"]["referenceSnapshots"];
-        assert_eq!(snapshots.as_object().unwrap().len(), count);
+        let single = count == 1;
+        assert_eq!(snapshots["configuration:Demo"].is_string(), single);
+        assert_eq!(
+            snapshots.as_object().unwrap().len(),
+            count + usize::from(single)
+        );
+        let insertion = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert_eq!(insertion.contains("<Indexing>DontIndex</Indexing>"), single);
+        if single {
+            check_direct_reference_review(&root, &plan, insertion);
+            assert_eq!(fs::read(&owner).unwrap(), original);
+        }
         let mut stripped = plan.clone();
         stripped["result"]["prepared"]
             .as_object_mut()
@@ -3142,6 +3313,55 @@ fn direct_reference_plans_reject_replaced_targets_and_missing_snapshots() {
         assert_eq!(replay, plan);
     }
     assert_eq!(fs::read(&owner).unwrap(), original);
+}
+
+fn check_direct_reference_review(root: &TestDir, plan: &Value, insertion: &str) {
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let dry = ["add", "--plan", "-", "--dry-run", "--format", "json"];
+    let invalid = json!({"kind":"creation_input_invalid",
+        "details":{"field":"plan","reason":"invalid_result"}});
+    for (pointer, value) in [
+        ("/source/value", json!("Documents/Other.xml")),
+        ("/objectId", json!("document:Sale/attribute:Other")),
+        ("/changes/0/range/start", json!(0)),
+        ("/changes/0/range/end", json!(0)),
+        (
+            "/changes/0/replacement",
+            json!(insertion.replace("DontIndex", "Index")),
+        ),
+        ("/snapshot", json!("different")),
+        ("/changed", json!(false)),
+    ] {
+        let mut forged = plan.clone();
+        let field = forged["result"].pointer_mut(pointer).unwrap();
+        assert_ne!(*field, value);
+        *field = value;
+        let rejected = json_output(root, "en", &apply, Some(&forged), false);
+        assert_eq!(rejected["error"], invalid, "{pointer}");
+    }
+    let mut stale = plan.clone();
+    stale["result"]["prepared"]["expectedOutputSnapshot"] = json!("stale");
+    let rejected = json_output(root, "ru", &apply, Some(&stale), false);
+    assert_eq!(rejected["error"]["kind"], "property_conflict");
+    let mut forged = plan.clone();
+    forged["result"]["source"]["value"] = json!("Documents/Other.xml");
+    // A pre-guard reconstruction would report the stale snapshot or forged diff first.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.0.join(".eska/metadata/write.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    for input in [&stale, &forged] {
+        let busy = json_output(root, "ru", &apply, Some(input), false);
+        assert_eq!(busy["error"]["kind"], "property_edit_busy");
+    }
+    assert_eq!(json_output(root, "ru", &dry, Some(plan), true), *plan);
+    let rejected = json_output(root, "ru", &dry, Some(&forged), false);
+    assert_eq!(rejected["error"], invalid);
+    lock.unlock().unwrap();
+    let rejected = json_output(root, "ru", &apply, Some(&forged), false);
+    assert_eq!(rejected["error"], invalid);
 }
 
 #[test]
@@ -3534,6 +3754,24 @@ fn form_use_always_updates_one_direct_windows_854_document_field() {
     check_use_always_direct_document("2.22");
 }
 
+fn use_always_operation(schema: &Value) -> Value {
+    let examples: Vec<Value> =
+        serde_json::from_str(include_str!("../fixtures/form-operations.json")).unwrap();
+    let operation = examples
+        .into_iter()
+        .find(|op| op["kind"] == "setUseAlways")
+        .unwrap();
+    let branch = schema["requestSchemas"]["form-edit"]["$defs"]["formOperation"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["properties"]["kind"]["const"] == operation["kind"])
+        .unwrap();
+    assert_eq!(branch["properties"]["path"]["type"], "string");
+    assert_eq!(branch["properties"]["enabled"]["type"], "boolean");
+    operation
+}
+
 fn check_use_always_direct_document(version: &str) {
     let root = fixture();
     let (desc, path, owner, original) = use_always_versioned_fixture(&root, "Document", version);
@@ -3549,6 +3787,7 @@ fn check_use_always_direct_document(version: &str) {
             .clone()
     };
     let schema = inspect();
+    form_projection::check(&root, form, &schema);
     assert_eq!(
         schema["useAlwaysPaths"],
         json!({"Object.One":true,"Object.Two":true})
@@ -3566,7 +3805,7 @@ fn check_use_always_direct_document(version: &str) {
             success,
         )
     };
-    let mut request = json!({"form":form,"snapshot":schema["snapshot"],"operations":[{"kind":"setUseAlways","path":"Object.One","enabled":false}]});
+    let mut request = json!({"form":form,"snapshot":schema["snapshot"],"operations":[use_always_operation(&schema)]});
     let plan = apply(&request, true, true);
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     for field in [
@@ -3800,6 +4039,7 @@ fn check_list_use_always(kind: &str, name: &str, form: &str, manual: bool, versi
     }
     fs::write(&path, &original).unwrap();
     let schema = inspect();
+    form_projection::check(&root, form, &schema);
     assert!(schema.get("useAlwaysPaths").is_none());
     assert_eq!(
         schema["listUseAlwaysPaths"],
@@ -4045,6 +4285,80 @@ fn descriptor_item(name: &str) -> String {
     format!(
         r#"<Attribute uuid="00000000-0000-4000-8000-{last:012}"><Properties><Name>{name}</Name></Properties></Attribute>"#
     )
+}
+
+#[test]
+fn form_property_contract_rejects_opaque_edits_and_preserves_their_bytes() {
+    const XML: &str = include_str!("../fixtures/form-properties.xml");
+    let root = fixture();
+    let (_, path, _, _) = use_always_fixture_for_kind(&root, "Document");
+    fs::write(&path, XML).unwrap();
+    let form = "document:Sale/form:Card";
+    let args = ["form-schema", "--form", form, "--format", "json"];
+    let schema = json_output(&root, "en", &args, None, true);
+    assert_eq!(schema, json_output(&root, "ru", &args, None, true));
+    let schema = &schema["result"];
+    form_projection::check(&root, form, schema);
+    let table = &schema["nodes"][1];
+    assert_eq!(table["kind"], "Table");
+    let fields = table["properties"].as_array().unwrap();
+    assert_eq!(fields.len(), 6);
+    let request = |operation: Value| {
+        json!({"schemaVersion":1,"request":{
+            "form":form,"snapshot":schema["snapshot"],"operations":[operation]
+        }})
+    };
+    let args = [
+        "form-edit",
+        "--input",
+        "-",
+        "--no-input",
+        "--dry-run",
+        "--format",
+        "json",
+    ];
+    for field in &fields[..5] {
+        assert_eq!(field["writable"], false);
+        assert_eq!(field["reason"], "unverified_property");
+        let key = &field["property"]["key"];
+        for op in [
+            json!({"kind":"setProperty","target":table["target"],
+                "property":{"key":key,"qualifiers":field["property"]["qualifiers"],"value":{"Text":"arbitrary"}}}),
+            json!({"kind":"removeProperty","target":table["target"],"key":key}),
+        ] {
+            let input = request(op);
+            for locale in ["ru", "en"] {
+                let result = output(&root, locale, &args, Some(&input));
+                assert_eq!(result.status.code(), Some(1));
+                assert_eq!(result.stderr, [] as [u8; 0]);
+                let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+                assert_eq!(
+                    error,
+                    json!({"schema_version":1,"error":{"kind":"form_invalid",
+                    "details":{"field":"property","reason":"unverified_property"}}})
+                );
+            }
+        }
+    }
+    assert_eq!(fields[5]["writable"], true);
+    assert!(fields[5].get("reason").is_none());
+    let mut visible = fields[5]["property"].clone();
+    visible["value"]["Text"] = json!("false");
+    let input = request(json!({"kind":"setProperty","target":table["target"],"property":visible}));
+    let plan = json_output(&root, "ru", &args, Some(&input), true);
+    assert_eq!(plan["result"]["changed"], true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), XML);
+    json_output(
+        &root,
+        "en",
+        &["form-edit", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        true,
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        XML.replace("<Visible>true", "<Visible>false")
+    );
 }
 
 #[test]
@@ -5607,6 +5921,16 @@ fn second_independent_resources_and_attributes_do_not_inherit_dimension_rules() 
             (second.clone(), "resource", composite(6, 45)),
             (second.clone(), "attribute", single.clone()),
             (second.clone(), "attribute", mixed.clone()),
+            (
+                second.replace(">Second<", ">Day<"),
+                "attribute",
+                cat2.clone(),
+            ),
+            (
+                second.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
+                "attribute",
+                cat2.clone(),
+            ),
             (second.clone(), "dimension", mixed),
             (
                 second.replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
@@ -6715,7 +7039,7 @@ fn recorder_direct_numbers_require_verified_period_flags_not_named_types() {
         let choices = schema["result"]["capabilities"]["primitiveTypes"]
             .as_array()
             .unwrap();
-        assert_eq!(choices.len(), 3);
+        assert_eq!(choices.len(), 4);
         assert!(
             choices
                 .iter()
@@ -6732,7 +7056,7 @@ fn recorder_direct_numbers_require_verified_period_flags_not_named_types() {
             1
         );
         for values in [
-            vec!["--type", "string"],
+            vec!["--type", "string", "--length", "10", "--fixed-length"],
             vec!["--type", "number", "--digits", "0"],
             vec![
                 "--type",
@@ -6805,7 +7129,7 @@ fn recorder_direct_dates_require_exact_owner_and_root_profiles() {
             let choices = schema["result"]["capabilities"]["primitiveTypes"]
                 .as_array()
                 .unwrap();
-            assert_eq!(choices.len(), 3);
+            assert_eq!(choices.len(), 4);
             assert!(
                 choices
                     .iter()
@@ -6980,7 +7304,7 @@ fn direct_recorder_catalog_resources_require_exact_profile_and_snapshots() {
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            4
         );
         let plan = json_output(&root, "en", &args, None, true);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -6998,7 +7322,7 @@ fn direct_recorder_catalog_resources_require_exact_profile_and_snapshots() {
         fs::write(&owner, &before).unwrap();
         for types in [
             vec!["--type", "reference", "--reference", "document:Sale"],
-            vec!["--type", "string"],
+            vec!["--type", "string", "--length", "10", "--fixed-length"],
         ] {
             let invalid = direct_resource_args(&types);
             json_output(&root, "en", &invalid, None, false);
@@ -7567,7 +7891,7 @@ fn direct_recorder_enum_resources_require_exact_profile_and_snapshots() {
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            4
         );
         let plan = json_output(&root, "en", &args, None, true);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -7585,7 +7909,7 @@ fn direct_recorder_enum_resources_require_exact_profile_and_snapshots() {
         fs::write(&owner, &before).unwrap();
         for types in [
             vec!["--type", "reference", "--reference", "document:Sale"],
-            vec!["--type", "string"],
+            vec!["--type", "string", "--length", "10", "--fixed-length"],
         ] {
             let invalid = direct_resource_args(&types);
             json_output(&root, "en", &invalid, None, false);
@@ -7638,8 +7962,8 @@ fn direct_recorder_boolean_resources_require_exact_profile_and_stale_owner_guard
         let choices = schema["result"]["capabilities"]["primitiveTypes"]
             .as_array()
             .unwrap();
-        assert_eq!(choices.len(), 3);
-        for kind in ["boolean", "number", "date"] {
+        assert_eq!(choices.len(), 4);
+        for kind in ["boolean", "number", "date", "string"] {
             assert!(choices.iter().any(|c| c["default"]["kind"] == kind));
         }
         let refs = schema["result"]["references"].as_array().unwrap();
@@ -7755,11 +8079,1672 @@ fn independent_periodic_variable_strings_are_scoped_and_bounded() {
             "EnableTotalsSliceFirst>true",
         ),
         day.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
-        day.replace("Independent", "RecorderSubordinate"),
+        day.replace("Independent", "RecorderSubordinate")
+            .replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
         day.replace("2.20", "2.22"),
     ] {
         fs::write(&owner, &invalid).unwrap();
         json_output(&root, "en", &args, None, false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn recorder_string_resources_require_one_variable_string_and_a_current_profile() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let base = fs::read_to_string(&owner)
+        .unwrap()
+        .replace("Independent", "RecorderSubordinate")
+        .replace(
+            "</WriteMode>",
+            concat!(
+                "</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod>",
+                "<EnableTotalsSliceFirst>false</EnableTotalsSliceFirst>",
+                "<EnableTotalsSliceLast>false</EnableTotalsSliceLast>"
+            ),
+        );
+    for period in [
+        "Nonperiodical",
+        "Day",
+        "Month",
+        "RecorderPosition",
+        "Second",
+    ] {
+        let before = base.replace(">Nonperiodical<", &format!(">{period}<"));
+        check_variable_string_plan(&root, &owner, &before, "resource");
+    }
+    let args = direct_resource_args(&["--type", "string"]);
+    for invalid in [
+        base.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        base.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        base.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        base.replace("2.20", "2.22"),
+        base.replace(">Nonperiodical<", ">Year<"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+}
+
+fn reject_unverified_string_requests(root: &TestDir, request: &Value) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let mut input = json!({"schemaVersion":1,"request":request});
+    input["request"]["types"][0]["fixed"] = json!(true);
+    json_output(root, "en", &preview, Some(&input), false);
+    input["request"]["types"] = json!([{"kind":"string","length":1},{"kind":"boolean"}]);
+    json_output(root, "ru", &preview, Some(&input), false);
+}
+
+#[test]
+fn periodic_attribute_strings_require_exact_profiles_and_current_root() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let day = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Day",
+        [false; 3],
+    );
+    let recorder = day.replace("Independent", "RecorderSubordinate");
+    for before in [&day, &recorder] {
+        check_variable_string_plan(&root, &owner, before, "attribute");
+        let args = direct_register_args(
+            "attribute",
+            &["--type", "string", "--length", "10", "--fixed-length"],
+        );
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(&fs::read_to_string(&owner).unwrap(), before);
+    }
+
+    let mut invalid_profiles = vec![
+        day.replace(">Day<", ">Month<"),
+        day.replace(">Day<", ">Year<"),
+        day.replace(">Day<", ">Quarter<"),
+        day.replace(">Day<", ">RecorderPosition<"),
+        recorder.replace(">Day<", ">Second<"),
+        recorder.replace(">Day<", ">Nonperiodical<"),
+        recorder.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        day.replace("Independent", "Unknown"),
+        day.replace("<WriteMode>Independent</WriteMode>", ""),
+        day.replace("2.20", "2.22"),
+        day.replacen(
+            "</Properties>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            1,
+        ),
+        day.replacen(
+            "</Properties>",
+            "<ExtendedConfigurationObject/></Properties>",
+            1,
+        ),
+    ];
+    for flag in [
+        "MainFilterOnPeriod",
+        "EnableTotalsSliceFirst",
+        "EnableTotalsSliceLast",
+    ] {
+        let element = format!("<{flag}>false</{flag}>");
+        invalid_profiles.push(day.replace(&element, ""));
+        invalid_profiles.push(day.replace(&element, &element.repeat(2)));
+        invalid_profiles.push(day.replace(&element, &format!("<{flag}>invalid</{flag}>")));
+        if flag != "MainFilterOnPeriod" {
+            invalid_profiles.push(day.replace(&element, &format!("<{flag}>true</{flag}>")));
+        }
+    }
+    let args = direct_register_args("attribute", &["--type", "string"]);
+    for invalid in invalid_profiles {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+}
+
+fn check_variable_string_plan(root: &TestDir, owner: &std::path::Path, before: &str, kind: &str) {
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    fs::write(owner, before).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        kind,
+    ];
+    let schema = json_output(root, "ru", &schema_args, None, true);
+    assert_eq!(schema, json_output(root, "en", &schema_args, None, true));
+    let caps = &schema["result"]["capabilities"];
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(caps["stringFixedSupported"], false);
+    assert_eq!(caps["allowedLength"].as_array().unwrap().len(), 1);
+    assert_eq!(caps["allowedLength"][0]["value"], false);
+    if kind == "attribute" {
+        let choices = caps["primitiveTypes"].as_array().unwrap();
+        assert_eq!(
+            choices[0]["default"],
+            json!({"kind":"string","length":0,"fixed":false})
+        );
+        let references = schema["result"]["references"].as_array().unwrap();
+        if before.contains("<WriteMode>RecorderSubordinate</WriteMode>") {
+            assert_eq!(choices.len(), 2);
+            assert_eq!(references.len(), 1);
+            assert_eq!(references[0]["object"], "catalog:Goods");
+        } else {
+            assert_eq!(choices.len(), 3);
+            assert_eq!(
+                choices
+                    .iter()
+                    .find(|choice| choice["default"]["kind"] == "date")
+                    .unwrap()["default"],
+                json!({"kind":"date","fractions":"date"})
+            );
+            assert_eq!(references.as_slice(), &[] as &[serde_json::Value]);
+        }
+    }
+    assert_eq!(caps["limits"]["stringLengthMin"], 0);
+    assert_eq!(caps["limits"]["stringLengthMax"], 1024);
+    for length in [0, 1, 1024] {
+        let text = length.to_string();
+        let args = direct_register_args(kind, &["--type", "string", "--length", &text]);
+        let plan = json_output(root, "ru", &args, None, true);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+        let prepared = &plan["result"]["prepared"];
+        assert!(prepared.get("referenceSnapshots").is_none());
+        assert!(prepared.get("definedTypeSnapshot").is_none());
+        assert_eq!(
+            prepared["request"]["types"],
+            json!([{"kind":"string","length":length,"fixed":false}])
+        );
+        if length == 1 {
+            reject_unverified_string_requests(root, &prepared["request"]);
+            fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
+            json_output(root, "en", &args, None, false);
+            json_output(root, "ru", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(owner).unwrap(), before);
+            fs::write(&config, &configuration).unwrap();
+        }
+        json_output(root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(owner).unwrap();
+        let field = after
+            .split_once("<Name>NewValue</Name>")
+            .unwrap()
+            .1
+            .split_once(if kind == "attribute" {
+                "</Attribute>"
+            } else {
+                "</Resource>"
+            })
+            .unwrap()
+            .0;
+        assert!(field.contains("<v8:Type>xs:string</v8:Type>"));
+        assert!(field.contains(&format!("<v8:Length>{length}</v8:Length>")));
+        assert!(field.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
+        assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+        assert!(!field.contains("TypeSet"));
+        assert!(after.contains(DIRECT_RESOURCE_DIMENSION));
+        fs::write(owner, before).unwrap();
+    }
+    let too_long = direct_register_args(kind, &["--type", "string", "--length", "1025"]);
+    json_output(root, "en", &too_long, None, false);
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
+}
+
+fn periodic_attribute_xml(
+    original: &str,
+    mode: &str,
+    period: &str,
+    [main, first, last]: [bool; 3],
+) -> String {
+    original
+        .replace("Independent", mode)
+        .replace(">Nonperiodical<", &format!(">{period}<"))
+        .replace(
+            "</WriteMode>",
+            &format!(
+                "</WriteMode><MainFilterOnPeriod>{main}</MainFilterOnPeriod>\
+                 <EnableTotalsSliceFirst>{first}</EnableTotalsSliceFirst>\
+                 <EnableTotalsSliceLast>{last}</EnableTotalsSliceLast>"
+            ),
+        )
+}
+
+#[test]
+fn periodic_attribute_month_offers_only_declared_documents_and_applies_one_reference() {
+    const ID: &str = "document:Sale";
+    let root = fixture();
+    declare_shared_reference_type(&root, "DocumentRef.Sale");
+    declare_properties_reference(&root, "Enum", "Enums");
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Month",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    let schema = json_output(&root, "ru", &schema_args, None, true);
+    assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+    let result = &schema["result"];
+    assert_eq!(result["writable"], true);
+    assert_eq!(result["capabilities"]["primitiveTypes"], json!([]));
+    assert_eq!(result["references"].as_array().unwrap().len(), 1);
+    assert_eq!(result["references"][0]["object"], ID);
+    assert_eq!(result["references"][0]["key"]["name"], "DocumentRef.Sale");
+
+    let args = direct_register_args("attribute", &["--type", "reference", "--reference", ID]);
+    let plan = json_output(&root, "ru", &args, None, true);
+    let target = fs::read_to_string(root.0.join("src/Documents/Sale.xml")).unwrap();
+    let prepared = &plan["result"]["prepared"];
+    assert_eq!(
+        prepared["request"]["types"],
+        json!([{"kind":"reference","object":ID}])
+    );
+    assert_eq!(
+        prepared["referenceSnapshots"],
+        json!({"document:Sale":eska_project_core::project::metadata_edit::snapshot(&target)})
+    );
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for types in [
+        json!([{"kind":"reference","object":"defined-type:SharedReference"}]),
+        json!([{"kind":"reference","object":"catalog:Goods"}]),
+        json!([{"kind":"reference","object":"enum:Properties"}]),
+        json!([{"kind":"reference","object":ID},{"kind":"boolean"}]),
+        json!([{"kind":"reference","object":ID},{"kind":"reference","object":"catalog:Goods"}]),
+        json!([{"kind":"string","length":10,"fixed":false}]),
+    ] {
+        let mut input = json!({"schemaVersion":1,"request":prepared["request"]});
+        input["request"]["types"] = types;
+        json_output(&root, "en", &preview, Some(&input), false);
+    }
+    let main = before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true");
+    fs::write(&owner, &main).unwrap();
+    let schema = json_output(&root, "en", &schema_args, None, true);
+    let choices = schema["result"]["references"].as_array().unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0]["object"], "enum:Properties");
+    assert_eq!(choices[0]["key"]["name"], "EnumRef.Properties");
+    for invalid in [
+        main,
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace("Independent", "RecorderSubordinate"),
+        before.replace(">Month<", ">Second<"),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+    fs::write(&owner, &before).unwrap();
+    apply_periodic_attribute(&root, &owner, &before, &plan, None);
+    let published = fs::read(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read(&owner).unwrap(), published);
+}
+
+#[test]
+fn daily_attribute_with_last_slice_totals_accepts_only_variable_120() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let before = periodic_attribute_xml(&original, "Independent", "Day", [true, false, true]);
+    fs::write(&owner, &before).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    let schema = json_output(&root, "ru", &schema_args, None, true);
+    assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+    assert_eq!(schema["result"]["writable"], true);
+    assert_eq!(schema["result"]["references"], json!([]));
+    let caps = &schema["result"]["capabilities"];
+    let string = json!({"kind":"string","length":120,"fixed":false});
+    assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 1);
+    assert_eq!(caps["primitiveTypes"][0]["default"], string);
+    assert_eq!(caps["limits"]["stringLengthMin"], 120);
+    assert_eq!(caps["limits"]["stringLengthMax"], 120);
+    assert_eq!(caps["stringFixedSupported"], false);
+
+    let args = direct_register_args("attribute", &["--type", "string"]);
+    let plan = json_output(&root, "ru", &args, None, true);
+    assert_eq!(
+        plan["result"]["prepared"]["request"]["types"],
+        json!([string])
+    );
+    for length in ["0", "119", "121", "1024"] {
+        let bad = direct_register_args("attribute", &["--type", "string", "--length", length]);
+        let error = json_output(&root, "en", &bad, None, false);
+        assert_eq!(error["error"]["details"]["reason"], "string_length");
+    }
+    for rejected in [
+        direct_register_args("attribute", &["--type", "string", "--fixed-length"]),
+        direct_register_args("attribute", &["--type", "date"]),
+        direct_register_args("attribute", &["--type", "boolean"]),
+        direct_register_args("attribute", &["--type", "number"]),
+    ] {
+        json_output(&root, "ru", &rejected, None, false);
+    }
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let mut altered = plan.clone();
+    altered["result"]["prepared"]["request"]["types"][0]["length"] = json!(119);
+    json_output(&root, "ru", &apply, Some(&altered), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    for invalid in [
+        periodic_attribute_xml(&original, "Independent", "Day", [false, false, true]),
+        periodic_attribute_xml(&original, "Independent", "Day", [true, true, true]),
+        periodic_attribute_xml(&original, "Independent", "Month", [true, false, true]),
+        periodic_attribute_xml(&original, "RecorderSubordinate", "Day", [true, false, true]),
+        before.replace("2.20", "2.22"),
+        before.replace("<EnableTotalsSliceLast>true</EnableTotalsSliceLast>", ""),
+    ] {
+        fs::write(&owner, &invalid).unwrap();
+        json_output(&root, "en", &args, None, false);
+        json_output(&root, "ru", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), invalid);
+    }
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
+    json_output(&root, "en", &args, None, false);
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    fs::write(&config, configuration).unwrap();
+    apply_periodic_attribute(&root, &owner, &before, &plan, None);
+}
+
+#[test]
+fn periodic_attribute_catalog_references_require_the_seven_native_profiles() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let args = direct_register_args(
+        "attribute",
+        &["--type", "reference", "--reference", "catalog:Goods"],
+    );
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (mode, period, flags, supported) in [
+        ("Independent", "Day", [true, false, false], true),
+        ("RecorderSubordinate", "Day", [false; 3], true),
+        ("RecorderSubordinate", "Month", [false; 3], true),
+        ("RecorderSubordinate", "Second", [false; 3], true),
+        ("RecorderSubordinate", "RecorderPosition", [false; 3], true),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            [false, true, false],
+            true,
+        ),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            [false, false, true],
+            true,
+        ),
+        ("Independent", "Day", [false; 3], false),
+        ("Independent", "Month", [true, false, false], false),
+        ("Independent", "Second", [false; 3], false),
+        ("RecorderSubordinate", "Nonperiodical", [false; 3], false),
+        ("RecorderSubordinate", "Year", [false; 3], false),
+        ("RecorderSubordinate", "Day", [true, false, false], false),
+        ("RecorderSubordinate", "Day", [false, true, false], false),
+        ("RecorderSubordinate", "Day", [false, false, true], false),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            [false, true, true],
+            false,
+        ),
+    ] {
+        let before = periodic_attribute_xml(&original, mode, period, flags);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "ru", &schema_args, None, true);
+        assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+        let references = schema["result"]["references"].as_array().unwrap();
+        assert_eq!(
+            references.len(),
+            usize::from(supported),
+            "{mode}/{period}/{flags:?}"
+        );
+        let plan = json_output(&root, "ru", &args, None, supported);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        if !supported {
+            continue;
+        }
+        assert_eq!(references[0]["object"], "catalog:Goods");
+        let prepared = &plan["result"]["prepared"];
+        let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
+        assert_eq!(snapshots.len(), 1);
+        assert!(snapshots["catalog:Goods"].is_string());
+        assert!(prepared.get("definedTypeSnapshot").is_none());
+        json_output(&root, "en", &apply, Some(&plan), true);
+        let after = fs::read_to_string(&owner).unwrap();
+        let field = after
+            .split_once("<Name>NewValue</Name>")
+            .unwrap()
+            .1
+            .split_once("</Attribute>")
+            .unwrap()
+            .0;
+        assert_eq!(field.matches("<v8:Type>").count(), 1);
+        assert!(field.contains("<v8:Type>cfg:CatalogRef.Goods</v8:Type>"));
+        assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+        assert!(field.contains("<FillChecking>DontCheck</FillChecking>"));
+        assert!(!field.contains("TypeSet") && !field.contains("Qualifiers"));
+        assert!(after.contains(DIRECT_RESOURCE_DIMENSION));
+    }
+}
+
+#[test]
+fn periodic_attribute_catalog_reference_guards_owner_root_target_and_saved_plan() {
+    check_periodic_reference_guards(
+        "RecorderSubordinate",
+        "Day",
+        "catalog:Goods",
+        "Catalog",
+        "Goods",
+    );
+}
+
+#[test]
+fn periodic_attribute_document_reference_guards_owner_root_target_and_saved_plan() {
+    check_periodic_reference_guards("Independent", "Month", "document:Sale", "Document", "Sale");
+}
+
+fn check_periodic_reference_guards(mode: &str, period: &str, id: &str, tag: &str, name: &str) {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let config = root.0.join("src/Configuration.xml");
+    let descriptor = root.0.join(format!("src/{tag}s/{name}.xml"));
+    let configuration = fs::read_to_string(&config).unwrap();
+    let target = fs::read_to_string(&descriptor).unwrap();
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        mode,
+        period,
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let args = direct_register_args("attribute", &["--type", "reference", "--reference", id]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let plan = json_output(&root, "en", &args, None, true);
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]
+        .as_object_mut()
+        .unwrap()
+        .remove("referenceSnapshots");
+    json_output(&root, "ru", &apply, Some(&stripped), false);
+    let mut mutations = vec![
+        (owner.clone(), before.replace("2.20", "2.22")),
+        (
+            owner.clone(),
+            before.replace("<Name>Codes</Name>", "<Name>Other</Name>"),
+        ),
+        (owner.clone(), format!("{before}<!-- stale -->")),
+        (config.clone(), configuration.replace("2.20", "2.22")),
+        (
+            config.clone(),
+            configuration.replace(&format!("<{tag}>{name}</{tag}>"), ""),
+        ),
+        (
+            config.clone(),
+            configuration.replace("<InformationRegister>Codes</InformationRegister>", ""),
+        ),
+        (descriptor.clone(), target.replace("2.20", "2.22")),
+        (
+            descriptor.clone(),
+            target.replace(&format!("<Name>{name}</Name>"), "<Name>Other</Name>"),
+        ),
+        (descriptor.clone(), format!("{target}<!-- stale -->")),
+    ];
+    for (path, xml) in [
+        (&owner, &before),
+        (&descriptor, &target),
+        (&config, &configuration),
+    ] {
+        for marker in [
+            "<ObjectBelonging>Adopted</ObjectBelonging>",
+            "<ExtendedConfigurationObject/>",
+        ] {
+            mutations.push((
+                path.clone(),
+                xml.replacen("</Properties>", &format!("{marker}</Properties>"), 1),
+            ));
+        }
+    }
+    for flag in [
+        "MainFilterOnPeriod",
+        "EnableTotalsSliceFirst",
+        "EnableTotalsSliceLast",
+    ] {
+        let element = format!("<{flag}>false</{flag}>");
+        for replacement in [
+            String::new(),
+            element.repeat(2),
+            format!("<{flag}>invalid</{flag}>"),
+        ] {
+            mutations.push((owner.clone(), before.replace(&element, &replacement)));
+        }
+    }
+    for (path, invalid) in mutations {
+        let original = fs::read_to_string(&path).unwrap();
+        assert_ne!(original, invalid);
+        fs::write(&path, &invalid).unwrap();
+        // A changed target remains discoverable, but selection must validate its descriptor.
+        if !invalid.ends_with("<!-- stale -->") {
+            json_output(&root, "ru", &args, None, false);
+        }
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+        if path != owner {
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        fs::write(&path, original).unwrap();
+    }
+    json_output(&root, "ru", &apply, Some(&plan), true);
+    assert_eq!(fs::read_to_string(&config).unwrap(), configuration);
+    assert_eq!(fs::read_to_string(&descriptor).unwrap(), target);
+}
+
+fn declare_properties_reference(root: &TestDir, tag: &str, folder: &str) -> std::path::PathBuf {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            &format!("<{tag}>Properties</{tag}></ChildObjects>"),
+        ),
+    )
+    .unwrap();
+    fs::create_dir(source.join(folder)).unwrap();
+    let file = source.join(folder).join("Properties.xml");
+    fs::write(&file, descriptor(tag, "Properties", 10, "", "")).unwrap();
+    file
+}
+
+#[test]
+fn periodic_attribute_characteristic_reference_requires_the_declared_own_chart() {
+    check_periodic_attribute_reference(
+        "RecorderSubordinate",
+        "RecorderPosition",
+        "ChartOfCharacteristicTypes",
+        "ChartsOfCharacteristicTypes",
+        "chart-of-characteristic-types:Properties",
+    );
+}
+
+#[test]
+fn periodic_attribute_enum_reference_requires_the_declared_own_enum() {
+    check_periodic_attribute_reference("Independent", "Second", "Enum", "Enums", "enum:Properties");
+}
+
+fn check_periodic_attribute_reference(mode: &str, period: &str, tag: &str, folder: &str, id: &str) {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        mode,
+        period,
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let undeclared = fs::read_to_string(&config).unwrap();
+    let file = declare_properties_reference(&root, tag, folder);
+    let target = fs::read_to_string(&file).unwrap();
+    let declaration = fs::read_to_string(&config).unwrap();
+    let reference = ["--type", "reference", "--reference", id];
+    let args = direct_register_args("attribute", &reference);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let plan = json_output(&root, "ru", &args, None, true);
+    check_reference_target_snapshot(&root, &file, &target, id, &args, &apply, &plan);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    let manifest = root.0.join("eska.toml");
+    for (path, invalid) in [
+        (&manifest, "[project]\ntype='extension'\n".to_owned()),
+        (&config, undeclared),
+        (&config, declaration.replace("2.20", "2.22")),
+        (
+            &config,
+            declaration.replace(
+                "</Properties>",
+                "<ExtendedConfigurationObject/></Properties>",
+            ),
+        ),
+        (&file, target.replace("2.20", "2.22")),
+        (&file, target.replace(tag, "Catalog")),
+        (&file, target.replace(">Properties<", ">Other<")),
+        (
+            &file,
+            target.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+        ),
+        (&owner, before.replace("2.20", "2.22")),
+        (
+            &owner,
+            before.replacen(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+                1,
+            ),
+        ),
+        (&owner, before.replace(period, "Quarter")),
+        (
+            &owner,
+            before.replace(
+                "EnableTotalsSliceFirst>false",
+                "EnableTotalsSliceFirst>true",
+            ),
+        ),
+        (
+            &owner,
+            before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        ),
+    ] {
+        let original = fs::read_to_string(path).unwrap();
+        assert_ne!(original, invalid);
+        fs::write(path, &invalid).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(path).unwrap(), invalid);
+        fs::write(path, original).unwrap();
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    if tag == "ChartOfCharacteristicTypes" {
+        for kind in ["resource", "dimension"] {
+            let other = direct_register_args(kind, &reference);
+            json_output(&root, "ru", &other, None, false);
+        }
+    }
+    for (key, value) in [("indexing", "Index"), ("fillChecking", "ShowError")] {
+        let mut changed = plan.clone();
+        changed["result"]["prepared"]["request"][key] = json!(value);
+        let rejected = json_output(&root, "en", &apply, Some(&changed), false);
+        assert_eq!(rejected["error"]["kind"], "creation_input_invalid");
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    apply_periodic_attribute(&root, &owner, &before, &plan, None);
+    let published = fs::read(&owner).unwrap();
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read(&owner).unwrap(), published);
+    assert_eq!(fs::read_to_string(file).unwrap(), target);
+    assert_eq!(fs::read_to_string(config).unwrap(), declaration);
+}
+
+fn check_reference_target_snapshot(
+    root: &TestDir,
+    file: &std::path::Path,
+    target: &str,
+    id: &str,
+    args: &[&str],
+    apply: &[&str],
+    plan: &Value,
+) {
+    let prepared = &plan["result"]["prepared"];
+    assert_eq!(
+        prepared["request"]["types"],
+        json!([{"kind":"reference","object":id}])
+    );
+    let snapshots = prepared["referenceSnapshots"].as_object().unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[id],
+        eska_project_core::project::metadata_edit::snapshot(target)
+    );
+    assert!(prepared.get("definedTypeSnapshot").is_none());
+    let mut stripped = plan.clone();
+    stripped["result"]["prepared"]["referenceSnapshots"] = json!({});
+    let rejected = json_output(root, "en", apply, Some(&stripped), false);
+    assert_eq!(rejected["error"]["kind"], "property_conflict");
+    let stale = format!("{target}<!-- stale target -->");
+    fs::write(file, &stale).unwrap();
+    let rejected = json_output(root, "en", apply, Some(plan), false);
+    assert_eq!(rejected["error"]["kind"], "property_conflict");
+    assert_eq!(fs::read_to_string(file).unwrap(), stale);
+    fs::remove_file(file).unwrap();
+    json_output(root, "ru", args, None, false);
+    json_output(root, "en", apply, Some(plan), false);
+    fs::write(file, target).unwrap();
+}
+
+#[test]
+fn periodic_attribute_catalog_references_reject_named_and_compound_types() {
+    let root = fixture();
+    declare_enum(&root);
+    declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "RecorderSubordinate",
+        "Day",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    declare_reference_members(&root, 1);
+    declare_properties_reference(
+        &root,
+        "ChartOfCharacteristicTypes",
+        "ChartsOfCharacteristicTypes",
+    );
+    for id in [
+        "document:Sale",
+        "enum:Status",
+        "chart-of-characteristic-types:Properties",
+        "defined-type:SharedReference",
+    ] {
+        let invalid =
+            direct_register_args("attribute", &["--type", "reference", "--reference", id]);
+        json_output(&root, "en", &invalid, None, false);
+    }
+    let args = direct_register_args(
+        "attribute",
+        &["--type", "reference", "--reference", "catalog:Goods"],
+    );
+    let plan = json_output(&root, "en", &args, None, true);
+    let second = direct_register_args(
+        "attribute",
+        &["--type", "reference", "--reference", "catalog:Member00"],
+    );
+    json_output(&root, "en", &second, None, true);
+    let mut input = json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"]});
+    for extra in [
+        json!({"kind":"boolean"}),
+        json!({"kind":"reference","object":"catalog:Member00"}),
+    ] {
+        input["request"]["types"] = json!([{"kind":"reference","object":"catalog:Goods"}, extra]);
+        json_output(
+            &root,
+            "ru",
+            &[
+                "add",
+                "--input",
+                "-",
+                "--dry-run",
+                "--no-input",
+                "--format",
+                "json",
+            ],
+            Some(&input),
+            false,
+        );
+    }
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+}
+
+#[test]
+fn periodic_attribute_dates_expose_only_native_fractions_and_apply_exact_plans() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    for (mode, period, main, fractions) in [
+        ("Independent", "Day", false, &["date"][..]),
+        ("Independent", "Day", true, &["date", "dateTime"][..]),
+        ("Independent", "Month", true, &["date"][..]),
+        ("Independent", "Quarter", true, &["date"][..]),
+        ("Independent", "Second", false, &["dateTime"][..]),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            false,
+            &["date", "dateTime"][..],
+        ),
+    ] {
+        let before = periodic_attribute_xml(&original, mode, period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "ru", &schema_args, None, true);
+        assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+        assert_eq!(schema["result"]["writable"], true);
+        let caps = &schema["result"]["capabilities"];
+        let choices = caps["primitiveTypes"].as_array().unwrap();
+        if period == "Quarter" {
+            assert_eq!(choices.len(), 1);
+            assert_eq!(schema["result"]["references"], json!([]));
+        }
+        let choice = choices
+            .iter()
+            .find(|choice| choice["default"]["kind"] == "date")
+            .unwrap();
+        let default = if fractions.contains(&"dateTime") {
+            "dateTime"
+        } else {
+            "date"
+        };
+        assert_eq!(
+            choice["default"],
+            json!({"kind":"date","fractions":default})
+        );
+        let offered: Vec<_> = caps["dateFractions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| {
+                for locale in ["ru-RU", "en-US"] {
+                    assert_ne!(choice["caption"][locale].as_str().unwrap(), "");
+                }
+                choice["value"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(offered, fractions);
+        let default_args = direct_register_args("attribute", &["--type", "date"]);
+        let plan = json_output(&root, "en", &default_args, None, true);
+        assert_eq!(
+            plan["result"]["prepared"]["request"]["types"],
+            json!([choice["default"]])
+        );
+        for (fraction, option, token) in [
+            ("date", "date", "Date"),
+            ("time", "time", "Time"),
+            ("dateTime", "date-time", "DateTime"),
+        ] {
+            let args =
+                direct_register_args("attribute", &["--type", "date", "--date-fractions", option]);
+            let supported = fractions.contains(&fraction);
+            let plan = json_output(&root, "ru", &args, None, supported);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            if supported {
+                assert_eq!(
+                    plan["result"]["prepared"]["request"]["types"],
+                    json!([{"kind":"date","fractions":fraction}])
+                );
+                apply_periodic_attribute(&root, &owner, &before, &plan, Some(token));
+                fs::write(&owner, &before).unwrap();
+            } else {
+                assert_eq!(plan["error"]["kind"], "creation_invalid");
+            }
+        }
+    }
+}
+
+fn apply_periodic_attribute(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    plan: &Value,
+    date_fraction: Option<&str>,
+) {
+    let prepared = &plan["result"]["prepared"];
+    let field_type = &prepared["request"]["types"][0];
+    if field_type["kind"] != "reference" {
+        assert!(prepared.get("referenceSnapshots").is_none());
+    }
+    assert!(prepared.get("definedTypeSnapshot").is_none());
+    let replay = [
+        "add",
+        "--plan",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    assert_eq!(&json_output(root, "en", &replay, Some(plan), true), plan);
+    let changes = plan["result"]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    let range = &changes[0]["range"];
+    assert_eq!(range["start"], range["end"]);
+    let start = usize::try_from(range["start"].as_u64().unwrap()).unwrap();
+    let field = changes[0]["replacement"].as_str().unwrap();
+    assert!(field.contains("<Attribute uuid="));
+    assert!(field.contains("<Name>NewValue</Name>"));
+    assert_eq!(field.matches("<v8:Type>").count(), 1);
+    if let Some(token) = date_fraction {
+        assert!(field.contains("<v8:Type>xs:dateTime</v8:Type>"));
+        assert!(field.contains(&format!("<v8:DateFractions>{token}</v8:DateFractions>")));
+    } else if field_type["kind"] == "string" {
+        assert!(field.contains("<v8:Type>xs:string</v8:Type>"));
+        assert!(field.contains("<v8:Length>120</v8:Length>"));
+        assert!(field.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
+    } else if field_type["kind"] == "reference" {
+        let token = match field_type["object"].as_str().unwrap() {
+            "document:Sale" => "DocumentRef.Sale",
+            "enum:Properties" => "EnumRef.Properties",
+            "chart-of-characteristic-types:Properties" => {
+                "ChartOfCharacteristicTypesRef.Properties"
+            }
+            other => panic!("unexpected reference {other}"),
+        };
+        assert!(field.contains(&format!("<v8:Type>cfg:{token}</v8:Type>")));
+        assert!(!field.contains("Qualifiers"));
+    } else if field_type["kind"] == "number" {
+        let number = field_type;
+        let sign = if number["nonNegative"] == true {
+            "Nonnegative"
+        } else {
+            "Any"
+        };
+        assert!(field.contains("<v8:Type>xs:decimal</v8:Type>"));
+        assert_eq!(field.matches("<v8:NumberQualifiers>").count(), 1);
+        assert!(field.contains(&format!("<v8:Digits>{}</v8:Digits>", number["digits"])));
+        assert!(field.contains(&format!(
+            "<v8:FractionDigits>{}</v8:FractionDigits>",
+            number["fractionDigits"]
+        )));
+        assert!(field.contains(&format!("<v8:AllowedSign>{sign}</v8:AllowedSign>")));
+    } else {
+        assert!(field.contains("<v8:Type>xs:boolean</v8:Type>"));
+        assert!(!field.contains("Qualifiers"));
+    }
+    assert!(field.contains("<Indexing>DontIndex</Indexing>"));
+    assert!(field.contains("<FillChecking>DontCheck</FillChecking>"));
+    assert!(!field.contains("TypeSet"));
+    let mut expected = before.to_owned();
+    expected.insert_str(start, field);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let applied = json_output(root, "en", &apply, Some(plan), true);
+    assert_eq!(applied["result"]["uuid"], prepared["identity"]["uuid"]);
+    assert_eq!(
+        applied["result"]["snapshot"],
+        prepared["expectedOutputSnapshot"]
+    );
+    assert_eq!(fs::read_to_string(owner).unwrap(), expected);
+}
+
+#[test]
+fn periodic_attribute_dates_reject_unverified_profiles_and_changed_sources() {
+    let root = fixture();
+    declare_shared_reference_type(&root, "CatalogRef.Goods");
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    let args = direct_register_args("attribute", &["--type", "date", "--date-fractions", "date"]);
+    let before = periodic_attribute_xml(&original, "Independent", "Day", [false; 3]);
+    fs::write(&owner, &before).unwrap();
+    let plan = json_output(&root, "en", &args, None, true);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for xml in unverified_date_owners(&original, &before) {
+        fs::write(&owner, &xml).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), xml);
+    }
+    let stale = format!("{before}<!-- stale -->");
+    fs::write(&owner, &stale).unwrap();
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), stale);
+    fs::write(&owner, &before).unwrap();
+    fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
+    json_output(&root, "en", &args, None, false);
+    json_output(&root, "ru", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    fs::write(&config, &configuration).unwrap();
+    let named = direct_register_args(
+        "attribute",
+        &[
+            "--type",
+            "reference",
+            "--reference",
+            "defined-type:SharedReference",
+        ],
+    );
+    json_output(&root, "en", &named, None, false);
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let mut request = json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"]});
+    json_output(&root, "en", &preview, Some(&request), true);
+    for types in [
+        json!([{"kind":"date","fractions":"date"},{"kind":"string","length":0,"fixed":false}]),
+        json!([{"kind":"date","fractions":"time"}]),
+        json!([{"kind":"date"}]),
+    ] {
+        request["request"]["types"] = types;
+        json_output(&root, "ru", &preview, Some(&request), false);
+    }
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+}
+
+fn unverified_date_owners(original: &str, before: &str) -> Vec<String> {
+    let mut invalid = Vec::new();
+    for (mode, period, main) in [
+        ("Independent", "Month", false),
+        ("Independent", "Quarter", false),
+        ("Independent", "Year", false),
+        ("Independent", "Year", true),
+        ("Independent", "Second", true),
+        ("Independent", "RecorderPosition", false),
+        ("RecorderSubordinate", "Day", false),
+        ("RecorderSubordinate", "Month", false),
+        ("RecorderSubordinate", "Quarter", false),
+        ("RecorderSubordinate", "Second", false),
+        ("RecorderSubordinate", "Nonperiodical", false),
+        ("RecorderSubordinate", "RecorderPosition", true),
+    ] {
+        invalid.push(periodic_attribute_xml(
+            original,
+            mode,
+            period,
+            [main, false, false],
+        ));
+    }
+    invalid.extend(invalid_periodic_attribute_owners(before));
+    invalid
+}
+
+fn invalid_periodic_attribute_owners(before: &str) -> Vec<String> {
+    let mut invalid = vec![before.replace("2.20", "2.22")];
+    for marker in [
+        "<ObjectBelonging>Adopted</ObjectBelonging>",
+        "<ExtendedConfigurationObject/>",
+    ] {
+        invalid.push(before.replacen("</Properties>", &format!("{marker}</Properties>"), 1));
+    }
+    for (flag, value) in [
+        ("WriteMode", "Independent"),
+        ("InformationRegisterPeriodicity", "Day"),
+        (
+            "MainFilterOnPeriod",
+            if before.contains("<MainFilterOnPeriod>true</MainFilterOnPeriod>") {
+                "true"
+            } else {
+                "false"
+            },
+        ),
+        ("EnableTotalsSliceFirst", "false"),
+        ("EnableTotalsSliceLast", "false"),
+    ] {
+        let element = format!("<{flag}>{value}</{flag}>");
+        assert!(before.contains(&element));
+        for replacement in [
+            String::new(),
+            element.repeat(2),
+            format!("<{flag}>invalid</{flag}>"),
+        ] {
+            invalid.push(before.replace(&element, &replacement));
+        }
+        if flag.starts_with("EnableTotals") {
+            invalid.push(before.replace(&element, &format!("<{flag}>true</{flag}>")));
+        }
+    }
+    invalid
+}
+
+#[test]
+fn periodic_attribute_scalar_human_preview_uses_the_owner_default_in_both_locales() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    for (period, kind, ru, en) in [
+        ("Quarter", "date", "Дата (Дата)", "Date (Date)"),
+        ("Day", "boolean", "Булево", "Boolean"),
+        (
+            "Month",
+            "number",
+            "Число (5, 2, Неотрицательный)",
+            "Number (5, 2, Nonnegative)",
+        ),
+    ] {
+        let before = periodic_attribute_xml(&original, "Independent", period, [true, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let args = [
+            "add",
+            "attribute",
+            "--owner",
+            "information-register:Codes",
+            "--name",
+            "NewValue",
+            "--type",
+            kind,
+            "--dry-run",
+            "--no-input",
+        ];
+        for (lang, caption) in [("ru", ru), ("en", en)] {
+            let result = output(&root, lang, &args, None);
+            assert_eq!(result.status.code(), Some(0));
+            assert_eq!(result.stderr, [] as [u8; 0]);
+            assert!(String::from_utf8(result.stdout).unwrap().contains(caption));
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn periodic_attribute_booleans_offer_only_verified_profiles_and_apply_exact_plans() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    let args = direct_register_args("attribute", &["--type", "boolean"]);
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for &(mode, period, main, supported, _) in periodic_sample::SCALARS {
+        let before = periodic_attribute_xml(&original, mode, period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "ru", &schema_args, None, true);
+        assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+        let all = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--all-kinds",
+            ],
+            None,
+            true,
+        );
+        periodic_sample::assert_all_kinds(&schema["result"], &all["result"]);
+        let choices = schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap();
+        let choice = choices
+            .iter()
+            .find(|choice| choice["default"]["kind"] == "boolean");
+        assert_eq!(choice.is_some(), supported, "{mode} {period} main={main}");
+        let plan = json_output(&root, "ru", &args, None, supported);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        let Some(choice) = choice else {
+            assert_eq!(plan["error"]["details"]["reason"], "unsupported_type");
+            continue;
+        };
+        assert_eq!(schema["result"]["writable"], true);
+        assert_eq!(choice["default"], json!({"kind":"boolean"}));
+        for locale in ["ru-RU", "en-US"] {
+            assert_ne!(choice["caption"][locale].as_str().unwrap(), "");
+        }
+        assert_eq!(
+            plan["result"]["prepared"]["request"]["types"],
+            json!([{"kind":"boolean"}])
+        );
+        let mut altered = plan.clone();
+        altered["result"]["prepared"]["request"]["name"] = json!("Altered");
+        json_output(&root, "en", &apply, Some(&altered), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        let stale = format!("{before}<!-- stale -->");
+        fs::write(&owner, &stale).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), stale);
+        fs::write(&owner, &before).unwrap();
+        fs::write(&config, configuration.replace("2.20", "2.22")).unwrap();
+        json_output(&root, "en", &args, None, false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(&config, &configuration).unwrap();
+        apply_periodic_attribute(&root, &owner, &before, &plan, None);
+    }
+}
+
+#[test]
+fn periodic_attribute_booleans_reject_malformed_flags_and_compound_requests() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Day",
+        [false; 3],
+    );
+    let args = direct_register_args("attribute", &["--type", "boolean"]);
+    fs::write(&owner, &before).unwrap();
+    let plan = json_output(&root, "en", &args, None, true);
+    let mut request = json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"]});
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    json_output(&root, "en", &preview, Some(&request), true);
+    for types in [
+        json!([{"kind":"boolean"},{"kind":"string","length":0,"fixed":false}]),
+        json!([{"kind":"boolean"},{"kind":"boolean"}]),
+        json!([{"kind":"boolean","length":1}]),
+    ] {
+        request["request"]["types"] = types;
+        json_output(&root, "ru", &preview, Some(&request), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    for xml in invalid_periodic_attribute_owners(&before) {
+        fs::write(&owner, &xml).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), xml);
+    }
+}
+
+fn assert_periodic_number_choices(caps: &Value, tuples: &[(u32, u32, bool)]) -> Value {
+    let choices: Vec<_> = caps["primitiveTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|choice| choice["default"]["kind"] == "number")
+        .collect();
+    assert_eq!(choices.len(), 1);
+    let qualifiers: Vec<_> = tuples
+        .iter()
+        .map(|&(digits, scale, sign)| {
+            json!({"digits":digits,"fractionDigits":scale,"nonNegative":sign})
+        })
+        .collect();
+    assert_eq!(caps["numberQualifiers"], json!(qualifiers));
+    let signs: Vec<_> = caps["allowedSign"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["value"].as_bool().unwrap())
+        .collect();
+    let expected_signs: Vec<_> = [false, true]
+        .into_iter()
+        .filter(|sign| tuples.iter().any(|q| q.2 == *sign))
+        .collect();
+    assert_eq!(signs, expected_signs);
+    assert_eq!(
+        caps["limits"]["numberDigitsMin"],
+        tuples.iter().map(|q| q.0).min().unwrap()
+    );
+    assert_eq!(
+        caps["limits"]["numberDigitsMax"],
+        tuples.iter().map(|q| q.0).max().unwrap()
+    );
+    let mut default = qualifiers[0].clone();
+    default["kind"] = json!("number");
+    assert_eq!(choices[0]["default"], default);
+    default
+}
+
+#[test]
+fn periodic_attribute_numbers_offer_exact_qualifiers_and_apply_reviewed_bytes() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "attribute",
+    ];
+    for &(mode, period, main, _, tuples) in periodic_sample::SCALARS {
+        if tuples.is_empty() {
+            continue;
+        }
+        let before = periodic_attribute_xml(&original, mode, period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "ru", &schema_args, None, true);
+        assert_eq!(schema, json_output(&root, "en", &schema_args, None, true));
+        let caps = &schema["result"]["capabilities"];
+        let default = assert_periodic_number_choices(caps, tuples);
+        if mode == "RecorderSubordinate" {
+            let (digits, fraction, _) = periodic_sample::INVALID_NUMBER_TUPLE;
+            let digits = digits.to_string();
+            let fraction = fraction.to_string();
+            let invalid = direct_register_args(
+                "attribute",
+                &[
+                    "--type",
+                    "number",
+                    "--digits",
+                    &digits,
+                    "--fraction-digits",
+                    &fraction,
+                ],
+            );
+            let error = json_output(&root, "en", &invalid, None, false);
+            assert_eq!(error["error"]["details"]["reason"], "number_qualifiers");
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        let args = direct_register_args("attribute", &["--type", "number"]);
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(
+            plan["result"]["prepared"]["request"]["types"],
+            json!([default])
+        );
+        for &(digits, fraction, nonnegative) in tuples {
+            let digits_text = digits.to_string();
+            let fraction_text = fraction.to_string();
+            let mut options = vec![
+                "--type",
+                "number",
+                "--digits",
+                &digits_text,
+                "--fraction-digits",
+                &fraction_text,
+            ];
+            if nonnegative {
+                options.push("--nonnegative");
+            }
+            let args = direct_register_args("attribute", &options);
+            let plan = json_output(&root, "ru", &args, None, true);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            assert_eq!(
+                plan["result"]["prepared"]["request"]["types"],
+                json!([{"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":nonnegative}])
+            );
+            apply_periodic_attribute(&root, &owner, &before, &plan, None);
+            fs::write(&owner, &before).unwrap();
+        }
+    }
+}
+
+#[test]
+fn periodic_attribute_numbers_reject_unverified_qualifiers_and_changed_plans() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let args = direct_register_args("attribute", &["--type", "number"]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let month = periodic_attribute_xml(&original, "Independent", "Month", [true, false, false]);
+    fs::write(&owner, &month).unwrap();
+    let plan = json_output(&root, "ru", &args, None, true);
+    let mut request = json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"]});
+    request["request"]["types"][0]["nonNegative"] = json!(false);
+    for lang in ["ru", "en"] {
+        let error = json_output(&root, lang, &preview, Some(&request), false);
+        assert_eq!(error["error"]["kind"], "creation_invalid");
+        assert_eq!(
+            error["error"]["details"],
+            json!({"field":"types","reason":"number_qualifiers"})
+        );
+    }
+    assert_eq!(fs::read_to_string(&owner).unwrap(), month);
+    let before = periodic_attribute_xml(&original, "Independent", "Day", [true, false, false]);
+    fs::write(&owner, &before).unwrap();
+    let plan = json_output(&root, "en", &args, None, true);
+    let mut altered = plan.clone();
+    altered["result"]["prepared"]["request"]["types"][0]["digits"] = json!(15);
+    json_output(&root, "ru", &apply, Some(&altered), false);
+    for (key, value) in [("indexing", "Index"), ("fillChecking", "ShowError")] {
+        let mut altered = plan.clone();
+        altered["result"]["prepared"]["request"][key] = json!(value);
+        let error = json_output(&root, "en", &apply, Some(&altered), false);
+        assert_eq!(
+            error["error"]["details"]["reason"],
+            "invalid_prepared_request"
+        );
+    }
+    let mut mixed = json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"]});
+    mixed["request"]["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"boolean"}));
+    json_output(&root, "en", &preview, Some(&mixed), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    let stale = format!("{before}<!-- stale -->");
+    fs::write(&owner, &stale).unwrap();
+    json_output(&root, "en", &apply, Some(&plan), false);
+    assert_eq!(fs::read_to_string(&owner).unwrap(), stale);
+    fs::write(&owner, &before).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let configuration = fs::read_to_string(&config).unwrap();
+    for changed in [
+        configuration.replace("2.20", "2.22"),
+        configuration.replace(
+            "</Properties>",
+            "<ExtendedConfigurationObject/></Properties>",
+        ),
+    ] {
+        fs::write(&config, &changed).unwrap();
+        json_output(&root, "en", &args, None, false);
+        json_output(&root, "ru", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        assert_eq!(fs::read_to_string(&config).unwrap(), changed);
+    }
+    fs::write(&config, configuration).unwrap();
+    for xml in invalid_periodic_attribute_owners(&before) {
+        fs::write(&owner, &xml).unwrap();
+        json_output(&root, "ru", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), xml);
+    }
+}
+
+#[test]
+fn periodic_attribute_enum_references_apply_only_exact_verified_profiles() {
+    for (mode, period, flags, allowed) in [
+        ("Independent", "Second", [false, false, false], true),
+        ("Independent", "Day", [true, false, false], true),
+        ("Independent", "Month", [true, false, false], true),
+        ("Independent", "Day", [false, false, false], true),
+        ("Independent", "Month", [false, false, false], false),
+        ("Independent", "Second", [true, false, false], false),
+        ("Independent", "Quarter", [true, false, false], false),
+        ("Independent", "Year", [true, false, false], false),
+        ("Independent", "Second", [false, true, false], false),
+        ("Independent", "Second", [false, false, true], false),
+        (
+            "RecorderSubordinate",
+            "RecorderPosition",
+            [false, false, false],
+            false,
+        ),
+    ] {
+        let root = fixture();
+        let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+        let before =
+            periodic_attribute_xml(&fs::read_to_string(&owner).unwrap(), mode, period, flags);
+        fs::write(&owner, &before).unwrap();
+        declare_properties_reference(&root, "Enum", "Enums");
+        let args = direct_register_args(
+            "attribute",
+            &["--type", "reference", "--reference", "enum:Properties"],
+        );
+        let plan = json_output(&root, "ru", &args, None, allowed);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        if allowed {
+            assert_eq!(
+                plan["result"]["prepared"]["request"]["types"],
+                json!([{"kind":"reference","object":"enum:Properties"}])
+            );
+            apply_periodic_attribute(&root, &owner, &before, &plan, None);
+        }
+    }
+}
+
+#[test]
+fn periodic_attribute_enum_reference_respects_readonly_owner_after_preview() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    declare_properties_reference(&root, "Enum", "Enums");
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Day",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let args = direct_register_args(
+        "attribute",
+        &["--type", "reference", "--reference", "enum:Properties"],
+    );
+    let plan = json_output(&root, "en", &args, None, true);
+    let permissions = fs::metadata(&owner).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&owner, readonly).unwrap();
+    let schema = json_output(
+        &root,
+        "ru",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            "attribute",
+            "--format",
+            "json",
+        ],
+        None,
+        true,
+    );
+    assert_eq!(schema["result"]["writable"], false);
+    assert_eq!(schema["result"]["references"], json!([]));
+    json_output(&root, "en", &args, None, false);
+    json_output(
+        &root,
+        "ru",
+        &["add", "--plan", "-", "--no-input", "--format", "json"],
+        Some(&plan),
+        false,
+    );
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    fs::set_permissions(&owner, permissions).unwrap();
+}
+
+#[test]
+fn direct_enum_attribute_exposes_indexing_immediately_in_both_locales() {
+    for locale in ["ru", "en"] {
+        let root = fixture();
+        declare_enum(&root);
+        let owner = root.0.join("src/Documents/Sale.xml");
+        let before = fs::read_to_string(&owner).unwrap();
+        let args = [
+            "add",
+            "attribute",
+            "--owner",
+            "document:Sale",
+            "--name",
+            "NewField",
+            "--type",
+            "reference",
+            "--reference",
+            "enum:Status",
+            "--dry-run",
+            "--no-input",
+            "--format",
+            "json",
+        ];
+        let plan = json_output(&root, locale, &args, None, true);
+        let insertion = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert!(insertion.contains("<v8:Type>cfg:EnumRef.Status</v8:Type>"));
+        assert_eq!(
+            insertion.matches("<Indexing>DontIndex</Indexing>").count(),
+            1
+        );
+        assert!(insertion.find("</FillChecking>").unwrap() < insertion.find("<Indexing>").unwrap());
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        json_output(
+            &root,
+            locale,
+            &["add", "--plan", "-", "--no-input", "--format", "json"],
+            Some(&plan),
+            true,
+        );
+        let created = fs::read_to_string(&owner).unwrap();
+        let view = json_output(
+            &root,
+            locale,
+            &[
+                "inspect",
+                "--object",
+                "document:Sale/attribute:NewField",
+                "--format",
+                "json",
+            ],
+            None,
+            true,
+        );
+        let editing = &view["result"]["editing"];
+        let field = editing["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["schema"]["domain"] == "Indexing")
+            .unwrap();
+        assert_eq!(field["value"], "DontIndex");
+        assert_eq!(
+            field["discovery"]["values"],
+            json!(["DontIndex", "Index", "IndexWithAdditionalOrder"])
+        );
+        let request = json!({"schemaVersion":1,"objectId":"document:Sale/attribute:NewField",
+            "snapshot":editing["snapshot"],"path":field["path"],"change":{"kind":"text","value":"Index"}});
+        let preview = json_output(
+            &root,
+            locale,
+            &["check", "-", "--format", "json"],
+            Some(&request),
+            true,
+        );
+        assert_eq!(preview["result"]["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), created);
+        json_output(
+            &root,
+            locale,
+            &["apply", "-", "--format", "json"],
+            Some(&request),
+            true,
+        );
+        assert_eq!(
+            fs::read_to_string(&owner).unwrap(),
+            created.replace(
+                "<Indexing>DontIndex</Indexing>",
+                "<Indexing>Index</Indexing>"
+            )
+        );
     }
 }

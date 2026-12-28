@@ -2,9 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::Args;
-
-use crate::localization::Localizer;
+use clap::{Args, ValueEnum};
 
 #[derive(Clone, Debug, Args)]
 pub struct AuthoringInput {
@@ -94,8 +92,62 @@ pub struct ObjectSchemaArgs {
 pub struct FormSchemaArgs {
     #[arg(long)]
     pub form: String,
+    #[arg(long, value_enum)]
+    pub section: Option<FormSchemaSection>,
+    #[arg(
+        long,
+        value_name = "ID",
+        conflicts_with = "section",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    pub type_owner: Option<String>,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum FormSchemaSection {
+    Nodes,
+}
+
+impl FormSchemaSection {
+    pub const PROJECTION_VERSION: u32 = 1;
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nodes => "nodes",
+        }
+    }
+
+    /// Shared by the component response and the public Tools contract.
+    #[must_use]
+    pub fn projection(self) -> serde_json::Value {
+        serde_json::json!({"version":Self::PROJECTION_VERSION,"sections":[self.as_str()]})
+    }
+
+    /// A type projection always names exactly one owner. There is no unscoped section.
+    #[must_use]
+    pub fn type_projection(owner: &str) -> serde_json::Value {
+        serde_json::json!({
+            "version":Self::PROJECTION_VERSION,"sections":["typeOptions"],"typeOwnerId":owner
+        })
+    }
+
+    /// Bind the complete returned key sequence to the selected logical ID.
+    #[must_use]
+    pub fn matches_type_owner(choices: &[serde_json::Value], owner: &str) -> bool {
+        use eska_project_core::project::{
+            metadata_form_edit::FormTypesSchema, metadata_model::PropertyKey,
+        };
+        use serde::Deserialize;
+
+        choices
+            .iter()
+            .map(|choice| PropertyKey::deserialize(&choice["key"]))
+            .collect::<Result<Vec<_>, _>>()
+            .is_ok_and(|keys| FormTypesSchema::matches_keys(owner, &keys))
+    }
 }
 
 #[derive(Debug, Args)]
@@ -112,42 +164,4 @@ pub struct MetadataListArgs {
     pub after: Option<String>,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
-}
-
-pub(super) fn localize(mut command: clap::Command, locale: &Localizer) -> clap::Command {
-    for name in [
-        "create",
-        "create-module",
-        "copy",
-        "delete",
-        "object-schema",
-        "form-schema",
-        "form-edit",
-        "list",
-    ] {
-        command = command.mut_subcommand(name, |mut command| {
-            command = command.about(locale.text(&format!("metadata-authoring-{name}-about")));
-            let fields: Vec<_> = command
-                .get_arguments()
-                .map(|arg| arg.get_id().as_str().to_owned())
-                .collect();
-            for field in fields {
-                let key = match field.as_str() {
-                    "help" => "cli-help".to_owned(),
-                    "name" => "metadata-create-name-help".to_owned(),
-                    "input" => "metadata-create-input-help".to_owned(),
-                    "plan" => "metadata-create-plan-help".to_owned(),
-                    "dry_run" => "metadata-create-dry-run-help".to_owned(),
-                    "no_input" => "metadata-create-no-input-help".to_owned(),
-                    "object" => "metadata-object-help".to_owned(),
-                    "project" => "metadata-project-help".to_owned(),
-                    "format" => "metadata-format-help".to_owned(),
-                    _ => format!("metadata-authoring-{}-help", field.replace('_', "-")),
-                };
-                command = command.mut_arg(&field, |arg| arg.help(locale.text(&key)));
-            }
-            command
-        });
-    }
-    command
 }

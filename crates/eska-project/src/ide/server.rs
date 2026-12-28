@@ -245,6 +245,9 @@ impl Server {
         if self.client_minor >= 115 {
             capabilities["styleColorOverride"] = json!(self.property_editing);
         }
+        if self.client_minor >= super::REGISTER_FIELD_DISCOVERY_MINOR {
+            capabilities["registerFieldDiscovery"] = json!(true);
+        }
         if self.client_minor >= 131 {
             capabilities["definedDimensionCreation"] = json!(self.property_editing);
         }

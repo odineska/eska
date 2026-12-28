@@ -37,6 +37,12 @@ mod language;
 #[path = "server/forms.rs"]
 mod forms;
 
+#[path = "server/accumulation_attribute.rs"]
+mod accumulation_attribute;
+#[path = "server/accumulation_dimension.rs"]
+mod accumulation_dimension;
+#[path = "server/accumulation_resource.rs"]
+mod accumulation_resource;
 #[path = "server/binary_template_import.rs"]
 mod binary_template_import;
 #[path = "server/choice_link_rows.rs"]
@@ -49,6 +55,8 @@ mod form_choice_link_source;
 mod named_dimension;
 #[path = "server/picture_import.rs"]
 mod picture_import;
+#[path = "server/property_discovery.rs"]
+mod property_discovery;
 #[path = "server/spreadsheet_template_import.rs"]
 mod spreadsheet_template_import;
 #[path = "server/text_template_import.rs"]
@@ -73,7 +81,24 @@ impl Client {
 
     /// Each server owns its environment; catalog tests never change the test runner's globals.
     fn with_config(root: &Path, locale: &str, config: Option<&Path>) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_eska-project"));
+        Self::launch(
+            root,
+            locale,
+            config,
+            Path::new(env!("CARGO_BIN_EXE_eska-project")),
+            None,
+        )
+    }
+
+    /// Compatibility tests can compare the original UTF-8 bodies before JSON decoding.
+    fn launch(
+        root: &Path,
+        locale: &str,
+        config: Option<&Path>,
+        executable: &Path,
+        raw: Option<mpsc::Sender<Vec<u8>>>,
+    ) -> Self {
+        let mut command = Command::new(executable);
         if let Some(config) = config {
             command.env("ESKA_CONFIG_DIR", config);
         }
@@ -108,6 +133,9 @@ impl Client {
                 assert_eq!(separator, *b"\r\n");
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
+                if let Some(raw) = &raw {
+                    raw.send(body.clone()).unwrap();
+                }
                 if send.send(serde_json::from_slice(&body).unwrap()).is_err() {
                     return;
                 }
@@ -340,3 +368,6 @@ mod external_html_template;
 
 #[path = "server/style_color.rs"]
 mod style_color;
+
+#[path = "server/xml_context.rs"]
+mod xml_context;

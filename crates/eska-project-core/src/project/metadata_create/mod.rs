@@ -16,7 +16,7 @@ use super::{
 };
 
 pub(crate) use identities::allocate_uuid;
-pub(crate) use schema::{CORE, MD, XS};
+pub(crate) use schema::{CORE, MD, XS, accumulation_controls};
 pub use schema::{capabilities, kinds_for_owner, supported_owner_kinds};
 pub(crate) use xml::plan;
 
@@ -51,6 +51,18 @@ pub enum DateFractions {
     Time,
     #[default]
     DateTime,
+}
+
+impl DateFractions {
+    /// Designer XML and platform captions use the same spelling.
+    #[must_use]
+    pub const fn designer_token(self) -> &'static str {
+        match self {
+            Self::Date => "Date",
+            Self::Time => "Time",
+            Self::DateTime => "DateTime",
+        }
+    }
 }
 
 pub use wire_type::CreateType;
@@ -151,7 +163,10 @@ pub struct PreparedCreate {
     pub defined_type_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_type_target_snapshot: Option<String>,
-    /// Direct references and members of composite named types, keyed by exact logical identities.
+    /// A reviewed accumulation reference field may only be applied in the same source tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_snapshot: Option<String>,
+    /// Direct references, composite members and reviewed profile dependencies by logical ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reference_snapshots: BTreeMap<ObjectId, String>,
 }
@@ -164,9 +179,17 @@ pub struct CreationPlan {
     pub path: PathBuf,
     pub(crate) edit: EditPlan,
     pub(crate) reference_sources: Vec<(PathBuf, String)>,
+    pub(crate) qualified_root: Option<(PathBuf, String)>,
 }
 
 impl CreationPlan {
+    /// True only for a single string or number in the live, writable ordinary
+    /// attribute profile. This fact is recomputed and never trusted from a saved plan.
+    #[must_use]
+    pub const fn is_qualified_attribute(&self) -> bool {
+        self.qualified_root.is_some()
+    }
+
     /// Expose the backend-computed descriptor for an exact preview.
     #[must_use]
     pub fn output(&self) -> &str {
@@ -207,6 +230,14 @@ pub struct CreationReference {
     pub key: PropertyKey,
 }
 
+impl CreationReference {
+    /// A definition occupies the entire type selection, even when it contains several members.
+    #[must_use]
+    pub const fn single_only(&self) -> bool {
+        matches!(self.kind, MetadataKind::DefinedType)
+    }
+}
+
 /// Configuration languages remain independent of the CLI/UI language.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,6 +260,25 @@ pub struct CreationLimits {
     pub number_digits_max: u8,
 }
 
+/// A verified combination. Precision, scale and sign cannot be selected independently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberQualifiers {
+    pub digits: u8,
+    pub fraction_digits: u8,
+    pub non_negative: bool,
+}
+
+impl From<NumberQualifiers> for CreateType {
+    fn from(value: NumberQualifiers) -> Self {
+        Self::Number {
+            digits: value.digits,
+            fraction_digits: value.fraction_digits,
+            non_negative: value.non_negative,
+        }
+    }
+}
+
 /// Verified homogeneous direct reference combinations for the current owner.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,6 +295,12 @@ pub struct CreationCapabilities {
     pub owner_kinds: Vec<MetadataKind>,
     pub kinds: Vec<CreationKind>,
     pub primitive_types: Vec<CreationTypeChoice>,
+    /// Qualifiers for the date choice. The wire format also includes localized captions.
+    #[serde(skip)]
+    pub date_fractions: &'static [DateFractions],
+    /// When present, these are the only allowed number choices, in default-first order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub number_qualifiers: Vec<NumberQualifiers>,
     /// Whether fixed-length strings are verified for this owner profile.
     pub string_fixed_supported: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -265,10 +321,35 @@ pub struct CreationSchema {
     pub languages: Vec<CreationLanguage>,
 }
 
+/// Register field discovery shares one owner snapshot across all choices.
+#[derive(Debug)]
+pub struct RegisterCreationSchema {
+    pub owner: ObjectId,
+    pub snapshot: String,
+    pub languages: Vec<CreationLanguage>,
+    pub fields: Vec<RegisterFieldSchema>,
+}
+
+impl RegisterCreationSchema {
+    /// Omitted kind on the single-schema endpoint preserves the legacy resource selection.
+    pub const DEFAULT_KIND: CreationKind = CreationKind::Resource;
+}
+
+/// Type constraints and access belong to one kind, even for the same register.
+#[derive(Debug)]
+pub struct RegisterFieldSchema {
+    pub kind: CreationKind,
+    pub writable: bool,
+    pub capabilities: CreationCapabilities,
+    pub references: Vec<CreationReference>,
+}
+
 /// Domain failures keep client presentation and human localization outside the core.
 #[derive(Debug)]
 pub enum CreationError {
     Workspace(Box<WorkspaceError>),
+    /// The caller rejected the freshly reconstructed plan before publication.
+    ReviewMismatch,
     /// Bytes have been committed; callers must inspect rather than repeat creation.
     Committed(Box<WorkspaceError>),
     Edit(EditError),

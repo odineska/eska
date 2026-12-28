@@ -5,7 +5,7 @@ use std::fmt::Write;
 use roxmltree::Node;
 
 use super::{
-    EditError, EditPlan, Replacement, patch,
+    DocumentFailure, EditError, EditPlan, PropertyDiagnostic, Replacement, patch,
     schema::{CORE, MD, XS},
 };
 use crate::project::metadata_model::PropertyKey;
@@ -139,22 +139,26 @@ pub(super) fn replace(
     input: &str,
     node: Node<'_, '_>,
     target: &PropertyKey,
-) -> Result<EditPlan, EditError> {
+) -> Result<EditPlan, DocumentFailure> {
     let current = key(node)
         .filter(supported)
         .ok_or(EditError::UnsupportedValue)?;
     if !supported(target) {
-        return Err(EditError::InvalidValue);
+        return Err(DocumentFailure::Diagnosed(
+            PropertyDiagnostic::UnsupportedTypeKey,
+        ));
     }
     if &current == target {
-        return patch::replacements_plan(input, Vec::new());
+        return patch::replacements_plan(input, Vec::new()).map_err(Into::into);
     }
     let parent = node.parent().ok_or(EditError::UnsupportedValue)?;
     let children: Vec<_> = parent.children().filter(Node::is_element).collect();
     if children.iter().any(|child| {
         child != &node && child.has_tag_name((CORE, "Type")) && key(*child).as_ref() == Some(target)
     }) {
-        return Err(EditError::InvalidValue);
+        return Err(DocumentFailure::Diagnosed(
+            PropertyDiagnostic::DuplicateTypeKey,
+        ));
     }
     if children.iter().any(|child| {
         child.tag_name().namespace() != Some(CORE)
@@ -168,7 +172,7 @@ pub(super) fn replace(
                     | "BinaryDataQualifiers"
             )
     }) {
-        return Err(EditError::UnsupportedValue);
+        return Err(EditError::UnsupportedValue.into());
     }
     let (qname, declaration) = qname(node, target)?;
     let mut edits = patch::text_plan(input, node.range(), &qname)?.replacements;
@@ -186,7 +190,7 @@ pub(super) fn replace(
     }
     validate_shape(parent)?;
     qualifier_edits(input, node, target, &current, &children, &mut edits)?;
-    patch::replacements_plan(input, edits)
+    patch::replacements_plan(input, edits).map_err(Into::into)
 }
 
 /// Change dependent groups as ordered minimal replacements, retaining unrelated qualifiers.
@@ -459,7 +463,7 @@ mod tests {
     use super::*;
 
     /// Preserve the selected type item's actual XML prefix in test inputs.
-    fn plan(input: &str, namespace: &str, name: &str) -> Result<EditPlan, EditError> {
+    fn plan(input: &str, namespace: &str, name: &str) -> Result<EditPlan, DocumentFailure> {
         let document = roxmltree::Document::parse(input).expect("input");
         let node = document
             .descendants()
@@ -493,10 +497,25 @@ mod tests {
                 .output(),
             input
         );
-        assert!(
-            plan(&input, XS, "boolean").is_err(),
-            "duplicate existing type"
-        );
+        assert!(plan(&input, XS, "decimal").unwrap().is_empty());
+        assert!(matches!(
+            plan(&input, XS, "boolean"),
+            Err(DocumentFailure::Diagnosed(
+                PropertyDiagnostic::DuplicateTypeKey
+            ))
+        ));
+        for (namespace, name) in [(XS, "notANumberType"), ("urn:other", "boolean")] {
+            assert!(matches!(
+                plan(&input, namespace, name),
+                Err(DocumentFailure::Diagnosed(
+                    PropertyDiagnostic::UnsupportedTypeKey
+                ))
+            ));
+        }
+        assert!(matches!(
+            plan(&input.replace("x:decimal", "x:unknown"), XS, "unknown"),
+            Err(DocumentFailure::Other(EditError::UnsupportedValue))
+        ));
     }
 
     #[test]

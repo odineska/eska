@@ -53,6 +53,15 @@ pub(super) struct DescriptorCache {
 }
 
 impl DescriptorCache {
+    pub(super) fn shared(&self, path: &std::path::Path) -> Option<(Arc<ParsedDescriptor>, usize)> {
+        let entry = self.entries.get(path)?;
+        Some((Arc::clone(&entry.parsed), entry.bytes))
+    }
+
+    pub(super) fn peek(&self, path: &std::path::Path) -> Option<&ParsedDescriptor> {
+        self.entries.get(path).map(|entry| entry.parsed.as_ref())
+    }
+
     /// Reuse summaries from complete entries, but upgrade summary-only data for properties.
     fn get(&mut self, path: &PathBuf, mode: PropertiesMode) -> Option<Arc<ParsedDescriptor>> {
         let entry = self.entries.get_mut(path)?;
@@ -98,6 +107,46 @@ impl DescriptorCache {
 }
 
 impl ProjectSession {
+    /// Preserve load's identity and live-byte guards for a root parsed by the source opener.
+    pub(super) fn admit_opened_root(
+        &mut self,
+        parsed: ParsedDescriptor,
+        input: &str,
+    ) -> Result<Arc<ParsedDescriptor>, WorkspaceError> {
+        let id = self.source.root().id().clone();
+        let path = self.source.descriptor().to_path_buf();
+        let location = self
+            .source
+            .object_descriptor(&id)
+            .map_err(WorkspaceError::Source)?
+            .ok_or_else(|| WorkspaceError::MissingSource(NodeId::Object(id.clone())))?;
+        if location.path != path {
+            return Err(WorkspaceError::SourceChanged(path));
+        }
+        self.admit_opened_descriptor(&id, path, parsed, input, PropertiesMode::All)
+    }
+
+    pub(super) fn admit_opened_descriptor(
+        &mut self,
+        id: &ObjectId,
+        path: PathBuf,
+        parsed: ParsedDescriptor,
+        input: &str,
+        mode: PropertiesMode,
+    ) -> Result<Arc<ParsedDescriptor>, WorkspaceError> {
+        self.cache.stats.parses += 1;
+        self.cache.stats.last_parsed = Some(path.clone());
+        let hash = self.hash_descriptor(input);
+        self.admit_descriptor(path, input, hash, parsed, mode, Some(id))
+    }
+
+    fn hash_descriptor(&mut self, input: &str) -> [u8; 32] {
+        let started = std::time::Instant::now();
+        let hash = Sha256::digest(input.as_bytes()).into();
+        self.cache.stats.hash_nanos += started.elapsed().as_nanos();
+        hash
+    }
+
     /// Reuse already parsed lazy-tree data without filling the navigation cache from a full scan.
     pub(super) fn cached_support_descriptor(
         &mut self,
@@ -208,9 +257,7 @@ impl ProjectSession {
             .read_xml(&path)
             .map_err(WorkspaceError::Source)?
             .ok_or_else(|| WorkspaceError::MissingSource(NodeId::Object(owner.clone())))?;
-        let started = std::time::Instant::now();
-        let hash: [u8; 32] = Sha256::digest(input.as_bytes()).into();
-        self.cache.stats.hash_nanos += started.elapsed().as_nanos();
+        let hash = self.hash_descriptor(&input);
         if self
             .fingerprints
             .get(&path)
@@ -248,13 +295,25 @@ impl ProjectSession {
             }
             parsed
         };
+        self.admit_descriptor(path, &input, hash, parsed, mode, requested)
+    }
+
+    fn admit_descriptor(
+        &mut self,
+        path: PathBuf,
+        input: &str,
+        hash: [u8; 32],
+        parsed: ParsedDescriptor,
+        mode: PropertiesMode,
+        requested: Option<&ObjectId>,
+    ) -> Result<Arc<ParsedDescriptor>, WorkspaceError> {
         // Detect writers racing the read/parse; never admit partially superseded XML.
         if self
             .source
             .read_xml(&path)
             .map_err(WorkspaceError::Source)?
             .as_deref()
-            != Some(input.as_str())
+            != Some(input)
         {
             return Err(WorkspaceError::SourceChanged(path));
         }

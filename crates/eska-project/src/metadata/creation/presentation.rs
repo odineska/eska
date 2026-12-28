@@ -60,6 +60,21 @@ pub(in crate::metadata) fn error(error: &Value, locale: &Localizer) {
         return;
     }
     let key = match code {
+        "creation_plan_required" if error["details"]["kind"] == "attribute" => {
+            "metadata-create-attribute-plan-required"
+        }
+        "creation_plan_required" => "metadata-create-plan-required",
+        "creation_invalid" if error["details"]["reason"] == "accumulation_attribute_profile" => {
+            "metadata-create-attribute-profile"
+        }
+        "creation_invalid"
+            if error["details"]["reason"] == "accumulation_attribute_dependencies" =>
+        {
+            "metadata-create-attribute-dependencies"
+        }
+        "creation_invalid" if error["details"]["reason"] == "accumulation_attribute_reference" => {
+            "metadata-create-attribute-reference"
+        }
         "creation_cancelled" => "metadata-create-cancelled",
         "creation_terminal_required" => "metadata-create-terminal-required",
         "creation_no_owners" => "metadata-create-no-owners",
@@ -153,7 +168,7 @@ fn review_lines(
     lines
 }
 
-fn type_caption(value: &CreateType, locale: &Localizer) -> String {
+pub(super) fn type_caption(value: &CreateType, locale: &Localizer) -> String {
     let name = match value {
         CreateType::String { .. } => "string",
         CreateType::Number { .. } => "decimal",
@@ -203,7 +218,7 @@ fn type_caption(value: &CreateType, locale: &Localizer) -> String {
         ),
         CreateType::Date { fractions } => format!(
             "{caption} ({})",
-            enum_caption(locale, "DateFractions", date_token(*fractions))
+            enum_caption(locale, "DateFractions", fractions.designer_token())
         ),
         CreateType::Boolean { .. }
         | CreateType::Uuid {}
@@ -216,14 +231,6 @@ fn enum_caption(locale: &Localizer, domain: &str, value: &str) -> String {
     locale
         .enum_caption(domain, value)
         .unwrap_or_else(|| value.into())
-}
-
-const fn date_token(value: DateFractions) -> &'static str {
-    match value {
-        DateFractions::Date => "Date",
-        DateFractions::Time => "Time",
-        DateFractions::DateTime => "DateTime",
-    }
 }
 
 pub(super) fn equivalent(request: &CreateRequest, selected: Option<&str>, locale: &Localizer) {

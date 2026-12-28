@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
+use eska_presentation::arguments::project::metadata::AUTHORING_PLAN_LIMIT_BYTES;
 use eska_project_core::project::metadata_model::{MetadataKind, ObjectId, PropertyKey};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -92,7 +93,7 @@ pub(super) fn types(values: &[String]) -> Result<BTreeMap<String, Vec<PropertyKe
 }
 
 pub(super) fn plan<T: DeserializeOwned>(path: &Path, operation: &str) -> Result<T, Value> {
-    let value = read_json_limited(path, 64 * 1024 * 1024)?;
+    let value = read_json_limited(path, AUTHORING_PLAN_LIMIT_BYTES)?;
     let outer = value
         .as_object()
         .ok_or_else(|| invalid("plan", "invalid_envelope"))?;

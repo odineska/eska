@@ -1,6 +1,7 @@
 //! Generation-checked metadata queries and explicit refresh commit boundaries.
 
 use super::{
+    authoring::form_operation_minor,
     dto,
     envelope::{domain, error},
     errors, params,
@@ -16,6 +17,9 @@ use eska_project_core::project::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[cfg(test)]
+mod form_contract;
 
 /// Source mutations share write permission and late-cancellation policy across the transport.
 pub(super) fn writes(method: &str) -> bool {
@@ -179,8 +183,8 @@ impl Server {
         } else {
             metadata_request(
                 &self.labels,
-                method,
-                args,
+                (self.client_minor, self.property_editing),
+                (method, args),
                 &session.id,
                 state,
                 project,
@@ -455,26 +459,30 @@ fn required_minor(method: &str, args: &Value) -> u32 {
 }
 
 fn check_form_control_versions(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
-    for (since, flag, operation) in [
-        (127, "includeUseAlways", "setUseAlways"),
-        (129, "includeChoiceLinks", "setChoiceLinkSource"),
-        (129, "includeChoiceLinks", "removeChoiceLink"),
-        (130, "includeChoiceLinkAdds", "addChoiceLink"),
+    // Only CLI discovery advertises this field. Keep the negotiated RPC contract closed.
+    let operations = match method {
+        "metadata/previewFormEdit" => &args["request"]["operations"],
+        "metadata/applyFormEdit" => &args["prepared"]["request"]["operations"],
+        _ => &Value::Null,
+    };
+    if operations.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.get("requireExisting").is_some())
+    }) {
+        return Err(error(-32602));
+    }
+    for (flag, operation) in [
+        ("includeUseAlways", "setUseAlways"),
+        ("includeChoiceLinks", "setChoiceLinkSource"),
+        ("includeChoiceLinks", "removeChoiceLink"),
+        ("includeChoiceLinkAdds", "addChoiceLink"),
     ] {
-        if minor < since
+        if minor < form_operation_minor(operation)
             && (method == "metadata/formEditSchema" && args.get(flag).is_some()
-                || matches!(
-                    method,
-                    "metadata/previewFormEdit" | "metadata/applyFormEdit"
-                ) && [
-                    &args["request"]["operations"],
-                    &args["prepared"]["request"]["operations"],
-                ]
-                .iter()
-                .any(|ops| {
-                    ops.as_array()
-                        .is_some_and(|ops| ops.iter().any(|op| op["kind"] == operation))
-                }))
+                || operations
+                    .as_array()
+                    .is_some_and(|ops| ops.iter().any(|op| op["kind"] == operation)))
         {
             return Err(error(-32602));
         }
@@ -487,6 +495,12 @@ fn special_creation_type(value: &Value) -> bool {
 }
 
 fn check_named_creation_versions(minor: u32, method: &str, args: &Value) -> Result<(), Value> {
+    if minor < super::REGISTER_FIELD_DISCOVERY_MINOR
+        && method == "metadata/creationSchema"
+        && args.get("allKinds").is_some()
+    {
+        return Err(error(-32602));
+    }
     if minor < 133
         && matches!(method, "metadata/previewCreate" | "metadata/create")
         && [&args["request"], &args["prepared"]["request"]]
@@ -510,9 +524,10 @@ fn check_named_creation_versions(minor: u32, method: &str, args: &Value) -> Resu
     if minor < 132 {
         let register_attribute = |request: &Value| {
             request["kind"] == "attribute"
-                && request["owner"]
-                    .as_str()
-                    .is_some_and(|owner| owner.starts_with("information-register:"))
+                && request["owner"].as_str().is_some_and(|owner| {
+                    owner.starts_with("information-register:")
+                        || owner.starts_with("accumulation-register:")
+                })
         };
         if (method == "metadata/creationSchema" && register_attribute(args))
             || (matches!(method, "metadata/previewCreate" | "metadata/create")
@@ -560,22 +575,15 @@ fn check_client_version(minor: u32, method: &str, args: &Value) -> Result<(), Va
         };
         if operations.as_array().is_some_and(|items| {
             items.iter().any(|item| match item["kind"].as_str() {
-                Some(
-                    "groupElements" | "ungroupElements" | "moveElements" | "copyElements"
-                    | "pasteElements",
-                ) => minor < 58,
-                Some("addTablePart") => true,
+                Some(kind) if minor < form_operation_minor(kind) => true,
                 Some("addDefinition") => item.get("table").is_some(),
-                Some("renameAttribute") => minor < 57,
-                Some("setListConditionalAppearance") => minor < 52,
                 Some("setConditionalAppearance") => {
-                    minor < 51
-                        || minor < 52
-                            && item["rules"].as_array().is_some_and(|rules| {
-                                rules
-                                    .iter()
-                                    .any(|rule| extended_conditions(&rule["conditions"]))
-                            })
+                    minor < 52
+                        && item["rules"].as_array().is_some_and(|rules| {
+                            rules
+                                .iter()
+                                .any(|rule| extended_conditions(&rule["conditions"]))
+                        })
                 }
                 _ => false,
             })
@@ -660,45 +668,6 @@ fn table_parts_and_nested_columns_are_negotiated_for_preview_and_apply() {
     assert_eq!(current, schema);
 }
 
-fn constrain_form_operations(result: &mut Value, minor: u32) {
-    let Some(definitions) = result
-        .get_mut("requestSchemas")
-        .and_then(|value| value["form-edit"]["$defs"].as_object_mut())
-    else {
-        return;
-    };
-    if minor < 52
-        && let Value::Object(legacy) = super::authoring::form_definitions(false)
-    {
-        *definitions = legacy;
-    }
-    if let Some(items) = definitions
-        .get_mut("formOperation")
-        .and_then(|value| value["oneOf"].as_array_mut())
-    {
-        items.retain(|item| item["properties"]["kind"]["const"] != "addTablePart");
-        if let Some(definition) = items
-            .iter_mut()
-            .find(|item| item["properties"]["kind"]["const"] == "addDefinition")
-            .and_then(|item| item["properties"].as_object_mut())
-        {
-            definition.remove("table");
-        }
-    }
-    if minor >= 51 {
-        return;
-    }
-    if let Some(items) = definitions
-        .get_mut("formOperation")
-        .and_then(|value| value["oneOf"].as_array_mut())
-    {
-        items.retain(|item| item["properties"]["kind"]["const"] != "setConditionalAppearance");
-    }
-    for key in ["appearanceRule", "appearanceCondition", "appearanceValue"] {
-        definitions.remove(key);
-    }
-}
-
 fn constrain_form_appearance(result: &mut Value, minor: u32) {
     let Some(result) = result.as_object_mut() else {
         return;
@@ -731,7 +700,22 @@ fn constrain_form_appearance(result: &mut Value, minor: u32) {
     }
 }
 
-fn constrain_creation_types(result: &mut Value, minor: u32) {
+fn constrain_creation_schema(result: &mut Value, minor: u32, writable: bool) {
+    if !writable && let Some(fields) = result.as_object_mut() {
+        fields.remove("requestSchemas");
+    }
+    if !writable && result.get("availableKinds").is_some() {
+        result["availableKinds"] = json!([]);
+        if let Some(options) = result["kindOptions"].as_array_mut() {
+            for option in options {
+                option["writable"] = json!(false);
+                if let Some(fields) = option.as_object_mut() {
+                    fields.remove("requestSchemaPointer");
+                }
+            }
+        }
+    }
+
     if minor < 133
         && let Some(choices) = result
             .get_mut("capabilities")
@@ -742,9 +726,47 @@ fn constrain_creation_types(result: &mut Value, minor: u32) {
     }
 }
 
+fn constrain_form_nodes(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    const PROPERTY_REASON_MINOR: u32 = 134;
+    if minor >= PROPERTY_REASON_MINOR && writable {
+        return;
+    }
+    let nodes = match method {
+        "metadata/previewFormEdit" => result
+            .get_mut("draft")
+            .and_then(|draft| draft.get_mut("nodes")),
+        "metadata/formEditSchema" => result.get_mut("nodes"),
+        _ => None,
+    };
+    let Some(nodes) = nodes.and_then(Value::as_array_mut) else {
+        return;
+    };
+    for node in nodes.iter_mut().filter_map(Value::as_object_mut) {
+        if minor < 59 || !writable {
+            node.remove("tableParts");
+            node.remove("tablePart");
+        }
+        if minor < 58 || !writable {
+            node.remove("ungroup");
+        }
+        if let Some(fields) = node.get_mut("properties").and_then(Value::as_array_mut) {
+            for field in fields {
+                if !writable {
+                    field["writable"] = json!(false);
+                }
+                if minor < PROPERTY_REASON_MINOR
+                    && let Some(row) = field.as_object_mut()
+                {
+                    row.remove("reason");
+                }
+            }
+        }
+    }
+}
+
 fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool) {
     if method == "metadata/creationSchema" {
-        constrain_creation_types(result, minor);
+        constrain_creation_schema(result, minor, writable);
     }
     if method == "metadata/formEditSchema"
         && !writable
@@ -756,24 +778,7 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     if method == "metadata/documentFormWizard" && !writable {
         result["supported"] = json!(false);
     }
-    if minor < 59 || !writable {
-        let nodes = match method {
-            "metadata/previewFormEdit" => result
-                .get_mut("draft")
-                .and_then(|draft| draft.get_mut("nodes")),
-            "metadata/formEditSchema" => result.get_mut("nodes"),
-            _ => None,
-        };
-        if let Some(nodes) = nodes.and_then(Value::as_array_mut) {
-            for node in nodes.iter_mut().filter_map(Value::as_object_mut) {
-                node.remove("tableParts");
-                node.remove("tablePart");
-                if minor < 58 || !writable {
-                    node.remove("ungroup");
-                }
-            }
-        }
-    }
+    constrain_form_nodes(result, method, minor, writable);
     if method == "metadata/formEditSchema"
         && (minor < 59 || !writable)
         && let Some(fields) = result.as_object_mut()
@@ -788,9 +793,6 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     if minor < 52 && method == "metadata/formEditSchema" {
         constrain_form_appearance(result, minor);
     }
-    if minor < 59 && matches!(method, "metadata/formEditSchema" | "metadata/objectSchema") {
-        constrain_form_operations(result, minor);
-    }
     if method == "metadata/objectSchema"
         && (minor < 50 || !writable)
         && let Some(result) = result.as_object_mut()
@@ -802,6 +804,16 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
             .and_then(Value::as_object_mut)
         {
             schemas.remove("create-module");
+            schemas.remove("create-document-form");
+        }
+        if let Some(presets) = result
+            .get_mut("documentFormWizard")
+            .and_then(|wizard| wizard.get_mut("presets"))
+            .and_then(Value::as_array_mut)
+        {
+            for preset in presets {
+                preset["supported"] = json!(false);
+            }
         }
     }
     if !writable {
@@ -821,6 +833,14 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     if let Some(schema) = schema {
         if !writable && let Some(schema) = schema.as_object_mut() {
             schema.remove("choiceLinkList");
+            // Legacy writable describes the source, independently of this connection's opt-in.
+            if let Some(fields) = schema.get_mut("fields").and_then(Value::as_array_mut) {
+                for field in fields {
+                    if let Some(discovery) = field.get_mut("discovery") {
+                        discovery["status"] = json!("readOnly");
+                    }
+                }
+            }
         }
         if minor < 9
             && let Some(schema) = schema.as_object_mut()
@@ -834,7 +854,8 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
         {
             schema.remove("predefinedMoveAvailable");
         }
-        if minor < super::API_MINOR {
+        // The property field set is independent of subsequent error-only API additions.
+        if minor < 135 {
             super::editing::retain_legacy_fields(schema, minor);
         }
     }
@@ -843,8 +864,8 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
 /// Recovery refresh skips stale-generation checks only for the exact root node.
 fn metadata_request(
     labels: &dto::Labels,
-    method: &str,
-    args: &Value,
+    (minor, writable): (u32, bool),
+    (method, args): (&str, &Value),
     session: &str,
     state: &mut ProjectState,
     project: &mut ProjectSession,
@@ -887,10 +908,16 @@ fn metadata_request(
         | "metadata/propertyTypeChoices"
         | "metadata/propertyReferenceChoices"
         | "metadata/propertyValueChoices"
-        | "metadata/previewProperty" => super::editing::query(labels, project, method, args),
-        "metadata/updateProperty" | "metadata/undoProperty" => {
-            update_property(labels, session, state, project, method, args, events)
-        }
+        | "metadata/previewProperty" => super::editing::query(labels, project, method, args, minor),
+        "metadata/updateProperty" | "metadata/undoProperty" => update_property(
+            labels,
+            session,
+            state,
+            project,
+            (method, args),
+            minor,
+            events,
+        ),
         "metadata/xdtoTypes" => {
             let id = params::decode(&args["objectId"])?;
             let info = project.xdto_types(&id).map_err(super::editing::failure)?;
@@ -909,16 +936,18 @@ fn metadata_request(
             super::renaming::apply(labels, session, state, project, method, args, events)
         }
         "metadata/creationSchema" | "metadata/previewCreate" => {
-            super::creation::query(labels, project, method, args)
+            super::creation::query(labels, project, method, args, minor)
         }
-        "metadata/create" => super::creation::apply(session, state, project, args, events),
+        "metadata/create" => super::creation::apply(session, state, project, args, minor, events),
         "metadata/objectSchema"
         | "metadata/documentFormWizard"
         | "metadata/previewObject"
         | "metadata/formEditSchema"
         | "metadata/formEditHistory"
         | "metadata/formClipboard"
-        | "metadata/previewFormEdit" => super::authoring::query(labels, project, method, args),
+        | "metadata/previewFormEdit" => {
+            super::authoring::query(labels, project, method, args, minor, writable)
+        }
         "metadata/applyObject" | "metadata/applyFormEdit" | "metadata/replayFormEdit" => {
             super::authoring::apply(session, state, project, method, args, events)
         }
@@ -1380,8 +1409,8 @@ fn update_property(
     session: &str,
     state: &mut ProjectState,
     project: &mut ProjectSession,
-    method: &str,
-    args: &Value,
+    (method, args): (&str, &Value),
+    minor: u32,
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     if state.event == u64::MAX {
@@ -1391,34 +1420,28 @@ fn update_property(
     let generation = project.generation();
     let result = if method == "metadata/updateProperty" {
         let request: super::editing::ChangeRequest = params::decode(args)?;
-        project
-            .update_property(
-                &id,
-                &request.snapshot,
-                request.context_snapshot.as_deref(),
-                &request.path,
-                &request.change,
-            )
-            .map(
-                |refresh| eska_project_core::project::metadata_workspace::PropertyReplay {
-                    object_id: id.clone(),
-                    refresh,
-                },
-            )
+        super::editing::update(project, &request, minor).map(|refresh| {
+            eska_project_core::project::metadata_workspace::PropertyReplay {
+                object_id: id.clone(),
+                refresh,
+            }
+        })
     } else {
         let undo = match args["direction"].as_str() {
             Some("undo") => true,
             Some("redo") => false,
             _ => return Err(error(-32602)),
         };
-        project.undo_property(
-            &id,
-            args["snapshot"].as_str().ok_or_else(|| error(-32602))?,
-            args.get("contextSnapshot")
-                .map(|value| value.as_str().ok_or_else(|| error(-32602)))
-                .transpose()?,
-            undo,
-        )
+        project
+            .undo_property(
+                &id,
+                args["snapshot"].as_str().ok_or_else(|| error(-32602))?,
+                args.get("contextSnapshot")
+                    .map(|value| value.as_str().ok_or_else(|| error(-32602)))
+                    .transpose()?,
+                undo,
+            )
+            .map_err(super::editing::failure)
     };
     if project.generation() != generation {
         state.refresh = result.is_err();
@@ -1431,7 +1454,7 @@ fn update_property(
         }
         Server::progress_event(session, state, project, events);
     }
-    let replay = result.map_err(super::editing::failure)?;
+    let replay = result?;
     let mut result = edited_properties(labels, project, &replay.object_id)?;
     if id != replay.object_id {
         result["renamed"] = super::renaming::transition(&id, &replay.object_id);
@@ -1451,14 +1474,8 @@ pub(super) fn edited_properties(
             json!({"cause":failure["data"]}),
         )
     };
-    // A structural rename reopens a lazy tree; the new nested identity is not yet materialized.
-    if project.object(id).is_err() {
-        project
-            .reveal_declared_object(id)
-            .map_err(|failure| committed(errors::workspace(&failure)))?;
-    }
     let mut result = properties(labels, project, &json!({"objectId":id})).map_err(committed)?;
-    result["editing"] = super::editing::describe(labels, project, id).map_err(committed)?;
+    result["editing"] = super::editing::describe(labels, project, id, false).map_err(committed)?;
     Ok(result)
 }
 
@@ -1500,13 +1517,14 @@ fn properties(
         return Ok(json!({"properties": values, "readOnly":true, "sourceAvailable":false}));
     }
     let id: ObjectId = params::decode(&args["objectId"])?;
+    // Reading the sheet may materialize a nested ID absent from the current tree.
+    let properties = project
+        .properties(&id)
+        .map_err(|failure| errors::workspace(&failure))?;
     let owner = project
         .object(&id)
         .map_err(|failure| errors::workspace(&failure))?
         .kind;
-    let properties = project
-        .properties(&id)
-        .map_err(|failure| errors::workspace(&failure))?;
     let mut presentation = super::property_presentation::Presenter::new(labels, project, owner);
     let values: Vec<_> = properties
         .iter()

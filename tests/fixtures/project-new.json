@@ -1,0 +1,61 @@
+{
+  "description": "Create a standalone configuration scaffold in a new child directory of --project-dir. Workspace enrollment is refused before writing. Never retry automatically. On success use result.root as --project-dir and create Configuration first.",
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schema_version", "result"],
+    "properties": {
+      "schema_version": {"const": 1},
+      "result": {
+        "type": "object",
+        "required": ["root", "source", "project_type"],
+        "properties": {
+          "project_type": {"const": "configuration"},
+          "root": {"type":"object","required":["encoding","value"],"properties":{"encoding":{"enum":["utf-8","percent","utf-16-percent"]},"value":{"type":"string","minLength":1}}},
+          "source": {"type":"object","required":["encoding","value"],"properties":{"encoding":{"enum":["utf-8","percent","utf-16-percent"]},"value":{"type":"string","minLength":1}}}
+        }
+      }
+    }
+  },
+  "errorSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schema_version", "error"],
+    "properties": {
+      "schema_version": {"const": 1},
+      "error": {
+        "type": "object",
+        "required": ["kind", "details"],
+        "properties": {
+          "kind": {"type":"string","minLength":1},
+          "details": {"type":"object","properties":{"writeOutcomeUnknown":{"type":"boolean"}}}
+        },
+        "if": {"properties":{"kind":{"const":"workspace_enrollment_required"}}},
+        "then": {
+          "properties": {
+            "details": {
+              "required": ["workspaceRoot", "requestedDestination", "memberDestination"],
+              "properties": {
+                "workspaceRoot": {"type":"object","required":["encoding","value"],"properties":{"encoding":{"enum":["utf-8","percent","utf-16-percent"]},"value":{"type":"string","minLength":1}}},
+                "requestedDestination": {"type":"object","required":["encoding","value"],"properties":{"encoding":{"enum":["utf-8","percent","utf-16-percent"]},"value":{"type":"string","minLength":1}}},
+                "memberDestination": {"type":"object","required":["encoding","value"],"properties":{"encoding":{"enum":["utf-8","percent","utf-16-percent"]},"value":{"type":"string","minLength":1}}}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "outcomes": {
+    "automaticRetry": false,
+    "success": {"writeOutcome":"applied","nextAction":"refreshState"},
+    "errors": [
+      {"when":{"/error/details/writeOutcomeUnknown":true},"writeOutcome":"unknown","nextAction":"inspectState"},
+      {"when":{"/error/kind":"workspace_enrollment_required"},"writeOutcome":"rejected","nextAction":"stop"},
+      {"when":{"/error/kind":"write_flag_required"},"writeOutcome":"rejected","nextAction":"obtainApproval"}
+    ],
+    "fallback": {"writeOutcome":"unknown","nextAction":"inspectState"}
+  }
+}

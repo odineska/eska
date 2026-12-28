@@ -1,0 +1,222 @@
+use super::*;
+use crate::project::metadata_create::CreateType;
+
+fn descriptor(mode: &str, period: &str, [main, first, last]: [bool; 3]) -> String {
+    format!(
+        r#"<InformationRegister xmlns="{MD}"><Properties>
+        <WriteMode>{mode}</WriteMode>
+        <InformationRegisterPeriodicity>{period}</InformationRegisterPeriodicity>
+        <MainFilterOnPeriod>{main}</MainFilterOnPeriod>
+        <EnableTotalsSliceFirst>{first}</EnableTotalsSliceFirst>
+        <EnableTotalsSliceLast>{last}</EnableTotalsSliceLast>
+        </Properties></InformationRegister>"#
+    )
+}
+
+#[test]
+fn periodic_attribute_profiles_have_only_the_reviewed_targets_and_dates() {
+    use DateFractions::{Date, DateTime};
+    use MetadataKind::{Catalog, ChartOfCharacteristicTypes, Document, Enum};
+
+    // Native attribute controls in docs/metadata-coverage.md. Boolean and Number
+    // combinations have separate checks in defined_type.rs.
+    let independent = "Independent";
+    let recorder = "RecorderSubordinate";
+    let off = [false; 3];
+    let filter = [true, false, false];
+    let cases = [
+        (independent, "Day", off, &[Enum][..], &[Date][..]),
+        (
+            independent,
+            "Day",
+            filter,
+            &[Catalog, Enum],
+            &[Date, DateTime],
+        ),
+        (independent, "Day", [true, false, true], &[], &[]),
+        (independent, "Month", off, &[Document], &[]),
+        (independent, "Month", filter, &[Enum], &[Date]),
+        (independent, "Quarter", filter, &[], &[Date]),
+        (independent, "Second", off, &[Enum], &[DateTime]),
+        (independent, "Second", filter, &[], &[]),
+        (recorder, "Day", off, &[Catalog], &[]),
+        (recorder, "Month", off, &[Catalog], &[]),
+        (recorder, "Second", off, &[Catalog], &[]),
+        (
+            recorder,
+            "RecorderPosition",
+            off,
+            &[Catalog, ChartOfCharacteristicTypes],
+            &[Date, DateTime],
+        ),
+        (
+            recorder,
+            "RecorderPosition",
+            [false, true, false],
+            &[Catalog],
+            &[],
+        ),
+        (
+            recorder,
+            "RecorderPosition",
+            [false, false, true],
+            &[Catalog],
+            &[],
+        ),
+    ];
+    for mode in [independent, recorder] {
+        for period in [
+            "Day",
+            "Month",
+            "Quarter",
+            "Year",
+            "Second",
+            "RecorderPosition",
+        ] {
+            for flags in 0..8 {
+                let values = [flags & 4 != 0, flags & 2 != 0, flags & 1 != 0];
+                let xml = descriptor(mode, period, values);
+                let doc = roxmltree::Document::parse(&xml).unwrap();
+                let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+                let profile = owner.profile("2.20", CreationKind::Attribute, |_| true);
+                let expected = cases
+                    .iter()
+                    .find(|&&(m, p, f, ..)| (m, p, f) == (mode, period, values));
+                assert_eq!(profile.is_some(), expected.is_some(), "{xml}");
+                if let Some(&(_, _, _, targets, dates)) = expected {
+                    let profile = profile.unwrap();
+                    assert_eq!(profile.direct_reference_kinds(), targets, "{xml}");
+                    assert_eq!(profile.date_choices(), dates, "{xml}");
+                    for fractions in [Date, DateTime, DateFractions::Time] {
+                        assert_eq!(
+                            profile.supports_register_primitive(&CreateType::Date { fractions }),
+                            dates.contains(&fractions),
+                            "{xml}"
+                        );
+                    }
+                }
+                let named_only = owner.profile("2.20", CreationKind::Attribute, |own| !own);
+                assert_eq!(
+                    named_only.is_some(),
+                    (mode, period, values) == (independent, "Second", off),
+                    "{xml}"
+                );
+                assert!(
+                    owner
+                        .profile("2.22", CreationKind::Attribute, |_| true)
+                        .is_none()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn periodic_roles_keep_independent_direct_and_named_choices() {
+    use DefinedTypeProfile as Profile;
+
+    let independent = "Independent";
+    let recorder = "RecorderSubordinate";
+    let off = [false; 3];
+    for (mode, period, flags, resource, dimension) in [
+        (
+            independent,
+            "Day",
+            [true, false, true],
+            Some(Profile::DayIndependentResource220(true, false)),
+            None,
+        ),
+        (
+            independent,
+            "Second",
+            [true, false, false],
+            Some(Profile::DirectIndependentPeriodicResource220),
+            Some(Profile::SecondIndependentDimension220(true, true)),
+        ),
+        (
+            independent,
+            "Month",
+            off,
+            Some(Profile::DirectIndependentPeriodicResource220),
+            Some(Profile::DirectIndependentPeriodicDimension220),
+        ),
+        (
+            recorder,
+            "Month",
+            off,
+            Some(Profile::RecorderResource220(RecorderPeriod::Month, true)),
+            Some(Profile::DirectRecorderDimension220),
+        ),
+        (
+            recorder,
+            "Second",
+            off,
+            Some(Profile::SecondRecorderResource220(true)),
+            Some(Profile::DirectRecorderDimension220),
+        ),
+        (recorder, "Second", [true, false, false], None, None),
+        (recorder, "Year", off, None, None),
+    ] {
+        let xml = descriptor(mode, period, flags);
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+        let profile = |kind| owner.profile("2.20", kind, |_| true);
+        assert!(profile(CreationKind::Resource) == resource, "{xml}");
+        assert!(profile(CreationKind::Dimension) == dimension, "{xml}");
+    }
+}
+
+#[test]
+fn malformed_flags_never_grant_direct_access_or_erase_named_recorder_exceptions() {
+    let original = descriptor("RecorderSubordinate", "Day", [false; 3]);
+    for (index, key) in [
+        "MainFilterOnPeriod",
+        "EnableTotalsSliceFirst",
+        "EnableTotalsSliceLast",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let field = format!("<{key}>false</{key}>");
+        for (replacement, expected) in [
+            (String::new(), Flag::Missing),
+            (field.repeat(2), Flag::Duplicate),
+            (format!("<{key}>0</{key}>"), Flag::Invalid),
+            (format!("<{key} x='1'>false</{key}>"), Flag::Invalid),
+            (format!("<{key}>false<x/></{key}>"), Flag::Invalid),
+            (
+                format!("<{key} xmlns='urn:other'>false</{key}>"),
+                Flag::Missing,
+            ),
+        ] {
+            let xml = original.replace(&field, &replacement);
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+            assert_eq!(owner.flags[index], expected, "{xml}");
+            let profile = |kind| owner.profile("2.20", kind, |_| true);
+            assert!(profile(CreationKind::Attribute).is_none());
+            assert!(profile(CreationKind::Dimension).is_none());
+            assert!(matches!(
+                profile(CreationKind::Resource),
+                Some(DefinedTypeProfile::RecorderResource220(
+                    RecorderPeriod::Day,
+                    false
+                ))
+            ));
+            assert!(matches!(
+                owner.profile("2.22", CreationKind::Resource, |_| false),
+                Some(DefinedTypeProfile::DayRecorderResource222)
+            ));
+            let xml = xml.replace(">Day<", ">Nonperiodical<");
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+            assert!(matches!(
+                owner.profile("2.20", CreationKind::Dimension, |_| true),
+                Some(DefinedTypeProfile::RecorderDimension220(
+                    RecorderPeriod::Nonperiodical,
+                    false
+                ))
+            ));
+        }
+    }
+}

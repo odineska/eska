@@ -82,6 +82,8 @@ pub struct FormTypeOptionView<'a> {
 
 impl<'a> FormTypeOptionView<'a> {
     fn new(namespace: &str, name: String, owner: Option<&'a ObjectSummary>, set: bool) -> Self {
+        #[cfg(test)]
+        GENERATED_OPTIONS.set(GENERATED_OPTIONS.get() + 1);
         Self {
             key: PropertyKey {
                 namespace: Some(namespace.to_owned()),
@@ -117,9 +119,17 @@ pub fn type_options(objects: &BTreeMap<ObjectId, ObjectSummary>) -> Vec<FormType
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FULL_TYPE_CATALOGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static GENERATED_OPTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn type_option_views(
     objects: &BTreeMap<ObjectId, ObjectSummary>,
 ) -> Vec<FormTypeOptionView<'_>> {
+    #[cfg(test)]
+    FULL_TYPE_CATALOGS.set(FULL_TYPE_CATALOGS.get() + 1);
     let mut options: Vec<_> = types::PRIMITIVES
         .iter()
         .chain(BUILTINS)
@@ -142,25 +152,76 @@ pub fn type_option_views(
         let Some(group) = groups.get(&kind) else {
             continue;
         };
-        let families: Vec<_> = generated_types(kind)
-            .into_iter()
-            .filter(|(family, _)| family.starts_with(kind.designer_tag()) || set_family(family))
-            .collect();
-        if families.is_empty() {
-            continue;
-        }
-        for object in group {
-            options.extend(families.iter().map(|(family, _)| {
-                FormTypeOptionView::new(
-                    types::CFG,
-                    format!("{family}.{}", object.name),
-                    Some(*object),
-                    set_family(family),
-                )
-            }));
-        }
+        append_object_type_options(&mut options, kind, group);
     }
     options
+}
+
+/// Generate only this declared owner's families, preserving the full catalog order.
+pub fn object_type_options(object: &ObjectSummary) -> Vec<FormTypeOptionView<'static>> {
+    let mut options = Vec::new();
+    append_object_type_options(&mut options, object.kind, &[object]);
+    options
+        .into_iter()
+        .map(|option| FormTypeOptionView {
+            key: option.key,
+            metadata_kind: option.metadata_kind,
+            member: option.member,
+            // Presentation needs only the generated key and kind; do not clone the owner.
+            owner: None,
+        })
+        .collect()
+}
+
+fn append_object_type_options<'a>(
+    options: &mut Vec<FormTypeOptionView<'a>>,
+    kind: MetadataKind,
+    objects: &[&'a ObjectSummary],
+) {
+    let families = form_families(kind);
+    if families.is_empty() {
+        return;
+    }
+    for object in objects {
+        options.extend(families.iter().map(|(family, _)| {
+            FormTypeOptionView::new(
+                types::CFG,
+                format!("{family}.{}", object.name),
+                Some(*object),
+                set_family(family),
+            )
+        }));
+    }
+}
+
+fn form_families(kind: MetadataKind) -> Vec<(String, &'static str)> {
+    generated_types(kind)
+        .into_iter()
+        .filter(|(family, _)| family.starts_with(kind.designer_tag()) || set_family(family))
+        .collect()
+}
+
+impl super::FormTypesSchema {
+    /// Check a component's complete ordered key list against the same generated families.
+    /// The wire identity alone never establishes that an object exists in a project.
+    #[must_use]
+    pub fn matches_keys(owner: &str, keys: &[PropertyKey]) -> bool {
+        let Some((_, name)) = keys.first().and_then(|key| key.name.split_once('.')) else {
+            return false;
+        };
+        let Some(kind) = [MetadataKind::Catalog, MetadataKind::Document]
+            .into_iter()
+            .find(|kind| ObjectId::from_parts(None, kind.as_str(), name).as_str() == owner)
+        else {
+            return false;
+        };
+        let families = form_families(kind);
+        keys.len() == families.len()
+            && keys.iter().zip(families).all(|(key, (family, _))| {
+                key.namespace.as_deref() == Some(types::CFG)
+                    && key.name.split_once('.') == Some((family.as_str(), name))
+            })
+    }
 }
 
 fn set_family(family: &str) -> bool {
@@ -252,6 +313,54 @@ fn supported(key: &PropertyKey, set: bool) -> bool {
 #[cfg(test)]
 mod type_option_tests {
     use super::*;
+
+    #[test]
+    fn scoped_catalog_matches_full_order_without_generating_unrelated_types() {
+        let mut objects = BTreeMap::new();
+        for (kind, name) in [
+            (MetadataKind::Catalog, "Goods"),
+            (MetadataKind::Catalog, "Other"),
+            (MetadataKind::Document, "Sale"),
+        ] {
+            let id = ObjectId::from_parts(None, kind.as_str(), name);
+            objects.insert(
+                id.clone(),
+                ObjectSummary {
+                    id,
+                    kind,
+                    name: name.into(),
+                    parent: None,
+                    uuid: None,
+                    synonyms: Vec::new(),
+                },
+            );
+        }
+        FULL_TYPE_CATALOGS.set(0);
+        GENERATED_OPTIONS.set(0);
+        let full = type_option_views(&objects);
+        assert_eq!(FULL_TYPE_CATALOGS.get(), 1);
+        assert_eq!(GENERATED_OPTIONS.get(), full.len());
+        for owner in objects.values() {
+            FULL_TYPE_CATALOGS.set(0);
+            GENERATED_OPTIONS.set(0);
+            let scoped = object_type_options(owner);
+            assert_eq!(FULL_TYPE_CATALOGS.get(), 0);
+            assert_eq!(GENERATED_OPTIONS.get(), scoped.len());
+            let expected: Vec<_> = full
+                .iter()
+                .filter(|option| option.owner == Some(owner))
+                .collect();
+            assert!(!scoped.is_empty());
+            assert_eq!(scoped.len(), expected.len());
+            for (actual, expected) in scoped.iter().zip(expected) {
+                assert_eq!(actual.key, expected.key);
+                assert_eq!(actual.member, expected.member);
+                assert_eq!(actual.metadata_kind, expected.metadata_kind);
+                assert_eq!(actual.qualifier(), expected.qualifier());
+                assert!(actual.owner.is_none());
+            }
+        }
+    }
 
     #[test]
     fn borrowed_catalog_preserves_owned_api_and_owner_identity() {

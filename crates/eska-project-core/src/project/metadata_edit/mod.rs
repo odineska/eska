@@ -92,6 +92,51 @@ pub enum EditError {
     Io(io::Error),
 }
 
+/// Evidence available only at a specific rejection in the primary descriptor.
+#[derive(Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PropertyDiagnostic {
+    UnsupportedTypeKey,
+    DuplicateTypeKey,
+    /// Digest of the exact buffer compared by the planner, possibly already stale.
+    SourceSnapshotMismatch {
+        actual: String,
+    },
+}
+
+impl From<PropertyDiagnostic> for EditError {
+    fn from(reason: PropertyDiagnostic) -> Self {
+        match reason {
+            PropertyDiagnostic::UnsupportedTypeKey | PropertyDiagnostic::DuplicateTypeKey => {
+                Self::InvalidValue
+            }
+            PropertyDiagnostic::SourceSnapshotMismatch { .. } => Self::Conflict,
+        }
+    }
+}
+
+/// Structural callers keep the ordinary error, without attributing it to a property request.
+#[derive(Debug)]
+pub(crate) enum DocumentFailure {
+    Other(EditError),
+    Diagnosed(PropertyDiagnostic),
+}
+
+impl From<EditError> for DocumentFailure {
+    fn from(error: EditError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<DocumentFailure> for EditError {
+    fn from(failure: DocumentFailure) -> Self {
+        match failure {
+            DocumentFailure::Other(error) => error,
+            DocumentFailure::Diagnosed(reason) => reason.into(),
+        }
+    }
+}
+
 /// Identify the exact source bytes, including BOM and line endings.
 #[must_use]
 pub fn snapshot(input: &str) -> String {
@@ -296,18 +341,37 @@ pub(crate) enum EditingProfile {
     V851,
     V854,
 }
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ProfileOrigin {
+    #[default]
+    Unavailable,
+    Configured,
+    FallbackMissing,
+    FallbackUnknown,
+}
+
 impl EditingProfile {
     pub(crate) fn for_platform(version: Option<&crate::project::build::PlatformVersion>) -> Self {
+        Self::selection(version).0
+    }
+
+    pub(crate) fn selection(
+        version: Option<&crate::project::build::PlatformVersion>,
+    ) -> (Self, ProfileOrigin) {
         match version.map(crate::project::build::PlatformVersion::series_components) {
-            Some([8, 5, 1]) => Self::V851,
-            Some([8, 5, 4]) => Self::V854,
-            _ => Self::Base,
+            Some([8, 3, 27]) => (Self::Base, ProfileOrigin::Configured),
+            Some([8, 5, 1]) => (Self::V851, ProfileOrigin::Configured),
+            Some([8, 5, 4]) => (Self::V854, ProfileOrigin::Configured),
+            None => (Self::Base, ProfileOrigin::FallbackMissing),
+            Some(_) => (Self::Base, ProfileOrigin::FallbackUnknown),
         }
     }
     fn modern(self) -> bool {
         self != Self::Base
     }
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Base => "8.3.27",
             Self::V851 => "8.5.1",

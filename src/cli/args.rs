@@ -97,6 +97,137 @@ mod tests {
     use super::{Cli, bootstrap_lang};
     use crate::cli::localization::{Locale, Localizer};
 
+    const REFERENCE: &str = include_str!("../../docs/cli-reference.md");
+
+    #[test]
+    fn public_commands_have_localized_descriptions_and_reference_entries() {
+        fn walk(command: &clap::Command, path: &str, index: &str) {
+            for child in command.get_subcommands().filter(|cmd| !cmd.is_hide_set()) {
+                let name = child.get_name();
+                let full = format!("{path} {name}");
+                let about = child
+                    .get_about()
+                    .unwrap_or_else(|| panic!("{full}"))
+                    .to_string();
+                assert!(
+                    !about.trim().is_empty() && !about.ends_with("-about"),
+                    "{full}"
+                );
+                if path == "eska metadata" {
+                    assert!(index.contains(&format!("`{name}`")), "{full}");
+                } else {
+                    assert!(REFERENCE.contains(&format!("`{full}`")), "{full}");
+                }
+                if full.starts_with("eska metadata") || full.starts_with("eska tools") {
+                    for arg in child.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                        let help = arg.get_help().map_or_default(ToString::to_string);
+                        assert!(
+                            !help.trim().is_empty() && !help.ends_with("-help"),
+                            "{full} argument {}",
+                            arg.get_id()
+                        );
+                    }
+                }
+                walk(child, &full, index);
+            }
+        }
+
+        let index = REFERENCE
+            .split_once("id=\"command-eska-metadata\"")
+            .expect("metadata index")
+            .1
+            .split_once("id=\"command-eska-metadata-create\"")
+            .expect("end of metadata index")
+            .0;
+        for locale in [Locale::RuRu, Locale::EnUs] {
+            let localizer = Localizer::try_new(locale).expect("valid locale");
+            let mut command = Cli::localized_command(&localizer);
+            command.build();
+            walk(&command, "eska", index);
+        }
+    }
+
+    #[test]
+    fn each_plan_names_its_own_json_preview() {
+        for locale in [Locale::RuRu, Locale::EnUs] {
+            let localizer = Localizer::try_new(locale).expect("valid locale");
+            let command = Cli::localized_command(&localizer);
+            let metadata = command.find_subcommand("metadata").expect("metadata");
+            let mut producers = Vec::new();
+            for child in metadata.get_subcommands() {
+                let Some(plan) = child
+                    .get_arguments()
+                    .find(|arg| arg.get_long() == Some("plan"))
+                else {
+                    continue;
+                };
+                let name = child.get_name();
+                producers.push(name);
+                assert!(
+                    child
+                        .get_arguments()
+                        .any(|arg| arg.get_long() == Some("dry-run")),
+                    "{name}"
+                );
+                let producer = format!("metadata {name} --dry-run --format json");
+                let help = plan.get_help().expect("plan help").to_string();
+                assert!(help.contains(&producer), "{name}: {help}");
+                assert_eq!(help.matches("--dry-run").count(), 1, "{name}: {help}");
+                for binary in ["eska", "eska-project"] {
+                    let heading = format!("id=\"command-{binary}-metadata-{name}\"");
+                    let section = REFERENCE
+                        .split_once(&heading)
+                        .expect("command reference")
+                        .1
+                        .split_once("</details>")
+                        .expect("end of command reference")
+                        .0;
+                    assert!(section.contains(&producer), "{binary} {producer}");
+                }
+            }
+            producers.sort_unstable();
+            assert_eq!(
+                producers,
+                [
+                    "add",
+                    "copy",
+                    "create",
+                    "create-module",
+                    "delete",
+                    "form-edit"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn template_creation_takes_a_saved_preview_but_replacement_takes_a_snapshot() {
+        for locale in [Locale::RuRu, Locale::EnUs] {
+            let localizer = Localizer::try_new(locale).expect("valid locale");
+            let command = Cli::localized_command(&localizer);
+            let metadata = command.find_subcommand("metadata").expect("metadata");
+            for child in metadata.get_subcommands() {
+                let name = child.get_name();
+                if !name.ends_with("-template-create-apply") && !name.ends_with("-template-apply") {
+                    continue;
+                }
+                let help = child
+                    .get_positionals()
+                    .find(|arg| arg.get_id() == "input")
+                    .and_then(clap::Arg::get_help)
+                    .expect("template input")
+                    .to_string();
+                if let Some(prefix) = name.strip_suffix("-create-apply") {
+                    let preview = format!("{prefix}-create-preview");
+                    assert!(metadata.find_subcommand(&preview).is_some(), "{preview}");
+                    assert!(help.contains(&preview), "{name}: {help}");
+                } else {
+                    assert!(help.contains("outputSnapshot"), "{name}: {help}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn localized_command_registry_contains_only_supported_subcommands() {
         for locale in [Locale::RuRu, Locale::EnUs] {

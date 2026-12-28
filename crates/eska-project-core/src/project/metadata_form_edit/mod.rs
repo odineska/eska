@@ -30,12 +30,20 @@ pub(crate) use document::empty_form_for_script_variant;
 pub use document::{empty_form, plan};
 pub(crate) use document::{plan_with_steps, removed_targets};
 pub(crate) use operations::{export_elements, identifier_parts};
+#[cfg(test)]
+pub(crate) use schema::FULL_FORM_SCHEMAS;
 pub use schema::{
     FormDefinitionSchema, FormDraftSchema, FormEditNode, FormEditProperty, FormEditSchema,
-    FormElementKindSchema, child_kinds, inspect, inspect_draft,
+    FormElementKindSchema, FormNodeKind, FormPropertiesSchema, FormPropertiesSelector,
+    FormTypesSchema, child_kinds, inspect, inspect_draft,
 };
+pub(crate) use schema::{
+    inspect_properties_with_version, inspect_type_context, inspect_with_version,
+};
+#[cfg(test)]
+pub(crate) use types::{FULL_TYPE_CATALOGS, GENERATED_OPTIONS};
 pub use types::{FormTypeOption, FormTypeOptionView};
-pub(crate) use types::{type_option_views, type_options, type_reference};
+pub(crate) use types::{object_type_options, type_option_views, type_options, type_reference};
 
 pub use wire_type::FormTarget;
 
@@ -171,6 +179,8 @@ pub enum FormOperation {
         target: FormTarget,
         event: String,
         handler: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_existing: bool,
     },
     AddElement {
         parent: FormTarget,
@@ -250,6 +260,20 @@ pub struct FormEditRequest {
     pub form: ObjectId,
     pub snapshot: String,
     pub operations: Vec<FormOperation>,
+}
+
+impl FormEditRequest {
+    pub(crate) fn requires_existing_handler(&self) -> bool {
+        self.operations.iter().any(|operation| {
+            matches!(
+                operation,
+                FormOperation::SetEvent {
+                    require_existing: true,
+                    ..
+                }
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

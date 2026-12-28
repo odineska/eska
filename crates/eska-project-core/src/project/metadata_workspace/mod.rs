@@ -31,6 +31,7 @@ mod standard_attributes;
 mod support;
 mod ws_reference;
 mod xdto;
+mod xml_context;
 pub use super::metadata_disk_cache::DiskCacheStats;
 pub use super::metadata_rename::transaction::RecoveryStatus as RenameRecovery;
 pub use activity::{
@@ -43,12 +44,16 @@ pub use common_text_template::{
     CommonTextTemplateEdit, CommonTextTemplateState, DirectRelations, HtmlPageAddEdit,
     HtmlPageAddState, MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES,
     MAX_COMMON_TEMPLATE_TEXT_BYTES, RestrictionConditionChange, RestrictionConditionEdit,
-    RoleChange, RoleRights, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
+    RoleChange, RoleRightDependencyDetails, RoleRights, RoleRightsDiscovery,
+    RoleRightsDiscoveryError, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
     SpreadsheetCellPage, SpreadsheetCellState, StyleColorEdit, StyleColorOverride,
     StyleOverrideKind, StyleOverrideRow, TemplateBinary, TemplateFinalEol, TemplateLineEndings,
-    TemplateText,
+    TemplateText, role_rights_request_schemas,
 };
-pub use editing::{EditingSnapshot, PropertyEditError, PropertyTypeChoice};
+pub use editing::{
+    EditingSnapshot, PropertyEditError, PropertyFailure, PropertyTypeChoice,
+    property_requires_context,
+};
 pub use editing_history::{HistoryOperation, PropertyReplay};
 pub use editing_linked::PropertyEditPlan;
 pub use editing_references::PropertyReferenceChoice;
@@ -73,6 +78,8 @@ pub use ws_reference::{
     MAX_WSDL_BYTES, WsContract, WsPort, WsReference, WsReferenceError, WsReplacement,
 };
 pub use xdto::{XdtoElementEdit, XdtoProperty, XdtoType, XdtoTypeOperation, XdtoTypes};
+pub use xml_context::XmlContext;
+pub(crate) use xml_context::XmlVersion;
 
 use std::path::Path;
 
@@ -112,6 +119,65 @@ pub enum WorkspaceError {
 }
 
 impl MetadataWorkspace {
+    /// Read one form property catalog from a single fresh, revalidated project session.
+    /// Returns `None` when read-only selection does not resolve to exactly one project.
+    ///
+    /// # Errors
+    /// Returns discovery, selection, ownership, source or form inspection errors.
+    pub fn form_properties(
+        start: &Path,
+        names: &[String],
+        form: &ObjectId,
+        selector: &super::metadata_form_edit::FormPropertiesSelector,
+    ) -> Result<
+        Option<(super::metadata_form_edit::FormPropertiesSchema, XmlContext)>,
+        super::metadata_form_edit::FormEditError,
+    > {
+        let Some(mut session) = Self::open_form_read_session(start, names)? else {
+            return Ok(None);
+        };
+        session
+            .form_properties_with_context(form, selector)
+            .map(Some)
+    }
+
+    /// Read type choices for one exact declared top-level catalog or document.
+    /// Returns `None` when selection does not resolve to exactly one project.
+    ///
+    /// # Errors
+    /// Returns discovery, selection, form validation or unknown/unsupported owner errors.
+    pub fn form_types(
+        start: &Path,
+        names: &[String],
+        form: &ObjectId,
+        type_owner_id: &ObjectId,
+    ) -> Result<
+        Option<(super::metadata_form_edit::FormTypesSchema, XmlContext)>,
+        super::metadata_form_edit::FormEditError,
+    > {
+        let Some(mut session) = Self::open_form_read_session(start, names)? else {
+            return Ok(None);
+        };
+        session
+            .form_types_with_context(form, type_owner_id)
+            .map(Some)
+    }
+
+    fn open_form_read_session(
+        start: &Path,
+        names: &[String],
+    ) -> Result<Option<ProjectSession>, super::metadata_form_edit::FormEditError> {
+        let Some((source, parsed, input)) =
+            super::designer_source::open_form_properties_project(start, names)
+                .map_err(WorkspaceError::Source)?
+        else {
+            return Ok(None);
+        };
+        ProjectSession::open_with_root(source, parsed, input)
+            .map(Some)
+            .map_err(Into::into)
+    }
+
     /// Discover selected manifest-backed projects and read only their root structure.
     ///
     /// # Errors

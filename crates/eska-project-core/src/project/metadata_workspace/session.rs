@@ -35,12 +35,16 @@ pub struct ProjectSession {
     pub(super) nodes: BTreeMap<NodeId, TreeNode>,
     pub(super) objects: BTreeMap<ObjectId, ObjectSummary>,
     pub(super) expanded: BTreeSet<ObjectId>,
+    /// Only interactive navigation needs to distinguish unopened leaves from
+    /// expandable siblings by probing their module paths.
+    probe_unopened_leaves: bool,
     pub(super) cache: DescriptorCache,
     pub(super) search_index: super::search::SearchIndex,
     pub(super) by_path: BTreeMap<PathBuf, ObjectId>,
     pub(super) generation: u64,
     /// A root setting belongs to the session even when its descriptor leaves the bounded LRU.
     pub(super) standard_attribute_compatibility: String,
+    pub(super) root_xml: super::xml_context::DescriptorContext,
     /// Only expanded standard groups record their explicitly referenced metadata dependencies.
     pub(super) standard_attribute_dependencies: BTreeMap<ObjectId, BTreeSet<ObjectId>>,
     pub(super) support_rules: super::support::RuleCache,
@@ -55,20 +59,69 @@ pub struct ProjectSession {
 impl ProjectSession {
     /// Open one checked source without loading referenced child descriptors.
     pub(crate) fn open(source: DesignerSource) -> Result<Self, WorkspaceError> {
+        Self::open_prepared(source, None)
+    }
+
+    /// Consume the root already parsed during checked source opening.
+    pub(super) fn open_with_root(
+        source: DesignerSource,
+        parsed: ParsedDescriptor,
+        input: String,
+    ) -> Result<Self, WorkspaceError> {
+        Self::open_prepared(source, Some((parsed, input)))
+    }
+
+    fn open_prepared(
+        source: DesignerSource,
+        prepared: Option<(ParsedDescriptor, String)>,
+    ) -> Result<Self, WorkspaceError> {
+        let mut session = Self::unexpanded(source, prepared.is_none());
+        let id = session.source.root().id().clone();
+        if let Some((parsed, input)) = prepared {
+            let parsed = session.admit_opened_root(parsed, &input)?;
+            session.expand_parsed(&id, &parsed)?;
+        } else {
+            session.expand(&id)?;
+        }
+        Ok(session)
+    }
+
+    /// Only the root and the two selected declarations are needed by a one-shot role
+    /// operation. A navigation tree would also probe unrelated configuration modules.
+    pub(super) fn open_role_pair(
+        source: DesignerSource,
+        parsed: ParsedDescriptor,
+        input: &str,
+        captured_bytes: usize,
+    ) -> Result<Self, WorkspaceError> {
+        let mut session = Self::unexpanded(source, false);
+        // This short-lived session retains at most three already bounded inputs.
+        session.set_cache_limits(super::CacheLimits {
+            descriptors: 3,
+            source_bytes: captured_bytes,
+        });
+        let parsed = session.admit_opened_root(parsed, input)?;
+        session.retain_objects(&parsed)?;
+        Ok(session)
+    }
+
+    fn unexpanded(source: DesignerSource, probe_unopened_leaves: bool) -> Self {
         let schema = ConfiguratorSchema::for_source(&source);
         let root = NodeId::Object(source.root().id().clone());
-        let mut session = Self {
+        Self {
             source,
             schema,
             root,
             nodes: BTreeMap::new(),
             objects: BTreeMap::new(),
             expanded: BTreeSet::new(),
+            probe_unopened_leaves,
             cache: DescriptorCache::default(),
             search_index: super::search::SearchIndex::default(),
             by_path: BTreeMap::new(),
             generation: 0,
             standard_attribute_compatibility: String::new(),
+            root_xml: super::xml_context::DescriptorContext::default(),
             standard_attribute_dependencies: BTreeMap::new(),
             support_cache: None,
             support_descriptors: super::support::SupportDescriptors::default(),
@@ -76,10 +129,7 @@ impl ProjectSession {
             fingerprints: BTreeMap::new(),
             edit_history: BTreeMap::new(),
             source_protections: super::source_protection::SourceProtections::default(),
-        };
-        let id = session.source.root().id().clone();
-        session.expand(&id)?;
-        Ok(session)
+        }
     }
 
     /// Return checked project paths and manifest settings.
@@ -276,7 +326,7 @@ impl ProjectSession {
         Ok(path)
     }
 
-    /// Read existing properties from just this object's owning XML, including inline objects.
+    /// Read properties from the owning XML, resolving unloaded descendants by declaration.
     ///
     /// Repeated requests use the bounded descriptor cache until invalidation or eviction.
     /// Before publishing a snapshot, reject source changes even without a delivered file event.
@@ -284,7 +334,14 @@ impl ProjectSession {
     /// # Errors
     /// Returns unknown objects, absent descriptors, containment or parser failures.
     pub fn properties(&mut self, id: &ObjectId) -> Result<Vec<LocatedProperty>, WorkspaceError> {
-        self.object(id)?;
+        // Refresh and structural edits can leave only the top-level declaration visible.
+        match self.object(id) {
+            Ok(_) => {}
+            Err(WorkspaceError::UnknownObject(_)) if id.parent().is_some() => {
+                self.reveal_declared_object(id)?;
+            }
+            Err(error) => return Err(error),
+        }
         let parsed = self.load(id, PropertiesMode::All)?;
         self.verify_source(id)?;
         parsed
@@ -347,6 +404,14 @@ impl ProjectSession {
     /// Prepare a branch completely before publishing any nodes or object summaries.
     pub(super) fn expand(&mut self, id: &ObjectId) -> Result<(), WorkspaceError> {
         let parsed = self.load(id, PropertiesMode::All)?;
+        self.expand_parsed(id, &parsed)
+    }
+
+    fn expand_parsed(
+        &mut self,
+        id: &ObjectId,
+        parsed: &ParsedDescriptor,
+    ) -> Result<(), WorkspaceError> {
         let modules = parsed
             .objects
             .iter()
@@ -382,7 +447,7 @@ impl ProjectSession {
         } else {
             self.standard_attribute_compatibility.clone()
         };
-        let tree = ConfiguratorTree::build(&self.schema, &parsed, &modules, &compatibility)
+        let tree = ConfiguratorTree::build(&self.schema, parsed, &modules, &compatibility)
             .map_err(WorkspaceError::Tree)?;
         self.verify_source(id)?;
         for object in &parsed.objects {
@@ -407,7 +472,8 @@ impl ProjectSession {
                 continue;
             }
             let mut node = projected.clone();
-            if node.state == ChildrenState::Unloaded
+            if self.probe_unopened_leaves
+                && node.state == ChildrenState::Unloaded
                 && let NodeId::Object(owner) = &node.id
                 && let Some(kind) = node.metadata_kind
             {
@@ -418,7 +484,13 @@ impl ProjectSession {
             }
             self.nodes.insert(node.id.clone(), node);
         }
-        self.retain_objects(&parsed)?;
+        self.retain_objects(parsed)?;
+        if id == self.source.root().id() {
+            self.root_xml = super::xml_context::DescriptorContext::from_descriptor(
+                parsed,
+                self.project().configuration().project_type(),
+            );
+        }
         self.standard_attribute_compatibility = compatibility;
         Ok(())
     }

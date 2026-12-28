@@ -4,7 +4,7 @@ mod authoring;
 mod edit;
 mod signatures;
 pub use authoring::{FormHandlerEditSource, handler_edit_source};
-pub use edit::{HandlerEditError, HandlerEditPlan, handler_edit_plan};
+pub use edit::{HandlerEditError, HandlerEditPlan, check_existing_form_handler, handler_edit_plan};
 
 use std::{ops::Range, path::PathBuf};
 
@@ -172,6 +172,21 @@ pub enum HandlerLookupError {
 /// # Errors
 /// Rejects oversized/incomplete text and duplicate declarations instead of choosing a branch.
 pub fn handler_range(input: &str, name: &str) -> Result<Option<Range<usize>>, HandlerLookupError> {
+    Ok(declaration(input, name)?.map(|found| found.range()))
+}
+
+struct Declaration {
+    tokens: Vec<bsl::Token>,
+    name: usize,
+}
+
+impl Declaration {
+    fn range(&self) -> Range<usize> {
+        self.tokens[self.name].range.clone()
+    }
+}
+
+fn declaration(input: &str, name: &str) -> Result<Option<Declaration>, HandlerLookupError> {
     if input.len() > query::MAX_SNAPSHOT_BYTES {
         return Err(HandlerLookupError::TooLarge);
     }
@@ -236,11 +251,11 @@ pub fn handler_range(input: &str, name: &str) -> Result<Option<Range<usize>>, Ha
                 if !closed {
                     return Err(HandlerLookupError::InvalidModule);
                 }
-                active = Some((procedure, tokens[index + 1].range.clone()));
+                active = Some((procedure, index + 1));
             }
             Some("endprocedure" | "конецпроцедуры" | "endfunction" | "конецфункции") =>
             {
-                let Some((procedure, range)) = active.take() else {
+                let Some((procedure, name_index)) = active.take() else {
                     return Err(HandlerLookupError::InvalidModule);
                 };
                 if procedure
@@ -251,11 +266,11 @@ pub fn handler_range(input: &str, name: &str) -> Result<Option<Range<usize>>, Ha
                 {
                     return Err(HandlerLookupError::InvalidModule);
                 }
-                if input[range.clone()].to_lowercase() == name.to_lowercase() {
+                if input[tokens[name_index].range.clone()].to_lowercase() == name.to_lowercase() {
                     if found.is_some() {
                         return Err(HandlerLookupError::Ambiguous);
                     }
-                    found = Some(range);
+                    found = Some(name_index);
                 }
             }
             _ => (),
@@ -264,7 +279,7 @@ pub fn handler_range(input: &str, name: &str) -> Result<Option<Range<usize>>, Ha
     if active.is_some() {
         return Err(HandlerLookupError::InvalidModule);
     }
-    Ok(found)
+    Ok(found.map(|name| Declaration { tokens, name }))
 }
 
 fn identifier(value: &str) -> bool {

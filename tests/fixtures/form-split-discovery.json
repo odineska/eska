@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "requireBoth": true,
+  "previewRequired": true,
+  "writableIsAuthorization": false,
+  "onMissingOrMismatch": "stop",
+  "automaticRetry": false,
+  "editRequestSchemaFrom": {
+    "tool": "metadata.object_schema",
+    "copyIfPresent": ["project"],
+    "omit": ["parent", "kind"],
+    "pointer": "/result/requestSchemas/form-edit",
+    "operationsPointer": "/$defs/formOperation/oneOf"
+  },
+  "stateFrom": {
+    "tool": "metadata.form_schema",
+    "copyIfPresent": ["project"],
+    "field": "formId",
+    "sections": ["nodes"],
+    "omit": ["typeOwnerId"],
+    "fresh": true,
+    "matchFormId": true,
+    "require": {
+      "/result/projection": {"version": 1, "sections": ["nodes"]},
+      "/result/xmlContext/targetKind": "formPayload",
+      "/result/writable": true
+    },
+    "formPointer": "/result/form",
+    "pathPointer": "/result/path",
+    "nodesPointer": "/result/nodes",
+    "xmlContextPointer": "/result/xmlContext",
+    "snapshotPointer": "/result/snapshot"
+  },
+  "existingHandler": {
+    "select": {"/properties/kind/const": "setEvent"},
+    "require": {"/properties/requireExisting/type": "boolean"},
+    "operationFields": {"kind": "setEvent", "target": {"kind": "root"}, "requireExisting": true},
+    "events": ["OnOpen", "OnCreateAtServer"],
+    "handlerRequired": true,
+    "allowDowngrade": false,
+    "previewChecks": {
+      "operationsPointer": "/result/prepared/request/operations",
+      "inputsPointer": "/result/inputs",
+      "module": "Ext/Form/Module.bsl",
+      "sourceSnapshotPointer": "/result/prepared/sourceSnapshot"
+    }
+  }
+}

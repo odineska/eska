@@ -296,7 +296,7 @@ fn fill_type(args: &mut AddArgs, schema: &CreationSchema, locale: &Localizer) ->
             *non_negative,
         ),
         CreateType::Date { fractions } if args.type_args.date_fractions.is_none() => {
-            fill_date(args, locale, *fractions)
+            fill_date(args, locale, schema.capabilities.date_fractions, *fractions)
         }
         CreateType::Boolean { .. }
         | CreateType::Uuid {}
@@ -313,7 +313,7 @@ fn fill_string(
     length: u32,
     fixed: bool,
 ) -> Result<(), Value> {
-    if !args.type_args.fixed_length {
+    if schema.capabilities.string_fixed_supported && !args.type_args.fixed_length {
         args.type_args.fixed_length = enum_choice(
             locale,
             "platform-property-core-AllowedLength",
@@ -350,6 +350,9 @@ fn fill_number(
     fraction_digits: u8,
     non_negative: bool,
 ) -> Result<(), Value> {
+    if !schema.capabilities.number_qualifiers.is_empty() {
+        return select_number_qualifiers(args, schema, locale);
+    }
     if args.type_args.digits.is_none() {
         args.type_args.digits = Some(number(
             locale,
@@ -380,22 +383,75 @@ fn fill_number(
     Ok(())
 }
 
+fn select_number_qualifiers(
+    args: &mut AddArgs,
+    schema: &CreationSchema,
+    locale: &Localizer,
+) -> Result<(), Value> {
+    let options = &mut args.type_args;
+    let available: Vec<_> = schema
+        .capabilities
+        .number_qualifiers
+        .iter()
+        .copied()
+        .filter(|q| {
+            options.digits.is_none_or(|n| n == u32::from(q.digits))
+                && options
+                    .fraction_digits
+                    .is_none_or(|n| n == u32::from(q.fraction_digits))
+                && (!options.nonnegative || q.non_negative)
+        })
+        .collect();
+    let invalid = || super::input_error("types", "number_qualifiers");
+    let selected = match available.as_slice() {
+        [] => return Err(invalid()),
+        [only] => only,
+        choices => {
+            let labels: Vec<_> = choices
+                .iter()
+                .enumerate()
+                .map(|(index, &q)| {
+                    (
+                        (index + 1).to_string(),
+                        super::presentation::type_caption(&q.into(), locale),
+                    )
+                })
+                .collect();
+            let answer = choose(
+                locale,
+                "platform-property-core-NumberQualifiers",
+                &labels,
+                Some("1"),
+            )?;
+            let index = labels
+                .iter()
+                .position(|(key, _)| *key == answer)
+                .ok_or_else(invalid)?;
+            &choices[index]
+        }
+    };
+    options.digits = Some(selected.digits.into());
+    options.fraction_digits = Some(selected.fraction_digits.into());
+    options.nonnegative = selected.non_negative;
+    Ok(())
+}
+
 fn fill_date(
     args: &mut AddArgs,
     locale: &Localizer,
+    allowed: &[DateFractions],
     fractions: DateFractions,
 ) -> Result<(), Value> {
-    let default = match fractions {
-        DateFractions::Date => "Date",
-        DateFractions::Time => "Time",
-        DateFractions::DateTime => "DateTime",
-    };
+    if allowed.len() == 1 {
+        return Ok(());
+    }
+    let values: Vec<_> = allowed.iter().map(|value| value.designer_token()).collect();
     let selected = enum_choice(
         locale,
         "platform-property-core-DateFractions",
         "DateFractions",
-        &["Date", "Time", "DateTime"],
-        default,
+        &values,
+        fractions.designer_token(),
     )?;
     args.type_args.date_fractions = Some(match selected.as_str() {
         "Date" => ArgumentDate::Date,

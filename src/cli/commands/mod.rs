@@ -149,12 +149,17 @@ pub(super) fn localize(command: clap::Command, localizer: &Localizer) -> clap::C
         .mut_subcommand("tools", |command| {
             command
                 .about(localizer.text("tools-about"))
+                .long_about(localizer.text("tools-discovery"))
+                .mut_arg("help", |arg| {
+                    arg.global(true).help(localizer.text("cli-help"))
+                })
                 .mut_subcommand("list", |command| {
                     command.about(localizer.text("tools-list-about"))
                 })
                 .mut_subcommand("call", |command| {
                     command
                         .about(localizer.text("tools-call-about"))
+                        .mut_arg("name", |arg| arg.help(localizer.text("tools-name-help")))
                         .mut_arg("allow_write", |arg| {
                             arg.help(localizer.text("tools-allow-write-help"))
                         })

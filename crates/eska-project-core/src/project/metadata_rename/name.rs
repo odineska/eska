@@ -89,7 +89,7 @@ pub fn validate_name(name: &str) -> Result<(), NameError> {
     if name.is_empty() {
         return Err(NameError::Empty);
     }
-    if name.encode_utf16().count() > 80 {
+    if name.encode_utf16().count() > super::MAX_NAME_UTF16_UNITS {
         return Err(NameError::TooLong);
     }
     for (index, character) in name.chars().enumerate() {

@@ -1,13 +1,16 @@
 //! Machine-oriented property inspection and mutation using the same backend as the IDE.
 
 pub use eska_presentation::arguments::project::metadata::{MetadataArgs, localize};
-use eska_presentation::arguments::project::metadata::{MetadataCommand, OutputFormat};
+use eska_presentation::arguments::project::metadata::{
+    MetadataCommand, OutputFormat, REQUEST_LIMIT_BYTES,
+};
 
 use std::{io::Read, path::Path, process::ExitCode};
 
 mod authoring;
 mod creation;
 mod renaming;
+mod role_rights_discovery;
 
 use serde_json::{Value, json};
 
@@ -51,6 +54,25 @@ impl MetadataHandler<'_> {
     /// Each process selects exactly one manifest-backed project, including workspace members.
     fn execute(&self, project_dir: &Path) -> Result<Value, Value> {
         let selected: Vec<_> = self.args.project.iter().cloned().collect();
+        match &self.args.command {
+            MetadataCommand::RoleRights(args) if args.discovery_version.is_some() => {
+                return role_rights_discovery::read(project_dir, &selected, args);
+            }
+            MetadataCommand::RoleRightsPreview(args) | MetadataCommand::RoleRightsApply(args)
+                if args.discovery_version.is_some() =>
+            {
+                if args.discovery_version != Some(1) {
+                    return Err(failure("invalid_request"));
+                }
+                return role_rights_discovery::edit(
+                    project_dir,
+                    &selected,
+                    &args.input,
+                    matches!(self.args.command, MetadataCommand::RoleRightsApply(_)),
+                );
+            }
+            _ => {}
+        }
         let mut workspace = MetadataWorkspace::open(project_dir, &selected, false)
             .map_err(|error| editing::failure(error.into()))?;
         if workspace.projects().len() != 1 {
@@ -158,7 +180,7 @@ impl MetadataHandler<'_> {
                     serde_json::from_value(input).map_err(|_| failure("invalid_request"))?;
                 reveal(project, &request.object_id)?;
                 if matches!(self.args.command, MetadataCommand::Check(_)) {
-                    return editing::preview(project, &request);
+                    return editing::preview(project, &request, crate::ide::API_MINOR);
                 }
                 apply(&labels, project, &request)
             }
@@ -1702,16 +1724,8 @@ fn apply(
     project: &mut ProjectSession,
     request: &editing::ChangeRequest,
 ) -> Result<Value, Value> {
-    project
-        .update_property(
-            &request.object_id,
-            &request.snapshot,
-            request.context_snapshot.as_deref(),
-            &request.path,
-            &request.change,
-        )
-        .map_err(editing::failure)?;
-    let state = editing::describe(labels, project, &request.object_id)
+    editing::update(project, request, crate::ide::API_MINOR)?;
+    let state = editing::describe(labels, project, &request.object_id, false)
         .map_err(|_| failure("property_committed_refresh_required"))?;
     Ok(json!({"applied":true,"objectId":request.object_id,"editing":state}))
 }
@@ -1754,7 +1768,7 @@ fn inspect(
     }
     Ok(
         json!({"object":dto::object(&summary),"properties":properties.iter().map(|property| dto::property(labels, summary.kind, property)).collect::<Vec<_>>(),
-        "editing":editing::describe(labels, project, id)?,"children":children}),
+        "editing":editing::describe(labels, project, id, true)?,"children":children}),
     )
 }
 
@@ -1773,11 +1787,15 @@ fn read_input(path: &Path, allowed: &[&str]) -> Result<Value, Value> {
 
 /// Requests and saved plans have the same bounded file/stdin input path.
 fn read_json(path: &Path) -> Result<Value, Value> {
-    read_json_limited(path, 1_048_576)
+    read_json_limited(path, REQUEST_LIMIT_BYTES)
 }
 
 /// Semantic requests stay small; multi-file display plans may use a separate documented bound.
 fn read_json_limited(path: &Path, limit: u64) -> Result<Value, Value> {
+    serde_json::from_slice(&read_bytes(path, limit)?).map_err(|_| failure("invalid_request"))
+}
+
+fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, Value> {
     let mut bytes = Vec::new();
     let input: Box<dyn Read> = if path == Path::new("-") {
         Box::new(std::io::stdin())
@@ -1791,7 +1809,7 @@ fn read_json_limited(path: &Path, limit: u64) -> Result<Value, Value> {
     if bytes.len() as u64 > limit {
         return Err(failure("input_too_large"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| failure("invalid_request"))
+    Ok(bytes)
 }
 
 /// CLI-only input failures share the stable code/details shape of domain errors.

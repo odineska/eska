@@ -1,0 +1,456 @@
+# Как применять изменения через ESKA Tools
+
+Вызовите [`eska tools list`](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
+В `result.tools[]` у каждой пары preview и apply есть `workflow`,
+`outputSchema`, `errorSchema`, `limits` и `outcomes`. Это дополнительные поля
+каталога. Формат вызова, `inputSchema`, `inputSchemaFrom`, версия конверта
+`schema_version: 1` и ответы `tools call` сохранены.
+
+## Как собрать запрос
+
+У создания, добавления полей, формы и свойства действует `workflow.version: 1`.
+У [прямых прав роли](#прямые-права-одной-роли) действует `workflow.version: 2`.
+Клиент с поддержкой только версии 1 пропускает новую пару.
+Используйте обе записи с одинаковым `workflow`, эффектами `preview` и `write`
+и тем же выбором проекта (`sameProject`, включая `--project-dir` и `project`).
+Каталог описывает локальный `eska`. При `backendNegotiated: false` версия
+и возможности запущенного отдельно `eska-project` ещё не проверены.
+Если отсутствует связка, схема, обязательный снимок или поддержка поля,
+остановитесь. Не выводите маршрут записи из имени команды.
+
+| `previewTool` | Откуда взять схему значения `request` | `applyTool` | Что передать |
+| --- | --- | --- | --- |
+| `metadata.create_preview` | `metadata.object_schema` → `/result/requestSchemas/create` | `metadata.create_apply` | `plan` со всем ответом preview |
+| `metadata.create_preview` для `create-document-form` | `metadata.object_schema` → `/result/requestSchemas/create-document-form` | `metadata.create_apply` | `plan` со всем ответом preview |
+| `metadata.create_preview` для `create-module` | `metadata.object_schema` → `/result/requestSchemas/create-module` | `metadata.create_apply` | `plan` со всем ответом preview |
+| `metadata.add_preview` для [обычного реквизита или колонки](metadata-creation.md#строка-или-число-через-tools) | `metadata.create_schema` с `kind: "attribute"` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
+| `metadata.add_preview` для [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления) | `metadata.create_schema` с `kind: "attribute"` → `/result/requestSchemas/add`, с `allKinds: true` → `/result/requestSchemas/addAttribute` | `metadata.add_apply` | `plan` со всем ответом preview |
+| `metadata.add_preview` для [измерения регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
+| `metadata.form_preview` | [Без полной схемы](#как-проверить-обработчик-перед-привязкой-события) через `metadata.object_schema` и состояние формы или через полную `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
+| `metadata.property_preview` | `metadata.inspect` → `/result/editing/requestSchemas/change` | `metadata.property_apply` | `request` из исходных аргументов preview |
+| `metadata.role_rights_preview` | `metadata.role_rights` → `/result/discovery/requestSchemas/preview` | `metadata.role_rights_apply` | Исходный `request` с добавленным `outputSnapshot` |
+
+1. Возьмите источник схемы из `workflow.previewInput.schemaFrom`. Для формы этот
+   путь по-прежнему указывает на полную схему. Можно сразу выбрать
+   `workflow.previewInput.splitDiscovery` и получить схему запроса и состояние
+   раздельно. Тогда `previewInput.snapshots[].from` относится к ответу
+   `stateFrom`. Для `metadata.create_preview`
+   выберите запись в `workflow.previewInput.schemaFromByOperation` по значению
+   `operation`. Она указывает на ту же схему, что и `inputSchemaFromByOperation`
+   у preview. Вызовите указанный `tool` и найдите схему по `pointer` в
+   **полном ответе**. Для [мастера формы документа](metadata-authoring.md#мастер-формы-документа)
+   передайте ID документа в `parent` и `kind: "form"`. Проверьте `operations`,
+   схему `create-document-form` и `supported` выбранного варианта. Используйте
+   его ключи полей. При `makeDefault: true` скопируйте `defaultForm` в
+   `expectedDefault`, включая `null`. Если схема мастера отсутствует,
+   остановитесь. Обычная схема `create` подходит только для обычного создания.
+   Для [модуля](metadata-authoring.md#добавить-модуль) передайте ID владельца в
+   `parent`. В `discoveryFromByOperation.create-module` указан источник ролей
+   `result.moduleRoles`. Проверьте роль там, даже если в `operations` нет
+   `create-module`. При отсутствии схемы или роли остановитесь.
+   Для `metadata.add_preview` у собственного справочника или документа XML 2.20
+   и их табличных частей запросите явный `kind: "attribute"`. Проверьте схему
+   `add` для этого владельца. Выберите одну строку с `length` и `fixed` либо
+   число с `digits`, `fractionDigits` и `nonNegative`. Включайте и значения `false`.
+   Для регистра накопления после `allKinds: true` используйте
+   `result.kindOptions[].requestSchemaPointer` выбранного доступного вида.
+   Сверьте `kind.const`, `owner.const` и `snapshot.const` в
+   `properties.request.properties` с видом, владельцем и снимком ответа.
+   Для ссылки сравните `types.items.properties.object.enum` с
+   `typeSets[typeSet].referenceIds`. У реквизита с `PriorDate` список
+   `referenceIds` пуст. Выберите одну ветку `types.items.oneOf` и сверьте
+   её константы с `capabilities.primitiveTypes[].default` того же набора.
+   Для Булево передайте `"types":[{"kind":"boolean"}]` без других полей элемента.
+   Для даты передайте `"types":[{"kind":"date","fractions":"date"}]`.
+   Если старый сервер вернул в `types.items` только дату, Булево недоступно.
+   Если указателя нет, запросите явный `kind` и проверьте `requestSchemas.add`
+   в этом ответе. При отсутствии схемы или несовпадении вида остановитесь.
+   Здесь и далее пути вида `/result/…` — JSON Pointer. Проверьте доступность
+   операции в этом проекте. Для формы и свойства проверьте `writable`, для
+   [поля свойства](metadata-editing.md#как-собрать-запрос-из-discovery) также
+   нужен статус `previewRequired`.
+2. Соберите значение поля `previewInput.field` по найденной схеме.
+   В `previewInput.snapshots[]` путь `from` отсчитывается от полного ответа
+   источника, `to` — от значения поля `request`. Для создания список пуст.
+   Для формы, измерения и реквизита скопируйте `/result/snapshot` в `/request/snapshot`. Для свойства
+   и прав роли нужен `/snapshot`. У свойства условие `requiredWhenField` вычисляется относительно
+   выбранного элемента массива по `previewInput.fieldsFrom`
+   (`/result/editing/fields`). При `true` сохраните также
+   `contextSnapshot` из того же ответа. Отсутствие данных о зависимости
+   нельзя трактовать как `false`.
+3. Сохраните аргументы preview. Проверьте ответ по `outputSchema`, покажите
+   изменения пользователю и получите согласие на конкретную запись.
+   Если `changed: false`, запись не требуется. Для `applyInput.source`
+   выберите `fullPreviewResponse` (весь ответ, пустой `pointer`) или
+   `originalPreviewInput` (аргументы preview, `pointer: "/request"`).
+   Перенесите выбранное значение в поле `applyInput.field`. В версии 1
+   оставьте его без изменений. В версии 2 выполните перенос по
+   `applyInput.copyFromPreviewResponse`, описанный ниже.
+4. Проверьте внешний объект по `inputSchema` выбранного apply. У него
+   `requiresAllowWrite: true`. Аргумент `applyGuard.flag` (`--allow-write`)
+   передаётся в командной строке. CLI проверяет флаг до чтения stdin.
+   Согласие получает вызывающая сторона (`approval: "callerRequired"`).
+   CLI не проверяет историю вызовов preview или факт согласования.
+
+У `metadata.add_preview` две ветви схемы `prepared`. В обеих обязательны
+`request.snapshot`, `identity.uuid` и `expectedOutputSnapshot`. Для измерения
+или реквизита регистра накопления также обязательны `projectSnapshot` и
+`referenceSnapshots`. У обычного реквизита или колонки с одним примитивом
+этих полей нет. Не добавляйте их даже со значениями `null` или `{}`.
+При добавлении примитива компонент под блокировкой заново проверяет профиль
+и сверяет весь `result` с восстановленным планом, включая путь, диапазон и
+текст вставки. Перед записью он блокирует владельца и корень конфигурации
+и проверяет, что корень не изменился за время сверки. Эта проверка относится
+к текущему применению. План примитива не содержит снимка всего проекта.
+При конфликте запросите новый preview.
+Для нового маршрута нужны обе обновлённые программы. Старый компонент
+отклоняет внутренний конверт с версией маршрута до записи.
+
+Для создания объекта и формы в `plan` входят и `schema_version`, и `result`.
+Сохраните `prepared` вместе с `sourceSnapshot`, `expectedOutputSnapshot`,
+исходным запросом и выделенными для создания идентификаторами.
+Backend заново строит план из `prepared` и проверяет снимки. Отображаемые
+замены не служат инструкциями на запись. Для свойства backend заново
+проверяет **исходный запрос** со снимками. Поля `changes`, `files` и
+возможный `impact` из preview предназначены для просмотра.
+
+## Прямые права одной роли
+
+Инструмент `metadata.role_rights` показывает прямые записи роли для одного
+объекта или конфигурации (`scope: "object"` или `"configuration"`). Если ID
+известны, достаточно одного чтения. Иначе найдите каждый ID через
+`metadata.list` по `kind` и `search`, учитывая `nextAfter`. Проверьте точное
+совпадение и однозначность `objects[].id.objectId`. Файловые пути не подходят.
+
+```sh
+printf '%s\n' '{"objectId":"catalog:Items","roleId":"role:Operator"}' |
+  eska tools call metadata.role_rights
+```
+
+### Если содержимое прав недоступно
+
+В основной конфигурации создание роли регистрирует её в `Configuration.xml`
+и добавляет дескриптор. Роль уже видна в `metadata.list`, хотя файла
+`Roles/<Имя>/Ext/Rights.xml` может ещё не быть. Тогда чтение проверенной
+пары возвращает ошибку без снимка и схем для записи.
+
+```json
+{"schema_version":1,"error":{"kind":"object_invalid","details":{"field":"rights","reason":"role_rights_source_missing"}}}
+```
+
+Для `object_invalid` с `details.field = "rights"` учитывайте `details.reason`.
+
+| Причина в discovery v1 | Что делать |
+| --- | --- |
+| `role_rights_source_missing` | Нет самого `Ext/Rights.xml`. Проверьте полноту выгрузки. Для новой роли запросите штатную выгрузку содержимого прав из 1С. Не создавайте файл по шаблону расширения. |
+| `role_rights_descriptor_version_mismatch` | Версия XML дескриптора роли или выбранного объекта отличается от версии `Configuration.xml`. Сверьте дескрипторы одной выгрузки. |
+| `role_rights_source_version_mismatch` | Дескрипторы согласованы, но версия XML в `Rights.xml` отличается от корневой. Проверьте, из какой выгрузки взят файл. |
+| `unsupported_role_rights` | Другой неподдержанный случай, например неподдерживаемая версия корня. Старый компонент может вернуть эту общую причину и для трёх случаев выше. |
+
+Дескрипторы проверяются до чтения прав. Отсутствующий или некорректный
+атрибут версии сам по себе не доказывает расхождение. Ошибки чтения пути
+и разбора XML не означают, что файла нет. При отказе остановитесь
+(`automaticRetry: false`). Отсутствие файла не позволяет судить об эффективных
+правах или подставлять пустой список. Preview и apply не создают файл.
+Если после чтения изменились байты `Rights.xml`, старый снимок может вызвать
+`property_conflict` с причиной `role_rights_review_required` ещё до разбора
+содержимого. После устранения причины заново прочитайте пару и согласуйте
+новый preview.
+
+### Если чтение успешно
+
+1. Проверьте все три инструмента в каталоге, одинаковый `workflow` версии 2
+   у preview и apply, затем фактические ID, `result.discovery.version: 1` и
+   `directOnly: true`. Версия JSON-конверта остаётся 1. При несовместимом
+   компоненте, отказе парсера или отсутствии схем остановитесь. Tools не
+   повторяет команду без `--discovery-version 1`. Используйте `eska` и
+   `eska-project` из одного комплекта. Если компоненты ожидают разные схемы
+   запроса прав, чтение может вернуть `invalid_backend_response`.
+2. В `result.rights[]` поле `declared` отличает отсутствие записи от явного
+   запрета. `enabled` показывает записанное значение. `editable` относится
+   к строке, `writable` к источнику и профилю. Строки с `restricted:true`
+   менять нельзя. В ответе нет условий и шаблонов RLS. По этим данным нельзя
+   определить эффективные права пользователя.
+3. `requires` перечисляет прямые предпосылки. Пустой массив означает, что
+   правило не требует других прав, `null` означает неизвестное правило.
+   `enabledDependents` перечисляет известные включённые права, которым
+   сейчас нужна эта строка. При `discovery.unmodeledEnabled:true` модель
+   неполна. Не подбирайте отключения автоматически. Отказ
+   `role_right_dependencies_unknown` не указывает конкретного зависимого права.
+4. Возьмите **обе** схемы Draft 2020-12 из `result.discovery.requestSchemas`
+   по `previewInput.schemaFrom` и `applyInput.schemaFrom`. Они описывают
+   внутренний `request`. При `writable:false` или отсутствии редактируемых
+   имён получаются схемы `{"not":{}}`. Остановитесь. Иначе сохраните
+   `schemaVersion:1`, оба ID и `snapshot` по `const` из чтения. Для `changes`
+   задайте от одной до `maxItems` записей с разными именами из `enum` и
+   логическим `enabled`. Обе схемы запрещают повтор одного `name` даже
+   при разных значениях `enabled`. Лишние поля и повторяющиеся ключи на любой глубине
+   отклоняются. Снимок из `metadata.inspect` не подходит.
+
+Например, если включены `Read`, `View`, `Update` и `Edit`, попытка снять только
+`Update` оставляет включённый `Edit` без обязательного права. Ответ preview
+содержит подробности первого отказа в порядке правил.
+
+```json
+{"schema_version":1,"error":{"kind":"object_invalid","details":{"field":"rights","reason":"role_right_dependencies","right":"Edit","missing":["Update"],"blockers":[{"prerequisite":"Update","state":"disabled"}]}}}
+```
+
+`right` указывает зависимое право. Для каждого имени в `missing` соответствующий
+элемент `blockers` поясняет причину в предложенном итоге. Значение `disabled`
+означает выключение, `absent` — отсутствие записи, `restricted` — включённое
+основание с ограничением при новой выдаче, `unavailable` — состояние, которое
+не удалось определить. При несогласии на снятие `Edit` остановитесь. Изменять
+другие права или снимать условия автоматически нельзя.
+
+Если согласована проверка обоих отключений, отправьте в
+`eska tools call metadata.role_rights_preview` следующий объект, подставив
+снимок чтения вместо строки в угловых скобках.
+
+```json
+{"request":{"schemaVersion":1,"objectId":"catalog:Items","roleId":"role:Operator","snapshot":"<result.snapshot>","changes":[{"name":"Update","enabled":false},{"name":"Edit","enabled":false}]}}
+```
+
+- В **запросе** preview поле `outputSnapshot` запрещено. Сверьте в ответе
+  исходный `snapshot`, путь к единственному `Rights.xml` выбранной роли и
+  каждое изменение по имени, `before` и `after`. Значение `before:null`
+  означает создание записи. Отключение отсутствующего права ничего не
+  добавляет. При неожиданной дельте или `changed:false` не вызывайте apply.
+- После согласования дельты скопируйте `/request` исходных аргументов preview.
+  Перенесите в копию только `/result/outputSnapshot` из полного ответа preview
+  по пути `/outputSnapshot`. Проверьте копию по схеме `apply` и передайте её
+  в поле `request` вызова `eska tools call metadata.role_rights_apply --allow-write`.
+  Сохраните те же `--project-dir` и `project`. Флаг проверяется до чтения stdin.
+- Backend под блокировкой проверит пару, текущие исходники, допустимость всего
+  набора, снимок и доказательство результата. Доказательство связано с парой,
+  исходным снимком и итоговым XML. Оно не хранит историю согласований или
+  порядок строк запроса. Запись без изменений отклоняется с
+  `role_rights_no_changes`.
+- После успеха один раз перечитайте ту же пару и сверьте значения.
+  `outputSnapshot` не служит новым снимком состояния. При конфликте нужна
+  новая проверка и новое согласование. При потере ответа, неизвестном
+  результате или `writeOutcomeUnknown:true` ограничьтесь чтением. Повторять
+  запись автоматически нельзя.
+
+## Как перечитать форму после apply
+
+Сохраните тот же каталог проекта, `project` и `formId`. Для проверки
+[узлов и привязок](metadata-authoring.md#проверка-состояния-формы) запросите
+проекцию и проверьте метку `result.projection = {"version":1,"sections":["nodes"]}`.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
+  eska tools call metadata.form_schema
+```
+
+Сравните `result.prepared.expectedOutputSnapshot` из preview с `result.snapshot`
+после применения и при перечитывании. Проверьте цели из `assignedIds`, типы и
+привязки в `nodes`. При расхождении остановитесь и проверьте фактический источник.
+`prepared.sourceSnapshot` учитывает входные зависимости плана и хранится
+отдельно от исходного `request.snapshot` формы и ожидаемого снимка результата.
+
+Проекция и `writable: true` не разрешают запись. Для следующего изменения
+снова проверьте [схему запроса и состояние формы](#как-проверить-обработчик-перед-привязкой-события).
+При необходимости уточните [данные конкретного свойства](#как-подготовить-setproperty-без-полной-схемы-формы).
+
+### Как получить тип для реквизита формы
+
+Найдите точный корневой ID справочника или документа в `metadata.list`
+(`result.objects[].id.objectId`), затем запросите варианты только этого объекта.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","typeOwnerId":"catalog:Товары"}' |
+  eska tools call metadata.form_schema
+```
+
+При необходимости добавьте тот же `project`, что использовали в `metadata.list`.
+Не передавайте `sections` вместе с `typeOwnerId`. Проверьте метку
+`result.projection = {"version":1,"sections":["typeOptions"],"typeOwnerId":"catalog:Товары"}`.
+Используйте `key`, `member` и квалификаторы из `result.typeOptions.choices`
+в существующем запросе `addDefinition` или `setProperty` свойства `Type`.
+Учитывайте `typeOptions.limits`. Схему `form-edit` получите через
+`metadata.object_schema` либо полную схему формы без `sections` и `typeOwnerId`.
+
+Сверьте контекст и свежий снимок формы, затем проверьте preview. Снимок формы
+не фиксирует изменения типов и прав проекта. `writable:true` и получение
+варианта типа не разрешают запись. Прежние проверки и `--allow-write`
+сохраняются. При отказе или ответе старого компонента автоматического
+повтора с полной схемой нет. Подробный [контракт проекции типов](metadata-authoring.md#составные-типы-реквизитов-формы).
+
+### Как проверить обработчик перед привязкой события
+
+В `eska tools list` у `metadata.form_preview` и `metadata.form_apply` есть
+необязательное поле `workflow.previewInput.splitDiscovery` версии 1.
+Оно описывает два чтения для правок формы без полной `metadata.form_schema`.
+Вызывающая сторона выполняет каждый шаг через `eska tools call`.
+Этот порядок подходит и со старым каталогом без подсказки, если доступны
+оба чтения и компонент возвращает все нужные поля. Сохраните одни и те же
+`--project-dir`, `project` (если задан) и компонент во всех вызовах.
+Ни каталог, ни эти чтения не подтверждают существование процедуры и не дают
+разрешения на запись.
+
+1. Вызовите `metadata.object_schema` (`editRequestSchemaFrom`) без `parent`
+   и `kind`. Ниже приведён полный вход для одного проекта. В workspace
+   добавьте только `project` на верхнем уровне каждого примера.
+
+   ```json
+   {}
+   ```
+
+   По `/result/requestSchemas/form-edit` возьмите схему **всего** значения
+   `metadata.form_preview.request`. От неё отсчитайте `operationsPointer`
+   (`/$defs/formOperation/oneOf`). Найдите ровно одну ветку нужной операции.
+   Для существующей процедуры примените `existingHandler.select` и
+   `existingHandler.require` внутри ветки. У неё `/properties/kind/const`
+   должно быть `"setEvent"`, а `/properties/requireExisting/type` должно быть
+   `"boolean"`. Если ветки нет, она повторяется, флаг не объявлен или тип
+   другой, **остановитесь до preview**. Не запрашивайте состояние формы.
+2. Отдельно вызовите `metadata.form_schema` (`stateFrom`) для точного ID формы
+   без `typeOwnerId`.
+
+   ```json
+   {"formId":"document:Sale/form:Card","sections":["nodes"]}
+   ```
+
+   В свежем ответе проверьте `/result/projection` на точное равенство
+   `{"version":1,"sections":["nodes"]}`, `/result/form` на совпадение с
+   `formId` и путь `/result/path` к XML этой формы. Сверьте контекст проекта
+   в `/result/xmlContext` с первым ответом. Для формы нужен `targetKind: "formPayload"`,
+   для события корня — ровно одна цель `{"kind":"root"}` в `/result/nodes`.
+   Если `/result/writable` не равно `true`, остановитесь. Только из свежего
+   ответа формы берите `/result/snapshot`. Проекция не содержит
+   схем запросов. Для других операций отдельно проверьте необходимые
+   [свойства](#как-подготовить-setproperty-без-полной-схемы-формы) или
+   [типы](#как-получить-тип-для-реквизита-формы). Не угадывайте значения.
+3. Только после обеих проверок вызовите `metadata.form_preview`. Замените
+   `S` снимком формы в `/request/snapshot` относительно значения поля `request`.
+   Для [события корня](metadata-authoring.md#привязка-события-к-существующей-процедуре)
+   укажите имя процедуры и `requireExisting: true`. Для `OnOpen` нужна клиентская
+   процедура с одним параметром, для `OnCreateAtServer` — серверная с двумя.
+
+   ```json
+   {"request":{"schemaVersion":1,"request":{"form":"document:Sale/form:Card","snapshot":"S","operations":[{"kind":"setEvent","target":{"kind":"root"},"event":"OnOpen","handler":"OpenCard","requireExisting":true}]}}}
+   ```
+
+4. По `existingHandler.previewChecks` проверьте ответ preview. Сверьте
+   `/result/prepared/request` с внутренним запросом, включая форму и снимок,
+   а в `/result/prepared/request/operations` — событие, имя и `requireExisting: true`. В
+   `/result/inputs` нужны пути именно этой формы и её `Ext/Form/Module.bsl`.
+   Сохраните `/result/prepared/sourceSnapshot` со всем планом. Он учитывает
+   точные байты модуля и XML. При `changed: false` остановитесь. После проверки
+   и согласования изменений передайте весь ответ в `plan` для `metadata.form_apply`
+   с `--allow-write`. Записывается только XML.
+
+При пропуске данных, расхождении, ошибке или превышении лимита остановитесь.
+Даже отдельное чтение может превысить лимит Tools в 8 МиБ на поток компонента.
+Не повторяйте вызовы автоматически, в том числе с полной схемой. Никогда не
+убирайте `requireExisting` и не заменяйте его на `false` для обхода отказа.
+Обычный `setEvent` допускает отсутствующую процедуру, а пропуск `handler`
+или `null` снимает привязку. При смене компонента или `property_conflict`
+для нового плана заново пройдите оба чтения, preview и согласование.
+
+### Как подготовить setProperty без полной схемы формы
+
+1. Проверьте `discovery.version: 1` у `metadata.form_properties`. По
+   `discovery.editRequestSchemaFrom` вызовите `metadata.object_schema` с `{}`
+   или только с тем же `project`. По пути `/result/requestSchemas/form-edit`
+   возьмите схему **всего** значения `metadata.form_preview.request`. Проверьте
+   наличие нужной операции. При смене компонента получите схему заново.
+2. Запросите [свойства точной цели](metadata-authoring.md#свойства-одного-узла-или-вида)
+   и проверьте `discoveryVersion`, `form`, `path`, `node.target`, `node.kind`,
+   родителя, привязку, `xmlContext`, снимок и права. Если использовали `nodes`,
+   сверьте их с этим чтением. При расхождении определите цель заново.
+   Для следующего изменения перечитайте состояние после apply, даже если ID известен.
+3. Для `Visible` или подтверждённого перечисления проверьте точную запись
+   `source:"property"`, XML-имя и допустимую форму значения. У существующей
+   строки обязательны совпадение namespace и `writable:true`. По одному
+   `nodeKind`, при запрете, дубликатах или пустом каталоге остановитесь.
+   Для отсутствующей строки допустимость добавления определит preview.
+4. Вложите снимок из свежего `metadata.form_properties.result.snapshot`
+   во внутренний `request.snapshot`. Сверьте его с `prepared.request.snapshot`,
+   сохраните отдельный `prepared.sourceSnapshot`. Для apply по-прежнему нужны
+   согласованный preview целиком в `plan` и флаг `--allow-write`. При конфликте
+   перечитайте данные и составьте новый план. Автоматически повторять запись нельзя.
+
+## Как определить исход
+
+`outputSchema` и `errorSchema` — самостоятельные JSON Schema Draft 2020-12
+для **полного** ответа об успехе и ошибке соответственно. Проверяйте также
+код выхода (0 или 1). Схемы описывают структуру ответа. Они не проверяют
+актуальность XML, допустимость конкретной правки и равенство снимков.
+Сохраняйте все поля полученного плана. Парсер сохранённых планов отвергает
+неизвестные ключи конверта и `result`.
+
+При успехе используйте `outcomes.success`. У формы `changed` может быть
+`false`. У свойства `applied: true` подтверждает выполнение запроса, даже
+если байты остались прежними. Для следующей правки снова вызовите
+`metadata.inspect`, поскольку `editing` в ответе apply не содержит discovery.
+
+При ошибке выберите **первое** правило `outcomes.errors[]`, у которого все
+указатели в `when` существуют в полном ответе и значения точно совпадают
+с учётом типов JSON. Используйте его `writeOutcome` и `nextAction`.
+Это рекомендации каталога. Фактические коды и подробности остаются в
+`error.kind` и `error.details`. Набор правил открыт.
+
+| Сигнал после apply | Исход и действие |
+| --- | --- |
+| `error.details.writeOutcomeUnknown: true`, в том числе при потере ответа компонента | `unknown` → `inspectState`. Остановитесь и сверьте исходники с просмотренным изменением. Этот признак имеет приоритет над кодом. |
+| `creation_committed_refresh_required` для добавления полей, `object_committed_refresh_required` для создания или прав роли, `form_committed_refresh_required` для формы, `property_committed_refresh_required` для свойства | `committed` → `refreshState`. Запись состоялась, обновление состояния не удалось. Перечитайте проект. Не отправляйте apply снова. |
+| `property_conflict` в любом семействе или `property_context_required` у свойства | `rejected` → `refreshAndReview`. Получите актуальные данные и снимки. Новый preview требует нового рассмотрения. |
+| `object_input_invalid` или `creation_input_invalid` с `details.field: "plan"` | `rejected` → `discardPlan`. Чужое семейство может дать `invalid_result`, отсутствие снимка в `prepared` — `invalid_prepared_request`. Не исправляйте план вручную. |
+| `invalid_request`, в том числе при передаче ответа preview вместо запроса свойства | `rejected` → `checkInput`. Проверьте схему, уровень вложенности и источник запроса. |
+| `object_invalid` у прав роли | `rejected` → `stop`. Разберите причину и согласуйте любые дополнительные изменения. |
+| `object_invalid` у создания, `form_invalid` или `property_invalid` в соответствующем семействе | `rejected` → `checkInput`. Проверьте данные операции и подробности ошибки. |
+| `component_missing`, `component_invalid`, `component_incompatible` при выборе компонента | `rejected` → `checkComponent`. Проверьте установку и совместимость `eska-project`. |
+| `property_read_only` | `rejected` → `stop`. Учитывайте ограничения проекта и источника. |
+| `write_flag_required` | `rejected` → `obtainApproval`. Запись заблокирована. Не добавляйте флаг автоматически. |
+| `property_recovery_required` | `unknown` → `inspectRecovery`. Проверьте [журнал](metadata-authoring.md#удаление-и-восстановление) через `metadata recover` с `action: "inspect"`. В Tools этой команды нет. |
+
+Если подходящего правила нет, ответ потерян, не соответствует схеме или
+противоречит коду выхода, используйте `outcomes.fallback`. Для apply это
+`unknown` и `inspectState`, для preview — `notWritten` и `stop`.
+После неопределённого исхода используйте только чтение, например
+`metadata.list`, `metadata.form_schema`, `metadata.inspect`. Пустой журнал
+сам по себе не доказывает, что записи не было. Во всех случаях
+`automaticRetry: false`. Не повторяйте запись автоматически.
+
+### Как уточнить ошибку свойства
+
+Для `metadata.property_preview` и `metadata.property_apply` применяйте
+`outcomes.automaticRetry: false` и прежний порядок правил даже при наличии
+[причины отказа](metadata-editing.md#причины-отказа-при-изменении-свойства).
+После apply признак `error.details.writeOutcomeUnknown: true` важнее
+`kind` и `reason`. В этом случае сначала выясните фактическое состояние.
+
+При `property_invalid` с `unsupported_type_key` или `duplicate_type_key`
+сверьте `details.source` с `editing.discovery.sources.types.tool`
+и убедитесь, что у нужного поля `discovery.source` равен `types`,
+а `changeKind` равен `dataType`. Для чтения `metadata.property_types`
+возьмите из `details` ровно три поля и вложите в `request`.
+
+```json
+{"request":{"schemaVersion":1,"objectId":"document:Sale/attribute:Target","path":[{"key":{"namespace":"http://v8.1c.ru/8.3/MDClasses","name":"Type"},"occurrence":0},{"key":{"namespace":"http://v8.1c.ru/8.1/data/core","name":"Type"},"occurrence":1}]}}
+```
+
+Сохраните исходные каталог и внешний `project`, если он был задан.
+`inputPointer` относится к внутреннему запросу, во внешних аргументах
+ключ находится по `/request/change/key`. Не выбирайте замену самостоятельно.
+При `property_conflict` с `source_snapshot_mismatch` перечитайте
+`metadata.inspect` для того же `objectId`. Сверьте цель и получите новый
+preview, если изменение ещё требуется. Причина не даёт разрешения на запись.
+
+## Лимиты вызова
+
+`limits.stdinBytes` и общий `result.inputLimitBytes` ограничивают весь вход
+Tools 8 МиБ. Компонент получает отдельно сериализованное значение
+`limits.backendInputField`. Его предел `backendInputBytes` составляет 1 МиБ
+для `request` и плана `metadata.add_apply`, 64 МиБ для остальных планов.
+У квалифицированного примитива в 1 МиБ входит и служебное поле
+`"qualifiedAttributeVersion":1`, которое Tools добавляет самостоятельно.
+Через Tools план вместе с внешними
+аргументами всё равно должен поместиться в 8 МиБ. Даже успешно полученный
+preview может не поместиться в следующий вызов.
+
+Лимит вывода компонента `backendOutputBytesPerStream` равен 8 МиБ отдельно
+для stdout и stderr. На ожидание компонента отведено 120 секунд
+(`backendTimeoutSeconds`), на завершение после отмены — ещё 2 секунды
+(`backendCancellationGraceSeconds`). Тайм-аут не гарантирует отмену записи.

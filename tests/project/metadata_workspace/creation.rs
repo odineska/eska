@@ -12,6 +12,9 @@ use crate::backend::project::{
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
 const CORE: &str = "http://v8.1c.ru/8.1/data/core";
 
+mod indexing;
+mod indexing_guards;
+
 fn request(
     project: &mut crate::backend::project::metadata_workspace::ProjectSession,
     owner: &ObjectId,

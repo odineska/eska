@@ -16,7 +16,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use super::{ProjectSession, WorkspaceError};
+use super::{ProjectSession, WorkspaceError, xml_context::DescriptorContext};
 use crate::project::{
     configurator::ConfiguratorSchema,
     metadata_edit::EditError,
@@ -28,10 +28,20 @@ use crate::project::{
     metadata_rename::transaction::Guard,
     source_lock::SourceLease,
 };
+pub(super) use extension::document_records_register;
 pub use template_payload::HtmlCreationLanguage;
 use template_payload::{
     ExternalTemplateKind, InitialTemplate, NestedTemplateKind, OwnedTemplateResource,
 };
+
+// These fields require the typed register planner for both creation and copying.
+fn generic_child(owner: MetadataKind, kind: MetadataKind) -> bool {
+    !(owner == MetadataKind::AccumulationRegister
+        && matches!(
+            kind,
+            MetadataKind::Resource | MetadataKind::Dimension | MetadataKind::Attribute
+        ))
+}
 
 impl ProjectSession {
     pub(super) fn can_preview_module_creation(&mut self, owner: &ObjectId) -> bool {
@@ -59,6 +69,18 @@ impl ProjectSession {
         &mut self,
         parent: Option<&ObjectId>,
     ) -> Result<ObjectSchema, ObjectError> {
+        self.object_schema_with_context(parent)
+            .map(|(schema, _)| schema)
+    }
+
+    /// Return the facts used by structural discovery at the current generation.
+    ///
+    /// # Errors
+    /// Returns the usual object schema errors.
+    pub fn object_schema_with_context(
+        &mut self,
+        parent: Option<&ObjectId>,
+    ) -> Result<(ObjectSchema, super::XmlContext), ObjectError> {
         let parent = self.canonical_parent(parent);
         let module_owner = parent
             .as_ref()
@@ -70,19 +92,20 @@ impl ProjectSession {
         } else {
             self.missing_module_roles(&module_owner)?
         };
-        let mut kinds = if extension {
-            self.extension_creation_kinds(parent.as_ref(), &mut Inputs::default())?
+        let (mut kinds, name_prefix, root) = if extension {
+            self.extension_schema(parent.as_ref())?
         } else if let Some(parent) = parent.as_ref() {
-            self.child_creation_kinds(parent)?
+            (
+                self.child_creation_kinds(parent)?,
+                None,
+                self.root_xml.clone(),
+            )
         } else {
-            self.root_creation_kinds()?
+            let (kinds, root) = self.root_creation_kinds()?;
+            (kinds, None, root)
         };
+        let context = self.object_xml_context(parent.as_ref(), root);
         let optional_properties = self.structural_optional_fields(parent.as_ref(), &mut kinds)?;
-        let name_prefix = if extension && parent.is_none() {
-            Some(self.extension_name_prefix()?)
-        } else {
-            None
-        };
         let operations = if extension {
             if kinds.is_empty() && module_roles.is_empty() {
                 Vec::new()
@@ -92,7 +115,7 @@ impl ProjectSession {
         } else {
             vec!["create", "copy", "delete"]
         };
-        Ok(ObjectSchema {
+        let schema = ObjectSchema {
             schema_version: 1,
             name_prefix,
             optional_properties,
@@ -151,7 +174,8 @@ impl ProjectSession {
             module_roles,
             operations,
             prepared_plans: true,
-        })
+        };
+        Ok((schema, context))
     }
 
     fn child_creation_kinds(
@@ -164,14 +188,22 @@ impl ProjectSession {
         {
             return Ok(Vec::new());
         }
-        Ok(ConfiguratorSchema::collections(kind).to_vec())
+        Ok(ConfiguratorSchema::collections(kind)
+            .iter()
+            .copied()
+            .filter(|child| generic_child(kind, *child))
+            .collect())
     }
 
-    fn root_creation_kinds(&mut self) -> Result<Vec<MetadataKind>, ObjectError> {
+    fn root_creation_kinds(
+        &mut self,
+    ) -> Result<(Vec<MetadataKind>, DescriptorContext), ObjectError> {
         let root = self.source.root().id().clone();
         let context = self.object_context(&root, &mut Inputs::default())?;
-        let (palette, queue) = self.modern_root_creation(&context)?;
-        Ok(MetadataKind::ALL
+        let document = crate::project::metadata_objects::xml::document(&context.input)?;
+        let root = document.root_element();
+        let (palette, queue) = self.modern_root_flags(root);
+        let kinds = MetadataKind::ALL
             .iter()
             .copied()
             .filter(|kind| {
@@ -179,7 +211,11 @@ impl ProjectSession {
                     && (*kind != MetadataKind::PaletteColor || palette)
                     && (*kind != MetadataKind::Queue || queue)
             })
-            .collect())
+            .collect();
+        Ok((
+            kinds,
+            DescriptorContext::from_xml(root, self.project().configuration().project_type()),
+        ))
     }
 
     fn structural_optional_fields(
@@ -1180,21 +1216,24 @@ impl ProjectSession {
         Ok(())
     }
 
-    fn object_support(&mut self, plan: &ObjectPlan) -> Result<(), ObjectError> {
-        for path in &plan.inputs {
+    fn check_object_inputs(&self, inputs: &[std::path::PathBuf]) -> Result<(), EditError> {
+        for path in inputs {
             if self.source_protections.blocks(path, None) {
-                return Err(EditError::ReadOnly.into());
+                return Err(EditError::ReadOnly);
             }
         }
         SourceLease::check_many(
             self.project().root(),
-            &plan
-                .inputs
+            &inputs
                 .iter()
                 .map(|path| self.project().source().join(path))
                 .collect::<Vec<_>>(),
         )
-        .map_err(lock_error)?;
+        .map_err(lock_error)
+    }
+
+    fn object_support(&mut self, plan: &ObjectPlan) -> Result<(), ObjectError> {
+        self.check_object_inputs(&plan.inputs)?;
         let existing: Vec<_> = plan
             .files
             .iter()
@@ -1213,7 +1252,17 @@ impl ProjectSession {
         if matches!(plan.prepared.request, ObjectRequest::CreateModule { .. }) {
             permission_paths.extend(plan.files.iter().map(|file| file.path.clone()));
         }
-        let support = self.support_files(&permission_paths)?;
+        self.check_object_files(&permission_paths)?;
+        for directory in &plan.directories {
+            if self.source_protections.blocks_move(&directory.path) {
+                return Err(EditError::ReadOnly.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_object_files(&mut self, paths: &[std::path::PathBuf]) -> Result<(), ObjectError> {
+        let support = self.support_files(paths)?;
         if !support.diagnostics.is_empty()
             || support
                 .files
@@ -1221,11 +1270,6 @@ impl ProjectSession {
                 .any(|file| file.read_only || file.unknown)
         {
             return Err(EditError::ReadOnly.into());
-        }
-        for directory in &plan.directories {
-            if self.source_protections.blocks_move(&directory.path) {
-                return Err(EditError::ReadOnly.into());
-            }
         }
         Ok(())
     }

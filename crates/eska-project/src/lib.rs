@@ -20,3 +20,7 @@ pub use cli::run;
 #[cfg(test)]
 #[path = "../../../tests/support/mod.rs"]
 mod test_support;
+
+// Shared integration fixtures refer to this module by its test-crate name.
+#[cfg(test)]
+use test_support as support;

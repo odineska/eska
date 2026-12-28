@@ -252,6 +252,12 @@ JavaScript не округлял большие значения. Они лок�
 | `metadata/index` | `action:"start"|"cancel"|"resume"|"status"` | `progress:Progress` |
 | `metadata/indexErrors` | `offset?:number,limit?:1..500` | `errors:[{objectId,code,details}],nextOffset:number|null` |
 
+`metadata/properties` с вложенным `objectId` можно вызвать сразу после
+`metadata/refresh` с возвращённым поколением. Сервер сам раскрывает цепочку
+объявлений в выбранном проекте. Предварительные запросы `metadata/children`,
+`metadata/reveal` или `metadata/propertyEditing` не требуются. Если из XML
+владельца удалён сам объект, запрос возвращает `unknown_object`.
+
 С API 1.4 capability `picturePreview:true` означает, что `metadata/properties`
 добавляет `picture` для `common-picture`. У других типов поле отсутствует.
 `PicturePreview` — `{status:"ready",mimeType:string,data:string,fileName:string,isTemplate?:true,glyph?:{width:number,height:number}}`
@@ -568,6 +574,23 @@ mtime и поколение дерева не заменяют сверку ис
 | `metadata/previewProperty` | snapshot, path, change | valid, changed, changes — точные замены UTF-8 байтов |
 | `metadata/updateProperty` | snapshot, path, change | обычные properties/picture и новый editing |
 | `metadata/undoProperty` | snapshot, direction:undo\|redo | обычные properties/picture и новый editing |
+
+При согласованном API 1.134 ответ `metadata/propertyEditing` может содержать
+[описание запросов изменения](metadata-editing.md#как-собрать-запрос-из-discovery)
+в `requestSchemas`, `discovery` и `fields[].discovery`. Элементы
+`schema.types` типизированного значения получают `valueSource`.
+Клиент проверяет наличие этих полей, поскольку ранние сборки 1.134
+их не публиковали. При согласовании 1.133 или более ранней версии
+ответ остаётся прежним. Версия конверта CLI `schemaVersion` в RPC не передаётся.
+Вместо неё добавьте параметры `discovery.rpcContext` из того же ответа
+и вызовите метод `rpc` выбранного маршрута. При изменении поколения
+повторите чтение. После записи для нового discovery снова запросите
+`metadata/propertyEditing`.
+
+Поле `writable` по-прежнему относится к исходнику. Без `allowPropertyEdits`
+новый `fields[].discovery.status` равен `readOnly` даже при доступном
+для записи исходнике. Чтение вариантов и `metadata/previewProperty`
+сохраняют прежние проверки. `metadata/updateProperty` в такой сессии запрещён.
 
 Форматы path/change и проверки общие с [CLI для ИИ](metadata-editing.md).
 Скаляр `text` может дополнительно объявлять `domain:"choiceParameterName"`:
@@ -2864,7 +2887,7 @@ capability; новые методы для них возвращают `-32601`.
 
 | Метод | Дополнительные параметры | Результат |
 | --- | --- | --- |
-| `metadata/creationSchema` | `owner` | Снимок владельца, `writable`, допустимые виды, типы, ограничения, ссылки и языки конфигурации |
+| `metadata/creationSchema` | `owner`, `kind?` с 1.131, `allKinds?` с 1.135 | Снимок владельца, `writable`, допустимые виды, типы, ограничения, ссылки и языки конфигурации |
 | `metadata/previewCreate` | `request` | Проверенный план с `prepared`, `objectId`, `source`, `snapshot` и точными `changes` |
 | `metadata/create` | `prepared` | Записанные `objectId`, `uuid`, новый `snapshot` и `changed:true` |
 
@@ -2886,6 +2909,112 @@ capability; новые методы для них возвращают `-32601`.
 типов, видов и полей передаются сразу для `ru-RU`/`en-US`, используя общие
 словари платформы. `capabilities` схемы содержит `primitiveTypes` с явными
 `default`, `limits`, `fieldCaptions` и варианты квалификаторов.
+
+Для создания реквизита регистра сведений нужны minor от `132` и
+`definedRegisterAttributeCreation:true`. В `metadata/creationSchema`
+передайте `owner` вида `information-register:Имя` и `kind:"attribute"`.
+Без `kind` в одиночном режиме сервер возвращает схему ресурса.
+Все варианты сразу доступны [с API 1.135](#api-1135-поля-регистра-сведений).
+У [проверенных периодических регистров](metadata-coverage.md#прямой-строковый-реквизит-периодического-регистра-сведений)
+в `capabilities.primitiveTypes` доступна строка переменной длины.
+Параметр `stringFixedSupported` равен `false`, в `allowedLength` один вариант
+с `value:false`. Для прямой строки передайте в `request` одно значение,
+например `"types":[{"kind":"string","length":100,"fixed":false}]`.
+Проверяйте пределы `capabilities.limits.stringLengthMin` и `stringLengthMax`.
+У независимого дневного регистра с основным отбором по периоду и итогами
+только последнего среза оба предела и `default.length` равны 120.
+Здесь разрешён один тип `{"kind":"string","length":120,"fixed":false}`,
+список `references` пуст. Без итогов у этого же профиля для типа даты
+доступны `date` и `dateTime`, по умолчанию `dateTime`.
+
+Для [индекса нового реквизита](metadata-coverage.md#индексирование-реквизитов-периодических-регистров)
+после `metadata/create` вызовите `metadata/propertyEditing` с полученными
+`generation` и `objectId`. Проверьте `writable`, найдите поле с доменом
+`Indexing` и возьмите его `path`, допустимые значения и снимок файла.
+Проверьте замену через `metadata/previewProperty`, затем передайте тот же
+запрос в `metadata/updateProperty`. Для изменения `FillChecking` заново
+запросите свойства с актуальной `generation`. В запрос создания эти
+свойства не входят.
+
+Для [проверенных сочетаний флагов](metadata-coverage.md#ссылка-на-справочник-в-реквизите-периодического-регистра)
+при `writable:true` в `references` также доступны объявленные справочники.
+В `metadata/previewCreate` передайте одно значение из схемы, например
+`"types":[{"kind":"reference","object":"catalog:Сотрудники"}]`. Пустой
+`primitiveTypes` не исключает ссылку. Сервер проверяет выбранный дескриптор
+и возвращает его снимок в `prepared.referenceSnapshots`. Для
+`metadata/create` передайте `prepared` целиком. Изменение справочника,
+утрата объявления или несовпадение версий XML блокируют запись.
+
+В minor 133 и 134 для [независимого месячного регистра XML 2.20](metadata-coverage.md#ссылка-на-документ-в-реквизите-периодического-регистра)
+доступна ссылка на документ, если `MainFilterOnPeriod`, `EnableTotalsSliceFirst`
+и `EnableTotalsSliceLast` равны `false`. При `kind:"attribute"` и
+`writable:true` выбирайте документ из `references`,
+даже если `capabilities.primitiveTypes` пуст. Пример для `metadata/previewCreate` —
+`"types":[{"kind":"reference","object":"document:Заявка"}]`.
+В `metadata/create` передавайте весь `prepared` со снимком документа в
+`referenceSnapshots`. Для [участника ЭДО](metadata-coverage.md#участники-эдо-в-секундном-регистре)
+один `defined-type:УчастникЭДО` сохраняет `definedTypeSnapshot` и снимки
+обоих справочников. После создания первого поля обновите `generation`
+и снимок владельца. Контекст `xmlContext` доступен с minor 134.
+
+Для [реквизита по позиции регистратора](metadata-coverage.md#ссылка-на-пвх-в-реквизите-периодического-регистра)
+при `writable:true` в `references` могут присутствовать планы видов
+характеристик. В minor 133 и 134 передавайте найденный идентификатор
+без преобразования, например
+`"types":[{"kind":"reference","object":"chart-of-characteristic-types:ВидыОценок"}]`.
+Ключ `ChartOfCharacteristicTypesRef.ВидыОценок` обозначает ссылку на элемент
+плана. В `prepared.referenceSnapshots` должен быть снимок именно этого
+объекта. Если цель исчезла или изменилась, получите новый предпросмотр.
+Наличие `xmlContext` с minor 134 не меняет доступные типы.
+
+В minor 133 и 134 для [независимого регистра XML 2.20](metadata-coverage.md#ссылка-на-перечисление-в-реквизите-периодического-регистра)
+при `kind:"attribute"` и `writable:true` в `references` могут быть перечисления.
+Передайте в `metadata/previewCreate` один выбранный объект, например
+`"types":[{"kind":"reference","object":"enum:СтатусыПисем"}]`.
+Сервер проверяет цель и включает её снимок в `prepared.referenceSnapshots`.
+В `metadata/create` передайте исходный `prepared` целиком. Новое поле получает
+`DontIndex` и `DontCheck`. Для отдельного изменения `FillChecking` запросите
+`metadata/propertyEditing` для созданного `objectId` с новой `generation`.
+Используйте доступные значения и путь свойства из ответа.
+
+У [проверенных регистров XML 2.20](metadata-coverage.md#дата-в-реквизите-периодического-регистра)
+схема реквизита может содержать вариант с `default.kind:"date"`.
+Только при наличии этого варианта используйте
+`capabilities.dateFractions[].value` и соответствующие подписи.
+Состав даты зависит от режима записи, периода и флагов регистра.
+Начальное значение берите из `default.fractions`. В `metadata/previewCreate`
+передавайте состав явно, например `"types":[{"kind":"date","fractions":"date"}]`.
+При отсутствии `fractions` декодер JSON по-прежнему подставляет `dateTime`,
+что вызовет отказ на профиле только с `date`. В `metadata/create` сервер
+повторно проверяет владельца, допустимость состава и снимок результата.
+Для прямой даты снимки ссылочных объектов не нужны.
+
+У [шести профилей периодического регистра XML 2.20](metadata-coverage.md#булево-в-реквизите-периодического-регистра)
+в схеме `kind:"attribute"` доступен `default.kind:"boolean"`.
+При `writable:true` передайте в `metadata/previewCreate` ровно
+`"types":[{"kind":"boolean"}]` без квалификаторов. В `metadata/create`
+передайте исходный `prepared` из просмотренного плана. Сервер заново
+проверит профиль регистра, снимок владельца и ожидаемые байты результата.
+В minor 133 и 134 условия выбора типа совпадают. С minor 134 схема
+дополнительно возвращает `xmlContext`. Клиент берёт варианты из
+`capabilities.primitiveTypes` самой схемы реквизита.
+
+Для [числового реквизита периодического регистра XML 2.20](metadata-coverage.md#число-в-реквизите-периодического-регистра)
+в `primitiveTypes` есть один вариант с `default.kind:"number"`.
+Дополнительное поле `capabilities.numberQualifiers` содержит все допустимые
+тройки `digits`, `fractionDigits`, `nonNegative` для этого владельца.
+Первая тройка задаёт начальный выбор. Границы `numberDigitsMin` и
+`numberDigitsMax` и варианты `allowedSign` описывают отдельные параметры.
+Допустимы только полные сочетания из списка. В остальных схемах поле
+`numberQualifiers` отсутствует и действуют прежние правила выбора типа.
+
+При `writable:true` передайте в `metadata/previewCreate` одно значение,
+например `"types":[{"kind":"number","digits":10,"fractionDigits":4,"nonNegative":true}]`
+для регистра с периодичностью по позиции регистратора. Недопустимая
+тройка при доступном типе возвращает `creation_invalid` с
+`field:"types"`, `reason:"number_qualifiers"`. В `metadata/create` верните
+неизменённый `prepared`. Список и разрешения одинаковы в minor 133 и 134,
+`xmlContext` добавляется с 134.
 
 У поддерживаемых объектов дерево может возвращать подсказку `creationKinds`.
 Она помогает показать действие, но не разрешает запись: актуальные правила
@@ -2941,7 +3070,9 @@ HTTP-сервиса, для `method` уникальность `HTTPMethod` — �
 отличается от отсутствующего. `Template` сравнивается с учётом регистра.
 
 При переданном `kind` (значение модели, например `EventSubscription`) ответ
-дополнительно содержит `selectedKind` и `initialFields`. Каждый элемент:
+дополнительно содержит `selectedKind` и `initialFields`. Список свойств
+для создания описан в [дополнении API 1.134](#api-1134-свойства-нового-объекта).
+Каждый элемент `initialFields` имеет вид
 `{property,kind:"types"|"references"|"values",multiple,options}`.
 Типы используют обычные варианты `propertyTypeChoices`; ссылки —
 `propertyReferenceChoices`; значения — `{value,caption}`. При `references`
@@ -2973,6 +3104,23 @@ expectedOutputSnapshot}`, `files`, `directories`, `inputs` и `references`.
 окончательную доступность определяет схема и повторный preflight. Для read-only
 клиента `operations` пуст, `formEditSchema.writable:false`, apply возвращает
 `property_read_only`. Выбранный проект передаётся явно, без выбора первой папки.
+
+Для `metadata/formEditSchema` и для `draft.nodes` в `metadata/previewFormEdit`
+действуют одинаковые [правила свойств формы](metadata-authoring.md#как-проверить-свойство-формы).
+В сессии без разрешения записи флаг `properties[].writable` также равен `false`,
+даже если разрешён предварительный расчёт. Возможность прочитать значение
+и перенести его вместе с элементом не разрешает менять это свойство.
+Проверяйте конкретный запрос на том же снимке, включая сброс через `removeProperty`.
+
+С API 1.134 у строки свойства может быть поле `reason`. Для более ранних
+версий состав строки остаётся прежним (`property`, `writable`). При любой
+согласованной версии с поддержкой редактора сервер возвращает `writable:false`
+для существующего неподтверждённого ключа. В preview и при повторной проверке
+в apply он отклоняет `setProperty` и `removeProperty` для такого ключа
+с `error.data.kind:"form_invalid"`
+и `error.data.details:{field:"property",reason:"unverified_property"}`.
+Старому клиенту, который полагался на изменение произвольного XML через эти
+операции, придётся исключить такие ключи из запроса и заново получить план.
 
 Запись использует существующие защиту источников, блокировку и восстановление;
 многофайловые изменения публикуются через общий журнал. Успешная мутация
@@ -3313,7 +3461,10 @@ API до 1.56 получает прежний профиль и не получ�
 не зависят от языка интерфейса. Для колонок табличной части ключ включает имя
 табличной части, например `Строки.LineNumber`.
 
-Для `metadata/previewObject` используйте запрос:
+В примере для `metadata/previewObject` документ имеет номер. Если нумерация
+отключена (`NumberLength=0`), исключите `Number` из запроса. В этом случае
+[мастер](metadata-authoring.md#мастер-формы-документа) возвращает `Date` без
+`Number` и для `list`, и для `card`.
 
 ```json
 {
@@ -3467,3 +3618,172 @@ CLI: `metadata role-direct-relations --object ID` либо `--role ID`.
 Двоичный модуль не выдаётся за отсутствующий, сессия только для чтения
 не показывает пустые группы создания. При записи план всё равно проверяется
 повторно. Обычная проекция дерева без команд не включает пустые группы.
+
+### API 1.134. Контекст Designer XML в схемах
+
+При согласованном minor от 134 методы `metadata/objectSchema`,
+`metadata/creationSchema` и `metadata/formEditSchema` возвращают
+[`result.xmlContext`](metadata-authoring.md#контекст-designer-xml).
+Контекст доступен и в сессии только для чтения. Если для выбранного
+`kind` получена схема владельца, но вид недоступен, `metadata/objectSchema`
+добавляет `error.data.details.xmlContext` в `object_unsupported`.
+Для клиентов до 1.133 включительно в ответах и ошибках поля нет.
+
+Версия дескриптора существующего родителя берётся из индекса текущего поколения.
+Для корневых видов конфигурации и схемы расширения контекст корня берётся
+из того же XML, по которому сервер определяет допустимые виды.
+Схемы создания дочернего элемента и редактирования формы получают контекст
+из той же заново открытой сессии, что и их снимок. При вытеснении дескриптора
+ради сведений о версии файл повторно не загружается. Клиент по-прежнему
+передаёт события изменений и при необходимости обновляет поколение.
+Контекст не входит в запросы, планы или снимки и не меняет прав на запись.
+
+### API 1.134. Свойства нового объекта
+
+В `metadata/objectSchema` поле `allowedKinds` повторяет контекстный список
+`kinds`. Общая схема `requestSchemas.create` сохраняет синтаксический enum
+всех видов. С параметром `kind` сервер также возвращает
+[`allowedProperties` и `propertyScope`](metadata-authoring.md#свойства-нового-объекта).
+Например, для `kind: "CommonModule"` свойство `Server` передаётся как
+`request.propertyValues.Server: "true"` в `metadata/previewObject`.
+Подписи подтверждённых полей дополняют `propertyCaptions`.
+Это правила формирования запросов ESKA, а не гарантия допустимости всех
+сочетаний значений в нативной 1С.
+
+Клиенту следует проверять наличие дополнения в ответе. Серверы, выпущенные
+ранее с тем же minor, могут возвращать только `kinds` и прежние поля.
+При minor до 133 включительно новые поля и подписи не выдаются.
+В сеансе только для чтения схема доступна для изучения, `operations`
+остаётся пустым. Форматы запросов, планов и проверка прав не изменились.
+
+### API 1.134. Обнаружение мастера формы документа
+
+Для `metadata/objectSchema` укажите `parent` с ID документа и `kind: "Form"`.
+В дополнение к `xmlContext` ответ может содержать
+[`documentFormWizard`](metadata-authoring.md#мастер-формы-документа) с `owner`,
+`ownerSnapshot`, `configurationSnapshot` и массивом `presets`. Каждый элемент
+содержит `preset` и данные существующего метода `metadata/documentFormWizard`.
+Снимки описывают точные байты XML документа и конфигурации. Если байты
+расходятся с поколением сессии, мастер не публикуется. Обновите проект
+и повторите запрос.
+
+В сессии только для чтения поля доступны с `supported: false`, список
+`operations` пуст, схемы `create-document-form` нет. В сессии с разрешением
+записи проверьте `supported` у варианта, операцию в `operations` и схему
+`requestSchemas["create-document-form"]`. Она проверяет конверт CLI.
+Для `metadata/previewObject` передайте его внутренний `request` вместе
+с обычными `sessionId`, `projectId` и `generation`. Для `metadata/applyObject`
+используйте исходный `prepared` из предпросмотра в том же контексте.
+
+Клиентам с согласованным minor до 133 включительно дополнение не выдаётся.
+Ранние серверы 1.134 также могут его не возвращать. Прямой метод
+`metadata/documentFormWizard` и его capability действуют с 1.114 без
+изменений. Наличие capability само по себе не гарантирует новую схему.
+
+### API 1.135. Поля регистра сведений
+
+При согласованном minor от 135 сервер сообщает
+`capabilities.registerFieldDiscovery: true`, в том числе в сеансе чтения.
+В `metadata/creationSchema` передайте обычный контекст проекта,
+`owner: "information-register:ИсторияЦен"` и `allKinds: true`.
+Допустим также собственный регистр накопления основной конфигурации,
+например `owner: "accumulation-register:Продажи"`. Для него в
+[подтверждённых профилях](metadata-coverage.md#числовой-ресурс-регистра-накопления)
+доступен `resource` с одной тройкой `numberQualifiers`. Для `Balance` и `Turnovers`
+при `Managed` или `Automatic` у регистра и `Managed` у корня отдельно проверяются
+[условия для `dimension`](metadata-coverage.md#измерение-регистра-накопления).
+Выберите один ID справочника или перечисления из набора измерения.
+При разрешённой записи и подходящей цели обе схемы измерения содержат
+`requestSchemas.add` для CLI и Tools.
+
+Для [реквизита накопления](metadata-creation.md#реквизит-регистра-накопления)
+по отдельному запросу `kind: "attribute"` нужен minor от 132. При наличии
+`requestSchemas.add` возьмите один ID перечисления из схемы ссылки.
+Для собственного `Turnovers/Automatic` с одним `PriorDate` при согласованном
+minor до 136 включительно в `primitiveTypes` есть только дата без времени.
+Схема элемента находится непосредственно в `types.items`. Передайте
+`"types":[{"kind":"date","fractions":"date"}]`. Второй вариант доступен
+[с API 1.137](#api-1137-булево-в-реквизите-регистра-накопления).
+Составные типы, время и дата со временем недоступны.
+В общей схеме от minor 135 разрешённый реквизит добавляется после измерения,
+его схема запроса находится в `requestSchemas.addAttribute`. При отсутствии
+допуска прежний список видов сохраняется. Вид по умолчанию остаётся `resource`.
+Для `metadata/previewCreate` передайте внутренний `request`.
+Для `metadata/create` сохраните весь `prepared`, в том числе `projectSnapshot`
+и `referenceSnapshots`. Для измерения в словарь входят корень, регистратор
+и цель ссылки. Для даты и Булево нужны корень, оба регистратора и справочник
+измерения. У реквизита EnumRef дополнительно закреплено перечисление.
+Снимок владельца передаётся в `prepared.request.snapshot`. При конфликте
+остановите применение и проверьте изменения. Причины `creation_invalid`
+для реквизита включают `accumulation_attribute_profile` и
+`accumulation_attribute_dependencies` для поля `owner`, а также
+`accumulation_attribute_reference` для ссылки или `unsupported_type` для
+неподдерживаемого состава `types` в профиле с `PriorDate`.
+
+У существующего реквизита регистра накопления `Type` доступен только для
+чтения. Для всего состава типов, отдельных типов и квалификаторов
+`metadata/previewProperty` и `metadata/updateProperty` возвращают
+`property_unsupported`. При разрешённой записи берите пути `Indexing`,
+`FillChecking`, `Comment` и существующей языковой строки `Synonym` из
+`fields` ответа `metadata/propertyEditing`. Для каждого изменения используйте
+актуальный снимок. Отмена доступна через `metadata/undoProperty`.
+[Редактирование XML](metadata-editing.md#поддерживаемая-область) не подтверждает
+сохранность данных при применении изменений в 1С.
+
+Одиночная схема сохраняет прежний формат. Сервер возвращает
+`-32602`, если вместе с `allKinds: true` передан `kind` или значение
+`allKinds` не является логическим. На сервере 1.135 при согласованном
+minor до 134 включительно само присутствие `allKinds` даёт `-32602`,
+даже для `false`. Прежние серверы 1.134 могут проигнорировать это поле
+и вернуть схему ресурса. Проверяйте согласованный minor и capability.
+Если дополнение недоступно, опускайте `allKinds` и запрашивайте виды
+отдельно с учётом версии протокола.
+
+Результат соответствует [общей схеме CLI](metadata-creation.md#виды-полей-регистра-за-один-запрос).
+Проверьте `availableKinds`, выберите запись `kindOptions[]` и применяйте
+только её набор `typeSets[typeSet]`. При отключённой записи в сеансе
+`availableKinds` пуст, `writable` равен `false` у ответа и каждого варианта.
+`kindRequired: true` требует явно задать `request.kind` в `metadata/previewCreate`.
+Передайте также `request.owner` и `request.snapshot` из того же ответа.
+Правила проверки и применения `prepared` сохраняются.
+
+При minor от 135 `allKinds: false` равнозначно отсутствию параметра.
+Старые запросы сохраняют прежнюю форму результата и ограничения по minor
+для измерений, реквизитов, специальных типов и `xmlContext`.
+
+### API 1.136. Причины отказа при изменении свойства
+
+При согласованном minor от 136 ошибки `metadata/previewProperty` и
+`metadata/updateProperty` могут содержать [подробности отказа](metadata-editing.md#причины-отказа-при-изменении-свойства)
+в `error.data.details`. Коды `-32000`, `Request failed`, поля `kind`,
+`sessionId`, `projectId` и `generation` сохраняют свой смысл.
+Ошибки структуры параметров по-прежнему дают `-32602`.
+При minor до 135 включительно три новые причины не передаются.
+Порог discovery остаётся 1.134. Нового разрешения на запись нет.
+
+Для `property_invalid` с `unsupported_type_key` или `duplicate_type_key`
+передайте `objectId` и `path` в `metadata/propertyTypeChoices` с текущими
+`sessionId`, `projectId`, `generation`. Поля `schemaVersion`, `source`,
+`inputPointer`, снимки и `change` для этого чтения не нужны. При
+`property_conflict` с `source_snapshot_mismatch` перечитайте
+`metadata/propertyEditing` для того же объекта и проверьте поле и зависимости.
+Не повторяйте запись автоматически. Обрабатывайте прежние пустые `details`
+и неизвестные причины по исходному `kind`.
+
+### API 1.137. Булево в реквизите регистра накопления
+
+При согласованном minor от 137 для того же профиля с `PriorDate` доступны
+две закрытые ветки `types.items.oneOf`. Выберите один вариант из
+`primitiveTypes[].default` текущего снимка — дату без времени или
+`{"kind":"boolean"}` без квалификаторов. При разрешённой записи проверьте
+`requestSchemas.add` для `kind:"attribute"`. В ответе на `allKinds:true`
+используйте `requestSchemas.addAttribute` и набор `typeSets` этого реквизита.
+Без `kind` и `allKinds:true` по-прежнему возвращается схема ресурса.
+
+Версию определяет запрос клиента при `initialize`. Сервер сообщает в ответе
+свой максимальный minor. При minor клиента до 136 включительно попытка
+добавить Булево вместо даты через `metadata/previewCreate` или передать
+действительный `prepared` с таким типом в `metadata/create` даёт
+`creation_invalid` с `field:"types"` и `reason:"unsupported_type"`.
+Права записи, проверка снимков и поддержка Булево у других владельцев
+сохраняются. В CLI и Tools доступны оба варианта без согласования IDE API.

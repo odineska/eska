@@ -23,6 +23,7 @@ pub fn plan(
     prepared: &PreparedCreate,
     references: &[CreationReference],
     own_configuration: bool,
+    resolve_indexing: impl FnOnce(&CreationReference) -> Result<bool, CreationError>,
 ) -> Result<(ObjectId, EditPlan), CreationError> {
     let request = &prepared.request;
     if snapshot(input) != request.snapshot {
@@ -60,7 +61,11 @@ pub fn plan(
         &object_id,
     )?;
     prepared.identity.validate(request.kind, &document)?;
-    let types = super::types::validate(request, references)?;
+    let types = super::types::validate(owner.metadata.kind(), request, references)?;
+    let indexing_default = match types.indexing_reference {
+        Some(reference) => resolve_indexing(reference)?,
+        None => false,
+    };
     let child = node
         .children()
         .find(|child| child.has_tag_name((MD, "ChildObjects")));
@@ -86,7 +91,10 @@ pub fn plan(
         &types.keys,
         &layout,
         child.is_none(),
-        fill_check_default,
+        render::Defaults {
+            fill_check: fill_check_default,
+            indexing: indexing_default,
+        },
     )?;
     let insertion = insert(
         input,
@@ -230,11 +238,18 @@ fn insert(
         return Err(EditError::UnsupportedValue);
     }
     let tag = kind.metadata_kind().designer_tag();
+    // The first accumulation attribute includes a leading newline after
+    // the resource. Later attributes follow their last peer instead.
+    let after_resource = kind == CreationKind::Attribute
+        && container
+            .parent_element()
+            .is_some_and(|owner| owner.has_tag_name((MD, "AccumulationRegister")));
     let last = (!missing_group)
         .then(|| {
-            container
-                .children()
-                .rfind(|child| child.has_tag_name((MD, tag)))
+            container.children().rfind(|child| {
+                child.has_tag_name((MD, tag))
+                    || (after_resource && child.has_tag_name((MD, "Resource")))
+            })
         })
         .flatten();
     let anchor = last.or_else(|| {

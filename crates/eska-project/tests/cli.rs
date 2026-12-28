@@ -30,6 +30,8 @@ mod libraries;
 mod metadata_creation;
 #[path = "cli/metadata_inventory.rs"]
 mod metadata_inventory;
+#[path = "cli/property_discovery.rs"]
+mod property_discovery;
 #[path = "cli/role_rights.rs"]
 mod role_rights;
 #[path = "cli/ws_reference.rs"]
@@ -358,6 +360,49 @@ fn init_keeps_bom_crlf_and_opaque_payloads() {
         assert_eq!(en, ru);
         assert_eq!(fs::read(root.join("eska.toml")).unwrap(), manifest);
     }
+}
+
+/// The Tools guard and ordinary new use the same placement, but only the latter may enroll.
+#[test]
+fn standalone_guard_reports_the_member_that_direct_new_still_creates() {
+    let fixture = TestDir::new();
+    let parent = fixture.0.join("scratch");
+    fs::create_dir(&parent).unwrap();
+    let manifest = fixture.0.join("eska.toml");
+    let original = "# keep\n[workspace]\nmembers={}\n";
+    fs::write(&manifest, original).unwrap();
+    let args = ["new", "demo", "--type=configuration", "--format=json"];
+    let mut replies = Vec::new();
+    for (lang, message) in [
+        ("ru-RU", "Файлы не изменены"),
+        ("en-US", "No files were changed"),
+    ] {
+        let output = command(&parent, lang)
+            .args(args)
+            .arg("--standalone-only")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+        replies.push(failure(output, "workspace_enrollment_required"));
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
+        assert!(!fixture.0.join(".gitignore").exists());
+        assert!(!fixture.0.join("src").exists());
+        assert!(!parent.join("demo").exists());
+    }
+    assert_eq!(replies[0], replies[1]);
+    let refusal: Value = serde_json::from_slice(&replies[0]).unwrap();
+    let created = success(&command(&parent, "en").args(args).output().unwrap());
+    assert_eq!(created["kind"], "project-new");
+    assert_eq!(created["status"], "created");
+    assert_eq!(created["vcs_initialized"], false);
+    assert_eq!(
+        created["project"]["root"],
+        refusal["error"]["data"]["memberDestination"]
+    );
+    assert!(fixture.0.join("src/demo/eska.toml").is_file());
+    assert!(fixture.0.join(".gitignore").is_file());
+    assert!(fs::read_to_string(manifest).unwrap().contains("src/demo"));
+    assert!(!parent.join("demo").exists());
 }
 
 /// Workspace creation and enrollment retain comments, inherit settings and omit nested controls.
