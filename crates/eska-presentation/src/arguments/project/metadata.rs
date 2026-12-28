@@ -7,6 +7,7 @@ use std::path::PathBuf;
 mod authoring;
 mod creation;
 pub mod form_properties;
+pub mod qualified_attribute;
 mod role_rights_discovery;
 pub use authoring::{
     AuthoringInput, FormSchemaArgs, FormSchemaSection, MetadataListArgs, ModuleCreateArgs,

@@ -1345,7 +1345,11 @@ printf '%s\n' '{"owner":"information-register:ИсторияЦен","allKinds":t
 описывает локальный CLI. Для работы со старой парой запрашивайте каждый
 вид отдельно через `kind`. Для общего ответа проверяйте наличие
 `kindRequired: true`, `kindOptions` и `typeSets` у самого результата.
-Поля создаёт `metadata add`. Для [измерения](metadata-creation.md#измерение-регистра-накопления)
+Поля создаёт `metadata add`. Для [строки или числа в реквизите либо колонке](metadata-creation.md#строка-или-число-через-tools)
+собственного справочника или документа XML 2.20 используйте `kind: "attribute"`
+и только варианты из `result.requestSchemas.add`. Передайте все квалификаторы
+в `metadata.add_preview`, затем согласованный план в `metadata.add_apply --allow-write`.
+Для [измерения](metadata-creation.md#измерение-регистра-накопления)
 и [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления)
 доступны также `metadata.add_preview` по схеме `result.requestSchemas.add`
 из запроса с явным `kind`

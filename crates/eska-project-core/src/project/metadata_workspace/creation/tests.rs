@@ -77,6 +77,98 @@ fn checked_apply_rebuilds_once_under_guard_before_leasing_sources() {
 }
 
 #[test]
+fn qualified_attribute_review_uses_one_locked_plan_and_no_reference_reads() {
+    let (directory, mut workspace, mut input) = fixture();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    input.owner = ObjectId::from_parts(Some(&input.owner), "tabular-section", "Товары");
+    input.types = vec![CreateType::Number {
+        digits: 15,
+        fraction_digits: 2,
+        non_negative: false,
+    }];
+    let reviewed = project.preview_create(&input).unwrap();
+    assert!(reviewed.is_qualified_attribute());
+    assert!(reviewed.prepared.project_snapshot.is_none());
+    assert!(reviewed.prepared.reference_snapshots.is_empty());
+    let owner = directory.0.join("src").join(OWNER);
+    let before = fs::read_to_string(&owner).unwrap();
+    {
+        let _lease = SourceLease::acquire(&directory.0, std::slice::from_ref(&owner)).unwrap();
+        let (schema, _, allowed) = project
+            .creation_schema_with_profile(&input.owner, Some(input.kind))
+            .unwrap();
+        assert!(!allowed && !schema.writable);
+        assert!(matches!(
+            project.preview_create(&input),
+            Err(CreationError::Edit(EditError::ReadOnly))
+        ));
+        assert!(matches!(
+            project.apply_create_checked(&reviewed.prepared, CreationPlan::is_qualified_attribute),
+            Err(CreationError::Edit(EditError::ReadOnly))
+        ));
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    for approve in [false, true] {
+        PLANS.set(0);
+        TARGET_READS.set(0);
+        let result = project.apply_create_checked(&reviewed.prepared, |fresh| {
+            assert!(matches!(Guard::acquire(&directory.0), Err(EditError::Busy)));
+            SourceLease::check(&directory.0, &owner).unwrap();
+            assert!(fresh.is_qualified_attribute());
+            assert_eq!(fresh.output(), reviewed.output());
+            approve
+        });
+        assert_eq!((PLANS.get(), TARGET_READS.get()), (1, 0));
+        if approve {
+            assert_eq!(result.unwrap().uuid, reviewed.prepared.identity.uuid);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), reviewed.output());
+        } else {
+            assert!(matches!(result, Err(CreationError::ReviewMismatch)));
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn qualified_attribute_rechecks_the_root_after_review_without_changing_direct_apply() {
+    let (directory, mut workspace, mut input) = fixture();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    input.types = vec![CreateType::String {
+        length: 100,
+        fixed: true,
+    }];
+    let plan = project.preview_create(&input).unwrap();
+    let source = directory.0.join("src");
+    let owner = source.join(OWNER);
+    let root = source.join(ROOT);
+    let original = fs::read_to_string(&root).unwrap();
+    let before = fs::read(&owner).unwrap();
+    PLANS.set(0);
+    let result = project.apply_create_checked(&plan.prepared, |fresh| {
+        assert!(fresh.is_qualified_attribute());
+        fs::write(&root, original.replace("2.20", "2.22")).unwrap();
+        true
+    });
+    assert!(matches!(
+        result,
+        Err(CreationError::Edit(EditError::Conflict))
+    ));
+    assert_eq!(PLANS.get(), 1);
+    assert_eq!(fs::read(&owner).unwrap(), before);
+
+    fs::write(&root, original).unwrap();
+    let _lease = SourceLease::acquire(&directory.0, &[root]).unwrap();
+    assert!(matches!(
+        project.apply_create_checked(&plan.prepared, CreationPlan::is_qualified_attribute),
+        Err(CreationError::Edit(EditError::Busy))
+    ));
+    assert_eq!(fs::read(&owner).unwrap(), before);
+    // The direct CLI and RPC have never required a root lease for a primitive.
+    project.apply_create(&plan.prepared).unwrap();
+    assert_eq!(fs::read_to_string(owner).unwrap(), plan.output());
+}
+
+#[test]
 fn invalid_names_precede_unknown_references_and_skip_direct_target_reads() {
     let (_directory, mut workspace, mut input) = fixture();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();

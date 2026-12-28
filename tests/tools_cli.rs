@@ -19,6 +19,8 @@ mod form_schema;
 mod form_types;
 #[path = "tools_cli/project_new.rs"]
 mod project_new;
+#[path = "tools_cli/qualified_attribute.rs"]
+mod qualified_attribute;
 #[path = "tools_cli/role_rights.rs"]
 mod role_rights;
 #[path = "tools_cli/workflow.rs"]
@@ -844,7 +846,7 @@ fn tools_periodic_attribute_boolean_number_and_reference_discovery_matches_verif
     assert_periodic_day_attribute_profiles(&dir.0, &owner);
 }
 
-// Information-register discovery never authorizes the accumulation-only Tools workflow.
+// Information-register discovery never authorizes the Tools add workflow.
 fn assert_information_add_unavailable(root: &std::path::Path, schema: &Value) {
     let (digits, fraction, sign) = periodic_sample::INVALID_NUMBER_TUPLE;
     for value in [
@@ -1386,8 +1388,8 @@ fn check_stale_enum_plan(
     profile.assert_files(root, None);
 }
 
-// Tools limits typed add to accumulation registers. Keep that boundary even
-// for a valid CLI plan, then exercise Tools property editing on the new field.
+// Ordinary references remain CLI-only even for a valid plan. Exercise Tools
+// property editing on the new field after direct creation.
 fn add_document_reference_via_cli(root: &std::path::Path, locale: &str) {
     let before = property_sample::files(root);
     let schema = call(

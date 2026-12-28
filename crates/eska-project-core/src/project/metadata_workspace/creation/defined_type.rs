@@ -326,7 +326,7 @@ impl DefinedTypeProfile {
         }
     }
 
-    pub(super) fn configure_special_primitives(self, capabilities: &mut CreationCapabilities) {
+    fn configure_special_primitives(self, capabilities: &mut CreationCapabilities) {
         for default in [CreateType::Uuid {}, CreateType::ValueStorage {}] {
             if self.supports_special_primitive(&default)
                 && let Some(name) = default.special_core_name()
@@ -510,28 +510,48 @@ impl ProjectSession {
         Ok(Some((path.to_owned(), snapshot_digest(digest))))
     }
 
-    pub(super) fn root_version_is(&self, version: &str) -> bool {
-        self.matches_root(version, false)
+    fn matches_root(&self, version: &str, require_own_configuration: bool) -> bool {
+        self.inspect_root(version, |root, _| {
+            !require_own_configuration
+                || one(root, MD, "Configuration")
+                    .and_then(|config| one(config, MD, "Properties"))
+                    .is_some_and(|properties| !has_borrowed_identity(properties))
+        }) == Some(true)
     }
 
-    fn matches_root(&self, version: &str, require_own_configuration: bool) -> bool {
-        self.source
-            .read_xml(self.source.descriptor())
-            .ok()
-            .flatten()
-            .is_some_and(|input| {
-                metadata_parser::parse_xml(&input, metadata_parser::MAX_DESCRIPTOR_NODES).is_ok_and(
-                    |doc| {
-                        let root = doc.root_element();
-                        root.has_tag_name((MD, "MetaDataObject"))
-                            && root.attribute("version") == Some(version)
-                            && (!require_own_configuration
-                                || one(root, MD, "Configuration")
-                                    .and_then(|config| one(config, MD, "Properties"))
-                                    .is_some_and(|properties| !has_borrowed_identity(properties)))
-                    },
-                )
-            })
+    fn inspect_root<T>(
+        &self,
+        version: &str,
+        inspect: impl FnOnce(Node<'_, '_>, &str) -> T,
+    ) -> Option<T> {
+        let input = self.source.read_xml(self.source.descriptor()).ok()??;
+        let doc = metadata_parser::parse_xml(&input, metadata_parser::MAX_DESCRIPTOR_NODES).ok()?;
+        let root = doc.root_element();
+        (root.has_tag_name((MD, "MetaDataObject")) && root.attribute("version") == Some(version))
+            .then(|| inspect(root, &input))
+    }
+
+    // The existing CLI choices only require the root version. The narrower
+    // Tools route also checks ownership of the root that supplied the declarations.
+    pub(super) fn configure_attribute_profile(
+        &self,
+        capabilities: &mut CreationCapabilities,
+        qualified: bool,
+    ) -> Option<TargetSnapshot> {
+        self.inspect_root("2.20", |root, input| {
+            DefinedTypeProfile::Attribute220.configure_special_primitives(capabilities);
+            if !qualified {
+                return None;
+            }
+            let config = one(root, MD, "Configuration")?;
+            let properties = one(config, MD, "Properties")?;
+            if has_borrowed_identity(config) || has_borrowed_identity(properties) {
+                return None;
+            }
+            let path = self.source.descriptor();
+            let expected = snapshot_digest(self.fingerprints.get(path)?);
+            (snapshot(input) == expected).then(|| (path.to_owned(), expected))
+        })?
     }
 
     pub(super) fn defined_type_profile(
@@ -540,6 +560,18 @@ impl ProjectSession {
         input: &str,
         kind: CreationKind,
     ) -> Option<DefinedTypeProfile> {
+        self.creation_profiles(owner, input, kind)
+            .map(|(profile, _)| profile)
+    }
+
+    // Resolve both choices from the same parsed owner. Direct ownership markers
+    // narrow Tools writes without changing the named-type selection.
+    pub(super) fn creation_profiles(
+        &self,
+        owner: &ObjectId,
+        input: &str,
+        kind: CreationKind,
+    ) -> Option<(DefinedTypeProfile, bool)> {
         if self.project().configuration().project_type() != ProjectType::Configuration {
             return None;
         }
@@ -570,25 +602,28 @@ impl ProjectSession {
         let item = one(root, MD, tag)?;
         match (root.attribute("version")?, descriptor.kind, column_owner) {
             ("2.20", MetadataKind::AccumulationRegister, None) => {
-                accumulation::profile(item, &descriptor.name, kind)
+                Some((accumulation::profile(item, &descriptor.name, kind)?, false))
             }
             (version, MetadataKind::InformationRegister, None) => {
-                information::RegisterOwner::parse(item)?
-                    .profile(version, kind, |own| self.matches_root(version, own))
+                let profile =
+                    information::RegisterOwner::parse(item)?
+                        .profile(version, kind, |own| self.matches_root(version, own))?;
+                Some((profile, false))
             }
-            ("2.20", MetadataKind::Catalog | MetadataKind::Document, column)
-                if one(item, MD, "Properties")
-                    .is_some_and(|properties| !has_borrowed_identity(properties))
-                    && column.is_none_or(|name| declared_tabular_section(item, name)) =>
-            {
-                Some(DefinedTypeProfile::Attribute220)
-            }
-            ("2.22", MetadataKind::Catalog | MetadataKind::Document, column)
-                if one(item, MD, "Properties")
-                    .is_some_and(|properties| !has_borrowed_identity(properties))
-                    && column.is_none_or(|name| declared_tabular_section(item, name)) =>
-            {
-                Some(DefinedTypeProfile::AttributeCatalogReference222)
+            (version, MetadataKind::Catalog | MetadataKind::Document, column) => {
+                let profile = match version {
+                    "2.20" => DefinedTypeProfile::Attribute220,
+                    "2.22" => DefinedTypeProfile::AttributeCatalogReference222,
+                    _ => return None,
+                };
+                if has_borrowed_identity(one(item, MD, "Properties")?) {
+                    return None;
+                }
+                let own_section = match column {
+                    Some(name) => !has_borrowed_identity(declared_tabular_section(item, name)?),
+                    None => true,
+                };
+                Some((profile, own_section && !has_borrowed_identity(item)))
             }
             _ => None,
         }
@@ -612,7 +647,7 @@ impl ProjectSession {
                     .is_some_and(|profile| {
                         profile.supports_special_primitive(value)
                             && (profile != DefinedTypeProfile::Attribute220
-                                || self.root_version_is("2.20"))
+                                || self.matches_root("2.20", false))
                     })
             {
                 Ok(None)
@@ -1721,20 +1756,18 @@ const fn number(digits: u8, fraction_digits: u8, non_negative: bool) -> NumberQu
     }
 }
 
-fn declared_tabular_section(document: Node<'_, '_>, name: &str) -> bool {
-    one(document, MD, "ChildObjects").is_some_and(|children| {
-        children
-            .children()
-            .filter(|child| child.has_tag_name((MD, "TabularSection")))
-            .filter(|child| {
-                one(*child, MD, "Properties").is_some_and(|properties| {
-                    !has_borrowed_identity(properties)
-                        && one(properties, MD, "Name").and_then(scalar) == Some(name)
-                })
+fn declared_tabular_section<'a, 'i>(document: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    let mut sections = one(document, MD, "ChildObjects")?
+        .children()
+        .filter(|child| child.has_tag_name((MD, "TabularSection")))
+        .filter(|child| {
+            one(*child, MD, "Properties").is_some_and(|properties| {
+                !has_borrowed_identity(properties)
+                    && one(properties, MD, "Name").and_then(scalar) == Some(name)
             })
-            .count()
-            == 1
-    })
+        });
+    let section = sections.next()?;
+    sections.next().is_none().then_some(section)
 }
 
 fn one<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Option<Node<'a, 'i>> {

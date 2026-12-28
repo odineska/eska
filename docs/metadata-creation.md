@@ -96,6 +96,62 @@ eska metadata add attribute \
 для числа — `--nonnegative`. Полный набор параметров показывает
 `eska metadata add --help`.
 
+### Строка или число через Tools
+
+Для нового обычного реквизита или колонки существующей табличной части
+запросите `metadata.create_schema` с явным `kind: "attribute"`. Укажите ID
+собственного справочника или документа основной конфигурации либо ID его
+табличной части. Корень и дескриптор владельца должны иметь версию Designer
+XML 2.20. Проверьте `writable: true` и наличие `result.requestSchemas.add`.
+При отсутствии схемы остановитесь. Общий список `capabilities.primitiveTypes`
+также содержит варианты для прямой команды и мастера. Ссылки на определяемые
+типы по-прежнему выбираются через `metadata add`, даже если определение
+содержит только строку или число. Без явного вида и в RPC
+`metadata/creationSchema` эта схема для примитивов не выдаётся.
+
+Например, для колонки количества получите схему и снимок владельца.
+
+```sh
+printf '%s\n' '{"owner":"document:Sale/tabular-section:Lines","kind":"attribute"}' |
+  eska tools call metadata.create_schema
+```
+
+Подставьте `result.snapshot` вместо `SNAPSHOT` и передайте в
+`metadata.add_preview` следующий JSON.
+
+```json
+{
+  "request": {
+    "schemaVersion": 1,
+    "request": {
+      "owner": "document:Sale/tabular-section:Lines",
+      "snapshot": "SNAPSHOT",
+      "kind": "attribute",
+      "name": "Количество",
+      "types": [{"kind": "number", "digits": 10, "fractionDigits": 3, "nonNegative": false}]
+    }
+  }
+}
+```
+
+В `types` нужен ровно один элемент со всеми квалификаторами. Условия
+вариантов находятся в `properties.request.properties.types.items.oneOf`
+схемы `add`.
+
+| Элемент | Допустимые значения |
+| --- | --- |
+| `{"kind":"string","length":200,"fixed":false}` | Переменная длина 0–1024, где 0 снимает ограничение. При `fixed:true` длина 1–100. |
+| `{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}` | Разрядность 0–38, дробная часть от 0 до разрядности. Для неотрицательных чисел укажите `nonNegative:true`. В XML используется `xs:decimal`. |
+
+Просмотрите `objectId`, `source`, все `changes` и `prepared`. После согласования
+передайте **весь** ответ в поле `plan` вызова `metadata.add_apply --allow-write`
+в том же проекте. Колонка или реквизит создаётся сразу с заданными
+квалификаторами. Отдельная правка свойства не нужна. Пример 10,3 показывает
+формат запроса. [Нативная проверка](measurements/metadata-creation-native-2026-11-16.md)
+для четырёх мест создания охватывает строку 200 и число 15,2.
+
+### Параметры полей регистров
+
 Чтобы проверить доступность строки для ресурса регистра сведений
 и подготовить план, укажите владельца и вид элемента.
 

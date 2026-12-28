@@ -36,6 +36,7 @@ struct CreationDiscovery {
     schema: CreationSchema,
     profile_sources: ProfileSources,
     ordinary_attribute_220: bool,
+    qualified_root: Option<TargetSnapshot>,
 }
 
 struct IndexingSources {
@@ -66,10 +67,28 @@ impl ProjectSession {
         owner: &ObjectId,
         kind: Option<CreationKind>,
     ) -> Result<(CreationSchema, super::XmlContext), CreationError> {
+        self.creation_schema_with_profile(owner, kind)
+            .map(|(schema, context, _)| (schema, context))
+    }
+
+    /// Also report whether this explicit attribute selection supports qualified
+    /// primitives, using the same owner and configuration reads as discovery.
+    ///
+    /// # Errors
+    /// Rejects the same owners and descriptors as ordinary creation discovery.
+    pub fn creation_schema_with_profile(
+        &self,
+        owner: &ObjectId,
+        kind: Option<CreationKind>,
+    ) -> Result<(CreationSchema, super::XmlContext, bool), CreationError> {
         let mut current = self.creation_current()?;
-        let schema = current.creation_schema_current(owner, true, kind)?;
-        let context = current.creation_xml_context(owner, &schema.snapshot);
-        Ok((schema, context))
+        let discovery = current.creation_discovery(owner, true, kind, None)?;
+        let context = current.creation_xml_context(owner, &discovery.schema.snapshot);
+        Ok((
+            discovery.schema,
+            context,
+            discovery.qualified_root.is_some(),
+        ))
     }
 
     /// Inspect every register field kind in one fresh session without allocating identities.
@@ -221,7 +240,7 @@ impl ProjectSession {
         &mut self,
         prepared: &PreparedCreate,
     ) -> Result<CreationResult, CreationError> {
-        self.apply_create_checked(prepared, |_| true)
+        self.publish_create(prepared, |_| Ok(()))
     }
 
     /// Check the same plan that will be published, under the write guard and before leasing sources.
@@ -235,12 +254,28 @@ impl ProjectSession {
         prepared: &PreparedCreate,
         matches_review: impl FnOnce(&CreationPlan) -> bool,
     ) -> Result<CreationResult, CreationError> {
+        self.publish_create(prepared, |plan| {
+            if !matches_review(plan) {
+                return Err(CreationError::ReviewMismatch);
+            }
+            // Only a checked primitive relies on the current root profile. Keep
+            // it stable through publication without changing portable CLI plans.
+            if let Some(root) = plan.qualified_root.take() {
+                plan.reference_sources.push(root);
+            }
+            Ok(())
+        })
+    }
+
+    fn publish_create(
+        &mut self,
+        prepared: &PreparedCreate,
+        review: impl FnOnce(&mut CreationPlan) -> Result<(), CreationError>,
+    ) -> Result<CreationResult, CreationError> {
         let guard = Guard::acquire(self.project().root())?;
         guard.check_clear(self.project().source())?;
-        let plan = self.preview_prepared_create(prepared)?;
-        if !matches_review(&plan) {
-            return Err(CreationError::ReviewMismatch);
-        }
+        let mut plan = self.preview_prepared_create(prepared)?;
+        review(&mut plan)?;
         let paths: Vec<_> = std::iter::once(&plan.path)
             .chain(plan.reference_sources.iter().map(|(path, _)| path))
             .map(|path| self.project().source().join(path))
@@ -346,36 +381,29 @@ impl ProjectSession {
                 },
                 profile_sources,
                 ordinary_attribute_220: false,
+                qualified_root: None,
             });
         }
-        if object.kind == MetadataKind::TabularSection {
-            let parent = object.parent.as_ref().ok_or(EditError::UnsupportedValue)?;
-            let parent = self.reveal_declared_object(parent)?;
-            if !metadata_create::kinds_for_owner(parent.kind)
-                .contains(&metadata_create::CreationKind::TablePart)
-            {
-                return Err(CreationError::UnsupportedOwner(object.kind));
-            }
-        }
+        self.check_section_parent(&object)?;
         let (location, input) = self.editing_source(owner)?;
+        let snapshot = snapshot(&input);
         let kind = selected.unwrap_or(CreationKind::Attribute);
-        let profile = if register_field
-            || include_defined_types
-            || requested_kind == Some(CreationKind::Attribute)
-        {
-            self.defined_type_profile(owner, &input, kind)
+        let explicit = requested_kind == Some(CreationKind::Attribute);
+        let profiles = if register_field || include_defined_types || explicit {
+            self.creation_profiles(owner, &input, kind)
         } else {
             None
         };
+        let profile = profiles.map(|(profile, _)| profile);
         let writable =
             self.creation_access(owner, &location.path, !register_field || profile.is_some())?;
-        let (capabilities, references, writable) = if register_field {
+        let (capabilities, references, writable, qualified_root) = if register_field {
             // The legacy selector always resolves to a single register field.
             let field = self
                 .register_fields(&[(kind, profile)], writable, include_defined_types)
                 .pop()
                 .ok_or(CreationError::UnsupportedOwner(object.kind))?;
-            (field.capabilities, field.references, field.writable)
+            (field.capabilities, field.references, field.writable, None)
         } else {
             let mut references: Vec<_> = self.creation_references().collect();
             if writable
@@ -384,19 +412,19 @@ impl ProjectSession {
             {
                 self.extend_defined_choices(vec![(profile, &mut references)]);
             }
-            let mut capabilities = metadata_create::capabilities();
-            if kinds.contains(&CreationKind::Attribute)
-                && profile == Some(defined_type::DefinedTypeProfile::Attribute220)
-                && self.root_version_is("2.20")
-            {
-                defined_type::DefinedTypeProfile::Attribute220
-                    .configure_special_primitives(&mut capabilities);
-            }
-            (capabilities, references, writable)
+            let qualified = explicit
+                && writable
+                && profiles.is_some_and(|(_, own)| own)
+                && self
+                    .fingerprints
+                    .get(&location.path)
+                    .is_some_and(|hash| snapshot_digest(hash) == snapshot);
+            let (capabilities, root) = self.ordinary_capabilities(profile, &kinds, qualified);
+            (capabilities, references, writable, root)
         };
         let schema = CreationSchema {
             owner: owner.clone(),
-            snapshot: snapshot(&input),
+            snapshot,
             writable,
             capabilities,
             kinds,
@@ -406,10 +434,41 @@ impl ProjectSession {
         Ok(CreationDiscovery {
             schema,
             profile_sources: ProfileSources::default(),
+            qualified_root,
             ordinary_attribute_220: kind == CreationKind::Attribute
                 && matches!(object.kind, MetadataKind::Catalog | MetadataKind::Document)
                 && profile == Some(defined_type::DefinedTypeProfile::Attribute220),
         })
+    }
+
+    fn check_section_parent(&mut self, object: &super::ObjectSummary) -> Result<(), CreationError> {
+        if object.kind == MetadataKind::TabularSection {
+            let parent = object.parent.as_ref().ok_or(EditError::UnsupportedValue)?;
+            let parent = self.reveal_declared_object(parent)?;
+            if !metadata_create::kinds_for_owner(parent.kind)
+                .contains(&metadata_create::CreationKind::TablePart)
+            {
+                return Err(CreationError::UnsupportedOwner(object.kind));
+            }
+        }
+        Ok(())
+    }
+
+    fn ordinary_capabilities(
+        &self,
+        profile: Option<defined_type::DefinedTypeProfile>,
+        kinds: &[CreationKind],
+        qualified: bool,
+    ) -> (CreationCapabilities, Option<TargetSnapshot>) {
+        let mut capabilities = metadata_create::capabilities();
+        let root = if profile == Some(defined_type::DefinedTypeProfile::Attribute220)
+            && kinds.contains(&CreationKind::Attribute)
+        {
+            self.configure_attribute_profile(&mut capabilities, qualified)
+        } else {
+            None
+        };
+        (capabilities, root)
     }
 
     fn creation_access(
@@ -572,16 +631,14 @@ impl ProjectSession {
         #[cfg(test)]
         tests::PLANS.set(tests::PLANS.get() + 1);
         let mut current = self.creation_current()?;
-        let CreationDiscovery {
-            mut schema,
-            profile_sources,
-            ordinary_attribute_220,
-        } = current.creation_discovery(
+        let discovery = current.creation_discovery(
             &request.owner,
             false,
             Some(request.kind),
             Some((&identity, &request.snapshot)),
         )?;
+        let mut schema = discovery.schema;
+        let profile_sources = discovery.profile_sources;
         if !schema.writable {
             return Err(EditError::ReadOnly.into());
         }
@@ -618,7 +675,7 @@ impl ProjectSession {
             &schema.references,
             own_configuration,
             |reference| {
-                if ordinary_attribute_220 {
+                if discovery.ordinary_attribute_220 {
                     indexing = Some(current.indexing_sources(reference, &prepared.identity)?);
                 }
                 Ok(indexing
@@ -659,6 +716,9 @@ impl ProjectSession {
         }
         reference_sources.extend(profile_sources.files.into_values());
         Ok(CreationPlan {
+            qualified_root: discovery
+                .qualified_root
+                .filter(|_| qualified_type(&schema.capabilities, &request.types)),
             prepared,
             object_id,
             path: location.path,
@@ -820,6 +880,21 @@ impl ProjectSession {
             self.edit_history.remove(&id);
         }
     }
+}
+
+fn qualified_type(caps: &CreationCapabilities, types: &[CreateType]) -> bool {
+    // Limits and the scale/precision relation were checked by metadata_create::plan.
+    caps.primitive_types
+        .iter()
+        .any(|choice| match (&choice.default, types) {
+            (CreateType::String { .. }, [CreateType::String { fixed, .. }]) => {
+                !fixed || caps.string_fixed_supported
+            }
+            (CreateType::Number { .. }, [CreateType::Number { .. }]) => {
+                caps.number_qualifiers.is_empty()
+            }
+            _ => false,
+        })
 }
 
 fn validate_languages(

@@ -7,8 +7,10 @@ from Configuration.xml. The runtime fixture writes them only into its own `TestD
 
 `legacy-tools.json` is the exact captured `calls.tools.stdout`, including its LF.
 The regression test compares all seventeen descriptors after the same JSON
-serialization. In memory it updates three accumulation register descriptions and
-the allowed kinds for `metadata.add_preview`. It also takes the description, output
+serialization. In memory it updates three typed-add descriptions. For
+`metadata.add_preview` it preserves the register dependencies, updates the kind
+and owner constraints and adds the [qualified attribute branch](../qualified-attribute-prepared.json).
+It also takes the description, output
 and error schemas and outcomes of `project.new` from [its standalone contract](../project-new.json).
 The form schema descriptor comes from the [owner projection contract](../form-schema.json).
 The input schema of `project.new` and all other fields keep their captured values.

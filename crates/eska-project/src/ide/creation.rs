@@ -7,9 +7,10 @@ use super::{
     metadata, params,
     server::{ProjectState, Server},
 };
+use eska_presentation::arguments::project::metadata::qualified_attribute;
 use eska_project_core::project::{
     metadata_create::{
-        CreateRequest, CreationCapabilities, CreationError, CreationKind, CreationPlan,
+        CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind, CreationPlan,
         CreationReference, CreationResult, CreationSchema, DateFractions, PreparedCreate,
         RegisterCreationSchema,
     },
@@ -201,7 +202,11 @@ fn field_request(
             "properties":{"kind":{"const":"reference"},"object":{"enum":ids}}
         })
     };
-    json!({
+    add_request(kind, owner, snapshot, item)
+}
+
+fn add_request(kind: CreationKind, owner: &ObjectId, snapshot: &str, item: Value) -> Value {
+    let mut envelope = json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "type":"object","additionalProperties":false,"required":["schemaVersion","request"],
         "properties":{"schemaVersion":{"const":1},"request":{
@@ -213,10 +218,77 @@ fn field_request(
                 "comment":{"type":"string"},
                 "synonyms":{"type":"array","items":{"type":"object","additionalProperties":false,
                     "required":["language","content"],"properties":{"language":{"type":"string"},"content":{"type":"string"}}}},
-                "types":{"type":"array","minItems":1,"maxItems":1,"items":item}
+                "types":{"type":"array","minItems":1,"maxItems":1}
             }
         }}
-    })
+    });
+    envelope["properties"]["request"]["properties"]["types"]["items"] = item;
+    envelope
+}
+
+fn qualified_request(schema: &CreationSchema) -> Option<Value> {
+    let caps = &schema.capabilities;
+    let limits = &caps.limits;
+    let mut choices = Vec::new();
+    for choice in &caps.primitive_types {
+        match &choice.default {
+            CreateType::String { .. } => {
+                let mut string = qualified_attribute::string_schema();
+                string["properties"]["length"]["minimum"] = json!(limits.string_length_min);
+                string["properties"]["length"]["maximum"] = json!(limits.string_length_max);
+                if caps.string_fixed_supported {
+                    string["if"] = json!({"properties":{"fixed":{"const":true}}});
+                    string["then"] = json!({"properties":{"length":{
+                        "minimum":limits.string_fixed_length_min,"maximum":limits.string_fixed_length_max
+                    }}});
+                } else {
+                    string["properties"]["fixed"] = json!({"const":false});
+                }
+                choices.push(string);
+            }
+            CreateType::Number { .. } if caps.number_qualifiers.is_empty() => {
+                // JSON Schema has no comparison between sibling values. The
+                // finite precision range lets us express scale <= digits exactly.
+                let scales = (limits.number_digits_min..=limits.number_digits_max)
+                    .map(|digits| {
+                        json!({"properties":{
+                            "digits":{"const":digits},"fractionDigits":{"maximum":digits}
+                        }})
+                    })
+                    .collect();
+                let mut number = qualified_attribute::number_schema();
+                number["properties"]["digits"]["minimum"] = json!(limits.number_digits_min);
+                number["properties"]["digits"]["maximum"] = json!(limits.number_digits_max);
+                number["properties"]["fractionDigits"]["maximum"] = json!(limits.number_digits_max);
+                number["oneOf"] = Value::Array(scales);
+                choices.push(number);
+            }
+            _ => (),
+        }
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    let mut item = json!({});
+    item["oneOf"] = Value::Array(choices);
+    let mut request = add_request(
+        CreationKind::Attribute,
+        &schema.owner,
+        &schema.snapshot,
+        item,
+    );
+    let fields = &mut request["properties"]["request"]["properties"];
+    fields["name"]["maxLength"] = json!(limits.name_utf16_max);
+    if !schema.languages.is_empty() {
+        fields["synonyms"]["items"]["properties"]["language"]["enum"] = Value::Array(
+            schema
+                .languages
+                .iter()
+                .map(|lang| json!(lang.code))
+                .collect(),
+        );
+    }
+    Some(request)
 }
 
 pub fn schema_for(
@@ -225,11 +297,18 @@ pub fn schema_for(
     owner: &ObjectId,
     kind: Option<CreationKind>,
     minor: u32,
+    include_qualified: bool,
 ) -> Result<Value, Value> {
-    let (value, context) = project
-        .creation_schema_with_context(owner, kind)
+    let (value, context, qualified) = project
+        .creation_schema_with_profile(owner, kind)
         .map_err(failure)?;
     let mut result = schema(labels, &value);
+    if include_qualified
+        && qualified
+        && let Some(request) = qualified_request(&value)
+    {
+        result["requestSchemas"]["add"] = request;
+    }
     if minor >= super::XML_CONTEXT_MINOR {
         result["xmlContext"] = json!(context);
     }
@@ -428,7 +507,7 @@ pub(super) fn query(
                 }
                 return register_schema(labels, project, &owner);
             }
-            schema_for(labels, project, &owner, kind, minor)
+            schema_for(labels, project, &owner, kind, minor, false)
         }
         "metadata/previewCreate" => {
             let request: CreateRequest = params::decode(&args["request"])?;

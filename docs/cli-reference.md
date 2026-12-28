@@ -58,6 +58,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
 | Изменить форму | `metadata.form_schema`, `metadata.form_properties` | `metadata.form_preview` | `metadata.form_apply` |
 | Добавить [измерение](metadata-creation.md#измерение-регистра-накопления) или [реквизит регистра накопления](metadata-creation.md#реквизит-регистра-накопления) | `metadata.create_schema` | `metadata.add_preview` | `metadata.add_apply` |
+| Добавить [строку или число в справочник, документ или их табличную часть](metadata-creation.md#строка-или-число-через-tools) | `metadata.create_schema` | `metadata.add_preview` | `metadata.add_apply` |
 | Узнать варианты для `metadata add` | `metadata.create_schema` | — | — |
 | Создать каркас конфигурации | — | — | `project.new` |
 
@@ -147,6 +148,10 @@ Tools возвращает `invalid_backend_response`, при превышени
 `component_output_too_large`. Повтора с полной схемой нет.
 
 `metadata.create_schema` требует `owner` и описывает дочерние элементы.
+Для обычного реквизита или колонки существующей табличной части собственного
+справочника или документа XML 2.20 укажите `kind: "attribute"`. Если доступна
+схема `result.requestSchemas.add`, задайте одну строку или одно число
+со [всеми квалификаторами](metadata-creation.md#строка-или-число-через-tools).
 Для нового измерения или [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления)
 укажите `kind` и проверьте наличие `result.requestSchemas.add`. Для даты без
 времени в профиле `Turnovers/Automatic` с `PriorDate` передайте в `types`

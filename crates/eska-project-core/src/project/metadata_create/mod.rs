@@ -179,9 +179,17 @@ pub struct CreationPlan {
     pub path: PathBuf,
     pub(crate) edit: EditPlan,
     pub(crate) reference_sources: Vec<(PathBuf, String)>,
+    pub(crate) qualified_root: Option<(PathBuf, String)>,
 }
 
 impl CreationPlan {
+    /// True only for a single string or number in the live, writable ordinary
+    /// attribute profile. This fact is recomputed and never trusted from a saved plan.
+    #[must_use]
+    pub const fn is_qualified_attribute(&self) -> bool {
+        self.qualified_root.is_some()
+    }
+
     /// Expose the backend-computed descriptor for an exact preview.
     #[must_use]
     pub fn output(&self) -> &str {

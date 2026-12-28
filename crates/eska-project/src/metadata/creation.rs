@@ -8,7 +8,7 @@ use std::{io::IsTerminal, path::Path, process::ExitCode};
 
 use eska_presentation::{
     arguments::project::metadata::{
-        AddArgs, CreationKind, MetadataArgs, MetadataCommand, OutputFormat,
+        AddArgs, CreationKind, MetadataArgs, MetadataCommand, OutputFormat, qualified_attribute,
     },
     localization::Localizer,
 };
@@ -96,6 +96,7 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
                 &id,
                 args.kind.map(arguments::kind),
                 crate::ide::API_MINOR,
+                true,
             )
         }
         MetadataCommand::Add(add_args) => add(project, add_args, args.project.as_deref(), locale),
@@ -104,20 +105,23 @@ fn execute(args: &MetadataArgs, directory: &Path, locale: &Localizer) -> Result<
 }
 
 fn saved_plan(project: &mut ProjectSession, path: &Path, dry_run: bool) -> Result<Value, Value> {
-    let (prepared, reviewed) = read_plan(path)?;
+    let mut value = read_json(path)?;
+    let qualified = take_qualified_route(&mut value, "plan", !dry_run)?;
+    let (prepared, reviewed) = read_plan(value)?;
     let root_dependency = prepared.project_snapshot.is_none()
         && prepared
             .reference_snapshots
             .keys()
             .any(|id| id.as_str().starts_with("configuration:"));
     let owner = prepared.request.owner.as_str();
-    if !dry_run
-        && root_dependency
-        && (owner.starts_with("document:") || owner.starts_with("catalog:"))
-    {
+    let indexed =
+        root_dependency && (owner.starts_with("document:") || owner.starts_with("catalog:"));
+    if !dry_run && (qualified || indexed) {
         // Compare the complete result against the single reconstruction under the write guard.
         return project
-            .apply_create_checked(&prepared, |plan| shared::plan(plan) == reviewed)
+            .apply_create_checked(&prepared, |plan| {
+                (!qualified || plan.is_qualified_attribute()) && shared::plan(plan) == reviewed
+            })
             .map(|result| shared::result(&result))
             .map_err(shared::failure);
     }
@@ -145,6 +149,24 @@ fn saved_plan(project: &mut ProjectSession, path: &Path, dry_run: bool) -> Resul
         .map_err(shared::failure)
 }
 
+// Only the marked transport selects the narrower contract. The original CLI
+// and RPC may still use implicit defaults and other verified creation profiles.
+fn take_qualified_route(body: &mut Value, field: &str, allowed: bool) -> Result<bool, Value> {
+    let Some(version) = body
+        .as_object_mut()
+        .and_then(|fields| fields.remove(qualified_attribute::VERSION_FIELD))
+    else {
+        return Ok(false);
+    };
+    if !allowed
+        || version != qualified_attribute::VERSION
+        || !qualified_attribute::matches_request(qualified_attribute::request(field, body))
+    {
+        return Err(input_error(field, "invalid_request"));
+    }
+    Ok(true)
+}
+
 fn add(
     project: &mut ProjectSession,
     args: &AddArgs,
@@ -164,8 +186,17 @@ fn add(
     if interactive && (!std::io::stdin().is_terminal() || !std::io::stderr().is_terminal()) {
         return Err(failure("creation_terminal_required"));
     }
+    let mut qualified = false;
     let request = if let Some(path) = &args.input {
-        let value = read_input(path, &["schemaVersion", "request"])?;
+        let mut value = read_input(
+            path,
+            &[
+                "schemaVersion",
+                "request",
+                qualified_attribute::VERSION_FIELD,
+            ],
+        )?;
+        qualified = take_qualified_route(&mut value, "request", args.dry_run)?;
         let input: InputRequest =
             serde_json::from_value(value).map_err(|_| input_error("input", "invalid_request"))?;
         if input.schema_version != 1 {
@@ -209,6 +240,9 @@ fn add(
         arguments::request(args, &schema)?
     };
     let plan = project.preview_create(&request).map_err(shared::failure)?;
+    if qualified && !plan.is_qualified_attribute() {
+        return Err(input_error("request", "invalid_request"));
+    }
     if interactive {
         if !args.dry_run {
             presentation::review(&plan, locale);
@@ -235,8 +269,7 @@ fn add(
 }
 
 /// Read only the typed prepared member; display-only diff/path fields are never executed.
-fn read_plan(path: &Path) -> Result<(PreparedCreate, Value), Value> {
-    let mut value = read_json(path)?;
+fn read_plan(mut value: Value) -> Result<(PreparedCreate, Value), Value> {
     let outer = value
         .as_object()
         .ok_or_else(|| input_error("plan", "invalid_envelope"))?;

@@ -16,7 +16,7 @@ use std::{
 };
 
 use clap::{ArgAction, Args, Subcommand, ValueEnum};
-use eska_presentation::arguments::project::metadata::CreationKind;
+use eska_presentation::arguments::project::metadata::{CreationKind, qualified_attribute};
 use eska_tool_runtime::{Component, QueryPolicy, capture_input, resolve};
 use serde_json::{Value, json};
 
@@ -177,7 +177,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.create_schema",
-        description: "Inspect child creation choices and xmlContext. For an information register or accumulation register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. For accumulation fields use metadata.add_preview with requestSchemas.add for an explicit kind. With allKinds use add for a dimension and addAttribute for an attribute. Use metadata.object_schema for structural create requests.",
+        description: "Inspect child creation choices and xmlContext. For an information register or accumulation register, omit kind and pass allKinds:true to discover availableKinds. Choose an explicit kind and use only its kindOptions[].typeSet index into typeSets, resolving referenceIds via referencesById. Without either selector only resource is returned. For accumulation fields use metadata.add_preview with requestSchemas.add for an explicit kind. With allKinds use add for a dimension and addAttribute for an attribute. For a catalog, document or its existing tabular section, pass kind=attribute and check requestSchemas.add for qualified strings and numbers. Use metadata.object_schema for structural create requests.",
         effect: "read",
         argv: &["metadata", "create-schema"],
         fields: &[
@@ -318,7 +318,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.preview,
-        description: "Preview a new accumulation register dimension or attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Use one reference or a date with fractions=date as specified by requestSchemas.add. Stop if the schema is missing.",
+        description: "Preview an accumulation register dimension or attribute (one reference or a date with fractions=date), or a qualified string or number in a catalog or document owned by the configuration, including a column in an existing tabular section. Pass the full schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Follow requestSchemas.add and supply every qualifier. Stop if the schema is missing.",
         effect: "preview",
         argv: &["metadata", "add", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],
@@ -327,7 +327,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.apply,
-        description: "Add an accumulation register dimension or attribute in the same project using the full, unmodified metadata.add_preview response. Requires --allow-write and caller approval.",
+        description: "Add the reviewed field in the same project using the full, unmodified metadata.add_preview response. Requires --allow-write and caller approval.",
         effect: "write",
         argv: &["metadata", "add", "--plan=-", "--no-input"],
         fields: &[text("project", "project", false), body("plan")],
@@ -454,9 +454,9 @@ impl Tool {
         descriptor
     }
 
-    fn arguments(&self, input: &Value) -> Result<(Vec<String>, Vec<u8>), Value> {
+    fn arguments(&self, input: &mut Value) -> Result<(Vec<String>, Vec<u8>), Value> {
         let args = input
-            .as_object()
+            .as_object_mut()
             .ok_or_else(|| error("invalid_arguments", json!({"expected":"object"})))?;
         for key in args.keys() {
             if !self.fields.iter().any(|field| field.key == key) {
@@ -466,7 +466,7 @@ impl Tool {
         let mut flags = Vec::new();
         let mut payload = Vec::new();
         for field in self.fields {
-            if let Some(value) = args.get(field.key) {
+            if let Some(value) = args.get_mut(field.key) {
                 if !field.input.accepts(value) {
                     return Err(error(
                         "invalid_field",
@@ -479,7 +479,7 @@ impl Tool {
                         continue;
                     }
                     if matches!(field.input, Input::Flag) {
-                        if value == true {
+                        if value.as_bool() == Some(true) {
                             flags.push(format!("--{flag}"));
                         }
                         continue;
@@ -496,15 +496,15 @@ impl Tool {
                             .to_owned(),
                     );
                 } else {
+                    if is_add(self.name) {
+                        route_add(field.key, value)?;
+                    }
                     payload = serde_json::to_vec(value)
                         .map_err(|_| error("invalid_arguments", json!({})))?;
                 }
             } else if field.required {
                 return Err(error("missing_field", json!({"field":field.key})));
             }
-        }
-        if self.name == "metadata.create_schema" && input["allKinds"] == true {
-            validate_register_request(input)?;
         }
         if self.name == form_schema::NAME
             && args.contains_key("sections")
@@ -515,6 +515,9 @@ impl Tool {
                 json!({"field":"typeOwnerId","conflictsWith":"sections"}),
             ));
         }
+        if self.name == "metadata.create_schema" && input["allKinds"] == true {
+            validate_register_request(input)?;
+        }
         if role_rights::handles(self.name) {
             role_rights::validate_input(self.name, input, payload.len())?;
         }
@@ -524,24 +527,6 @@ impl Tool {
     // Select only fixed commands. The component parses the typed request and rechecks
     // the role and both snapshots under its write guard.
     fn backend_argv(&self, input: &Value) -> Result<&'static [&'static str], Value> {
-        if self.name == workflow::ADD.preview || self.name == workflow::ADD.apply {
-            let (field, request) = if self.name == workflow::ADD.preview {
-                ("request", &input["request"]["request"])
-            } else {
-                ("plan", &input["plan"]["result"]["prepared"]["request"])
-            };
-            // Route only this operation. All profile and reference checks belong to add.
-            if !matches!(request["kind"].as_str(), Some("dimension" | "attribute"))
-                || !request["owner"].as_str().is_some_and(|owner| {
-                    owner.starts_with("accumulation-register:") && !owner.contains('/')
-                })
-            {
-                return Err(error(
-                    "creation_input_invalid",
-                    json!({"field":field,"reason":"invalid_request"}),
-                ));
-            }
-        }
         if self.name == workflow::CREATE.preview
             && input["request"]["request"]["operation"] == "create-module"
         {
@@ -575,7 +560,7 @@ impl Tool {
         let (flags, payload) = if self.name == form_properties::NAME {
             form_properties::arguments(&mut input)?
         } else {
-            self.arguments(&input)?
+            self.arguments(&mut input)?
         };
         let argv = self.backend_argv(&input)?;
         let component = Component::Project;
@@ -621,7 +606,8 @@ impl Tool {
         let unique = self.name == form_properties::NAME
             || self.name == project_new::NAME
             || rights
-            || scoped_types;
+            || scoped_types
+            || is_add(self.name);
         let response: Value = if unique {
             eska_presentation::json::parse_unique(&output.stdout)
         } else {
@@ -656,6 +642,31 @@ impl Tool {
         }
         Ok(response)
     }
+}
+
+fn is_add(tool: &str) -> bool {
+    tool == workflow::ADD.preview || tool == workflow::ADD.apply
+}
+
+fn route_add(field: &str, body: &mut Value) -> Result<(), Value> {
+    let request = qualified_attribute::request(field, body);
+    if body.get(qualified_attribute::VERSION_FIELD).is_none() {
+        if matches!(request["kind"].as_str(), Some("dimension" | "attribute"))
+            && request["owner"].as_str().is_some_and(|owner| {
+                owner.starts_with("accumulation-register:") && !owner.contains('/')
+            })
+        {
+            return Ok(());
+        }
+        if qualified_attribute::matches_request(request) {
+            body[qualified_attribute::VERSION_FIELD] = json!(qualified_attribute::VERSION);
+            return Ok(());
+        }
+    }
+    Err(error(
+        "creation_input_invalid",
+        json!({"field":field,"reason":"invalid_request"}),
+    ))
 }
 
 fn validate_register_request(input: &Value) -> Result<(), Value> {
@@ -702,7 +713,7 @@ fn input(tool: &str) -> Result<Value, Value> {
         return eska_presentation::arguments::project::metadata::form_properties::decode(&bytes)
             .map_err(form_properties::envelope);
     }
-    let parsed = if role_rights::handles(tool) || tool == project_new::NAME {
+    let parsed = if role_rights::handles(tool) || tool == project_new::NAME || is_add(tool) {
         eska_presentation::json::parse_unique(&bytes)
     } else if tool == form_schema::NAME && bytes.trim_ascii_start().starts_with(b"{") {
         form_schema::parse_fields(&bytes)

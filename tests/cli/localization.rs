@@ -83,6 +83,10 @@ fn discovery_help_is_localized_and_needs_no_project() {
         for token in [
             "workflow",
             "outcomes",
+            "kind=attribute",
+            "requestSchemas.add",
+            "metadata.add_preview",
+            "metadata.add_apply",
             "create-module",
             "metadata.object_schema",
             "moduleRoles",

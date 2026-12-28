@@ -8,7 +8,7 @@
 
 ## Как собрать запрос
 
-У создания, измерения, формы и свойства действует `workflow.version: 1`.
+У создания, добавления полей, формы и свойства действует `workflow.version: 1`.
 У [прямых прав роли](#прямые-права-одной-роли) действует `workflow.version: 2`.
 Клиент с поддержкой только версии 1 пропускает новую пару.
 Используйте обе записи с одинаковым `workflow`, эффектами `preview` и `write`
@@ -23,6 +23,7 @@
 | `metadata.create_preview` | `metadata.object_schema` → `/result/requestSchemas/create` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.create_preview` для `create-document-form` | `metadata.object_schema` → `/result/requestSchemas/create-document-form` | `metadata.create_apply` | `plan` со всем ответом preview |
 | `metadata.create_preview` для `create-module` | `metadata.object_schema` → `/result/requestSchemas/create-module` | `metadata.create_apply` | `plan` со всем ответом preview |
+| `metadata.add_preview` для [обычного реквизита или колонки](metadata-creation.md#строка-или-число-через-tools) | `metadata.create_schema` с `kind: "attribute"` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.add_preview` для [реквизита регистра накопления](metadata-creation.md#реквизит-регистра-накопления) | `metadata.create_schema` с `kind: "attribute"` → `/result/requestSchemas/add`, с `allKinds: true` → `/result/requestSchemas/addAttribute` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.add_preview` для [измерения регистра накопления](metadata-creation.md#измерение-регистра-накопления) | `metadata.create_schema` → `/result/requestSchemas/add` | `metadata.add_apply` | `plan` со всем ответом preview |
 | `metadata.form_preview` | `metadata.form_schema` → `/result/requestSchemas/form-edit` | `metadata.form_apply` | `plan` со всем ответом preview |
@@ -43,7 +44,11 @@
    `parent`. В `discoveryFromByOperation.create-module` указан источник ролей
    `result.moduleRoles`. Проверьте роль там, даже если в `operations` нет
    `create-module`. При отсутствии схемы или роли остановитесь.
-   Для `metadata.add_preview` после `allKinds: true` используйте
+   Для `metadata.add_preview` у собственного справочника или документа XML 2.20
+   и их табличных частей запросите явный `kind: "attribute"`. Проверьте схему
+   `add` для этого владельца. Выберите одну строку с `length` и `fixed` либо
+   число с `digits`, `fractionDigits` и `nonNegative`. Включайте и значения `false`.
+   Для регистра накопления после `allKinds: true` используйте
    `result.kindOptions[].requestSchemaPointer` выбранного доступного вида.
    Сверьте `kind.const`, `owner.const` и `snapshot.const` в
    `properties.request.properties` с видом, владельцем и снимком ответа.
@@ -80,9 +85,19 @@
    Согласие получает вызывающая сторона (`approval: "callerRequired"`).
    CLI не проверяет историю вызовов preview или факт согласования.
 
-Для измерения передайте весь ответ, включая `prepared.projectSnapshot`,
-`prepared.request.snapshot`, `prepared.referenceSnapshots`, UUID и
-`expectedOutputSnapshot`. Изменённый текст вставки также отклоняется.
+У `metadata.add_preview` две ветви схемы `prepared`. В обеих обязательны
+`request.snapshot`, `identity.uuid` и `expectedOutputSnapshot`. Для измерения
+или реквизита регистра накопления также обязательны `projectSnapshot` и
+`referenceSnapshots`. У обычного реквизита или колонки с одним примитивом
+этих полей нет. Не добавляйте их даже со значениями `null` или `{}`.
+При добавлении примитива компонент под блокировкой заново проверяет профиль
+и сверяет весь `result` с восстановленным планом, включая путь, диапазон и
+текст вставки. Перед записью он блокирует владельца и корень конфигурации
+и проверяет, что корень не изменился за время сверки. Эта проверка относится
+к текущему применению. План примитива не содержит снимка всего проекта.
+При конфликте запросите новый preview.
+Для нового маршрута нужны обе обновлённые программы. Старый компонент
+отклоняет внутренний конверт с версией маршрута до записи.
 
 Для создания объекта и формы в `plan` входят и `schema_version`, и `result`.
 Сохраните `prepared` вместе с `sourceSnapshot`, `expectedOutputSnapshot`,
@@ -321,7 +336,7 @@ printf '%s\n' '{"formId":"document:Order/form:Main","typeOwnerId":"catalog:То�
 | Сигнал после apply | Исход и действие |
 | --- | --- |
 | `error.details.writeOutcomeUnknown: true`, в том числе при потере ответа компонента | `unknown` → `inspectState`. Остановитесь и сверьте исходники с просмотренным изменением. Этот признак имеет приоритет над кодом. |
-| `creation_committed_refresh_required` для измерения, `object_committed_refresh_required` для создания или прав роли, `form_committed_refresh_required` для формы, `property_committed_refresh_required` для свойства | `committed` → `refreshState`. Запись состоялась, обновление состояния не удалось. Перечитайте проект. Не отправляйте apply снова. |
+| `creation_committed_refresh_required` для добавления полей, `object_committed_refresh_required` для создания или прав роли, `form_committed_refresh_required` для формы, `property_committed_refresh_required` для свойства | `committed` → `refreshState`. Запись состоялась, обновление состояния не удалось. Перечитайте проект. Не отправляйте apply снова. |
 | `property_conflict` в любом семействе или `property_context_required` у свойства | `rejected` → `refreshAndReview`. Получите актуальные данные и снимки. Новый preview требует нового рассмотрения. |
 | `object_input_invalid` или `creation_input_invalid` с `details.field: "plan"` | `rejected` → `discardPlan`. Чужое семейство может дать `invalid_result`, отсутствие снимка в `prepared` — `invalid_prepared_request`. Не исправляйте план вручную. |
 | `invalid_request`, в том числе при передаче ответа preview вместо запроса свойства | `rejected` → `checkInput`. Проверьте схему, уровень вложенности и источник запроса. |
@@ -370,7 +385,10 @@ preview, если изменение ещё требуется. Причина �
 `limits.stdinBytes` и общий `result.inputLimitBytes` ограничивают весь вход
 Tools 8 МиБ. Компонент получает отдельно сериализованное значение
 `limits.backendInputField`. Его предел `backendInputBytes` составляет 1 МиБ
-для `request` и плана `metadata.add_apply`, 64 МиБ для остальных планов. Через Tools план вместе с внешними
+для `request` и плана `metadata.add_apply`, 64 МиБ для остальных планов.
+У квалифицированного примитива в 1 МиБ входит и служебное поле
+`"qualifiedAttributeVersion":1`, которое Tools добавляет самостоятельно.
+Через Tools план вместе с внешними
 аргументами всё равно должен поместиться в 8 МиБ. Даже успешно полученный
 preview может не поместиться в следующий вызов.
 

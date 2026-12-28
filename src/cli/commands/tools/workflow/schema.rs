@@ -1,5 +1,6 @@
 //! Standalone response schemas. Semantic validity and snapshot comparisons belong to the planner.
 
+use eska_presentation::arguments::project::metadata::qualified_attribute;
 use serde_json::{Value, json};
 
 use super::{CREATE_OPERATIONS, Family};
@@ -25,13 +26,7 @@ pub(super) fn success(family: Family, apply: bool) -> Value {
         (Family::Add, false) => record(json!({
             "schemaVersion":{"const":1},"valid":{"const":true},"changed":{"const":true},
             "objectId":{"type":"string"},"source":path(),"snapshot":{"type":"string"},"changes":changes(),
-            "prepared":record(json!({
-                "request":record(json!({"owner":{"type":"string"},"kind":{"enum":["dimension","attribute"]},
-                    "snapshot":{"type":"string"},"name":{"type":"string"},"types":{"type":"array","minItems":1,"maxItems":1}})),
-                "identity":record(json!({"uuid":{"type":"string"}})),
-                "expectedOutputSnapshot":{"type":"string"},"projectSnapshot":{"type":"string"},
-                "referenceSnapshots":{"type":"object","additionalProperties":{"type":"string"}}
-            }))
+            "prepared":{"oneOf":[register_field(), qualified_prepared()]}
         })),
         (Family::Add, true) => record(json!({
             "schemaVersion":{"const":1},"changed":{"const":true},"objectId":{"type":"string"},
@@ -68,6 +63,42 @@ pub(super) fn success(family: Family, apply: bool) -> Value {
         schema["not"] = json!({"required":["error"]});
     }
     schema
+}
+
+fn register_field() -> Value {
+    record(json!({
+        "request":record(json!({
+            "owner":{"type":"string","pattern":"^accumulation-register:[^/]+$"},
+            "kind":{"enum":["dimension","attribute"]},
+            "snapshot":{"type":"string"},"name":{"type":"string"},
+            "types":{"type":"array","minItems":1,"maxItems":1}
+        })),
+        "identity":record(json!({"uuid":{"type":"string"}})),
+        "expectedOutputSnapshot":{"type":"string"},"projectSnapshot":{"type":"string"},
+        "referenceSnapshots":{"type":"object","additionalProperties":{"type":"string"}}
+    }))
+}
+
+fn qualified_prepared() -> Value {
+    let mut synonym = record(json!({"language":{"type":"string"},"content":{"type":"string"}}));
+    synonym["additionalProperties"] = json!(false);
+    let mut request = record(json!({
+        "owner":{"type":"string","pattern":r"^(catalog|document):[^/\\:\u0000]+(/tabular-section:[^/\\:\u0000]+)?$"},
+        "kind":{"const":"attribute"},"snapshot":{"type":"string"},"name":{"type":"string"},
+        "synonyms":{"type":"array","items":synonym},
+        "comment":{"type":"string"},
+        "types":{"type":"array","minItems":1,"maxItems":1,"items":{"oneOf":[
+            qualified_attribute::string_schema(),qualified_attribute::number_schema()
+        ]}}
+    }));
+    request["additionalProperties"] = json!(false);
+    let mut identity = record(json!({"uuid":{"type":"string"}}));
+    identity["additionalProperties"] = json!(false);
+    let mut prepared = record(json!({
+        "request":request,"identity":identity,"expectedOutputSnapshot":{"type":"string"}
+    }));
+    prepared["additionalProperties"] = json!(false);
+    prepared
 }
 
 pub(in crate::cli::commands::tools) fn error() -> Value {

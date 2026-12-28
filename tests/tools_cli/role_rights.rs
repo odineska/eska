@@ -118,23 +118,23 @@ fn reviewed_apply(root: &Path, input: &Value, preview: &Value) -> Value {
     result
 }
 
-// Keep the original audit bytes for the legacy executable. Only three descriptions
-// and the add preview's kind constraint changed after the role contract was frozen.
-fn expected_pre_role_tools() -> String {
+// Keep the original audit bytes for the legacy executable. Update only the three
+// descriptions and the two disjoint prepared shapes for typed add.
+fn expected_pre_role_tools() -> (String, Value) {
     let mut expected =
         include_str!("../fixtures/role-rights-discovery/legacy-tools.json").to_owned();
     for (old, new) in [
         (
             "When requestSchemas.add is present, use metadata.add_preview for the accumulation dimension.",
-            "For accumulation fields use metadata.add_preview with requestSchemas.add for an explicit kind. With allKinds use add for a dimension and addAttribute for an attribute.",
+            "For accumulation fields use metadata.add_preview with requestSchemas.add for an explicit kind. With allKinds use add for a dimension and addAttribute for an attribute. For a catalog, document or its existing tabular section, pass kind=attribute and check requestSchemas.add for qualified strings and numbers.",
         ),
         (
-            "dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one reference ID offered by that dimension's schema.",
-            "dimension or attribute without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Use one reference or a date with fractions=date as specified by requestSchemas.add.",
+            "Preview a new accumulation register dimension without writing. Pass the complete schemaVersion 1 envelope from metadata.create_schema requestSchemas.add. Choose one reference ID offered by that dimension's schema.",
+            "Preview an accumulation register dimension or attribute (one reference or a date with fractions=date), or a qualified string or number in a catalog or document owned by the configuration, including a column in an existing tabular section. Pass the full schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Follow requestSchemas.add and supply every qualifier.",
         ),
         (
-            "dimension in the same project",
-            "dimension or attribute in the same project",
+            "Add an accumulation register dimension in the same project",
+            "Add the reviewed field in the same project",
         ),
         (
             r#""kind":{"const":"dimension"}"#,
@@ -144,14 +144,34 @@ fn expected_pre_role_tools() -> String {
         assert_eq!(expected.matches(old).count(), 1);
         expected = expected.replace(old, new);
     }
-    expected
+    let mut catalog: Value = serde_json::from_str(&expected).unwrap();
+    let preview = catalog["result"]["tools"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|tool| tool["name"] == "metadata.add_preview")
+        .unwrap();
+    let prepared = &mut preview["outputSchema"]["properties"]["result"]["properties"]["prepared"];
+    let original = prepared.to_string();
+    assert_eq!(expected.matches(&original).count(), 1);
+    let mut register = prepared.take();
+    register["properties"]["request"]["properties"]["owner"]["pattern"] =
+        json!("^accumulation-register:[^/]+$");
+    let primitive: Value = serde_json::from_str(include_str!(
+        "../fixtures/qualified-attribute-prepared.json"
+    ))
+    .unwrap();
+    *prepared = json!({"oneOf":[register,primitive]});
+    (
+        expected.replacen(&original, &prepared.to_string(), 1),
+        catalog,
+    )
 }
 
 #[test]
 fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales() {
     let root = Path::new("not-a-project");
-    let baseline = expected_pre_role_tools();
-    let mut legacy: Value = serde_json::from_str(&baseline).unwrap();
+    let (baseline, mut legacy) = expected_pre_role_tools();
     // The frozen proposal adds the actual common object publication error to apply outcomes.
     let contract: Value = serde_json::from_str(include_str!(
         "../fixtures/role-rights-discovery/contract.json"
