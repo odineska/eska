@@ -1,4 +1,4 @@
-//! The full response remains the source of editing contracts. A projection only verifies state.
+//! Form projections read either nodes or the generated types of one declared owner.
 
 use eska_presentation::arguments::project::metadata::FormSchemaSection;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
@@ -42,13 +42,40 @@ pub(super) fn parse_fields(bytes: &[u8]) -> serde_json::Result<Value> {
     Ok(value)
 }
 
+pub(super) fn owner_schema() -> Value {
+    json!({"type":"string","pattern":r"^(catalog|document):[^/\\:\u0000]+$"})
+}
+
+pub(super) fn valid_owner(id: &str) -> bool {
+    id.split_once(':').is_some_and(|(kind, name)| {
+        matches!(kind, "catalog" | "document")
+            && !name.is_empty()
+            && !name.contains(['/', '\\', ':', '\0'])
+    })
+}
+
 pub(super) fn describe(descriptor: &mut Value) {
+    descriptor["inputSchema"]["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+    descriptor["inputSchema"]["not"] = json!({"required":["sections","typeOwnerId"]});
+    descriptor["inputSchema"]["examples"] = json!([
+        {"formId":"document:Sale/form:Card","typeOwnerId":"catalog:Goods"}
+    ]);
     descriptor["projection"] = json!({
         "version":FormSchemaSection::PROJECTION_VERSION,
         "default":"full","purpose":"verify","writableIsAuthorization":false,
         "catalogsFrom":{
-            "tool":NAME,"copyIfPresent":["project","formId"],"omit":["sections"],
+            "tool":NAME,"copyIfPresent":["project","formId"],"omit":["sections","typeOwnerId"],
             "pointers":CATALOGS.map(|key| format!("/result/{key}"))
+        },
+        "typeOptionsFrom":{
+            "tool":NAME,"copyIfPresent":["project","formId"],"omit":["sections"],
+            "field":"typeOwnerId","pointer":"/result/typeOptions/choices",
+            "ownerFrom":{"tool":"metadata.list","copyIfPresent":["project"],
+                "kinds":["catalog","document"],"topLevel":true,
+                "pointer":"/result/objects","itemPointer":"/id/objectId"},
+            "editRequestSchemaFrom":{"tool":"metadata.object_schema","copyIfPresent":["project"],
+                "pointer":"/result/requestSchemas/form-edit"},
+            "sameProject":true,"previewRequired":true,"automaticRetry":false
         }
     });
     let text = json!({"type":"string","minLength":1});
@@ -63,9 +90,11 @@ pub(super) fn describe(descriptor: &mut Value) {
             "kind":text,"properties":{"type":"array","items":property}
         }
     });
+    let mut full = CATALOGS.to_vec();
+    full.push("nodes");
     let result = json!({
         "type":"object",
-        "required":["schemaVersion","form","path","snapshot","xmlContext","writable","nodes"],
+        "required":["schemaVersion","form","path","snapshot","xmlContext","writable"],
         "properties":{
             "schemaVersion":{"const":1},"form":text,
             "path":{"type":"object","required":["encoding","value"],
@@ -73,12 +102,13 @@ pub(super) fn describe(descriptor: &mut Value) {
             "snapshot":{"type":"string","pattern":"^[0-9a-f]{64}$"},
             "xmlContext":{"type":"object","required":["targetKind"],
                 "properties":{"targetKind":{"const":"formPayload"}}},
-            "writable":{"type":"boolean"},"nodes":{"type":"array","items":node},
-            "projection":{"const":FormSchemaSection::Nodes.projection()}
+            "writable":{"type":"boolean"},"nodes":{"type":"array","items":node}
         },
         "oneOf":[
-            {"required":CATALOGS,"not":{"required":["projection"]}},
-            {"required":["projection"],"maxProperties":8}
+            {"required":full,"not":{"required":["projection"]}},
+            {"required":["projection","nodes"],"maxProperties":8,
+                "properties":{"projection":{"const":FormSchemaSection::Nodes.projection()}}},
+            type_branch(&text)
         ]
     });
     descriptor["outputSchema"] = json!({
@@ -88,9 +118,35 @@ pub(super) fn describe(descriptor: &mut Value) {
     });
 }
 
+fn type_branch(text: &Value) -> Value {
+    let projection = json!({
+        "type":"object","required":["version","sections","typeOwnerId"],"additionalProperties":false,
+        "properties":{"version":{"const":FormSchemaSection::PROJECTION_VERSION},
+            "sections":{"const":["typeOptions"]},"typeOwnerId":owner_schema()}
+    });
+    let choice = json!({
+        "type":"object","required":["key","member","metadataKind","caption"],
+        "properties":{
+            "key":{"type":"object","required":["namespace","name"],
+                "properties":{"namespace":text,"name":text}},
+            "member":{"const":"Type"},"metadataKind":{"enum":["catalog","document"]},
+            "caption":{"type":"object","required":["ru-RU","en-US"],
+                "properties":{"ru-RU":text,"en-US":text}}
+        }
+    });
+    json!({
+        "required":["projection","typeOptions"],"maxProperties":8,
+        "properties":{"projection":projection,"typeOptions":{
+            "type":"object","required":["choices","limits","qualifiers"],"additionalProperties":false,
+            "properties":{"choices":{"type":"array","minItems":1,"uniqueItems":true,"items":choice},
+                "limits":{"type":"object"},"qualifiers":{"type":"object"}}
+        }}
+    })
+}
+
 /// Check the requested branch even when a mismatched component reports success.
 /// The caller has already checked the envelope version and exit status.
-pub(super) fn valid_projection(response: &Value, form: &Value) -> bool {
+pub(super) fn valid_projection(response: &Value, input: &Value) -> bool {
     let result = &response["result"];
     let Some(writable) = result["writable"].as_bool() else {
         return false;
@@ -98,14 +154,41 @@ pub(super) fn valid_projection(response: &Value, form: &Value) -> bool {
     response.as_object().is_some_and(|map| map.len() == 2)
         && result.as_object().is_some_and(|map| map.len() == 8)
         && result["schemaVersion"] == 1
-        && result["projection"] == FormSchemaSection::Nodes.projection()
-        && &result["form"] == form
+        && result["form"] == input["formId"]
         && valid_path(&result["path"])
         && valid_snapshot(&result["snapshot"])
         && result["xmlContext"]["targetKind"] == "formPayload"
-        && result["nodes"]
-            .as_array()
-            .is_some_and(|nodes| nodes.iter().all(|node| valid_node(node, writable)))
+        && input["typeOwnerId"].as_str().map_or_else(
+            || {
+                result["projection"] == FormSchemaSection::Nodes.projection()
+                    && result["nodes"]
+                        .as_array()
+                        .is_some_and(|nodes| nodes.iter().all(|node| valid_node(node, writable)))
+            },
+            |owner| {
+                result["projection"] == FormSchemaSection::type_projection(owner)
+                    && super::form_properties::valid_context(&result["xmlContext"])
+                    && valid_types(&result["typeOptions"], owner)
+            },
+        )
+}
+
+fn valid_types(options: &Value, owner: &str) -> bool {
+    let Some((kind, _)) = owner.split_once(':') else {
+        return false;
+    };
+    options.as_object().is_some_and(|map| map.len() == 3)
+        && options["limits"].is_object()
+        && options["qualifiers"].is_object()
+        && options["choices"].as_array().is_some_and(|choices| {
+            FormSchemaSection::matches_type_owner(choices, owner)
+                && choices.iter().all(|choice| {
+                    choice["metadataKind"] == kind
+                        && choice["member"] == "Type"
+                        && nonempty(&choice["caption"]["ru-RU"])
+                        && nonempty(&choice["caption"]["en-US"])
+                })
+        })
 }
 
 pub(super) fn valid_snapshot(value: &Value) -> bool {

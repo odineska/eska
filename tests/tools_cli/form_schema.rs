@@ -30,11 +30,20 @@ fn wrapper_localizes_and_rejects_unsupported_or_repeated_sections() {
         assert_eq!(usage.stderr, b"");
         let text = String::from_utf8(usage.stdout).unwrap();
         assert!(text.contains("--section") && text.contains(help) && text.contains("nodes"));
+        let types = if lang == "ru" {
+            "Вернуть типы"
+        } else {
+            "Return types"
+        };
+        assert!(text.contains("--type-owner <ID>") && text.contains(types));
         for flags in [
             &["--section="][..],
             &["--section", "Nodes"],
             &["--section", "typeOptions"],
             &["--section=nodes", "--section=nodes"],
+            &["--type-owner="],
+            &["--type-owner=catalog:Goods", "--section=nodes"],
+            &["--type-owner=catalog:Goods", "--type-owner=document:Sale"],
         ] {
             let reply = run(flags);
             assert_eq!(reply.status.code(), Some(2));
@@ -45,10 +54,11 @@ fn wrapper_localizes_and_rejects_unsupported_or_repeated_sections() {
 }
 
 #[test]
-fn only_form_schema_advertises_a_verification_projection() {
+fn only_form_schema_advertises_nodes_and_owner_type_projections() {
     let list = |lang| invoke(without_backend(lang).arg("list"), None, true);
     let en = list("en");
     assert_eq!(en, list("ru"));
+    assert!(serde_json::to_vec(&en).unwrap().len() < 96 * 1024);
     let tools = en["result"]["tools"].as_array().unwrap();
     let form = tools.iter().find(|tool| tool["name"] == TOOL).unwrap();
     for tool in tools {
@@ -56,6 +66,12 @@ fn only_form_schema_advertises_a_verification_projection() {
         assert_eq!(tool.get("projection").is_some(), selected);
         assert_eq!(
             tool["inputSchema"]["properties"].get("sections").is_some(),
+            selected
+        );
+        assert_eq!(
+            tool["inputSchema"]["properties"]
+                .get("typeOwnerId")
+                .is_some(),
             selected
         );
     }
@@ -77,7 +93,24 @@ fn only_form_schema_advertises_a_verification_projection() {
     let source = &projection["catalogsFrom"];
     assert_eq!(source["tool"], TOOL);
     assert_eq!(source["copyIfPresent"], json!(["project", "formId"]));
-    assert_eq!(source["omit"], json!(["sections"]));
+    assert_eq!(source["omit"], json!(["sections", "typeOwnerId"]));
+    let types = &projection["typeOptionsFrom"];
+    assert_eq!(types["tool"], TOOL);
+    assert_eq!(types["field"], "typeOwnerId");
+    assert_eq!(types["pointer"], "/result/typeOptions/choices");
+    assert_eq!(types["ownerFrom"]["tool"], "metadata.list");
+    assert_eq!(types["ownerFrom"]["pointer"], "/result/objects");
+    assert_eq!(types["ownerFrom"]["itemPointer"], "/id/objectId");
+    assert_eq!(types["ownerFrom"]["kinds"], json!(["catalog", "document"]));
+    assert_eq!(types["automaticRetry"], false);
+    assert_eq!(
+        types["editRequestSchemaFrom"]["tool"],
+        "metadata.object_schema"
+    );
+    assert_eq!(
+        form["inputSchema"]["not"]["required"],
+        json!(["sections", "typeOwnerId"])
+    );
     let schema = &form["outputSchema"];
     assert_eq!(
         schema["$schema"],
@@ -85,17 +118,83 @@ fn only_form_schema_advertises_a_verification_projection() {
     );
     let result = &schema["properties"]["result"];
     assert_eq!(
-        result["properties"]["projection"]["const"],
+        result["oneOf"][1]["properties"]["projection"]["const"],
         json!({"version":1,"sections":["nodes"]})
     );
     assert_eq!(result["oneOf"][1]["maxProperties"], 8);
+    assert_eq!(result["oneOf"][2]["maxProperties"], 8);
+    let types = &result["oneOf"][2]["properties"];
+    assert_eq!(
+        types["projection"]["properties"]["sections"]["const"],
+        json!(["typeOptions"])
+    );
+    assert_eq!(
+        types["projection"]["properties"]["typeOwnerId"],
+        form["inputSchema"]["properties"]["typeOwnerId"]
+    );
     let catalogs = result["oneOf"][0]["required"].as_array().unwrap();
-    assert_eq!(catalogs.len(), 6);
+    assert_eq!(catalogs.len(), 7);
+    assert!(catalogs.contains(&json!("nodes")));
     let pointers = catalogs
         .iter()
+        .filter(|key| **key != "nodes")
         .map(|key| format!("/result/{}", key.as_str().unwrap()))
         .collect::<Vec<_>>();
     assert_eq!(source["pointers"], json!(pointers));
+}
+
+#[test]
+fn type_owner_is_explicit_and_exclusive_before_resolving_the_component() {
+    for lang in ["ru", "en"] {
+        let reject = |tool: &str, input: Value| {
+            invoke(
+                without_backend(lang).args(["call", tool]),
+                Some(&input),
+                false,
+            )
+        };
+        for owner in [
+            Value::Null,
+            json!([]),
+            json!(false),
+            json!(""),
+            json!("--allow-write"),
+            json!("catalog:"),
+            json!("Catalog:Goods"),
+            json!("enum:Goods"),
+            json!("catalog:Goods/form:Main"),
+            json!("catalog:X\\Y"),
+            json!("document:A:B"),
+            json!("catalog:Go\u{0}ods"),
+        ] {
+            let reply = reject(TOOL, json!({"formId":FORM,"typeOwnerId":owner}));
+            assert_eq!(reply["error"]["kind"], "invalid_field");
+            assert_eq!(reply["error"]["details"]["field"], "typeOwnerId");
+        }
+        let conflict = reject(
+            TOOL,
+            json!({"formId":FORM,"typeOwnerId":"catalog:Goods","sections":["nodes"]}),
+        );
+        assert_eq!(conflict["error"]["details"]["conflictsWith"], "sections");
+        for (tool, input, kind, field) in [
+            (
+                TOOL,
+                json!({"typeOwnerId":"document:Sale"}),
+                "missing_field",
+                "formId",
+            ),
+            (
+                "metadata.form_preview",
+                json!({"typeOwnerId":"document:Sale"}),
+                "unknown_field",
+                "typeOwnerId",
+            ),
+        ] {
+            let reply = reject(tool, input);
+            assert_eq!(reply["error"]["kind"], kind);
+            assert_eq!(reply["error"]["details"]["field"], field);
+        }
+    }
 }
 
 #[test]
@@ -182,6 +281,7 @@ fn selectors_are_checked_before_resolving_the_component() {
         for bytes in [
             r#"{"formId":"a","formId":"b"}"#,
             r#" {"formId":"a","sections":[],"\u0073ections":["nodes"]}"#,
+            r#"{"formId":"a","typeOwnerId":"catalog:A","\u0074ypeOwnerId":"catalog:B"}"#,
             r#"{"formId":"a"}{}"#,
         ] {
             let reply = invoke_bytes(
@@ -404,6 +504,106 @@ exit "$STATUS"
                 format!("{base}{suffix}")
             );
         }
+    }
+
+    #[test]
+    fn old_component_rejects_the_type_selector_once_without_a_full_retry() {
+        let (dir, mut command) = stub();
+        let input = json!({"project":"Demo","formId":FORM,"typeOwnerId":"catalog:Goods"});
+        fs::write(dir.0.join("stdout"), []).unwrap();
+        fs::write(dir.0.join("stderr"), "unexpected argument '--type-owner'").unwrap();
+        let response = invoke(command.env("STATUS", "2"), Some(&input), false);
+        let error = &response["error"];
+        assert_eq!(error["kind"], "component_incompatible");
+        assert_eq!(error["details"]["reason"], "unsupported_option");
+        assert_eq!(error["details"]["writeOutcomeUnknown"], false);
+        assert_eq!(fs::read(dir.0.join("input")).unwrap(), b"");
+        assert_eq!(
+            fs::read_to_string(dir.0.join("args")).unwrap(),
+            format!(
+                "--project-dir=.\nmetadata\nform-schema\n--format=json\n--project=Demo\n--form={FORM}\n--type-owner=catalog:Goods\n"
+            )
+        );
+    }
+
+    #[test]
+    fn only_a_complete_response_for_the_requested_form_and_type_owner_is_accepted() {
+        let project = crate::card_form_fixture();
+        let input = json!({"formId":FORM,"typeOwnerId":"document:Sale"});
+        let reply = crate::call(&project.0, &["call", TOOL], Some(&input), true);
+        let (dir, mut command) = stub();
+        let stdout = dir.0.join("stdout");
+        let args = dir.0.join("args");
+        fs::write(&stdout, reply.to_string()).unwrap();
+        assert_eq!(invoke(&mut command, Some(&input), true), reply);
+        let mut reject = |body: &[u8], kind: &str| {
+            fs::write(&stdout, body).unwrap();
+            fs::write(&args, []).unwrap();
+            let response = invoke(&mut command, Some(&input), false);
+            assert_eq!(response["error"]["kind"], kind);
+            assert_eq!(response["error"]["details"]["writeOutcomeUnknown"], false);
+            assert_eq!(fs::read_to_string(&args).unwrap().lines().count(), 6);
+        };
+        let invalid = "invalid_backend_response";
+        reject(projected().to_string().as_bytes(), invalid);
+        let full = crate::call(
+            &project.0,
+            &["call", TOOL],
+            Some(&json!({"formId":FORM})),
+            true,
+        );
+        reject(full.to_string().as_bytes(), invalid);
+        let mut reordered = reply.clone();
+        let choices = reordered["result"]["typeOptions"]["choices"]
+            .as_array_mut()
+            .unwrap();
+        choices.swap(0, 1);
+        reject(reordered.to_string().as_bytes(), invalid);
+        let mut incomplete = reply.clone();
+        incomplete["result"]["typeOptions"]["choices"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        reject(incomplete.to_string().as_bytes(), invalid);
+        for (pointer, value) in [
+            ("/result/form", json!("document:Sale/form:Other")),
+            ("/result/projection/typeOwnerId", json!("document:Other")),
+            ("/result/projection/sections", json!(["nodes"])),
+            ("/result/snapshot", Value::Null),
+            ("/result/xmlContext/formDescriptorXml", json!({})),
+            ("/result/writable", json!(1)),
+            ("/result/typeOptions/choices", json!([])),
+            (
+                "/result/typeOptions/choices/0/key/name",
+                json!("DocumentRef.Other"),
+            ),
+            (
+                "/result/typeOptions/choices/0/key/namespace",
+                json!("urn:wrong"),
+            ),
+            ("/result/typeOptions/choices/0/member", json!("TypeSet")),
+            (
+                "/result/typeOptions/choices/0/metadataKind",
+                json!("catalog"),
+            ),
+            ("/result/typeOptions/choices/0/caption/ru-RU", Value::Null),
+            ("/result/typeOptions/choices/0/caption/en-US", json!("")),
+            ("/result/typeOptions/qualifiers", json!([])),
+            ("/result/typeOptions/limits", Value::Null),
+        ] {
+            let mut wrong = reply.clone();
+            *wrong.pointer_mut(pointer).unwrap() = value;
+            reject(wrong.to_string().as_bytes(), invalid);
+        }
+        let duplicated = reply.to_string().replacen(
+            r#""typeOwnerId":"#,
+            r#""typeOwnerId":"document:Other","typeOwnerId":"#,
+            1,
+        );
+        reject(duplicated.as_bytes(), invalid);
+        let mut huge = serde_json::to_vec(&reply).unwrap();
+        huge.resize(8 * 1024 * 1024 + 1, b' ');
+        reject(&huge, "component_output_too_large");
     }
 
     #[test]

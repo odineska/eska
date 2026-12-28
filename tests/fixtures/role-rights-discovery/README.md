@@ -10,6 +10,7 @@ The regression test compares all seventeen descriptors after the same JSON
 serialization. In memory it updates three accumulation register descriptions and
 the allowed kinds for `metadata.add_preview`. It also takes the description, output
 and error schemas and outcomes of `project.new` from [its standalone contract](../project-new.json).
+The form schema descriptor comes from the [owner projection contract](../form-schema.json).
 The input schema of `project.new` and all other fields keep their captured values.
 
 `contract.json` freezes the proposed three descriptors and examples. The apply

@@ -94,6 +94,13 @@ pub struct FormSchemaArgs {
     pub form: String,
     #[arg(long, value_enum)]
     pub section: Option<FormSchemaSection>,
+    #[arg(
+        long,
+        value_name = "ID",
+        conflicts_with = "section",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    pub type_owner: Option<String>,
     #[arg(short, long, action = clap::ArgAction::Help)]
     pub help: Option<bool>,
 }
@@ -117,6 +124,29 @@ impl FormSchemaSection {
     #[must_use]
     pub fn projection(self) -> serde_json::Value {
         serde_json::json!({"version":Self::PROJECTION_VERSION,"sections":[self.as_str()]})
+    }
+
+    /// A type projection always names exactly one owner. There is no unscoped section.
+    #[must_use]
+    pub fn type_projection(owner: &str) -> serde_json::Value {
+        serde_json::json!({
+            "version":Self::PROJECTION_VERSION,"sections":["typeOptions"],"typeOwnerId":owner
+        })
+    }
+
+    /// Bind the complete returned key sequence to the selected logical ID.
+    #[must_use]
+    pub fn matches_type_owner(choices: &[serde_json::Value], owner: &str) -> bool {
+        use eska_project_core::project::{
+            metadata_form_edit::FormTypesSchema, metadata_model::PropertyKey,
+        };
+        use serde::Deserialize;
+
+        choices
+            .iter()
+            .map(|choice| PropertyKey::deserialize(&choice["key"]))
+            .collect::<Result<Vec<_>, _>>()
+            .is_ok_and(|keys| FormTypesSchema::matches_keys(owner, &keys))
     }
 }
 

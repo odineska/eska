@@ -10,7 +10,8 @@ use super::{
 use eska_project_core::project::{
     metadata_create::{
         CreateRequest, CreationCapabilities, CreationError, CreationKind, CreationPlan,
-        CreationResult, CreationSchema, DateFractions, PreparedCreate, RegisterCreationSchema,
+        CreationReference, CreationResult, CreationSchema, DateFractions, PreparedCreate,
+        RegisterCreationSchema,
     },
     metadata_model::{MetadataKind, ObjectId},
     metadata_workspace::{ProjectSession, PropertyEditError},
@@ -148,6 +149,13 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
     result
 }
 
+fn label_reference(labels: &Labels, choice: &mut Value, native: &CreationReference) {
+    choice["caption"] = labels.type_caption(&native.key);
+    if native.single_only() {
+        choice["singleOnly"] = json!(true);
+    }
+}
+
 /// Discovery carries the same defaults, limits and reference identities to every client.
 pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
     let mut result = json!(value);
@@ -156,7 +164,7 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
     result["kindOptions"] = kind_options(labels, &value.kinds);
     if let Some(references) = result["references"].as_array_mut() {
         for (choice, native) in references.iter_mut().zip(&value.references) {
-            choice["caption"] = labels.type_caption(&native.key);
+            label_reference(labels, choice, native);
         }
     }
     if value.writable
@@ -256,7 +264,7 @@ pub fn register_schema(
                 .entry(reference.object.as_str())
                 .or_insert_with(|| {
                     let mut result = json!(reference);
-                    result["caption"] = labels.type_caption(&reference.key);
+                    label_reference(labels, &mut result, &reference);
                     result
                 });
             ids.push(reference.object);

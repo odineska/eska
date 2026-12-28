@@ -128,6 +128,118 @@ fn scoped_form_read_does_not_probe_unrelated_modules() {
     assert_eq!(after.xml_reads, before.xml_reads);
 }
 
+#[test]
+fn scoped_form_types_skip_full_catalogs_and_unrelated_descriptors() {
+    use crate::project::metadata_form_edit::{
+        FULL_FORM_SCHEMAS, FULL_TYPE_CATALOGS, GENERATED_OPTIONS,
+    };
+
+    let stand = Stand::new();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let read = || {
+        FULL_TYPE_CATALOGS.set(0);
+        FULL_FORM_SCHEMAS.set(0);
+        GENERATED_OPTIONS.set(0);
+        let mut session = MetadataWorkspace::open_form_read_session(&stand.0, &[])
+            .unwrap()
+            .unwrap();
+        let (schema, context) = session.form_types_with_context(&form, &owner).unwrap();
+        assert_eq!(FULL_TYPE_CATALOGS.get(), 0);
+        assert_eq!(FULL_FORM_SCHEMAS.get(), 0);
+        assert_eq!(GENERATED_OPTIONS.get(), schema.choices.len());
+        assert_eq!(schema.form, form);
+        assert_eq!(schema.type_owner_id, owner);
+        assert!(schema.writable);
+        assert_eq!(schema.choices.len(), 5);
+        assert_eq!(session.cache_stats().parses, 3);
+        (
+            schema,
+            serde_json::to_value(context).unwrap(),
+            session.source_io_stats(),
+        )
+    };
+    let (before, context, before_io) = read();
+    let path = stand.source().join("Configuration.xml");
+    let root = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        root.replace(
+            "</ChildObjects>",
+            "<Catalog>Unrelated</Catalog><Document>Other</Document></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    stand.write("Catalogs/Unrelated.xml", "must not be read");
+    stand.write("Documents/Other.xml", "must not be read");
+    let (after, after_context, after_io) = read();
+    assert_eq!(before.snapshot, after.snapshot);
+    assert_eq!(context, after_context);
+    assert_eq!(before_io.path_checks, after_io.path_checks);
+    assert_eq!(before_io.metadata_checks, after_io.metadata_checks);
+    assert_eq!(before_io.directory_reads, after_io.directory_reads);
+    assert_eq!(before_io.xml_reads, after_io.xml_reads);
+    // An emitted type is a declaration, even if that object's descriptor cannot be parsed.
+    let unrelated = id(MetadataKind::Catalog, "Unrelated", None);
+    GENERATED_OPTIONS.set(0);
+    let (selected, _) = MetadataWorkspace::form_types(&stand.0, &[], &form, &unrelated)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.choices[1].key.name, "CatalogRef.Unrelated");
+    assert_eq!(GENERATED_OPTIONS.get(), 5);
+    assert_eq!(FULL_TYPE_CATALOGS.get(), 0);
+    assert_eq!(FULL_FORM_SCHEMAS.get(), 0);
+}
+
+#[test]
+fn scoped_form_types_recheck_form_source_and_reject_invalid_owners() {
+    use crate::project::metadata_form_edit::FormEditError;
+
+    let stand = Stand::new();
+    let owner = id(MetadataKind::Document, "Origin", None);
+    let form = id(MetadataKind::Form, "Main", Some(&owner));
+    let read = || {
+        MetadataWorkspace::form_types(&stand.0, &[], &form, &owner)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let before = read();
+    let xml_path = stand.source().join(&before.path);
+    let xml = fs::read_to_string(&xml_path).unwrap();
+    fs::write(&xml_path, format!("{xml}\n")).unwrap();
+    let changed = read();
+    assert_ne!(changed.snapshot, before.snapshot);
+
+    let original_permissions = fs::metadata(&xml_path).unwrap().permissions();
+    let mut protected_permissions = original_permissions.clone();
+    protected_permissions.set_readonly(true);
+    fs::set_permissions(&xml_path, protected_permissions).unwrap();
+    let protected = read();
+    fs::set_permissions(&xml_path, original_permissions).unwrap();
+    assert!(!protected.writable);
+    assert_eq!(protected.snapshot, changed.snapshot);
+    assert_eq!(protected.choices.len(), changed.choices.len());
+    let nested = id(MetadataKind::Attribute, "Unknown", Some(&owner));
+    let missing = id(MetadataKind::Catalog, "Missing", None);
+    let error = MetadataWorkspace::form_types(&stand.0, &[], &form, &missing).unwrap_err();
+    assert!(
+        matches!(error, FormEditError::Workspace(error) if matches!(*error, WorkspaceError::UnknownObject(_)))
+    );
+    let unsupported = id(MetadataKind::HTTPService, "Api", None);
+    for invalid in [nested, unsupported] {
+        assert!(matches!(
+            MetadataWorkspace::form_types(&stand.0, &[], &form, &invalid),
+            Err(FormEditError::Invalid {
+                field: "typeOwnerId",
+                reason: "unsupported_object"
+            })
+        ));
+    }
+    fs::write(&xml_path, "<Form>malformed").unwrap();
+    assert!(MetadataWorkspace::form_types(&stand.0, &[], &form, &owner).is_err());
+}
+
 fn copy_request(source: ObjectId, name: &str) -> ObjectRequest {
     ObjectRequest::Copy {
         source,

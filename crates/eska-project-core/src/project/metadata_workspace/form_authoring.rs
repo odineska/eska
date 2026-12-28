@@ -134,6 +134,49 @@ impl ProjectSession {
         Ok((schema, context))
     }
 
+    /// Inspect one declared catalog or document's types in a freshly opened request session.
+    ///
+    /// # Errors
+    /// Preserves the ownership, payload and policy checks of scoped form inspection.
+    pub(super) fn form_types_with_context(
+        &mut self,
+        form: &ObjectId,
+        type_owner_id: &ObjectId,
+    ) -> Result<(metadata_form_edit::FormTypesSchema, super::XmlContext), FormEditError> {
+        let (path, input) = self.form_authoring_source(form)?;
+        self.share_form_descriptors();
+        let writable = self.form_authoring_writable(form, &path)?;
+        let version = metadata_form_edit::inspect_type_context(&input)?;
+        if type_owner_id.parent().is_some() {
+            return Err(FormEditError::Invalid {
+                field: "typeOwnerId",
+                reason: "unsupported_object",
+            });
+        }
+        let owner = self.object(type_owner_id)?;
+        if owner.parent.is_some()
+            || !matches!(owner.kind, MetadataKind::Catalog | MetadataKind::Document)
+        {
+            return Err(FormEditError::Invalid {
+                field: "typeOwnerId",
+                reason: "unsupported_object",
+            });
+        }
+        let choices = metadata_form_edit::object_type_options(owner);
+        let context = self.form_xml_context(form, version);
+        Ok((
+            metadata_form_edit::FormTypesSchema {
+                form: form.clone(),
+                path,
+                snapshot: snapshot(&input),
+                writable,
+                type_owner_id: type_owner_id.clone(),
+                choices,
+            },
+            context,
+        ))
+    }
+
     /// Export selected elements and the bindings to review before a cross-form paste.
     /// # Errors
     /// Rejects stale sources, malformed forms and selections with no safe layout identity.

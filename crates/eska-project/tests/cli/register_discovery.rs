@@ -207,6 +207,7 @@ fn register_discovery_rechecks_named_type_targets() {
     let original = discover(&root);
     let id = "defined-type:SharedReference";
     assert_eq!(original["referencesById"][id]["object"], id);
+    assert_eq!(original["referencesById"][id]["singleOnly"], true);
     let (_, resource) = choice(&original, "resource");
     let (_, attribute) = choice(&original, "attribute");
     assert_eq!(resource["capabilities"], attribute["capabilities"]);

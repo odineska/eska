@@ -111,7 +111,7 @@ fn valid_version(value: &Value) -> bool {
         && member(&value["status"], &schema::XML_STATUSES)
 }
 
-fn valid_context(context: &Value) -> bool {
+pub(super) fn valid_context(context: &Value) -> bool {
     let owner = context.get("formOwnerXml");
     has_size(context, 13 + usize::from(owner.is_some()))
         && context["targetKind"] == "formPayload"

@@ -250,25 +250,39 @@ fn new_own_fixed_string_can_be_made_required_without_platform_export() {
     check_fill_for_new_field(&["--type", "string", "--length", "10", "--fixed-length"]);
 }
 
+const VARIABLE_STRING_19: &str = "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>19</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>";
+
+fn declare_shared_primitive(root: &TestDir, id: u8, types: &str) {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let xml = fs::read_to_string(&config).unwrap().replace(
+        "<Document>Sale</Document>",
+        "<DefinedType>SharedPrimitive</DefinedType><Document>Sale</Document>",
+    );
+    fs::write(config, xml).unwrap();
+    fs::create_dir_all(source.join("DefinedTypes")).unwrap();
+    fs::write(
+        source.join("DefinedTypes/SharedPrimitive.xml"),
+        descriptor("DefinedType", "SharedPrimitive", id, types, ""),
+    )
+    .unwrap();
+}
+
 #[test]
 fn new_own_named_primitive_fields_have_native_fill_check_without_platform_export() {
     for types in [
-        "<Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>19</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type>".to_owned(),
+        VARIABLE_STRING_19.to_owned(),
         named_decimal_xml("Any", 15, 2),
         named_decimal_xml("Nonnegative", 15, 2),
     ] {
         check_fill_for_new_field_with_setup(
-            &["--type", "reference", "--reference", "defined-type:SharedPrimitive"],
-            |root| {
-                let source = root.0.join("src");
-                let config = source.join("Configuration.xml");
-                fs::write(&config, fs::read_to_string(&config).unwrap().replace(
-                    "<Document>Sale</Document>", "<DefinedType>SharedPrimitive</DefinedType><Document>Sale</Document>"
-                )).unwrap();
-                fs::create_dir_all(source.join("DefinedTypes")).unwrap();
-                fs::write(source.join("DefinedTypes/SharedPrimitive.xml"),
-                    descriptor("DefinedType", "SharedPrimitive", 6, &types, "")).unwrap();
-            },
+            &[
+                "--type",
+                "reference",
+                "--reference",
+                "defined-type:SharedPrimitive",
+            ],
+            |root| declare_shared_primitive(root, 6, &types),
         );
     }
 }
@@ -796,6 +810,124 @@ fn append_named_reference_members(single: &str, members: &[&str]) -> String {
         write!(extra, "<v8:Type>own:{member}</v8:Type>").unwrap();
     }
     single.replace("</Type>", &format!("{extra}</Type>"))
+}
+
+fn defined_type_choices(root: &TestDir) {
+    let (path, single) = declare_shared_reference_type(root, "CatalogRef.Goods");
+    let pair = append_named_reference_members(&single, &["DocumentRef.Sale"]);
+    fs::write(path, pair).unwrap();
+    declare_shared_primitive(root, 7, VARIABLE_STRING_19);
+}
+
+#[test]
+fn defined_type_choices_are_exclusive_for_attributes_and_columns() {
+    check_fill_for_new_field_created(defined_type_choices, |root, owner| {
+        let files = [
+            "Configuration.xml",
+            "Documents/Sale.xml",
+            "Catalogs/Goods.xml",
+            "DefinedTypes/SharedPrimitive.xml",
+            "DefinedTypes/SharedReference.xml",
+        ];
+        let read = || files.map(|path| fs::read(root.0.join("src").join(path)).unwrap());
+        let before = read();
+        let query = ["create-schema", "--owner", owner];
+        let schema = json_output(root, "ru", &query, None, true);
+        assert_eq!(schema, json_output(root, "en", &query, None, true));
+        let choices = schema["result"]["references"].as_array().unwrap();
+        let reference = |id: &str, single: bool| {
+            let choice = choices.iter().find(|item| item["object"] == id).unwrap();
+            let flag = choice.get("singleOnly");
+            assert_eq!(flag, single.then_some(&Value::Bool(true)));
+            json!({"kind":"reference","object":id})
+        };
+        let text = reference("defined-type:SharedPrimitive", true);
+        let pair = reference("defined-type:SharedReference", true);
+        let direct = reference("catalog:Goods", false);
+        let add = ["add", "--input", "-", "--no-input", "--format", "json"];
+        let request = |types: Value| {
+            json!({"schemaVersion":1,"request":{"owner":owner,"kind":"attribute",
+                "snapshot":schema["result"]["snapshot"],"name":"NewField","types":types}})
+        };
+        for other in [json!({"kind":"boolean"}), direct, pair] {
+            for types in [json!([text, other]), json!([other, text])] {
+                let rejected = json_output(root, "ru", &add, Some(&request(types)), false);
+                assert_eq!(rejected["error"]["kind"], "creation_invalid");
+                assert_eq!(rejected["error"]["details"]["field"], "types");
+                assert_eq!(rejected["error"]["details"]["reason"], "unknown_reference");
+            }
+        }
+        assert_eq!(read(), before);
+        json_output(root, "en", &add, Some(&request(json!([text]))), true);
+    });
+}
+
+#[test]
+fn defined_type_choices_keep_exact_xml_and_dependency_snapshots() {
+    use eska_project_core::project::metadata_edit::snapshot;
+
+    let root = fixture();
+    defined_type_choices(&root);
+    let source = root.0.join("src");
+    let owner = source.join("Documents/Sale.xml");
+    let before = fs::read_to_string(&owner).unwrap();
+    let read = |path: &str| fs::read_to_string(source.join(path)).unwrap();
+    let goods = read("Catalogs/Goods.xml");
+    let targets = json!({"document:Sale":snapshot(&before),"catalog:Goods":snapshot(&goods)});
+    let text = read("DefinedTypes/SharedPrimitive.xml");
+    let pair = read("DefinedTypes/SharedReference.xml");
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    for (types, members, definition, dependencies) in [
+        (
+            json!([reference("defined-type:SharedPrimitive")]),
+            "<v8:TypeSet>cfg:DefinedType.SharedPrimitive</v8:TypeSet>",
+            Some(json!(snapshot(&text))),
+            None,
+        ),
+        (
+            json!([reference("defined-type:SharedReference")]),
+            "<v8:TypeSet>cfg:DefinedType.SharedReference</v8:TypeSet>",
+            Some(json!(snapshot(&pair))),
+            Some(&targets),
+        ),
+        (
+            json!([reference("catalog:Goods"), reference("document:Sale")]),
+            "<v8:Type>cfg:CatalogRef.Goods</v8:Type><v8:Type>cfg:DocumentRef.Sale</v8:Type>",
+            None,
+            Some(&targets),
+        ),
+    ] {
+        let input = json!({"schemaVersion":1,"request":{"owner":"document:Sale",
+            "snapshot":snapshot(&before),"kind":"attribute","name":"Related","types":types}});
+        let preview = ["add", "--input", "-", "--dry-run", "--format", "json"];
+        let plan = json_output(&root, "en", &preview, Some(&input), true);
+        let prepared = &plan["result"]["prepared"];
+        assert_eq!(prepared["request"]["types"], types);
+        assert_eq!(prepared.get("definedTypeSnapshot"), definition.as_ref());
+        assert_eq!(prepared.get("referenceSnapshots"), dependencies);
+        assert!(prepared.get("definedTypeTargetSnapshot").is_none());
+        assert!(prepared.get("projectSnapshot").is_none());
+        let uuid = prepared["identity"]["uuid"].as_str().unwrap();
+        let attribute = format!(
+            r#"<Attribute uuid="{uuid}" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"><Properties><Name>Related</Name><Synonym/><Comment/><Type>{members}</Type><FillChecking>DontCheck</FillChecking></Properties></Attribute>"#
+        );
+        let expected = before.replace("</ChildObjects>", &format!("{attribute}</ChildObjects>"));
+        let revision = snapshot(&expected);
+        assert_eq!(plan["result"]["changes"][0]["replacement"], attribute);
+        assert_eq!(prepared["expectedOutputSnapshot"], revision);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+        let applied = json_output(&root, "ru", &apply, Some(&plan), true);
+        assert_eq!(applied["result"]["snapshot"], revision);
+        let inspect = ["inspect", "--object", "document:Sale/attribute:Related"];
+        let reopened = json_output(&root, "en", &inspect, None, true);
+        assert_eq!(reopened["result"]["editing"]["snapshot"], revision);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), expected);
+        assert_eq!(read("Catalogs/Goods.xml"), goods);
+        assert_eq!(read("DefinedTypes/SharedPrimitive.xml"), text);
+        assert_eq!(read("DefinedTypes/SharedReference.xml"), pair);
+        fs::write(&owner, &before).unwrap();
+    }
 }
 
 #[test]

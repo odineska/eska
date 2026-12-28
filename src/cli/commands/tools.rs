@@ -54,6 +54,7 @@ enum Input {
     Limit,
     Object,
     FormSections,
+    FormTypeOwner,
 }
 
 impl Input {
@@ -73,6 +74,7 @@ impl Input {
                 "type":"array","minItems":1,"maxItems":1,"uniqueItems":true,
                 "items":{"type":"string","enum":[form_schema::SECTION]}
             }),
+            Self::FormTypeOwner => form_schema::owner_schema(),
         }
     }
 
@@ -99,6 +101,7 @@ impl Input {
                 value.as_array().map(Vec::as_slice),
                 Some([section]) if section == form_schema::SECTION
             ),
+            Self::FormTypeOwner => value.as_str().is_some_and(form_schema::valid_owner),
         }
     }
 }
@@ -267,7 +270,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: form_schema::NAME,
-        description: "Inspect a managed form for IDs, snapshot, xmlContext, bindings and property catalogs. Preserve unverified_property fields. Check writable and the target's catalog, then preview the exact operation. Do not infer enum choices from an empty values list. Omit sections for editing discovery. Use sections [\"nodes\"] to verify state only. Writable is a hint, never approval.",
+        description: "Inspect a managed form. Omit both selectors for full discovery. Use sections [\"nodes\"] to verify state or typeOwnerId from metadata.list for one catalog or document's type choices. Preserve unverified_property fields. Check writable and the target's catalog, then preview the exact operation. Do not infer enum choices from an empty values list. Writable is a hint, never approval.",
         effect: "read",
         argv: &["metadata", "form-schema"],
         fields: &[
@@ -277,6 +280,12 @@ const TOOLS: &[Tool] = &[
                 key: "sections",
                 flag: Some("section"),
                 input: Input::FormSections,
+                required: false,
+            },
+            Field {
+                key: "typeOwnerId",
+                flag: Some("type-owner"),
+                input: Input::FormTypeOwner,
                 required: false,
             },
         ],
@@ -497,6 +506,15 @@ impl Tool {
         if self.name == "metadata.create_schema" && input["allKinds"] == true {
             validate_register_request(input)?;
         }
+        if self.name == form_schema::NAME
+            && args.contains_key("sections")
+            && args.contains_key("typeOwnerId")
+        {
+            return Err(error(
+                "invalid_field",
+                json!({"field":"typeOwnerId","conflictsWith":"sections"}),
+            ));
+        }
         if role_rights::handles(self.name) {
             role_rights::validate_input(self.name, input, payload.len())?;
         }
@@ -591,8 +609,19 @@ impl Tool {
                 json!({"writeOutcomeUnknown":self.effect=="write"}),
             )
         };
+        let scoped_types = self.name == form_schema::NAME && input.get("typeOwnerId").is_some();
+        if scoped_types && output.status.code() == Some(2) {
+            return Err(error(
+                "component_incompatible",
+                json!({"component":component.name(),"reason":"unsupported_option",
+                       "option":"--type-owner","writeOutcomeUnknown":false}),
+            ));
+        }
         let rights = role_rights::handles(self.name);
-        let unique = self.name == form_properties::NAME || self.name == project_new::NAME || rights;
+        let unique = self.name == form_properties::NAME
+            || self.name == project_new::NAME
+            || rights
+            || scoped_types;
         let response: Value = if unique {
             eska_presentation::json::parse_unique(&output.stdout)
         } else {
@@ -609,9 +638,9 @@ impl Tool {
             return Err(invalid());
         }
         if self.name == form_schema::NAME
-            && input.get("sections").is_some()
+            && (input.get("sections").is_some() || scoped_types)
             && output.status.success()
-            && !form_schema::valid_projection(&response, &input["formId"])
+            && !form_schema::valid_projection(&response, &input)
         {
             return Err(invalid());
         }

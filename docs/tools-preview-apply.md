@@ -224,12 +224,37 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
 отдельно от исходного `request.snapshot` формы и ожидаемого снимка результата.
 
 Проекция и `writable: true` не разрешают запись. Для следующего изменения
-получите свежую полную схему без `sections` либо используйте следующий путь для
-`setProperty` с известной целью и достаточным описанием значения.
+получите свежую полную схему без `sections` и `typeOwnerId` либо используйте
+[данные конкретного свойства](#как-подготовить-setproperty-без-полной-схемы-формы)
+с известной целью и достаточным описанием значения.
+
+### Как получить тип для реквизита формы
+
+Найдите точный корневой ID справочника или документа в `metadata.list`
+(`result.objects[].id.objectId`), затем запросите варианты только этого объекта.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","typeOwnerId":"catalog:Товары"}' |
+  eska tools call metadata.form_schema
+```
+
+При необходимости добавьте тот же `project`, что использовали в `metadata.list`.
+Не передавайте `sections` вместе с `typeOwnerId`. Проверьте метку
+`result.projection = {"version":1,"sections":["typeOptions"],"typeOwnerId":"catalog:Товары"}`.
+Используйте `key`, `member` и квалификаторы из `result.typeOptions.choices`
+в существующем запросе `addDefinition` или `setProperty` свойства `Type`.
+Учитывайте `typeOptions.limits`. Схему `form-edit` получите через
+`metadata.object_schema` либо полную схему формы без `sections` и `typeOwnerId`.
+
+Сверьте контекст и свежий снимок формы, затем проверьте preview. Снимок формы
+не фиксирует изменения типов и прав проекта. `writable:true` и получение
+варианта типа не разрешают запись. Прежние проверки и `--allow-write`
+сохраняются. При отказе или ответе старого компонента автоматического
+повтора с полной схемой нет. Подробный [контракт проекции типов](metadata-authoring.md#составные-типы-реквизитов-формы).
 
 ### Как проверить обработчик перед привязкой события
 
-1. Вызовите `metadata.form_schema` без `sections`. Найдите в
+1. Вызовите `metadata.form_schema` без `sections` и `typeOwnerId`. Найдите в
    `result.requestSchemas["form-edit"].$defs.formOperation.oneOf` ветку с
    `properties.kind.const == "setEvent"`. Проверьте наличие
    `properties.requireExisting` типа `boolean`. Если компонент не объявляет

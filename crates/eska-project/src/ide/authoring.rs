@@ -8,6 +8,7 @@ use eska_project_core::project::{
     metadata_edit::{ScalarSchema, snapshot_bytes},
     metadata_form_edit::{
         FormEditError, FormEditPlan, FormEditResult, FormEditSchema, FormPropertiesSchema,
+        FormTypeOptionView,
     },
     metadata_objects::{
         ObjectCreationProperty, ObjectError, ObjectPlan, ObjectRequest, ObjectResult, ObjectSchema,
@@ -460,10 +461,13 @@ pub fn form_type_options(
     labels: &Labels,
     project: &eska_project_core::project::metadata_workspace::ProjectSession,
 ) -> Value {
-    let options = project.form_type_option_views();
+    render_form_types(labels, &project.form_type_option_views())
+}
+
+pub fn render_form_types(labels: &Labels, options: &[FormTypeOptionView<'_>]) -> Value {
     let mut categories = BTreeMap::new();
     let mut choices = Vec::with_capacity(options.len());
-    for option in &options {
+    for option in options {
         let key = &option.key;
         let caption = if let Some((prefix, name)) = key.name.split_once('.') {
             // All qualified form options are generated in the configuration namespace.

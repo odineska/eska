@@ -15,6 +15,8 @@ mod form_event;
 mod form_properties;
 #[path = "tools_cli/form_schema.rs"]
 mod form_schema;
+#[path = "tools_cli/form_types.rs"]
+mod form_types;
 #[path = "tools_cli/project_new.rs"]
 mod project_new;
 #[path = "tools_cli/role_rights.rs"]

@@ -41,11 +41,20 @@ fn section_is_optional_localized_and_single_valued() {
         assert_eq!(usage.stderr, b"");
         let text = String::from_utf8(usage.stdout).unwrap();
         assert!(text.contains("--section") && text.contains(help) && text.contains("nodes"));
+        let types = if lang == "ru" {
+            "Вернуть типы"
+        } else {
+            "Return types"
+        };
+        assert!(text.contains("--type-owner <ID>") && text.contains(types));
         for flags in [
             &["--section="][..],
             &["--section", "Nodes"],
             &["--section", "typeOptions"],
             &["--section", "nodes", "--section", "nodes"],
+            &["--type-owner="],
+            &["--type-owner=document:Sale", "--section=nodes"],
+            &["--type-owner=document:Sale", "--type-owner=document:Sale"],
         ] {
             let mut args = vec!["form-schema", "--form", FORM];
             args.extend_from_slice(flags);
@@ -54,7 +63,11 @@ fn section_is_optional_localized_and_single_valued() {
             assert_eq!(reply.stdout, b"");
             assert_ne!(reply.stderr, b"");
         }
-        for extra in [&[][..], &["--section=nodes"][..]] {
+        for extra in [
+            &[][..],
+            &["--section=nodes"][..],
+            &["--type-owner=document:Sale"][..],
+        ] {
             let mut args = vec!["form-schema", "--form", FORM];
             args.extend_from_slice(extra);
             let machine = json_output(&root, lang, &args, None, true);
@@ -188,6 +201,20 @@ fn check_failure(root: &TestDir, form: &str) {
             false,
         );
         assert_eq!(reply, full);
+        let types = json_output(
+            root,
+            lang,
+            &[
+                "form-schema",
+                "--form",
+                form,
+                "--type-owner",
+                "document:Sale",
+            ],
+            None,
+            false,
+        );
+        assert_eq!(types, full);
         for selection in [
             json!({"target":{"kind":"root"}}),
             json!({"nodeKind":"InputField"}),
@@ -215,6 +242,37 @@ fn projection_keeps_form_validation_and_owner_resolution() {
         check_failure(&root, FORM);
         assert_eq!(fs::read_to_string(&path).unwrap(), xml);
     }
+}
+
+#[test]
+fn type_owner_must_still_be_declared_even_when_form_and_descriptor_are_unchanged() {
+    let root = fixture();
+    use_always_fixture_for_kind(&root, "Document");
+    let source = root.0.join("src");
+    let path = source.join("Configuration.xml");
+    let xml = fs::read_to_string(&path).unwrap();
+    let read = |owner: &str, success| {
+        json_output(
+            &root,
+            "en",
+            &["form-schema", "--form", FORM, "--type-owner", owner],
+            None,
+            success,
+        )
+    };
+    let original = read("catalog:Goods", true);
+    fs::write(&path, xml.replace("<Catalog>Goods</Catalog>", "")).unwrap();
+    assert!(source.join("Catalogs/Goods.xml").is_file());
+    assert_eq!(
+        read("document:Sale", true)["result"]["snapshot"],
+        original["result"]["snapshot"]
+    );
+    assert_eq!(
+        read("catalog:Goods", false)["error"]["kind"],
+        "unknown_object"
+    );
+    fs::write(path, xml).unwrap();
+    assert_eq!(read("catalog:Goods", true), original);
 }
 
 fn properties(root: &TestDir, lang: &str, request: &Value, success: bool) -> Value {

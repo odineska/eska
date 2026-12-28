@@ -1,0 +1,162 @@
+{
+  "description": "Inspect a managed form. Omit both selectors for full discovery. Use sections [\"nodes\"] to verify state or typeOwnerId from metadata.list for one catalog or document's type choices. Preserve unverified_property fields. Check writable and the target's catalog, then preview the exact operation. Do not infer enum choices from an empty values list. Writable is a hint, never approval.",
+  "effect": "read",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "formId": {"minLength":1,"type":"string"},
+      "project": {"minLength":1,"type":"string"},
+      "sections": {"items":{"enum":["nodes"],"type":"string"},"maxItems":1,"minItems":1,"type":"array","uniqueItems":true},
+      "typeOwnerId": {"type":"string","pattern":"^(catalog|document):[^/\\\\:\\u0000]+$"}
+    },
+    "required": ["formId"],
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "not": {"required":["sections","typeOwnerId"]},
+    "examples": [{"formId":"document:Sale/form:Card","typeOwnerId":"catalog:Goods"}]
+  },
+  "inputSchemaFrom": null,
+  "name": "metadata.form_schema",
+  "outputSchema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "result": {
+        "oneOf": [
+          {
+            "not": {"required":["projection"]},
+            "required": ["elementKinds","definitionKinds","propertyCaptions","choiceCaptions","requestSchemas","typeOptions","nodes"]
+          },
+          {
+            "maxProperties": 8,
+            "required": ["projection","nodes"],
+            "properties": {"projection":{"const":{"sections":["nodes"],"version":1}}}
+          },
+          {
+            "required": ["projection","typeOptions"],
+            "maxProperties": 8,
+            "properties": {
+              "projection": {
+                "type": "object",
+                "required": ["version","sections","typeOwnerId"],
+                "properties": {
+                  "version": {"const":1},
+                  "sections": {"const":["typeOptions"]},
+                  "typeOwnerId": {"type":"string","pattern":"^(catalog|document):[^/\\\\:\\u0000]+$"}
+                },
+                "additionalProperties": false
+              },
+              "typeOptions": {
+                "type": "object",
+                "required": ["choices","limits","qualifiers"],
+                "properties": {
+                  "choices": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "object",
+                      "required": ["key","member","metadataKind","caption"],
+                      "properties": {
+                        "key": {
+                          "type": "object",
+                          "required": ["namespace","name"],
+                          "properties": {"namespace":{"type":"string","minLength":1},"name":{"type":"string","minLength":1}}
+                        },
+                        "member": {"const":"Type"},
+                        "metadataKind": {"enum":["catalog","document"]},
+                        "caption": {
+                          "type": "object",
+                          "required": ["ru-RU","en-US"],
+                          "properties": {"ru-RU":{"type":"string","minLength":1},"en-US":{"type":"string","minLength":1}}
+                        }
+                      }
+                    }
+                  },
+                  "limits": {"type":"object"},
+                  "qualifiers": {"type":"object"}
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        ],
+        "properties": {
+          "form": {"minLength":1,"type":"string"},
+          "nodes": {
+            "items": {
+              "properties": {
+                "kind": {"minLength":1,"type":"string"},
+                "properties": {
+                  "items": {
+                    "properties": {"property":{"type":"object"},"writable":{"type":"boolean"}},
+                    "required": ["property","writable"],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "target": {"properties":{"kind":{"minLength":1,"type":"string"}},"required":["kind"],"type":"object"}
+              },
+              "required": ["target","kind","properties"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "path": {
+            "properties": {"encoding":{"minLength":1,"type":"string"},"value":{"minLength":1,"type":"string"}},
+            "required": ["encoding","value"],
+            "type": "object"
+          },
+          "schemaVersion": {"const":1},
+          "snapshot": {"pattern":"^[0-9a-f]{64}$","type":"string"},
+          "writable": {"type":"boolean"},
+          "xmlContext": {"properties":{"targetKind":{"const":"formPayload"}},"required":["targetKind"],"type":"object"}
+        },
+        "required": ["schemaVersion","form","path","snapshot","xmlContext","writable"],
+        "type": "object"
+      },
+      "schema_version": {"const":1}
+    },
+    "required": ["schema_version","result"],
+    "type": "object"
+  },
+  "projection": {
+    "catalogsFrom": {
+      "copyIfPresent": ["project","formId"],
+      "omit": ["sections","typeOwnerId"],
+      "pointers": [
+        "/result/elementKinds",
+        "/result/definitionKinds",
+        "/result/propertyCaptions",
+        "/result/choiceCaptions",
+        "/result/requestSchemas",
+        "/result/typeOptions"
+      ],
+      "tool": "metadata.form_schema"
+    },
+    "default": "full",
+    "purpose": "verify",
+    "version": 1,
+    "writableIsAuthorization": false,
+    "typeOptionsFrom": {
+      "tool": "metadata.form_schema",
+      "field": "typeOwnerId",
+      "pointer": "/result/typeOptions/choices",
+      "copyIfPresent": ["project","formId"],
+      "omit": ["sections"],
+      "sameProject": true,
+      "automaticRetry": false,
+      "previewRequired": true,
+      "ownerFrom": {
+        "tool": "metadata.list",
+        "copyIfPresent": ["project"],
+        "topLevel": true,
+        "kinds": ["catalog","document"],
+        "pointer": "/result/objects",
+        "itemPointer": "/id/objectId"
+      },
+      "editRequestSchemaFrom": {"tool":"metadata.object_schema","copyIfPresent":["project"],"pointer":"/result/requestSchemas/form-edit"}
+    }
+  },
+  "requiresAllowWrite": false
+}

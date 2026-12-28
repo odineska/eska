@@ -162,7 +162,7 @@ fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales(
         current,
         call(root, &["list", "--lang", "ru-RU"], None, true)
     );
-    // Keep the audited bytes intact. Only these project.new fields have a newer contract.
+    // Keep the audited bytes intact. Overlay the two independently pinned readouts.
     let standalone: Value =
         serde_json::from_str(include_str!("../fixtures/project-new.json")).unwrap();
     let project = &mut legacy["result"]["tools"][0];
@@ -172,6 +172,15 @@ fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales(
         project[field] = standalone[field].clone();
     }
     let baseline = baseline.replacen(&original, &project.to_string(), 1);
+    let form = legacy["result"]["tools"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|tool| tool["name"] == "metadata.form_schema")
+        .unwrap();
+    let original = form.to_string();
+    *form = serde_json::from_str(include_str!("../fixtures/form-schema.json")).unwrap();
+    let baseline = baseline.replacen(&original, &form.to_string(), 1);
     let (prefix, suffix) = baseline.rsplit_once("],\"transport\"").unwrap();
     for locale in ["ru-RU", "en-US"] {
         let output = Command::new(env!("CARGO_BIN_EXE_eska"))

@@ -169,6 +169,26 @@ pub struct FormPropertiesSchema {
     pub catalog: Vec<AuthoringProperty>,
 }
 
+/// Form identity and source state for a catalog scoped to one declared metadata owner.
+#[derive(Debug)]
+pub struct FormTypesSchema {
+    pub form: ObjectId,
+    pub path: PathBuf,
+    pub snapshot: String,
+    pub writable: bool,
+    pub type_owner_id: ObjectId,
+    pub choices: Vec<super::FormTypeOptionView<'static>>,
+}
+
+/// Validate the same payload invariants as full inspection without constructing its palettes.
+pub fn inspect_type_context(input: &str) -> Result<XmlVersion, FormEditError> {
+    let parsed = crate::project::forms::parse_payload(input)?;
+    document::validate_document(&parsed)?;
+    Ok(XmlVersion::observed(
+        parsed.root_element().attribute("version"),
+    ))
+}
+
 /// Read one palette and optionally one complete node from one checked payload.
 ///
 /// # Errors
@@ -262,12 +282,19 @@ pub fn inspect(
     inspect_with_version(form, path, input, writable).map(|(schema, _)| schema)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FULL_FORM_SCHEMAS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn inspect_with_version(
     form: &ObjectId,
     path: PathBuf,
     input: &str,
     writable: bool,
 ) -> Result<(FormEditSchema, XmlVersion), FormEditError> {
+    #[cfg(test)]
+    FULL_FORM_SCHEMAS.set(FULL_FORM_SCHEMAS.get() + 1);
     let (draft, version) = {
         let document = crate::project::forms::parse_payload(input)?;
         document::validate_document(&document)?;

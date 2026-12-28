@@ -222,6 +222,14 @@ pub struct CreationReference {
     pub key: PropertyKey,
 }
 
+impl CreationReference {
+    /// A definition occupies the entire type selection, even when it contains several members.
+    #[must_use]
+    pub const fn single_only(&self) -> bool {
+        matches!(self.kind, MetadataKind::DefinedType)
+    }
+}
+
 /// Configuration languages remain independent of the CLI/UI language.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

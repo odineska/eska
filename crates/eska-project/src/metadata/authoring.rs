@@ -123,6 +123,11 @@ fn execute(
     if let MetadataCommand::FormProperties(args) = &args.command {
         return read_form_properties(directory, &selected, &args.input);
     }
+    if let MetadataCommand::FormSchema(args) = &args.command
+        && let Some(owner) = &args.type_owner
+    {
+        return read_form_types(directory, &selected, &args.form, owner);
+    }
     let loaded = objects::load(&args.command)?;
     if objects::configuration(&args.command, loaded.as_ref()) {
         return objects::run_configuration(
@@ -196,14 +201,7 @@ fn execute(
         }
         MetadataCommand::FormSchema(args) => match args.section {
             Some(FormSchemaSection::Nodes) => form_nodes(project, &args.form),
-            None => project
-                .form_edit_schema_with_context(&input::object_id(&args.form)?, true, true, true)
-                .map(|(schema, context)| {
-                    let mut result = shared::form_schema(&labels, &schema, &context, API_MINOR);
-                    result["typeOptions"] = shared::form_type_options(&labels, project);
-                    result
-                })
-                .map_err(shared::form_failure),
+            None => full_form_schema(project, &args.form, &labels),
         },
         MetadataCommand::FormEdit(args) => edit_form(project, args),
         MetadataCommand::CreateModule(_)
@@ -214,6 +212,46 @@ fn execute(
         }
         _ => Err(failure("invalid_request")),
     }
+}
+
+fn full_form_schema(
+    project: &mut ProjectSession,
+    form: &str,
+    labels: &dto::Labels,
+) -> Result<Value, Value> {
+    let (schema, context) = project
+        .form_edit_schema_with_context(&input::object_id(form)?, true, true, true)
+        .map_err(shared::form_failure)?;
+    let mut result = shared::form_schema(labels, &schema, &context, API_MINOR);
+    result["typeOptions"] = shared::form_type_options(labels, project);
+    Ok(result)
+}
+
+fn read_form_types(
+    directory: &Path,
+    selected: &[String],
+    form: &str,
+    owner: &str,
+) -> Result<Value, Value> {
+    let (schema, context) = MetadataWorkspace::form_types(
+        directory,
+        selected,
+        &input::object_id(form)?,
+        &input::object_id(owner)?,
+    )
+    .map_err(shared::form_failure)?
+    .ok_or_else(|| failure("selection_invalid"))?;
+    let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "form": schema.form,
+        "path": dto::path(&schema.path),
+        "snapshot": schema.snapshot,
+        "xmlContext": context,
+        "writable": schema.writable,
+        "projection": FormSchemaSection::type_projection(schema.type_owner_id.as_str()),
+        "typeOptions": shared::render_form_types(&labels, &schema.choices)
+    }))
 }
 
 fn read_form_properties(

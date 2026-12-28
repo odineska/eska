@@ -1418,6 +1418,7 @@ metadata-authoring-force-help = Разрешить удаление с нера�
 metadata-authoring-yes-help = Подтвердить удаление без интерактивного запроса. Не заменяет проверку ссылок и --force.
 metadata-authoring-form-help = Идентификатор формы из metadata list или inspect.
 metadata-authoring-section-help = Вернуть узлы и контекст для проверки состояния. Для подготовки правки опустите параметр.
+metadata-authoring-type-owner-help = Вернуть типы одного корневого справочника или документа по ID из metadata list. Несовместимо с --section.
 metadata-authoring-search-help = Отфильтровать объекты по части идентификатора или имени без учёта регистра.
 metadata-authoring-limit-help = Максимальное число объектов в ответе (1–500).
 metadata-authoring-after-help = Курсор nextAfter из предыдущей страницы; не включает указанный объект.

@@ -133,16 +133,49 @@ impl MetadataWorkspace {
         Option<(super::metadata_form_edit::FormPropertiesSchema, XmlContext)>,
         super::metadata_form_edit::FormEditError,
     > {
+        let Some(mut session) = Self::open_form_read_session(start, names)? else {
+            return Ok(None);
+        };
+        session
+            .form_properties_with_context(form, selector)
+            .map(Some)
+    }
+
+    /// Read type choices for one exact declared top-level catalog or document.
+    /// Returns `None` when selection does not resolve to exactly one project.
+    ///
+    /// # Errors
+    /// Returns discovery, selection, form validation or unknown/unsupported owner errors.
+    pub fn form_types(
+        start: &Path,
+        names: &[String],
+        form: &ObjectId,
+        type_owner_id: &ObjectId,
+    ) -> Result<
+        Option<(super::metadata_form_edit::FormTypesSchema, XmlContext)>,
+        super::metadata_form_edit::FormEditError,
+    > {
+        let Some(mut session) = Self::open_form_read_session(start, names)? else {
+            return Ok(None);
+        };
+        session
+            .form_types_with_context(form, type_owner_id)
+            .map(Some)
+    }
+
+    fn open_form_read_session(
+        start: &Path,
+        names: &[String],
+    ) -> Result<Option<ProjectSession>, super::metadata_form_edit::FormEditError> {
         let Some((source, parsed, input)) =
             super::designer_source::open_form_properties_project(start, names)
                 .map_err(WorkspaceError::Source)?
         else {
             return Ok(None);
         };
-        let mut session = ProjectSession::open_with_root(source, parsed, input)?;
-        session
-            .form_properties_with_context(form, selector)
+        ProjectSession::open_with_root(source, parsed, input)
             .map(Some)
+            .map_err(Into::into)
     }
 
     /// Discover selected manifest-backed projects and read only their root structure.

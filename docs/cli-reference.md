@@ -79,8 +79,10 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
    в `parent`. Выберите `create-module` в `inputSchemaFromByOperation`. Проверьте
    наличие схемы `requestSchemas.create-module` и роли в `moduleRoles` этого владельца.
    Для редактирования существующей формы передайте `formId` в `metadata.form_schema`
-   без `sections`, проверьте `writable` и каталог свойств цели. При отсутствии
-   нужной схемы или разрешения остановитесь. Для поддержанного `setProperty`
+   без `sections` и `typeOwnerId`, проверьте `writable` и каталог свойств цели.
+   При отсутствии нужной схемы или разрешения остановитесь.
+   Для [типов одного объекта](tools-preview-apply.md#как-получить-тип-для-реквизита-формы)
+   используйте `typeOwnerId`. Для поддержанного `setProperty`
    можно [обойтись без полной схемы формы](tools-preview-apply.md#как-подготовить-setproperty-без-полной-схемы-формы).
 3. Передайте запрос в поле `request` соответствующего предпросмотра. Проверьте
    результат и согласуйте изменения с пользователем. Для каждого вызова с
@@ -108,6 +110,23 @@ printf '%s\n' '{"formId":"document:Order/form:Main","sections":["nodes"]}' |
   eska tools call metadata.form_schema
 eska metadata form-schema --form 'document:Order/form:Main' --section nodes --format json
 ```
+
+Для [типов одного справочника или документа](metadata-authoring.md#составные-типы-реквизитов-формы)
+возьмите точный корневой ID из `metadata.list` и передайте `typeOwnerId`
+вместо `sections`. Поле `project` необязательно. В CLI используется
+`--type-owner` вместо `--section`.
+
+```sh
+printf '%s\n' '{"formId":"document:Order/form:Main","typeOwnerId":"catalog:Товары"}' |
+  eska tools call metadata.form_schema
+eska metadata form-schema --form 'document:Order/form:Main' --type-owner 'catalog:Товары' --format json
+```
+
+Проверьте, что `result.projection.sections` равен `["typeOptions"]`, а
+`result.projection.typeOwnerId` совпадает с запросом.
+Проекция содержит каталог выбранного объекта и контекст формы.
+Для записи по-прежнему нужны схема запроса и свежий preview. Автоматического
+повтора с полным каталогом нет.
 
 Для [свойств одного узла или вида](metadata-authoring.md#свойства-одного-узла-или-вида)
 выберите ровно один из `target` и `nodeKind`. В CLI передайте JSON через
@@ -613,6 +632,7 @@ Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий)
       --section <SECTION>      Вернуть узлы и контекст для проверки состояния. Для подготовки правки опустите параметр. [possible values: nodes]
+      --type-owner <ID>        Вернуть типы одного корневого справочника или документа по ID из metadata list. Несовместимо с --section.
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
       --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
@@ -2477,6 +2497,7 @@ Options:
       --lang <ЛОКАЛЬ>          Выбрать язык интерфейса
       --project-dir <КАТАЛОГ>  Искать проект из указанного каталога; для clone/new/init — базовый каталог (по умолчанию — текущий) [default: .]
       --section <SECTION>      Вернуть узлы и контекст для проверки состояния. Для подготовки правки опустите параметр. [possible values: nodes]
+      --type-owner <ID>        Вернуть типы одного корневого справочника или документа по ID из metadata list. Несовместимо с --section.
   -h, --help                   Показать справку
   -p, --project <PROJECT>      Выбрать один проект рабочего пространства
       --format <FORMAT>        Для автоматизации и сохранения планов укажите json [possible values: human, json]
