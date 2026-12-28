@@ -72,18 +72,28 @@ fn direct_reference_case(
         snapshot(&fs::read_to_string(source.join(target_path)).unwrap())
     );
     // Expected bytes are independent of the production renderer; only UUID is allocated.
+    let with_links = owner_kind == MetadataKind::Document && target_kind == MetadataKind::Catalog;
+    let (xs, links_ns, links) = if with_links {
+        (
+            r#" xmlns:xs="http://www.w3.org/2001/XMLSchema""#,
+            r#" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance""#,
+            "<ChoiceParameterLinks/>",
+        )
+    } else {
+        ("", "", "")
+    };
     let fragment = format!(
         concat!(
-            "<Attribute uuid=\"{}\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\"",
-            " xmlns:cfg=\"http://v8.1c.ru/8.1/data/enterprise/current-config\">",
+            "<Attribute uuid=\"{}\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\"{}",
+            " xmlns:cfg=\"http://v8.1c.ru/8.1/data/enterprise/current-config\"{}>",
             "<Properties><Name>СсылкаДляИндекса</Name><Synonym><v8:item>",
             "<v8:lang>ru</v8:lang><v8:content>Новое поле &amp; данные</v8:content>",
             "</v8:item></Synonym><Comment>A &lt; B &amp; C</Comment>",
             "<Type><v8:Type>cfg:{}</v8:Type></Type>",
-            "<FillChecking>DontCheck</FillChecking><Indexing>DontIndex</Indexing>",
+            "<FillChecking>DontCheck</FillChecking>{}<Indexing>DontIndex</Indexing>",
             "</Properties></Attribute>"
         ),
-        plan.prepared.identity.uuid, type_name
+        plan.prepared.identity.uuid, xs, links_ns, type_name, links
     );
     let expected = original.replacen("<TabularSection", &format!("{fragment}<TabularSection"), 1);
     assert_eq!(plan.path, PathBuf::from(owner_path));
@@ -106,6 +116,8 @@ fn direct_reference_case(
     let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
     let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
     assert_default_indexing(project, &created.object_id);
+    let editing = project.property_editing(&created.object_id).unwrap();
+    assert_eq!(editing.properties.choice_link_list.is_some(), with_links);
     for value in ["Index", "IndexWithAdditionalOrder"] {
         edit_indexing_and_undo(
             project,

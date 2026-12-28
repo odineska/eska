@@ -11,7 +11,7 @@ use crate::project::metadata_model::{MetadataKind, PropertyKey};
 pub(super) struct ValidatedTypes<'a> {
     pub keys: Vec<PropertyKey>,
     pub native_fill_check: bool,
-    pub indexing_reference: Option<&'a CreationReference>,
+    pub ordinary_reference: Option<&'a CreationReference>,
 }
 
 /// Only combinations verified by native Designer XML 2.20 round-trips are included.
@@ -54,7 +54,7 @@ pub(super) fn validate<'a>(
     let limits = capabilities().limits;
     let mut keys = Vec::with_capacity(request.types.len());
     let mut reference_kinds = Vec::new();
-    let mut indexing_reference = None;
+    let mut ordinary_reference = None;
     let mut unique = BTreeSet::new();
     for value in &request.types {
         let name = match value {
@@ -99,7 +99,7 @@ pub(super) fn validate<'a>(
                         MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
                     )
                 {
-                    indexing_reference = Some(reference);
+                    ordinary_reference = Some(reference);
                 }
                 keys.push(reference.key.clone());
                 reference_kinds.push(reference.kind);
@@ -125,7 +125,7 @@ pub(super) fn validate<'a>(
     Ok(ValidatedTypes {
         keys,
         native_fill_check: native_fill_check_types(owner, &request.types, &reference_kinds),
-        indexing_reference,
+        ordinary_reference,
     })
 }
 

@@ -156,6 +156,8 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     assert_eq!(invalid_limit["error"]["kind"], "invalid_field");
 }
 
+#[path = "fixtures/choice-link-creation.rs"]
+mod choice_creation;
 #[path = "tools_cli/property_diagnostics.rs"]
 mod property_diagnostics;
 #[path = "fixtures/property-discovery/mod.rs"]
@@ -1407,7 +1409,7 @@ fn check_stale_enum_plan(
 
 // Ordinary references remain CLI-only even for a valid plan. Exercise Tools
 // property editing on the new field after direct creation.
-fn add_document_reference_via_cli(root: &std::path::Path, locale: &str) {
+fn add_document_reference_via_cli(root: &std::path::Path, locale: &str, target: &str) {
     let before = property_sample::files(root);
     let schema = call(
         root,
@@ -1418,7 +1420,7 @@ fn add_document_reference_via_cli(root: &std::path::Path, locale: &str) {
     assert!(schema["result"]["requestSchemas"].get("add").is_none());
     let request = json!({"schemaVersion":1,"request":{
         "owner":"document:Sale","snapshot":schema["result"]["snapshot"],"kind":"attribute",
-        "name":"NewReference","types":[{"kind":"reference","object":"document:Sale"}]}});
+        "name":"NewReference","types":[{"kind":"reference","object":target}]}});
     let add = |args: &[&str], input: &Value| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
         command
@@ -1439,7 +1441,14 @@ fn add_document_reference_via_cli(root: &std::path::Path, locale: &str) {
     let insertion = plan["result"]["changes"][0]["replacement"]
         .as_str()
         .unwrap();
-    assert!(insertion.contains("<v8:Type>cfg:DocumentRef.Sale</v8:Type>"));
+    let catalog = target == "catalog:Goods";
+    let reference = if catalog {
+        "CatalogRef.Goods"
+    } else {
+        "DocumentRef.Sale"
+    };
+    assert!(insertion.contains(&format!("<v8:Type>cfg:{reference}</v8:Type>")));
+    assert_eq!(insertion.contains("<ChoiceParameterLinks/>"), catalog);
     assert_eq!(
         insertion.matches("<Indexing>DontIndex</Indexing>").count(),
         1
@@ -1473,7 +1482,7 @@ fn tools_direct_document_attribute_exposes_indexing_in_both_locales() {
         let stand = property_sample::fixture();
         let root = &stand.0;
         let owner = root.join("src/Documents/Sale.xml");
-        add_document_reference_via_cli(root, locale);
+        add_document_reference_via_cli(root, locale, "document:Sale");
         let created = std::fs::read_to_string(&owner).unwrap();
         let view = call(
             root,
@@ -1517,6 +1526,83 @@ fn tools_direct_document_attribute_exposes_indexing_in_both_locales() {
                 "<Indexing>DontIndex</Indexing>",
                 "<Indexing>Index</Indexing>"
             )
+        );
+    }
+}
+
+#[test]
+fn tools_direct_catalog_reference_accepts_the_first_choice_link_after_cli_creation() {
+    for locale in ["ru", "en"] {
+        let stand = choice_creation::fixture();
+        let root = &stand.0;
+        add_document_reference_via_cli(root, locale, "catalog:Goods");
+        let created = property_sample::files(root);
+        let id = "document:Sale/attribute:NewReference";
+        let inspect = || {
+            call(
+                root,
+                &["call", "metadata.inspect", "--lang", locale],
+                Some(&json!({"objectId":id})),
+                true,
+            )
+        };
+        let view = inspect();
+        let editing = &view["result"]["editing"];
+        let path = &editing["choiceLinkList"];
+        assert_eq!(path[0]["key"]["name"], "ChoiceParameterLinks");
+        let mut query = json!({"request":{"schemaVersion":1,"objectId":id,"path":path}});
+        let sources = call(
+            root,
+            &["call", "metadata.property_choices", "--lang", locale],
+            Some(&query),
+            true,
+        );
+        let choices = sources["result"]["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["value"], "Document.Sale.Attribute.Source");
+        query["request"]["snapshot"] = editing["snapshot"].clone();
+        query["request"]["change"] = json!({"kind":"addChoiceLink",
+            "name":"Отбор.Group","source":choices[0]["value"]});
+        let preview = call(
+            root,
+            &["call", "metadata.property_preview", "--lang", locale],
+            Some(&query),
+            true,
+        );
+        assert_eq!(preview["result"]["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(property_sample::files(root), created);
+        let apply = [
+            "call",
+            "metadata.property_apply",
+            "--allow-write",
+            "--lang",
+            locale,
+        ];
+        call(root, &apply, Some(&query), true);
+        let linked = property_sample::files(root);
+        let xml = std::fs::read_to_string(root.join("src/Documents/Sale.xml")).unwrap();
+        assert!(xml.contains("<xr:Name>Отбор.Group</xr:Name>"));
+        assert!(xml.contains("<xr:ValueChange>DontChange</xr:ValueChange>"));
+        let stale = call(root, &apply, Some(&query), false);
+        assert_eq!(stale["error"]["kind"], "property_conflict");
+        assert_eq!(property_sample::files(root), linked);
+
+        let view = inspect();
+        let editing = &view["result"]["editing"];
+        let mode = editing["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["schema"]["domain"] == "LinkedValueChangeMode")
+            .unwrap();
+        assert_eq!(mode["value"], "DontChange");
+        let clear = json!({"request":{"schemaVersion":1,"objectId":id,
+            "snapshot":editing["snapshot"],"path":mode["path"],
+            "change":{"kind":"text","value":"Clear"}}});
+        call(root, &apply, Some(&clear), true);
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/Documents/Sale.xml")).unwrap(),
+            xml.replace(">DontChange<", ">Clear<")
         );
     }
 }

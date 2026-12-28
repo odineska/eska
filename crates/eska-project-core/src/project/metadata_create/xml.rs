@@ -23,7 +23,7 @@ pub fn plan(
     prepared: &PreparedCreate,
     references: &[CreationReference],
     own_configuration: bool,
-    resolve_indexing: impl FnOnce(&CreationReference) -> Result<bool, CreationError>,
+    resolve_reference_defaults: impl FnOnce(&CreationReference) -> Result<bool, CreationError>,
 ) -> Result<(ObjectId, EditPlan), CreationError> {
     let request = &prepared.request;
     if snapshot(input) != request.snapshot {
@@ -62,9 +62,10 @@ pub fn plan(
     )?;
     prepared.identity.validate(request.kind, &document)?;
     let types = super::types::validate(owner.metadata.kind(), request, references)?;
-    let indexing_default = match types.indexing_reference {
-        Some(reference) => resolve_indexing(reference)?,
-        None => false,
+    // Both defaults must use the same verified XML 2.20 root, owner and target snapshots.
+    let reference_kind = match types.ordinary_reference {
+        Some(reference) if resolve_reference_defaults(reference)? => Some(reference.kind),
+        _ => None,
     };
     let child = node
         .children()
@@ -93,7 +94,9 @@ pub fn plan(
         child.is_none(),
         render::Defaults {
             fill_check: fill_check_default,
-            indexing: indexing_default,
+            indexing: reference_kind.is_some(),
+            choice_links: owner.metadata.kind() == MetadataKind::Document
+                && reference_kind == Some(MetadataKind::Catalog),
         },
     )?;
     let insertion = insert(

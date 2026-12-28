@@ -62,7 +62,7 @@ struct Names {
 }
 
 impl Names {
-    fn new(owner: Node<'_, '_>, prepared: &PreparedCreate) -> Self {
+    fn new(owner: Node<'_, '_>, prepared: &PreparedCreate, choice_links: bool) -> Self {
         let mut declarations = String::new();
         let md = if owner.default_namespace() == Some(MD) {
             String::new()
@@ -70,9 +70,11 @@ impl Names {
             bind(owner, MD, "md", &mut declarations)
         };
         let core = bind(owner, CORE, "v8", &mut declarations);
-        let xs = if prepared.request.types.iter().any(|value| {
-            !matches!(value, CreateType::Reference { .. }) && value.special_core_name().is_none()
-        }) {
+        let xs = if choice_links
+            || prepared.request.types.iter().any(|value| {
+                !matches!(value, CreateType::Reference { .. })
+                    && value.special_core_name().is_none()
+            }) {
             bind(owner, XS, "xs", &mut declarations)
         } else {
             String::new()
@@ -87,7 +89,7 @@ impl Names {
         } else {
             String::new()
         };
-        let xr = if prepared.request.kind == CreationKind::TablePart {
+        let xr = if choice_links || prepared.request.kind == CreationKind::TablePart {
             bind(owner, XR, "xr", &mut declarations)
         } else {
             String::new()
@@ -167,6 +169,7 @@ impl Xml<'_, '_> {
 pub(super) struct Defaults {
     pub fill_check: bool,
     pub indexing: bool,
+    pub choice_links: bool,
 }
 
 pub(super) fn declaration(
@@ -178,16 +181,20 @@ pub(super) fn declaration(
     missing_group: bool,
     defaults: Defaults,
 ) -> Result<String, CreationError> {
-    let mut names = Names::new(namespace_context, prepared);
+    // The first choice link needs xr:Link and xsi:type="xs:string" in scope even
+    // when the compact owner descriptor has never used any of those prefixes.
+    let mut names = Names::new(namespace_context, prepared, defaults.choice_links);
     let accumulation = owner.has_tag_name((MD, "AccumulationRegister"));
-    let xsi = accumulation.then(|| {
+    let xsi = if accumulation || defaults.choice_links {
         bind(
             namespace_context,
             "http://www.w3.org/2001/XMLSchema-instance",
             "xsi",
             &mut names.declarations,
         )
-    });
+    } else {
+        String::new()
+    };
     let mut xml = Xml {
         value: String::new(),
         depth: 0,
@@ -220,7 +227,10 @@ pub(super) fn declaration(
     if defaults.fill_check {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
-    if let Some(xsi) = xsi {
+    if defaults.choice_links {
+        xml.scalar(&format!("{}ChoiceParameterLinks", names.md), "")?;
+    }
+    if accumulation {
         accumulation_field(&mut xml, &names.md, &xsi, prepared.request.kind)?;
     } else if prepared.request.kind == CreationKind::Dimension {
         for (name, value) in [

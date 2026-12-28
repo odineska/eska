@@ -48,6 +48,7 @@ fn indexing_default_does_not_follow_fill_checking_or_retrofit_existing_leaves() 
         let insertion = &plan.replacements()[0].text;
         assert!(insertion.contains("<FillChecking>DontCheck</FillChecking>"));
         assert!(!insertion.contains("<Indexing>"));
+        assert!(!insertion.contains("ChoiceParameterLinks"));
         let NodeId::Object(root) = project.root() else {
             panic!("configuration root")
         };
@@ -59,6 +60,7 @@ fn indexing_default_does_not_follow_fill_checking_or_retrofit_existing_leaves() 
         Some(input.owner.clone()),
     );
     let existing = project.property_editing(&old).unwrap().properties;
+    assert!(existing.choice_link_list.is_none());
     assert!(
         !existing
             .fields
@@ -115,6 +117,10 @@ fn indexing_default_requires_own_220_root_owner_and_target() {
             let plan = project.preview_create(&input).unwrap();
             let insertion = &plan.replacements()[0].text;
             assert!(!insertion.contains("<Indexing>"), "{path} {marker:?}");
+            assert!(
+                !insertion.contains("ChoiceParameterLinks"),
+                "{path} {marker:?}"
+            );
             assert_eq!(
                 insertion.contains("<FillChecking>DontCheck</FillChecking>"),
                 path != OWNER || marker.is_some()

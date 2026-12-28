@@ -3279,6 +3279,7 @@ fn direct_reference_plans_reject_replaced_targets_and_missing_snapshots() {
             .as_str()
             .unwrap();
         assert_eq!(insertion.contains("<Indexing>DontIndex</Indexing>"), single);
+        assert_eq!(insertion.contains("<ChoiceParameterLinks/>"), single);
         if single {
             check_direct_reference_review(&root, &plan, insertion);
             assert_eq!(fs::read(&owner).unwrap(), original);
@@ -3328,6 +3329,10 @@ fn check_direct_reference_review(root: &TestDir, plan: &Value, insertion: &str) 
         (
             "/changes/0/replacement",
             json!(insertion.replace("DontIndex", "Index")),
+        ),
+        (
+            "/changes/0/replacement",
+            json!(insertion.replace("<ChoiceParameterLinks/>", "")),
         ),
         ("/snapshot", json!("different")),
         ("/changed", json!(false)),
