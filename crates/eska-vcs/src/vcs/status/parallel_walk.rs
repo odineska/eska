@@ -3,7 +3,7 @@ use std::{ops::ControlFlow, sync::atomic::AtomicBool, thread};
 use gix::{
     bstr::BStr,
     dir::{
-        EntryRef,
+        Entry, EntryRef,
         entry::Status,
         walk::{Action, Delegate, ForDeletionMode},
     },
@@ -74,9 +74,24 @@ pub(super) fn with_untracked(
             let entries = handle.join().map_err(|_| {
                 gix::Error::from_error(std::io::Error::other("directory walk worker panicked"))
             })??;
-            untracked.extend(entries);
+            if !entries.is_empty() {
+                untracked.push(entries);
+            }
         }
-        Ok(Box::new(tracked.chain(untracked.into_iter().map(Ok))) as StatusItems)
+        // Keep the per-range buffers in order and only expand each directory
+        // entry into the much larger status enum as it is consumed.
+        let items = untracked
+            .into_iter()
+            .flatten()
+            .map(|(entry, collapsed_directory_status)| {
+                Ok(Item::IndexWorktree(
+                    index_worktree::Item::DirectoryContents {
+                        entry,
+                        collapsed_directory_status,
+                    },
+                ))
+            });
+        Ok(Box::new(tracked.chain(items)) as StatusItems)
     })
 }
 
@@ -84,7 +99,7 @@ struct Range<'a> {
     lower: Option<&'a [u8]>,
     upper: Option<&'a [u8]>,
     prefix: Vec<u8>,
-    entries: Vec<Item>,
+    entries: Vec<(Entry, Option<Status>)>,
 }
 
 impl Range<'_> {
@@ -127,12 +142,8 @@ impl Delegate for Range<'_> {
             && entry.disk_kind != Some(gix::dir::entry::Kind::Untrackable)
             && self.owns(entry.rela_path.as_ref().as_ref())
         {
-            self.entries.push(Item::IndexWorktree(
-                index_worktree::Item::DirectoryContents {
-                    entry: entry.to_owned(),
-                    collapsed_directory_status,
-                },
-            ));
+            self.entries
+                .push((entry.to_owned(), collapsed_directory_status));
         }
         ControlFlow::Continue(())
     }
