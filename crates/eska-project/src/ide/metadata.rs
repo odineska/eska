@@ -1492,7 +1492,7 @@ fn properties(
             return Err(error(-32602));
         }
         let node = params::node(node)?;
-        let NodeId::StandardAttribute { owner, .. } = &node else {
+        let NodeId::StandardAttribute { owner, name } = &node else {
             return Err(error(-32602));
         };
         let kind = project
@@ -1508,14 +1508,15 @@ fn properties(
             .label
             .clone();
         let mut presentation = super::property_presentation::Presenter::new(labels, project, kind);
-        let values: Vec<_> = properties
+        let mut values: Vec<_> = properties
             .iter()
             .map(|property| {
                 let mut value = dto::standard_attribute_property(labels, kind, &label, property);
-                presentation.annotate(property, &mut value, None);
+                presentation.annotate_virtual_standard(property, &mut value, name);
                 value
             })
             .collect();
+        presentation.annotate_virtual_standard_links(owner, name, &properties, &mut values);
         return Ok(json!({"properties": values, "readOnly":true, "sourceAvailable":false}));
     }
     let id: ObjectId = params::decode(&args["objectId"])?;

@@ -9,7 +9,8 @@ use eska_project_core::project::{
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
         FieldLinkList, FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList,
-        OwnFieldMember, supports_characteristic_fields, supports_field_links,
+        OwnFieldMember, StandardFieldLink, standard_link_list, supports_characteristic_fields,
+        supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -89,6 +90,7 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_own_fields(id, fields, values);
+        self.annotate_standard_overrides(id, fields, values);
         if supports_field_links(self.owner) {
             self.annotate_field_links(id, fields, values);
         }
@@ -109,6 +111,57 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_standard_overrides(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        if !matches!(
+            self.owner,
+            MetadataKind::Catalog | MetadataKind::AccountingRegister
+        ) {
+            return;
+        }
+        let Some(index) = unique_index(fields, "StandardAttributes") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let labels = self.labels;
+        self.project.standard_field_members(id, None, rows, |link| {
+            let Some(ri) = link.row else { return };
+            let Some(property) = values[index]["value"]["fields"]
+                .get_mut(ri)
+                .and_then(|r| r["value"]["fields"].get_mut(link.property))
+            else {
+                return;
+            };
+            apply_standard_link(labels, property, &link);
+        });
+    }
+
+    pub(in crate::ide) fn annotate_virtual_standard_links(
+        &mut self,
+        id: &ObjectId,
+        name: &str,
+        fields: &[MetadataProperty],
+        values: &mut [Value],
+    ) {
+        if standard_link_list(self.owner, name).is_none() {
+            return;
+        }
+        let labels = self.labels;
+        self.project
+            .standard_field_members(id, Some(name), fields, |link| {
+                let Some(property) = values.get_mut(link.property) else {
+                    return;
+                };
+                apply_standard_link(labels, property, &link);
+            });
     }
 
     fn annotate_field_links(
@@ -503,4 +556,38 @@ fn localized_name<'a>(name: &'a str, synonyms: &'a [LocalizedText], language: &s
         })
         .or_else(|| synonyms.iter().find(|s| !s.content.trim().is_empty()))
         .map_or(name, |s| s.content.trim())
+}
+
+fn apply_standard_link(labels: &super::Labels, property: &mut Value, link: &StandardFieldLink<'_>) {
+    let Some(index) = link.link.member.index else {
+        return;
+    };
+    let Some(row) = property["value"]["fields"].get_mut(index) else {
+        return;
+    };
+    let data = match link.list {
+        FieldLinkList::Type => row,
+        FieldLinkList::ChoiceParameters => {
+            let Some(data) = row["value"]["fields"].get_mut(1) else {
+                return;
+            };
+            data
+        }
+    };
+    let Some(name) = link.link.standard else {
+        return;
+    };
+    let Some(caption) = super::reference_values::standard_attribute_caption(labels, name) else {
+        return;
+    };
+    let category = labels.caption(&format!("platform-kind-{}", link.link.member.kind.as_str()));
+    let Some(result) = member_reference(&link.link.member, category) else {
+        return;
+    };
+    data["presentation"] = super::reference_values::standard_attribute_presentation(
+        labels,
+        result,
+        link.link.member.name,
+        caption,
+    );
 }

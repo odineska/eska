@@ -27,6 +27,17 @@ struct AttributeContext {
 }
 
 impl ProjectSession {
+    /// Reuse the canonical standard catalog, including dynamic accounting
+    /// dimension dependencies, when projecting saved standard field links.
+    pub(super) fn standard_link_context_names(
+        &mut self,
+        owner: &ParsedObject,
+    ) -> Option<Vec<String>> {
+        self.standard_attribute_context(owner)
+            .ok()
+            .map(|context| context.names)
+    }
+
     /// Inspect an exposed standard field without creating an editable metadata object.
     ///
     /// # Errors

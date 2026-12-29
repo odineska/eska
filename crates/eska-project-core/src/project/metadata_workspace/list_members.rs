@@ -7,7 +7,9 @@ pub use characteristic_fields::{
 };
 mod field_links;
 mod own_fields;
-pub use field_links::{FieldLinkList, FieldLinkMember, supports_field_links};
+pub use field_links::{
+    FieldLinkList, FieldLinkMember, StandardFieldLink, standard_link_list, supports_field_links,
+};
 pub use own_fields::{OwnFieldList, OwnFieldMember};
 
 use super::{ProjectSession, WorkspaceError};

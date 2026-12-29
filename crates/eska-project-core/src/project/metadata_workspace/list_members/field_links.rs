@@ -1,4 +1,7 @@
 //! Read existing field links without changing their writer or runtime semantics.
+mod standard_links;
+pub use standard_links::{StandardFieldLink, standard_link_list};
+
 use super::{
     K, ListMember, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, MemberIssue, READABLE, XSI,
     collision_key, member_parts, own_fields::scalar,

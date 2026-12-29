@@ -14,8 +14,8 @@ use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser::LocatedProperty,
     metadata_workspace::{
-        OwnFieldList, ProjectSession, is_characteristic_field, supports_characteristic_fields,
-        supports_field_links,
+        FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field, standard_link_list,
+        supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -135,7 +135,22 @@ impl<'a> Presenter<'a> {
         wire: &mut Value,
         declaration: Option<PropertyView>,
     ) {
-        self.annotate_at(field, wire, &mut Vec::new(), declaration);
+        self.annotate_at(field, wire, &mut Vec::new(), declaration, None);
+    }
+
+    pub(in crate::ide) fn annotate_virtual_standard(
+        &mut self,
+        field: &MetadataProperty,
+        wire: &mut Value,
+        name: &str,
+    ) {
+        self.annotate_at(
+            field,
+            wire,
+            &mut Vec::new(),
+            None,
+            standard_link_list(self.owner, name),
+        );
     }
 
     /// Keep the original property path to distinguish reused XML names.
@@ -145,7 +160,26 @@ impl<'a> Presenter<'a> {
         wire: &mut Value,
         path: &mut Vec<&'f PropertyKey>,
         declaration: Option<PropertyView>,
+        blocked_standard: Option<FieldLinkList>,
     ) {
+        let blocked_standard = blocked_standard.or_else(|| {
+            if field.key.name == "StandardAttribute"
+                && path.iter().any(|key| key.name == "StandardAttributes")
+            {
+                field
+                    .qualifiers
+                    .iter()
+                    .filter(|(key, _)| key.namespace.is_none() && key.name == "name")
+                    .find_map(|(_, name)| standard_link_list(self.owner, name))
+            } else {
+                None
+            }
+        });
+        if blocked_standard.is_some_and(|list| {
+            field.key.name == "DataPath" && path.iter().any(|key| key.name == list.property())
+        }) {
+            return;
+        }
         // A typed child must not bypass selector validation, even under a malformed
         // wrapper. Sequences have their own RegisterRecords selector.
         if (field.key.name == "Location"
@@ -203,7 +237,7 @@ impl<'a> Presenter<'a> {
         {
             path.push(&field.key);
             for (field, child) in fields.iter().zip(children) {
-                self.annotate_at(field, child, path, None);
+                self.annotate_at(field, child, path, None, blocked_standard);
             }
             path.pop();
         }
