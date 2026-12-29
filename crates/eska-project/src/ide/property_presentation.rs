@@ -17,8 +17,8 @@ use eska_project_core::project::{
         FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field,
         is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
         is_empty_fill_candidate, is_enum_fill_candidate, is_predefined_fill_candidate,
-        root_scalar_target, standard_link_list, supports_characteristic_fields,
-        supports_field_links,
+        is_standard_empty_candidate, root_scalar_target, standard_empty_profile,
+        standard_link_list, supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -116,6 +116,12 @@ pub(super) struct Presenter<'a> {
     references: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct StandardBlock {
+    link: Option<FieldLinkList>,
+    empty: bool,
+}
+
 impl<'a> Presenter<'a> {
     /// Memoize only references in this response; project cache still owns source invalidation.
     pub(super) const fn new(
@@ -138,7 +144,14 @@ impl<'a> Presenter<'a> {
         wire: &mut Value,
         declaration: Option<PropertyView>,
     ) {
-        self.annotate_at(field, wire, &mut Vec::new(), declaration, None, false);
+        self.annotate_at(
+            field,
+            wire,
+            &mut Vec::new(),
+            declaration,
+            StandardBlock::default(),
+            false,
+        );
     }
 
     pub(in crate::ide) fn annotate_virtual_standard(
@@ -152,7 +165,12 @@ impl<'a> Presenter<'a> {
             wire,
             &mut Vec::new(),
             None,
-            standard_link_list(self.owner, name),
+            StandardBlock {
+                link: standard_link_list(self.owner, name),
+                empty: standard_empty_profile(self.owner, name)
+                    && self.project.project().configuration().project_type()
+                        == eska_project_core::project::ProjectType::Configuration,
+            },
             false,
         );
     }
@@ -161,21 +179,28 @@ impl<'a> Presenter<'a> {
         &self,
         field: &MetadataProperty,
         path: &[&PropertyKey],
-        blocked_standard: Option<FieldLinkList>,
-    ) -> Option<FieldLinkList> {
-        blocked_standard.or_else(|| {
-            if field.key.name == "StandardAttribute"
-                && path.iter().any(|key| key.name == "StandardAttributes")
+        mut blocked: StandardBlock,
+    ) -> StandardBlock {
+        if field.key.name == "StandardAttribute"
+            && path.iter().any(|key| key.name == "StandardAttributes")
+        {
+            for (_, name) in field
+                .qualifiers
+                .iter()
+                .filter(|(key, _)| key.namespace.is_none() && key.name == "name")
             {
-                field
-                    .qualifiers
-                    .iter()
-                    .filter(|(key, _)| key.namespace.is_none() && key.name == "name")
-                    .find_map(|(_, name)| standard_link_list(self.owner, name))
-            } else {
-                None
+                blocked.link = blocked
+                    .link
+                    .or_else(|| standard_link_list(self.owner, name));
+                if path.len() == 1
+                    && self.project.project().configuration().project_type()
+                        == eska_project_core::project::ProjectType::Configuration
+                {
+                    blocked.empty |= standard_empty_profile(self.owner, name);
+                }
             }
-        })
+        }
+        blocked
     }
 
     fn choice_array_block_for(
@@ -201,13 +226,19 @@ impl<'a> Presenter<'a> {
         wire: &mut Value,
         path: &mut Vec<&'f PropertyKey>,
         declaration: Option<PropertyView>,
-        blocked_standard: Option<FieldLinkList>,
+        blocked_standard: StandardBlock,
         blocked_choice_array: bool,
     ) {
         let blocked_standard = self.standard_block_for(field, path, blocked_standard);
-        if blocked_standard.is_some_and(|list| {
+        if blocked_standard.link.is_some_and(|list| {
             field.key.name == "DataPath" && path.iter().any(|key| key.name == list.property())
         }) {
+            return;
+        }
+        if blocked_standard.empty
+            && (path.is_empty() || path.len() == 2)
+            && is_standard_empty_candidate(field)
+        {
             return;
         }
         let blocked_choice_array = self.choice_array_block_for(field, path, blocked_choice_array);

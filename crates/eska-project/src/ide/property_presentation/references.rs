@@ -10,9 +10,9 @@ use eska_project_core::project::{
     metadata_workspace::{
         ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, FormSelectors,
         ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, StandardFieldLink,
-        is_empty_fill_reference, is_enum_fill_candidate, is_predefined_fill_candidate,
-        root_scalar_properties, standard_link_list, supports_characteristic_fields,
-        supports_field_links,
+        StandardFieldMember, is_empty_fill_reference, is_enum_fill_candidate,
+        is_predefined_fill_candidate, root_scalar_properties, standard_empty_profile,
+        standard_link_list, supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -156,7 +156,11 @@ impl Presenter<'_> {
     ) {
         if !matches!(
             self.owner,
-            MetadataKind::Catalog | MetadataKind::AccountingRegister
+            MetadataKind::Catalog
+                | MetadataKind::AccountingRegister
+                | MetadataKind::BusinessProcess
+                | MetadataKind::ChartOfAccounts
+                | MetadataKind::ChartOfCharacteristicTypes
         ) {
             return;
         }
@@ -167,16 +171,18 @@ impl Presenter<'_> {
             return;
         };
         let labels = self.labels;
-        self.project.standard_field_members(id, None, rows, |link| {
-            let Some(ri) = link.row else { return };
-            let Some(property) = values[index]["value"]["fields"]
-                .get_mut(ri)
-                .and_then(|r| r["value"]["fields"].get_mut(link.property))
-            else {
-                return;
-            };
-            apply_standard_link(labels, property, &link);
-        });
+        self.project
+            .standard_field_members(id, None, rows, |member| {
+                let (row, property) = standard_indices(&member);
+                let Some(ri) = row else { return };
+                let Some(property) = values[index]["value"]["fields"]
+                    .get_mut(ri)
+                    .and_then(|r| r["value"]["fields"].get_mut(property))
+                else {
+                    return;
+                };
+                apply_standard_member(labels, property, &member);
+            });
     }
 
     pub(in crate::ide) fn annotate_virtual_standard_links(
@@ -186,16 +192,19 @@ impl Presenter<'_> {
         fields: &[MetadataProperty],
         values: &mut [Value],
     ) {
-        if standard_link_list(self.owner, name).is_none() {
+        if standard_link_list(self.owner, name).is_none()
+            && !standard_empty_profile(self.owner, name)
+        {
             return;
         }
         let labels = self.labels;
         self.project
-            .standard_field_members(id, Some(name), fields, |link| {
-                let Some(property) = values.get_mut(link.property) else {
+            .standard_field_members(id, Some(name), fields, |member| {
+                let (_, index) = standard_indices(&member);
+                let Some(property) = values.get_mut(index) else {
                     return;
                 };
-                apply_standard_link(labels, property, &link);
+                apply_standard_member(labels, property, &member);
             });
     }
 
@@ -673,4 +682,23 @@ fn saved_reference(labels: &super::Labels, member: &ListMember<'_>) -> Option<Va
         _ => return None,
     };
     member_reference(member, labels.caption(key))
+}
+
+const fn standard_indices(member: &StandardFieldMember<'_>) -> (Option<usize>, usize) {
+    match member {
+        StandardFieldMember::Link(link) => (link.row, link.property),
+        StandardFieldMember::Empty { row, property } => (*row, *property),
+    }
+}
+fn apply_standard_member(
+    labels: &super::Labels,
+    property: &mut Value,
+    member: &StandardFieldMember<'_>,
+) {
+    match member {
+        StandardFieldMember::Link(link) => apply_standard_link(labels, property, link),
+        StandardFieldMember::Empty { .. } => {
+            property["presentation"] = json!({"kind":"empty","caption":labels.caption("platform-presentation-empty-reference")});
+        }
+    }
 }

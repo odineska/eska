@@ -5,7 +5,7 @@ use serde_json::Value;
 const CATALOG: &str = "catalog:Companies";
 const REGISTER: &str = "accounting-register:Entries";
 const OWNERS: &str = "<Owners><r:Item t:type='r:MDObjectRef'>Catalog.Other</r:Item></Owners>";
-fn choice(raw: &str) -> String {
+pub(super) fn choice(raw: &str) -> String {
     format!(
         "<r:ChoiceParameterLinks><r:Link><r:Name>Отбор.Владелец</r:Name><r:DataPath t:type='s:string'>{raw}</r:DataPath><r:ValueChange>Clear</r:ValueChange></r:Link></r:ChoiceParameterLinks>"
     )
@@ -13,10 +13,10 @@ fn choice(raw: &str) -> String {
 fn type_link(raw: &str) -> String {
     format!("<r:LinkByType><r:DataPath>{raw}</r:DataPath><r:LinkItem>1</r:LinkItem></r:LinkByType>")
 }
-fn saved(name: &str, field: &str) -> String {
+pub(super) fn saved(name: &str, field: &str) -> String {
     format!("<r:StandardAttribute name='{name}'>{field}</r:StandardAttribute>")
 }
-fn catalog(overrides: &str, owners: &str) -> TestDir {
+pub(super) fn catalog(overrides: &str, owners: &str) -> TestDir {
     fixture(
         &format!(
             "<Hierarchical>false</Hierarchical>{owners}<StandardAttributes>{overrides}</StandardAttributes>"
@@ -47,7 +47,7 @@ fn accounting(count: u32) -> TestDir {
     );
     dir
 }
-fn root_link(v: &Value, index: usize) -> &Value {
+pub(super) fn root_link(v: &Value, index: usize) -> &Value {
     &property(v, "StandardAttributes")["value"]["fields"][index]["value"]["fields"][0]
 }
 fn data(v: &Value, choice: bool) -> &Value {
@@ -57,14 +57,14 @@ fn data(v: &Value, choice: bool) -> &Value {
         &v["value"]["fields"][0]
     }
 }
-fn group(client: &mut Client, open: &Value, id: &str) -> Value {
+pub(super) fn group(client: &mut Client, open: &Value, id: &str) -> Value {
     client.ok(
         "metadata/children",
         context(open, json!({"node":{"kind":"object","objectId":id}})),
     );
     client.ok("metadata/children",context(open,json!({"node":{"kind":"collection","owner":id,"collection":{"kind":"standardAttributes"}}})))
 }
-fn virtual_sheet(client: &mut Client, open: &Value, id: &str, name: &str) -> Value {
+pub(super) fn virtual_sheet(client: &mut Client, open: &Value, id: &str, name: &str) -> Value {
     let node = json!({"kind":"standardAttribute","owner":id,"name":name});
     let v = client.ok("metadata/properties", context(open, json!({"node":node})));
     assert_eq!(v["readOnly"], true);
