@@ -303,6 +303,64 @@ fn property_value_captions_preserve_source_and_wire_shape() {
     );
 }
 
+/// A matching date literal alone says nothing about the field's declared type.
+#[test]
+fn empty_date_fill_requires_an_unambiguous_date_field() {
+    let date = "<Type><v:Type>s:dateTime</v:Type><v:DateQualifiers><v:DateFractions>Date</v:DateFractions></v:DateQualifiers></Type>";
+    let fill = r#"<FillValue i:type="s:dateTime">0001-01-01T00:00:00</FillValue>"#;
+    let index = |tag: &str, fields: &str| {
+        let xml = format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+            xmlns:v="http://v8.1c.ru/8.1/data/core" xmlns:i="http://www.w3.org/2001/XMLSchema-instance"
+            xmlns:s="http://www.w3.org/2001/XMLSchema" xmlns:f="urn:foreign">
+            <InformationRegister uuid="register"><Properties><Name>Сроки</Name></Properties><ChildObjects>
+            <{tag} uuid="field"><Properties><Name>Срок</Name>{fields}</Properties></{tag}>
+            </ChildObjects></InformationRegister></MetaDataObject>"#
+        );
+        let parsed = parse(&xml, None, PropertiesMode::All).unwrap();
+        let field = &parsed.objects[1];
+        super::property_presentation::empty_date_fill_index(
+            field.metadata.kind(),
+            field.properties.as_ref().unwrap(),
+        )
+    };
+    let valid = format!("{date}{fill}");
+    for tag in ["Attribute", "Dimension", "Resource"] {
+        assert_eq!(index(tag, &valid), Some(2));
+        assert_eq!(index(tag, &valid.replace(">Date<", ">DateTime<")), Some(2));
+    }
+    assert_eq!(index("Command", &valid), None);
+    for fields in [
+        fill.to_owned(),
+        format!("{date}{valid}"),
+        format!("{valid}{fill}"),
+        format!("{date}<Other>{fill}</Other>"),
+        valid.replace("FillValue", "f:FillValue"),
+        valid.replace("FillValue", "Comment"),
+        valid.replace("v:Type", "f:Type"),
+        valid.replace("v:DateFractions", "f:DateFractions"),
+        valid.replace("<v:DateQualifiers>", "<v:DateQualifiers extra=\"keep\">"),
+        valid.replace("i:type", "f:type"),
+        valid.replace("i:type", "i:nil=\"true\" i:type"),
+        valid.replace("i:type", "i:nil=\"false\" i:type"),
+        valid.replace("i:type", "extra=\"keep\" i:type"),
+        valid.replace("i:type", "xmlns:s=\"urn:foreign\" i:type"),
+        valid.replace(" i:type=\"s:dateTime\"", ""),
+        valid.replace("\"s:dateTime\"", "\"f:dateTime\""),
+        valid.replace("\"s:dateTime\"", "\"s:string\""),
+        valid.replace(">s:dateTime<", ">s:string<"),
+        valid.replace(">Date<", ">Time<"),
+        valid.replace("</v:DateQualifiers>", "<v:Future/></v:DateQualifiers>"),
+        valid.replace("</Type>", "<v:Type>s:string</v:Type></Type>"),
+        valid.replace("0001-01-01", "2026-12-29"),
+        valid.replace("00:00:00", "00:00:01"),
+        valid.replace("00:00:00", "00:00:00Z"),
+        valid.replace("00:00:00", "00:00:00 "),
+    ] {
+        assert_eq!(index("Attribute", &fields), None, "{fields}");
+    }
+}
+
 /// Conditional appearance uses the same captions as ordinary form properties.
 #[test]
 fn conditional_appearance_values_preserve_raw_tokens_and_namespaces() {

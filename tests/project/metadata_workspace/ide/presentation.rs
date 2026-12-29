@@ -131,6 +131,67 @@ fn process_semantic_properties_keep_raw_values_and_both_locales() {
     }
 }
 
+/// A typed empty date and an unset value have different meanings in the read-only sheet.
+#[test]
+fn process_empty_date_fill_keeps_the_raw_value_and_distinguishes_nil() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    fs::write(
+        source.join("Configuration.xml"),
+        descriptor(
+            "Configuration",
+            "Пример",
+            "",
+            "<InformationRegister>Сроки</InformationRegister>",
+        ),
+    )
+    .unwrap();
+    let registers = source.join("InformationRegisters");
+    fs::create_dir_all(&registers).unwrap();
+    let children = r#"<Resource uuid="22222222-2222-4222-8222-222222222222"><Properties>
+        <Name>ДатаОкончания</Name>
+        <Type><v:Type>s:dateTime</v:Type><v:DateQualifiers><v:DateFractions>Date</v:DateFractions></v:DateQualifiers></Type>
+        <FillValue t:type="s:dateTime">0001-01-01T00:00:00</FillValue>
+        </Properties></Resource>
+        <Resource uuid="33333333-3333-4333-8333-333333333333"><Properties>
+        <Name>ДатаНапоминания</Name>
+        <Type><v:Type>s:dateTime</v:Type><v:DateQualifiers><v:DateFractions>Date</v:DateFractions></v:DateQualifiers></Type>
+        <FillValue t:nil="true"/>
+        </Properties></Resource>"#;
+    fs::write(
+        registers.join("Сроки.xml"),
+        descriptor("InformationRegister", "Сроки", "", children),
+    )
+    .unwrap();
+    let before = super::bytes(&directory.0);
+    for locale in ["ru-RU", "en-US"] {
+        let mut client = Client::new(locale);
+        client.initialize(locale);
+        let open = client.open(&directory.0);
+        let mut read = |name| {
+            let id = format!("information-register:Сроки/resource:{name}");
+            let result = client.ok(
+                "metadata/properties",
+                context(&open, json!({"objectId":id})),
+            );
+            property(&result, "FillValue").clone()
+        };
+        let date = read("ДатаОкончания");
+        assert_eq!(
+            date["value"],
+            json!({"kind":"text","text":"0001-01-01T00:00:00",
+            "caption":{"ru-RU":"Пустая дата","en-US":"Empty date"}})
+        );
+        assert_eq!(date["qualifiers"][0]["value"], "s:dateTime");
+        let nil = read("ДатаНапоминания");
+        assert!(nil["value"].get("caption").is_none());
+        assert_eq!(nil["presentation"]["caption"]["ru-RU"], "Не задано");
+        client.finish();
+        assert_eq!(super::bytes(&directory.0), before);
+    }
+}
+
 /// Unsafe guesses and future type qualifiers remain visible through the original structure.
 #[test]
 fn process_unknown_type_shapes_and_foreign_annotations_stay_raw() {
