@@ -7,7 +7,10 @@ use eska_project_core::project::{
         LocalizedText, MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey,
     },
     metadata_parser::{LocatedProperty, ParsedObject},
-    metadata_workspace::{FormSelectors, ListMember, MemberIssue, ObjectSummary},
+    metadata_workspace::{
+        FormSelectors, InputByStringMember, ListMember, MemberIssue, ObjectSummary,
+        supports_input_by_string,
+    },
 };
 use serde_json::{Value, json};
 
@@ -85,6 +88,9 @@ impl Presenter<'_> {
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
+        if supports_input_by_string(self.owner) {
+            self.annotate_input_by_string(id, fields, values);
+        }
         if self.owner == MetadataKind::EventSubscription {
             self.annotate_event_sources(id, fields, values);
             return;
@@ -96,6 +102,51 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_input_by_string(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "InputByString") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let labels = self.labels;
+        self.project.input_by_string_members(id, rows, |item| {
+            let (member, standard) = match item {
+                InputByStringMember::Attribute(member) => (member, None),
+                InputByStringMember::Standard { name, owner } => (owner, Some(name)),
+            };
+            let Some(row) = member
+                .index
+                .and_then(|i| values[index]["value"]["fields"].get_mut(i))
+            else {
+                return;
+            };
+            let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
+            let Some(mut result) = member_reference(&member, category) else {
+                return;
+            };
+            if let Some(name) = standard {
+                let Some(caption) =
+                    super::reference_values::standard_attribute_caption(labels, name)
+                else {
+                    return;
+                };
+                result = super::reference_values::standard_attribute_presentation(
+                    labels,
+                    result,
+                    member.name,
+                    caption,
+                );
+            }
+            row["presentation"] = result;
+        });
     }
 
     fn annotate_members_for(

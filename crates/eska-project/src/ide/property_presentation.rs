@@ -13,7 +13,7 @@ use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser::LocatedProperty,
-    metadata_workspace::ProjectSession,
+    metadata_workspace::{ProjectSession, supports_input_by_string},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -158,6 +158,7 @@ impl<'a> Presenter<'a> {
                         | MetadataKind::Subsystem
                 ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
+            || (field.key.name == "InputByString" && supports_input_by_string(self.owner))
             || (field.key.name == "BasedOn"
                 && matches!(
                     self.owner,

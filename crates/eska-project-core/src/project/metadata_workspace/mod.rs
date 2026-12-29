@@ -62,7 +62,9 @@ pub use editing_references::PropertyReferenceChoice;
 pub use editing_values::PropertyValueChoice;
 pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
-pub use list_members::{EventSourceMember, ListMember, MemberIssue};
+pub use list_members::{
+    EventSourceMember, InputByStringMember, ListMember, MemberIssue, supports_input_by_string,
+};
 pub use object_structure::HtmlCreationLanguage;
 pub use query::{
     QueryApplyPlan, QueryDocument, QueryDocumentError, QueryDocumentKind, QueryEditorState,
