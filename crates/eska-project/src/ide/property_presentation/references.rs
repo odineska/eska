@@ -8,9 +8,10 @@ use eska_project_core::project::{
     },
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
-        FieldLinkList, FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList,
-        OwnFieldMember, StandardFieldLink, root_scalar_properties, standard_link_list,
-        supports_characteristic_fields, supports_field_links,
+        FieldLinkList, FieldPropertyMember, FormSelectors, ListMember, MemberIssue, ObjectSummary,
+        OwnFieldList, OwnFieldMember, StandardFieldLink, is_enum_fill_candidate,
+        root_scalar_properties, standard_link_list, supports_characteristic_fields,
+        supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -93,7 +94,7 @@ impl Presenter<'_> {
         self.annotate_own_fields(id, fields, values);
         self.annotate_standard_overrides(id, fields, values);
         if supports_field_links(self.owner) {
-            self.annotate_field_links(id, fields, values);
+            self.annotate_field_members(id, fields, values);
         }
         if supports_characteristic_fields(self.owner) {
             self.annotate_characteristic_fields(id, fields, values);
@@ -197,7 +198,7 @@ impl Presenter<'_> {
             });
     }
 
-    fn annotate_field_links(
+    fn annotate_field_members(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
@@ -210,7 +211,11 @@ impl Presenter<'_> {
         };
         let link = locate(FieldLinkList::Type);
         let choice = locate(FieldLinkList::ChoiceParameters);
-        if link.is_none() && choice.is_none() {
+        let fill = unique_index(fields, "FillValue").and_then(|index| {
+            let field = &fields[index].property;
+            is_enum_fill_candidate(field).then_some((index, field))
+        });
+        if link.is_none() && choice.is_none() && fill.is_none() {
             return;
         }
         let lists = [
@@ -221,48 +226,65 @@ impl Presenter<'_> {
             ),
         ];
         let labels = self.labels;
-        self.project.field_link_members(id, &lists, |list, member| {
-            let Some((index, _)) = (match list {
-                FieldLinkList::Type => link,
-                FieldLinkList::ChoiceParameters => choice,
-            }) else {
-                return;
-            };
-            let Some(field_index) = member.member.index else {
-                return;
-            };
-            let Some(row) = values[index]["value"]["fields"].get_mut(field_index) else {
-                return;
-            };
-            let row = match list {
-                FieldLinkList::Type => row,
-                FieldLinkList::ChoiceParameters => {
-                    let Some(field) = row["value"]["fields"].get_mut(1) else {
+        self.project.field_property_members(
+            id,
+            &lists,
+            fill.map(|(_, field)| field),
+            |projection| {
+                let (list, member) = match projection {
+                    FieldPropertyMember::Link(list, member) => (list, member),
+                    FieldPropertyMember::EnumFill(member) => {
+                        if let Some((index, _)) = fill {
+                            let category = labels.caption("platform-kind-enum-value");
+                            if let Some(result) = member_reference(&member, category) {
+                                values[index]["presentation"] = result;
+                            }
+                        }
                         return;
-                    };
-                    field
-                }
-            };
-            let category =
-                labels.caption(&format!("platform-kind-{}", member.member.kind.as_str()));
-            let Some(mut result) = member_reference(&member.member, category) else {
-                return;
-            };
-            if let Some(name) = member.standard {
-                let Some(caption) =
-                    super::reference_values::standard_attribute_caption(labels, name)
-                else {
+                    }
+                };
+                let Some((index, _)) = (match list {
+                    FieldLinkList::Type => link,
+                    FieldLinkList::ChoiceParameters => choice,
+                }) else {
                     return;
                 };
-                result = super::reference_values::standard_attribute_presentation(
-                    labels,
-                    result,
-                    member.member.name,
-                    caption,
-                );
-            }
-            row["presentation"] = result;
-        });
+                let Some(field_index) = member.member.index else {
+                    return;
+                };
+                let Some(row) = values[index]["value"]["fields"].get_mut(field_index) else {
+                    return;
+                };
+                let row = match list {
+                    FieldLinkList::Type => row,
+                    FieldLinkList::ChoiceParameters => {
+                        let Some(field) = row["value"]["fields"].get_mut(1) else {
+                            return;
+                        };
+                        field
+                    }
+                };
+                let category =
+                    labels.caption(&format!("platform-kind-{}", member.member.kind.as_str()));
+                let Some(mut result) = member_reference(&member.member, category) else {
+                    return;
+                };
+                if let Some(name) = member.standard {
+                    let Some(caption) =
+                        super::reference_values::standard_attribute_caption(labels, name)
+                    else {
+                        return;
+                    };
+                    result = super::reference_values::standard_attribute_presentation(
+                        labels,
+                        result,
+                        member.member.name,
+                        caption,
+                    );
+                }
+                row["presentation"] = result;
+            },
+        );
     }
 
     fn annotate_characteristic_fields(

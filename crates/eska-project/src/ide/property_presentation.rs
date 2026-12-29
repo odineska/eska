@@ -14,8 +14,9 @@ use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser::LocatedProperty,
     metadata_workspace::{
-        FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field, root_scalar_target,
-        standard_link_list, supports_characteristic_fields, supports_field_links,
+        FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field,
+        is_enum_fill_candidate, root_scalar_target, standard_link_list,
+        supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -182,7 +183,12 @@ impl<'a> Presenter<'a> {
         }
         // A typed child must not bypass selector validation, even under a malformed
         // wrapper. Sequences have their own RegisterRecords selector.
-        if (path.is_empty() && root_scalar_target(self.owner, &field.key.name).is_some())
+        if (path.is_empty()
+            && supports_field_links(self.owner)
+            && is_enum_fill_candidate(field)
+            && self.project.project().configuration().project_type()
+                == eska_project_core::project::ProjectType::Configuration)
+            || (path.is_empty() && root_scalar_target(self.owner, &field.key.name).is_some())
             || (field.key.name == "Location"
                 && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))
             || (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)

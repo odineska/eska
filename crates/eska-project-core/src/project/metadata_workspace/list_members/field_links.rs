@@ -1,5 +1,7 @@
 //! Read existing field links without changing their writer or runtime semantics.
+mod enum_fill;
 mod standard_links;
+pub use enum_fill::is_enum_fill_candidate;
 pub use standard_links::{StandardFieldLink, standard_link_list};
 
 use super::{
@@ -39,6 +41,12 @@ impl FieldLinkList {
 pub struct FieldLinkMember<'a> {
     pub standard: Option<&'a str>,
     pub member: ListMember<'a>,
+}
+
+/// A single source descriptor can provide both field links and saved enum values.
+pub enum FieldPropertyMember<'a> {
+    Link(FieldLinkList, FieldLinkMember<'a>),
+    EnumFill(ListMember<'a>),
 }
 
 fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
@@ -193,16 +201,19 @@ fn scope_contains(current: &[(K, &str)], scope: &[(K, &str)]) -> bool {
 }
 
 impl ProjectSession {
-    pub fn field_link_members(
+    pub fn field_property_members(
         &mut self,
         id: &ObjectId,
         lists: &[(FieldLinkList, &[MetadataProperty])],
-        mut emit: impl FnMut(FieldLinkList, FieldLinkMember<'_>),
+        fill: Option<&MetadataProperty>,
+        mut emit: impl FnMut(FieldPropertyMember<'_>),
     ) {
+        let fill = fill.and_then(|field| enum_fill::parts(field).map(|parts| (field, parts)));
         if self.project().configuration().project_type() != ProjectType::Configuration
-            || !lists
-                .iter()
-                .any(|(_, fields)| !fields.is_empty() && fields.len() <= MAX_MEMBERS)
+            || (fill.is_none()
+                && !lists
+                    .iter()
+                    .any(|(_, fields)| !fields.is_empty() && fields.len() <= MAX_MEMBERS))
             || !self.object(id).is_ok_and(|o| supports_field_links(o.kind))
         {
             return;
@@ -250,16 +261,21 @@ impl ProjectSession {
                 FieldLinkList::Type => {
                     if let Some(raw) = raw_link(fields) {
                         self.resolve_field_link(&parsed, root, &current, raw, 0, |member| {
-                            emit(list, member);
+                            emit(FieldPropertyMember::Link(list, member));
                         });
                     }
                 }
                 FieldLinkList::ChoiceParameters => visit_choice_rows(fields, |index, raw| {
                     self.resolve_field_link(&parsed, root, &current, raw, index, |member| {
-                        emit(list, member);
+                        emit(FieldPropertyMember::Link(list, member));
                     });
                 }),
             }
+        }
+        if let Some((field, parts)) = fill
+            && enum_fill::matches_saved(object, field)
+        {
+            self.resolve_enum_fill(&parts, |member| emit(FieldPropertyMember::EnumFill(member)));
         }
     }
 
