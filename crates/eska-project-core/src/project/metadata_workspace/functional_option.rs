@@ -110,6 +110,26 @@ fn supported(parts: &[(K, &str)]) -> bool {
     }
 }
 
+/// Detect both lowercase and uppercase collisions, including final sigma.
+/// Preserve character boundaries: expanding one letter must not merge it
+/// with two distinct letters. Only the original spelling can resolve a path.
+fn append_key(key: &mut String, name: &str) {
+    for letter in name.chars() {
+        if letter.is_ascii() {
+            key.push(letter.to_ascii_uppercase());
+        } else {
+            key.extend(letter.to_lowercase().flat_map(char::to_uppercase));
+        }
+        key.push('\0');
+    }
+}
+
+fn collision_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len() * 2);
+    append_key(&mut key, name);
+    key
+}
+
 fn rows(fields: &[MetadataProperty]) -> Vec<Row<'_>> {
     let mut unique = HashMap::new();
     for (index, field) in fields.iter().enumerate() {
@@ -138,7 +158,7 @@ fn rows(fields: &[MetadataProperty]) -> Vec<Row<'_>> {
             continue;
         }
         unique
-            .entry(raw.to_lowercase())
+            .entry(collision_key(raw))
             .and_modify(|row| *row = None)
             .or_insert(Some(Row { index, parts }));
     }
@@ -219,7 +239,7 @@ impl ProjectSession {
         for name in names {
             let id = ObjectId::from_parts(None, kind.as_str(), name);
             if self.objects.contains_key(&id) {
-                requested.insert(name.to_lowercase(), 0_usize);
+                requested.insert(collision_key(name), 0_usize);
                 found.insert(name, Some(id));
             }
         }
@@ -239,14 +259,14 @@ impl ProjectSession {
                 && let Some(entry) = self.objects.get(id)
             {
                 folded.clear();
-                folded.extend(entry.name.chars().flat_map(char::to_lowercase));
+                append_key(&mut folded, &entry.name);
                 if let Some(count) = requested.get_mut(&folded) {
                     *count += 1;
                 }
             }
         }
         for (name, entry) in &mut found {
-            if requested.get(&name.to_lowercase()) != Some(&1)
+            if requested.get(&collision_key(name)) != Some(&1)
                 || entry
                     .as_ref()
                     .is_some_and(|id| self.noncanonical_root_ids.contains(id))
@@ -342,7 +362,7 @@ impl ProjectSession {
         for object in parsed.objects.iter().skip(1) {
             let meta = &object.metadata;
             children
-                .entry((meta.parent(), meta.kind(), meta.name().to_lowercase()))
+                .entry((meta.parent(), meta.kind(), collision_key(meta.name())))
                 .and_modify(|value| *value = None)
                 .or_insert(Some(object));
         }
@@ -351,7 +371,7 @@ impl ProjectSession {
             let resolved = row.parts[1..].iter().try_for_each(|&(kind, name)| {
                 let parent = path.last().map(|o| o.metadata.id());
                 let object = children
-                    .get(&(parent, kind, name.to_lowercase()))
+                    .get(&(parent, kind, collision_key(name)))
                     .ok_or(MemberIssue::Missing)?
                     .ok_or(MemberIssue::Unavailable)?;
                 let id = object.metadata.id();
