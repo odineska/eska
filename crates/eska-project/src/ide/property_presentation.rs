@@ -231,6 +231,12 @@ impl<'a> Presenter<'a> {
         }) || (blocked.empty
             && (path.is_empty() || path.len() == 2)
             && is_standard_empty_candidate(field))
+            || (path.is_empty()
+                && self.owner == MetadataKind::Attribute
+                && field.key.name == "ChoiceForm"
+                && text(&field.value).is_some_and(|raw| !raw.is_empty())
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
             || (supports_picture_reference(self.owner)
                 && path.len() == 1
                 && path[0].name == "Picture"

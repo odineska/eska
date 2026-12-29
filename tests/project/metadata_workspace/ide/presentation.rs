@@ -7,6 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod attribute_choice_form;
 mod based_on;
 mod catalog_owners;
 mod characteristic_fields;

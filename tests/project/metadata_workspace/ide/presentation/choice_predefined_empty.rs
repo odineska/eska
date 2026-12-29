@@ -174,7 +174,7 @@ fn warm_predefined_array_verifies_shared_owner_and_payload_once() {
             panic!("choice rows")
         };
         let mut count = 0;
-        project.field_property_members(&id, &[], None, rows, |member| {
+        project.field_property_members(&id, &[], None, rows, None, |member| {
             if let FieldPropertyMember::ChoiceValue(_, m) = member {
                 assert!(m.path.is_ok());
                 count += 1;
@@ -183,7 +183,7 @@ fn warm_predefined_array_verifies_shared_owner_and_payload_once() {
         assert_eq!(count, values.len());
         let before = project.source_io_stats().xml_reads;
         count = 0;
-        project.field_property_members(&id, &[], None, rows, |member| {
+        project.field_property_members(&id, &[], None, rows, None, |member| {
             if let FieldPropertyMember::ChoiceValue(_, m) = member {
                 assert!(m.path.is_ok());
                 count += 1;

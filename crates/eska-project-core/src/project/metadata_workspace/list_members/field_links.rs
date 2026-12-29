@@ -1,4 +1,5 @@
 //! Read existing field links without changing their writer or runtime semantics.
+mod choice_form;
 mod choice_values;
 mod design_fill;
 pub use choice_values::{
@@ -60,6 +61,7 @@ pub enum FieldPropertyMember<'a> {
     SavedFill(ListMember<'a>),
     ChoiceValue(ChoiceValueLocation, ListMember<'a>),
     ChoiceEmpty(ChoiceValueLocation),
+    ChoiceForm(ListMember<'a>),
 }
 
 fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
@@ -225,13 +227,18 @@ impl ProjectSession {
         lists: &[(FieldLinkList, &[MetadataProperty])],
         fill: Option<&MetadataProperty>,
         choice_values: &[MetadataProperty],
+        choice_form: Option<(&MetadataProperty, &MetadataProperty)>,
         mut emit: impl FnMut(FieldPropertyMember<'_>),
     ) {
         let fill = fill
             .and_then(|field| design_fill::selection(field).map(|selection| (field, selection)));
         let mut values = choice_values::rows(choice_values);
+        let choice_form = choice_form.and_then(|(field, ty)| {
+            choice_form::selection(field, ty).map(|parts| (field, ty, parts))
+        });
         if self.project().configuration().project_type() != ProjectType::Configuration
             || (fill.is_none()
+                && choice_form.is_none()
                 && values.is_empty()
                 && !lists
                     .iter()
@@ -272,27 +279,14 @@ impl ProjectSession {
         if object.metadata.id() != id {
             return;
         }
-        for &(list, fields) in lists {
-            if fields.is_empty()
-                || fields.len() > MAX_MEMBERS
-                || !matches_record(object, list.property(), fields)
-            {
-                continue;
-            }
-            match list {
-                FieldLinkList::Type => {
-                    if let Some(raw) = raw_link(fields) {
-                        self.resolve_field_link(&parsed, root, &current, raw, 0, |member| {
-                            emit(FieldPropertyMember::Link(list, member));
-                        });
-                    }
-                }
-                FieldLinkList::ChoiceParameters => visit_choice_rows(fields, |index, raw| {
-                    self.resolve_field_link(&parsed, root, &current, raw, index, |member| {
-                        emit(FieldPropertyMember::Link(list, member));
-                    });
-                }),
-            }
+        self.resolve_field_lists(&parsed, root, &current, object, lists, &mut emit);
+        if let Some((field, ty, parts)) = choice_form
+            && object.metadata.kind() == K::Attribute
+            && choice_form::matches_saved(object, field, ty)
+        {
+            self.resolve_choice_form(&parts, |member| {
+                emit(FieldPropertyMember::ChoiceForm(member));
+            });
         }
         if let Some((field, selection)) = fill
             && design_fill::matches_saved(object, field)
@@ -315,6 +309,39 @@ impl ProjectSession {
                         .contains(&(saved.range.start, loc.row))
             });
             self.resolve_choice_values(id, object.metadata.kind(), values, &mut emit);
+        }
+    }
+
+    fn resolve_field_lists(
+        &mut self,
+        parsed: &ParsedDescriptor,
+        root: &ParsedObject,
+        current: &[(K, &str)],
+        object: &ParsedObject,
+        lists: &[(FieldLinkList, &[MetadataProperty])],
+        emit: &mut impl FnMut(FieldPropertyMember<'_>),
+    ) {
+        for &(list, fields) in lists {
+            if fields.is_empty()
+                || fields.len() > MAX_MEMBERS
+                || !matches_record(object, list.property(), fields)
+            {
+                continue;
+            }
+            match list {
+                FieldLinkList::Type => {
+                    if let Some(raw) = raw_link(fields) {
+                        self.resolve_field_link(parsed, root, current, raw, 0, |member| {
+                            emit(FieldPropertyMember::Link(list, member));
+                        });
+                    }
+                }
+                FieldLinkList::ChoiceParameters => visit_choice_rows(fields, |index, raw| {
+                    self.resolve_field_link(parsed, root, current, raw, index, |member| {
+                        emit(FieldPropertyMember::Link(list, member));
+                    });
+                }),
+            }
         }
     }
 

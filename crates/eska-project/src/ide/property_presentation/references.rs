@@ -277,7 +277,17 @@ impl Presenter<'_> {
             let rows = plain_record(&fields[index].property)?;
             (!rows.is_empty()).then_some((index, rows))
         });
-        if link.is_none() && choice.is_none() && fill.is_none() && choice_values.is_none() {
+        let choice_form = if self.owner == MetadataKind::Attribute {
+            unique_index(fields,"ChoiceForm").filter(|&index|matches!(&fields[index].property.value,MetadataValue::Text(raw) if !raw.is_empty())).zip(unique_index(fields,"Type")).map(|(index,ty)|(index,&fields[index].property,&fields[ty].property))
+        } else {
+            None
+        };
+        if link.is_none()
+            && choice.is_none()
+            && fill.is_none()
+            && choice_values.is_none()
+            && choice_form.is_none()
+        {
             return;
         }
         let lists = [
@@ -293,6 +303,7 @@ impl Presenter<'_> {
             &lists,
             fill.map(|(_, field)| field),
             choice_values.map_or(&[][..], |(_, rows)| rows),
+            choice_form.map(|(_,field,ty)|(field,ty)),
             |projection| {
                 let (list, member) = match projection {
                     FieldPropertyMember::Link(list, member) => (list, member),
@@ -310,6 +321,12 @@ impl Presenter<'_> {
                             && let Some(value) = choice_value_at(&mut values[index], location)
                         {
                             value["presentation"] = json!({"kind":"empty", "caption":labels.caption("platform-presentation-empty-reference")});
+                        }
+                        return;
+                    }
+                    FieldPropertyMember::ChoiceForm(member) => {
+                        if let Some((index,_,_))=choice_form && let Some(result)=member_reference(&member,labels.caption("platform-kind-form")) {
+                            values[index]["presentation"]=result;
                         }
                         return;
                     }
