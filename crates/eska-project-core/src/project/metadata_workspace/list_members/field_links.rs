@@ -175,7 +175,7 @@ fn visit_choice_rows<'a>(fields: &'a [MetadataProperty], mut emit: impl FnMut(us
 
 /// A single named inline path is checked with linear sibling lookup, avoiding a
 /// map of every field when opening just one property card.
-fn inline_path<'a>(
+pub(super) fn inline_path<'a>(
     parsed: &'a ParsedDescriptor,
     root: &'a ParsedObject,
     parts: &[(K, &str)],

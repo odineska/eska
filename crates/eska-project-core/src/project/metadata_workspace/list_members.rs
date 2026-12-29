@@ -7,6 +7,8 @@ pub use characteristic_fields::{
 };
 mod field_links;
 mod own_fields;
+mod picture_refs;
+pub use picture_refs::supports_picture_reference;
 mod root_scalars;
 pub use field_links::{
     ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,

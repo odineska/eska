@@ -13,6 +13,7 @@ use eska_project_core::project::{
         StandardFieldMember, is_empty_fill_reference, is_enum_fill_candidate,
         is_predefined_fill_candidate, root_scalar_properties, standard_empty_profile,
         standard_link_list, supports_characteristic_fields, supports_field_links,
+        supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -92,6 +93,7 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_root_scalars(id, fields, values);
+        self.annotate_picture_reference(id, fields, values);
         self.annotate_own_fields(id, fields, values);
         self.annotate_standard_overrides(id, fields, values);
         if supports_field_links(self.owner) {
@@ -114,6 +116,33 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_picture_reference(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        if !supports_picture_reference(self.owner) {
+            return;
+        }
+        let labels = self.labels;
+        self.project
+            .picture_members(id, fields, |reference, member| {
+                let Some(value) = member
+                    .index
+                    .and_then(|index| values.get_mut(index))
+                    .and_then(|p| p["value"]["fields"].get_mut(reference))
+                else {
+                    return;
+                };
+                if let Some(result) =
+                    member_reference(&member, labels.caption("platform-kind-common-picture"))
+                {
+                    value["presentation"] = result;
+                }
+            });
     }
 
     fn annotate_root_scalars(

@@ -19,6 +19,7 @@ use eska_project_core::project::{
         is_empty_fill_candidate, is_enum_fill_candidate, is_predefined_fill_candidate,
         is_standard_empty_candidate, root_scalar_target, standard_empty_profile,
         standard_link_list, supports_characteristic_fields, supports_field_links,
+        supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -219,6 +220,25 @@ impl<'a> Presenter<'a> {
                     == eska_project_core::project::ProjectType::Configuration)
     }
 
+    fn blocked_saved_selector(
+        &self,
+        field: &MetadataProperty,
+        path: &[&PropertyKey],
+        blocked: StandardBlock,
+    ) -> bool {
+        blocked.link.is_some_and(|list| {
+            field.key.name == "DataPath" && path.iter().any(|key| key.name == list.property())
+        }) || (blocked.empty
+            && (path.is_empty() || path.len() == 2)
+            && is_standard_empty_candidate(field))
+            || (supports_picture_reference(self.owner)
+                && path.len() == 1
+                && path[0].name == "Picture"
+                && field.key.name == "Ref"
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
+    }
+
     /// Keep the original property path to distinguish reused XML names.
     fn annotate_at<'f>(
         &mut self,
@@ -230,15 +250,7 @@ impl<'a> Presenter<'a> {
         blocked_choice_array: bool,
     ) {
         let blocked_standard = self.standard_block_for(field, path, blocked_standard);
-        if blocked_standard.link.is_some_and(|list| {
-            field.key.name == "DataPath" && path.iter().any(|key| key.name == list.property())
-        }) {
-            return;
-        }
-        if blocked_standard.empty
-            && (path.is_empty() || path.len() == 2)
-            && is_standard_empty_candidate(field)
-        {
+        if self.blocked_saved_selector(field, path, blocked_standard) {
             return;
         }
         let blocked_choice_array = self.choice_array_block_for(field, path, blocked_choice_array);
