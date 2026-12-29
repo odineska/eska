@@ -90,6 +90,15 @@ pub struct ParsedDescriptor {
     pub(crate) noncanonical_ids: BTreeSet<ObjectId>,
 }
 
+impl ParsedDescriptor {
+    /// Inline objects and tolerant browsing aliases cannot establish a root reference.
+    pub(super) fn canonical_root(&self, id: &ObjectId) -> Option<&ParsedObject> {
+        self.objects
+            .first()
+            .filter(|o| o.metadata.id() == id && !self.noncanonical_ids.contains(id))
+    }
+}
+
 /// A failure is local to this descriptor, not a failed project-wide discovery.
 #[derive(Debug)]
 pub enum ParseError {
@@ -244,6 +253,64 @@ pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, P
     Ok(metadata.id().clone())
 }
 
+/// A journal needs only the canonical document root and its localized names.
+/// Validate the entire XML, including the tail after Properties. Only a nested
+/// Configuration could give a descendant the same unqualified ID as the root.
+pub(super) fn journal_document(input: &str, id: &ObjectId) -> Result<ParsedObject, ParseError> {
+    let document = parse_xml(input, MAX_DESCRIPTOR_NODES)?;
+    let node = root_object(&document)?;
+    let (metadata, properties, canonical) =
+        object_metadata(node, None).map_err(ParseError::Invalid)?;
+    let mut groups = node
+        .children()
+        .filter(|n| n.has_tag_name((MD_NAMESPACE, "ChildObjects")));
+    let children = groups.next();
+    if !canonical
+        || metadata.kind() != MetadataKind::Document
+        || metadata.id() != id
+        || groups.next().is_some()
+    {
+        return Err(ParseError::Invalid(invalid(node)));
+    }
+    if children.is_some_and(|group| {
+        group
+            .descendants()
+            .any(|n| n.has_tag_name((MD_NAMESPACE, "Configuration")))
+    }) {
+        let parsed = parse_descriptor(&document, None, PropertiesMode::Summary)?;
+        if parsed.canonical_root(id).is_none() {
+            return Err(ParseError::Invalid(invalid(node)));
+        }
+    }
+    Ok(ParsedObject {
+        metadata,
+        synonyms: object_synonyms(properties, &mut Vec::new()),
+        range: node.range(),
+        children: Vec::new(),
+        properties: None,
+    })
+}
+
+fn object_synonyms(
+    properties: Node<'_, '_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<LocalizedText> {
+    let mut synonyms = Vec::new();
+    for synonym in properties
+        .children()
+        .filter(|node| node.has_tag_name((MD_NAMESPACE, "Synonym")))
+    {
+        match values::localized(synonym) {
+            Some(texts) => synonyms.extend(texts),
+            None => diagnostics.push(Diagnostic {
+                range: synonym.range(),
+                issue: ParseIssue::UnsupportedValue,
+            }),
+        }
+    }
+    synonyms
+}
+
 fn root_object<'a, 'i>(document: &'a Document<'i>) -> Result<Node<'a, 'i>, ParseError> {
     let root = document.root_element();
     let mut children = root.children().filter(Node::is_element);
@@ -354,19 +421,7 @@ impl Parser {
                 issue: ParseIssue::DuplicateIdentity(id),
             });
         }
-        let mut synonyms = Vec::new();
-        for synonym in properties
-            .children()
-            .filter(|node| node.has_tag_name((MD_NAMESPACE, "Synonym")))
-        {
-            match values::localized(synonym) {
-                Some(texts) => synonyms.extend(texts),
-                None => self.result.diagnostics.push(Diagnostic {
-                    range: synonym.range(),
-                    issue: ParseIssue::UnsupportedValue,
-                }),
-            }
-        }
+        let synonyms = object_synonyms(properties, &mut self.result.diagnostics);
         let all = (self.mode == PropertiesMode::All).then(|| {
             properties
                 .children()

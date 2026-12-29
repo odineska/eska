@@ -9,6 +9,7 @@ use std::{
 
 mod functional_option_location;
 mod register_records;
+mod registered_documents;
 
 fn inspect(dir: &TestDir, id: &str, locale: &str, tool: bool) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_eska"));
