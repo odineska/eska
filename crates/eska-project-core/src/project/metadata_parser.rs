@@ -253,10 +253,13 @@ pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, P
     Ok(metadata.id().clone())
 }
 
-/// A journal needs only the canonical document root and its localized names.
+/// A sequence or journal needs only the canonical document root and its localized names.
 /// Validate the entire XML, including the tail after Properties. Only a nested
 /// Configuration could give a descendant the same unqualified ID as the root.
-pub(super) fn journal_document(input: &str, id: &ObjectId) -> Result<ParsedObject, ParseError> {
+pub(super) fn document_root_summary(
+    input: &str,
+    id: &ObjectId,
+) -> Result<ParsedObject, ParseError> {
     let document = parse_xml(input, MAX_DESCRIPTOR_NODES)?;
     let node = root_object(&document)?;
     let (metadata, properties, canonical) =

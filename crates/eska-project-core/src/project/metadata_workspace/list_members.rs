@@ -1,4 +1,4 @@
-//! Read Designer option, document and journal references without expanding the referenced branches.
+//! Read Designer list members without expanding the referenced branches.
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -145,7 +145,7 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
     ) {
         (K::FunctionalOption, "Object", MetadataValue::Text(raw), []) => Some(raw),
         (
-            K::Document | K::DocumentJournal,
+            K::Document | K::DocumentJournal | K::Sequence,
             "Item",
             MetadataValue::TypedText { text, key },
             [(attr, value)],
@@ -185,7 +185,7 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
         };
         let supported = match owner {
             K::Document => references::accepts("BasicRegister", &parts),
-            K::DocumentJournal => references::accepts("Document", &parts),
+            K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
             K::FunctionalOption => option_member(&parts),
             _ => false,
         };
@@ -214,7 +214,7 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
 }
 
 impl ProjectSession {
-    /// Resolve direct `Content`, `RegisterRecords` or `RegisteredDocuments` rows and the option's `Location`.
+    /// Resolve direct option members, document movements and journal or sequence documents.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
     pub fn list_members(
         &mut self,
@@ -239,7 +239,8 @@ impl ProjectSession {
         if rows.is_empty() || !self.list_owner(id) {
             return;
         }
-        let mut journal = (kind == K::DocumentJournal).then(|| self.journal_batch(id));
+        let mut documents =
+            matches!(kind, K::DocumentJournal | K::Sequence).then(|| self.document_batch(id));
         for group in rows.chunk_by(|a, b| a.parts[0].0 == b.parts[0].0) {
             let kind = group[0].parts[0].0;
             let by_owner = || group.chunk_by(|a, b| a.parts[0] == b.parts[0]);
@@ -251,11 +252,11 @@ impl ProjectSession {
                     .get(name)
                     .ok_or(MemberIssue::Missing)
                     .and_then(|id| id.as_ref().ok_or(MemberIssue::Unavailable));
-                if let (Some(batch), [row]) = (&mut journal, owners)
+                if let (Some(batch), [row]) = (&mut documents, owners)
                     && let Some(index) = row.index
                 {
                     if let Err(issue) = declared.and_then(|id| {
-                        self.journal_member(batch, index, id, |object| {
+                        self.document_member(batch, index, id, |object| {
                             row.present(Ok(&[object]), &mut emit);
                         })
                     }) {

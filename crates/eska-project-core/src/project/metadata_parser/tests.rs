@@ -326,7 +326,7 @@ fn configuration_collection_summary_preserves_selected_references() {
 }
 
 #[test]
-fn journal_documents_match_canonical_roots_without_projecting_inline_children() {
+fn document_root_summaries_match_canonical_roots_without_projecting_inline_children() {
     let id = ObjectId::from_parts(None, "document", "Order");
     let child = object("Attribute", "Date", "");
     let valid = descriptor(&object("Document", "Order", &child)).replace(
@@ -359,7 +359,7 @@ fn journal_documents_match_canonical_roots_without_projecting_inline_children() 
     ] {
         let full = parse(&xml, None, PropertiesMode::Summary).ok();
         let expected = full.as_ref().and_then(|d| d.canonical_root(&id));
-        let actual = journal_document(&xml, &id).ok();
+        let actual = document_root_summary(&xml, &id).ok();
         let fields = |o: &ParsedObject| (o.metadata.clone(), o.synonyms.clone(), o.range.clone());
         assert_eq!(actual.as_ref().map(fields), expected.map(fields), "{xml}");
         if let Some(root) = actual {

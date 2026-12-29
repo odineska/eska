@@ -211,7 +211,9 @@ EOF внутри кадра — exit 2. Broken pipe stdout — exit 1, без д
   В основной конфигурации CLI, Tools и RPC проверяют одни и те же строки.
   В расширениях инспектор сохраняет эти строки без переходов.
   Для [документов журнала](metadata-editing.md#документы-журнала)
-  ссылка находится в `RegisteredDocuments.value.fields[].presentation`.
+  ссылка находится в `RegisteredDocuments.value.fields[].presentation`,
+  для [документов последовательности](metadata-editing.md#документы-последовательности)
+  в `Documents.value.fields[].presentation`.
   У проверенной строки `metadataKind="document"`, а `target` указывает
   на сам документ основной конфигурации. Диапазон относится ко всему списку.
   Для [хранения функциональной опции](metadata-editing.md#хранение-функциональной-опции)

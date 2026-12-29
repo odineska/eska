@@ -89,6 +89,7 @@ impl Presenter<'_> {
             MetadataKind::FunctionalOption => "Content",
             MetadataKind::Document => "RegisterRecords",
             MetadataKind::DocumentJournal => "RegisteredDocuments",
+            MetadataKind::Sequence => "Documents",
             _ => return,
         };
         let list = unique_index(fields, name);

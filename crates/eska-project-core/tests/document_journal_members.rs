@@ -1,4 +1,4 @@
-//! Exact journal members stay fail-closed and never reuse stale target summaries.
+//! Exact journal and sequence members stay fail-closed and never reuse stale target summaries.
 use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, ObjectId},
     metadata_workspace::{MemberIssue, MetadataWorkspace, ProjectSession},
@@ -55,14 +55,16 @@ fn journal() -> ObjectId {
 }
 
 fn fields(session: &mut ProjectSession) -> Vec<MetadataProperty> {
+    document_rows(session, &journal(), "RegisteredDocuments")
+}
+
+fn document_rows(session: &mut ProjectSession, id: &ObjectId, name: &str) -> Vec<MetadataProperty> {
     session
-        .properties(&journal())
+        .properties(id)
         .unwrap()
         .into_iter()
         .find_map(|field| match field.property.value {
-            MetadataValue::Record(rows) if field.property.key.name == "RegisteredDocuments" => {
-                Some(rows)
-            }
+            MetadataValue::Record(rows) if field.property.key.name == name => Some(rows),
             _ => None,
         })
         .unwrap()
@@ -307,4 +309,106 @@ fn journal_reuses_only_live_summaries_without_evicting_other_descriptors() {
     assert_eq!(members(session, &rows), expected);
     assert_eq!(session.cache_stats().parses, parsed + 2);
     assert_eq!(session.cache_stats().descriptors, 0);
+}
+
+#[test]
+fn sequences_and_journal_keep_document_summaries_scoped_to_each_owner() {
+    use eska_project_core::project::metadata_workspace::CacheLimits;
+
+    let dir = fixture(
+        ITEM,
+        "<Document>Invoice</Document><Document>Receipt</Document><Sequence>First</Sequence><Sequence>Second</Sequence>",
+    );
+    fs::create_dir_all(dir.0.join("src/Sequences")).unwrap();
+    for (name, target) in [("First", "Invoice"), ("Second", "Receipt")] {
+        fs::write(
+            dir.0.join(format!("src/Sequences/{name}.xml")),
+            descriptor(
+                "Sequence",
+                name,
+                &format!(
+                    "<Documents><r:Item t:type='r:MDObjectRef'>Document.{target}</r:Item></Documents>"
+                ),
+                "",
+            ),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.0.join("src/Documents/Receipt.xml"),
+        descriptor("Document", "Receipt", "<Comment>original</Comment>", ""),
+    )
+    .unwrap();
+    let mut workspace = MetadataWorkspace::open(&dir.0, &[], false).unwrap();
+    let scope = workspace.projects()[0].scope().clone();
+    let session = workspace.project_mut(&scope).unwrap();
+    let first: ObjectId = serde_json::from_str(r#""sequence:First""#).unwrap();
+    let second: ObjectId = serde_json::from_str(r#""sequence:Second""#).unwrap();
+    let owners = [journal(), first, second];
+    // Retain the root and all owners, leaving no descriptor slot for targets.
+    session.set_cache_limits(CacheLimits {
+        descriptors: 4,
+        ..CacheLimits::default()
+    });
+    let rows = [
+        fields(session),
+        document_rows(session, &owners[1], "Documents"),
+        document_rows(session, &owners[2], "Documents"),
+    ];
+    let resolve = |session: &mut ProjectSession, index: usize| {
+        let mut result = Vec::new();
+        session.list_members(&owners[index], &rows[index], None, |member| {
+            assert_eq!(member.index, Some(0));
+            result.push(member.path.map(|path| path[0].metadata.clone()));
+        });
+        assert_eq!(result.len(), 1);
+        result.pop().unwrap()
+    };
+    let invoice = resolve(session, 0).unwrap();
+    assert_eq!(invoice.name(), "Invoice");
+    assert_eq!(resolve(session, 1).unwrap(), invoice);
+    let receipt = resolve(session, 2).unwrap();
+    assert_eq!(receipt.name(), "Receipt");
+    let warm = session.cache_stats();
+    assert_eq!(resolve(session, 2).unwrap(), receipt);
+    assert_eq!(resolve(session, 0).unwrap(), invoice);
+    assert_eq!(resolve(session, 1).unwrap(), invoice);
+    assert_eq!(session.cache_stats().parses, warm.parses);
+    assert_eq!(session.cache_stats().evictions, warm.evictions);
+
+    session
+        .changed_paths(&["Sequences/First.xml".into()])
+        .unwrap();
+    let refreshed = session.cache_stats().parses;
+    assert_eq!(resolve(session, 0).unwrap(), invoice);
+    assert_eq!(resolve(session, 2).unwrap(), receipt);
+    assert_eq!(session.cache_stats().parses, refreshed);
+    assert_eq!(resolve(session, 1).unwrap(), invoice);
+
+    // A mismatch invalidates the shared fingerprint. The next owner must
+    // revalidate the new bytes instead of using its own old row summary.
+    let file = dir.0.join("src/Documents/Invoice.xml");
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let original = fs::read_to_string(&file).unwrap();
+    let uuid = "22222222-2222-4222-8222-222222222222";
+    let changed = original.replace(invoice.uuid(), uuid);
+    assert_eq!(original.len(), changed.len());
+    fs::write(&file, changed).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(resolve(session, 0), Err(MemberIssue::Unavailable));
+    assert_eq!(resolve(session, 1).unwrap().uuid(), uuid);
+    assert_eq!(resolve(session, 0).unwrap().uuid(), uuid);
+    assert_eq!(resolve(session, 2).unwrap(), receipt);
+
+    fs::write(file, original).unwrap();
+    session
+        .changed_paths(&["Documents/Invoice.xml".into()])
+        .unwrap();
+    assert_eq!(resolve(session, 1).unwrap(), invoice);
+    assert_eq!(resolve(session, 0).unwrap(), invoice);
 }

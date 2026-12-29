@@ -1,4 +1,4 @@
-mod journal;
+mod documents;
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -44,7 +44,7 @@ struct Entry {
     mode: PropertiesMode,
     bytes: usize,
     touched: u64,
-    journal_documents: journal::Documents,
+    documents: documents::Documents,
 }
 
 #[derive(Debug, Default)]
@@ -345,7 +345,7 @@ impl ProjectSession {
                 mode,
                 bytes: input.len(),
                 touched: self.cache.clock,
-                journal_documents: journal::Documents::new(),
+                documents: documents::Documents::new(),
             },
         );
         self.cache.stats.descriptors += 1;

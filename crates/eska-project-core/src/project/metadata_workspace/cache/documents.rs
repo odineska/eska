@@ -1,5 +1,5 @@
 //! Documents can far outnumber the descriptor LRU. Keep only verified root
-//! summaries on the resident journal, never as independently navigable branches.
+//! summaries on the resident list owner, never as independently navigable branches.
 
 use super::{ProjectSession, metadata_parser};
 use crate::project::{
@@ -13,18 +13,18 @@ pub(super) type Documents = BTreeMap<usize, ([u8; 32], ParsedObject)>;
 
 /// Temporary XML buffers belong to one request, not to the session.
 #[derive(Default)]
-pub(in crate::project::metadata_workspace) struct JournalBatch {
+pub(in crate::project::metadata_workspace) struct DocumentBatch {
     owner: Option<PathBuf>,
     input: String,
     check: String,
 }
 
 impl ProjectSession {
-    pub(in crate::project::metadata_workspace) fn journal_batch(
+    pub(in crate::project::metadata_workspace) fn document_batch(
         &self,
         id: &ObjectId,
-    ) -> JournalBatch {
-        JournalBatch {
+    ) -> DocumentBatch {
+        DocumentBatch {
             owner: self
                 .source
                 .descriptor_candidates(id)
@@ -34,13 +34,13 @@ impl ProjectSession {
                         .into_iter()
                         .find(|p| self.cache.entries.contains_key(p))
                 }),
-            ..JournalBatch::default()
+            ..DocumentBatch::default()
         }
     }
 
-    pub(in crate::project::metadata_workspace) fn journal_member(
+    pub(in crate::project::metadata_workspace) fn document_member(
         &mut self,
-        batch: &mut JournalBatch,
+        batch: &mut DocumentBatch,
         index: usize,
         id: &ObjectId,
         emit: impl FnOnce(&ParsedObject),
@@ -84,7 +84,7 @@ impl ProjectSession {
                 .owner
                 .as_ref()
                 .and_then(|path| self.cache.entries.get(path))
-                .and_then(|entry| entry.journal_documents.get(&index))
+                .and_then(|entry| entry.documents.get(&index))
                 .filter(|(_, object)| object.metadata.id() == id);
             if let Some((digest, object)) = previous
                 && *digest == hash
@@ -95,7 +95,7 @@ impl ProjectSession {
         }
         self.cache.stats.parses += 1;
         self.cache.stats.last_parsed = Some(path.clone());
-        let object = metadata_parser::journal_document(&batch.input, id)
+        let object = metadata_parser::document_root_summary(&batch.input, id)
             .map_err(|_| MemberIssue::Unavailable)?;
         // Match ordinary admission: a concurrent rewrite must not publish a mixed snapshot.
         if !self
@@ -114,14 +114,14 @@ impl ProjectSession {
                 .as_ref()
                 .and_then(|p| self.cache.entries.get_mut(p))
         {
-            entry.journal_documents.insert(index, (hash, object));
+            entry.documents.insert(index, (hash, object));
         }
         Ok(())
     }
 }
 
 // The number of slots is bounded by MAX_MEMBERS. Never retain large UUIDs or
-// synonym payloads from individual documents in the journal's cache entry.
+// synonym payloads from individual documents in the owner's cache entry.
 fn compact(object: &ParsedObject) -> bool {
     object.metadata.uuid().len()
         + object.metadata.name().len()
