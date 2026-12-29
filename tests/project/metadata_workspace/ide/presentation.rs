@@ -11,6 +11,7 @@ mod common_command_group;
 mod filter_criterion_content;
 mod functional_option_location;
 mod functional_option_parameter_use;
+mod journal_column_references;
 mod register_records;
 mod registered_documents;
 

@@ -90,6 +90,7 @@ impl Presenter<'_> {
             MetadataKind::FunctionalOptionsParameter => Some("Use"),
             MetadataKind::Document => Some("RegisterRecords"),
             MetadataKind::DocumentJournal => Some("RegisteredDocuments"),
+            MetadataKind::Column => Some("References"),
             MetadataKind::Sequence => Some("Documents"),
             MetadataKind::CommonCommand => None,
             _ => return,

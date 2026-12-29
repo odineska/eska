@@ -156,6 +156,7 @@ impl<'a> Presenter<'a> {
                 ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
             || (field.key.name == "Group" && self.owner == MetadataKind::CommonCommand)
+            || (field.key.name == "References" && self.owner == MetadataKind::Column)
         {
             return;
         }

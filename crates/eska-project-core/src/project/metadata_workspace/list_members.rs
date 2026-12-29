@@ -11,8 +11,12 @@ use crate::project::{
     metadata_parser::{ParsedDescriptor, ParsedObject, PropertiesMode},
     metadata_rename::validate_name,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
+const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 // Limit descriptor fan-out independently of the XML parser's byte and node limits.
@@ -149,7 +153,8 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
             | K::DocumentJournal
             | K::Sequence
             | K::FunctionalOptionsParameter
-            | K::FilterCriterion,
+            | K::FilterCriterion
+            | K::Column,
             "Item",
             MetadataValue::TypedText { text, key },
             [(attr, value)],
@@ -178,6 +183,39 @@ fn member_parts(raw: &str) -> Option<Vec<(K, &str)>> {
         .then_some(parts)
 }
 
+/// The complete registered-document list is needed to prove column membership.
+fn registered_documents(root: &ParsedObject) -> Option<HashSet<&str>> {
+    let fields = root.properties.as_ref()?;
+    let mut matching = fields.iter().filter(|field| {
+        field.property.key.namespace.as_deref() == Some(MD)
+            && field.property.key.name == "RegisteredDocuments"
+    });
+    let field = &matching.next()?.property;
+    if matching.next().is_some() || !field.qualifiers.is_empty() {
+        return None;
+    }
+    let MetadataValue::Record(items) = &field.value else {
+        return None;
+    };
+    if items.len() > MAX_MEMBERS {
+        return None;
+    }
+    let mut registered = HashSet::with_capacity(items.len());
+    let mut folded = HashSet::with_capacity(items.len());
+    for item in items {
+        let raw = member_text(K::DocumentJournal, item)?;
+        let name = raw.strip_prefix("Document.")?;
+        if raw.len() > MAX_MEMBER_PATH_BYTES
+            || validate_name(name).is_err()
+            || !folded.insert(collision_key(name))
+        {
+            return None;
+        }
+        registered.insert(name);
+    }
+    Some(registered)
+}
+
 fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -> Vec<Row<'a>> {
     let mut unique = HashMap::new();
     for (index, field) in fields.iter().enumerate() {
@@ -190,6 +228,7 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
         let supported = match owner {
             K::Document => references::accepts("BasicRegister", &parts),
             K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
+            K::Column => references::accepts("DocumentAttribute", &parts),
             K::FunctionalOption => option_member(&parts),
             K::FilterCriterion => match parts.as_slice() {
                 [(root, _), (K::Attribute, _)] => {
@@ -208,8 +247,10 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
         if !supported {
             continue;
         }
+        // One attribute per document type in a journal column, not one per path.
+        let key = if owner == K::Column { parts[0].1 } else { raw };
         unique
-            .entry(collision_key(raw))
+            .entry(collision_key(key))
             .and_modify(|row| *row = None)
             .or_insert(Some(Row {
                 index: Some(index),
@@ -233,7 +274,7 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
 }
 
 impl ProjectSession {
-    /// Resolve verified lists and scalar selectors of configuration root objects.
+    /// Resolve verified root selectors and document journal column references.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
     pub fn list_members(
         &mut self,
@@ -254,8 +295,15 @@ impl ProjectSession {
             fields
         };
         let kind = owner.kind;
-        let rows = rows(kind, fields, scalar);
-        if rows.is_empty() || !self.list_owner(id) {
+        let mut rows = rows(kind, fields, scalar);
+        if rows.is_empty() {
+            return;
+        }
+        if kind == K::Column {
+            if !self.journal_column_rows(id, &mut rows) || rows.is_empty() {
+                return;
+            }
+        } else if self.list_owner(id).is_none() {
             return;
         }
         let mut documents =
@@ -288,10 +336,8 @@ impl ProjectSession {
         }
     }
 
-    fn list_owner(&mut self, id: &ObjectId) -> bool {
-        let Ok(owner) = self.object(id) else {
-            return false;
-        };
+    fn list_owner(&mut self, id: &ObjectId) -> Option<Arc<ParsedDescriptor>> {
+        let owner = self.object(id).ok()?;
         if owner.parent.is_some()
             || validate_name(&owner.name).is_err()
             || self.noncanonical_root_ids.contains(self.source.root().id())
@@ -300,13 +346,61 @@ impl ProjectSession {
                 .get(owner.name.as_str())
                 != Some(&Some(id.clone()))
         {
-            return false;
+            return None;
         }
         let root = self.source.root().id().clone();
-        self.verify_source(&root).is_ok()
-            && self
-                .load(id, PropertiesMode::All)
-                .is_ok_and(|parsed| parsed.canonical_root(id).is_some())
+        self.verify_source(&root).ok()?;
+        let parsed = self.load(id, PropertiesMode::All).ok()?;
+        parsed.canonical_root(id)?;
+        Some(parsed)
+    }
+
+    /// A column may name only an attribute of a document registered in its own journal.
+    /// Do not allow other inline objects to bypass root-owner admission.
+    fn journal_column_rows(&mut self, id: &ObjectId, rows: &mut Vec<Row<'_>>) -> bool {
+        let Some((parent, name)) = self
+            .object(id)
+            .ok()
+            .and_then(|owner| Some((owner.parent.clone()?, owner.name.clone())))
+        else {
+            return false;
+        };
+        if validate_name(&name).is_err()
+            || !self
+                .object(&parent)
+                .is_ok_and(|owner| owner.kind == K::DocumentJournal)
+        {
+            return false;
+        }
+        let Some(parsed) = self.list_owner(&parent) else {
+            return false;
+        };
+        if self.verify_source(&parent).is_err() {
+            return false;
+        }
+        let Some(root) = parsed.canonical_root(&parent) else {
+            return false;
+        };
+        let mut matches = parsed.objects.iter().filter(|object| {
+            let meta = &object.metadata;
+            meta.kind() == K::Column
+                && meta.parent() == Some(&parent)
+                && crate::project::metadata_rename::same_name(meta.name(), &name)
+        });
+        if !matches
+            .next()
+            .is_some_and(|object| object.metadata.id() == id && object.metadata.name() == name)
+            || matches.next().is_some()
+            || parsed.noncanonical_ids.contains(id)
+            || root.children.iter().filter(|child| *child == id).count() != 1
+        {
+            return false;
+        }
+        let Some(registered) = registered_documents(root) else {
+            return false;
+        };
+        rows.retain(|row| registered.contains(row.parts[0].1));
+        true
     }
 
     /// Check only the referenced root collections. Fold names to detect collisions,
