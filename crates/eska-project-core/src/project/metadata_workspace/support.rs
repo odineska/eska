@@ -224,7 +224,7 @@ impl ProjectSession {
             if !cache.visited.insert(id.clone()) {
                 continue;
             }
-            let parsed = self.cached_support_descriptor(&id).map_or_else(
+            let parsed = self.cached_descriptor_summary(&id).map_or_else(
                 || metadata_parser::load(&self.source, &id, PropertiesMode::Summary),
                 |parsed| Ok((*parsed).clone()),
             );

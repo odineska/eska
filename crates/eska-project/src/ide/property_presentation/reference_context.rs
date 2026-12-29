@@ -20,7 +20,6 @@ pub(super) fn is_reference(owner: MetadataKind, key: &PropertyKey, path: &[&Prop
     match (root.name.as_str(), key.name.as_str()) {
         ("Picture", "Ref") | ("InputByString" | "DataLockFields", "Field") => path.len() == 1,
         ("Content", "Metadata" | "ConditionalSeparation") => owner == MetadataKind::CommonAttribute,
-        ("Content", "Object") => owner == MetadataKind::FunctionalOption,
         ("LinkByType" | "ChoiceParameterLinks" | "StandardAttributes", "DataPath") => {
             path.last().is_some_and(|parent| {
                 key_is(parent, READABLE, "Link")
