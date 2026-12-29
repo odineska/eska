@@ -1,11 +1,9 @@
 //! Document register links must agree across both inspection commands and the IDE.
-use super::{Client, TestDir, Value, context, descriptor, json, property, read_sheet};
-use crate::backend::project::metadata_edit::snapshot;
-use std::{
-    fs,
-    io::Write,
-    process::{Command, Stdio},
+use super::{
+    Client, TestDir, assert_raw, context, descriptor, inspect, json, property, read_sheet,
 };
+use crate::backend::project::metadata_edit::snapshot;
+use std::fs;
 
 const ID: &str = "document:Sale";
 const STOCK: &str = "<r:Item t:type='r:MDObjectRef'>AccumulationRegister.Stock</r:Item>";
@@ -47,31 +45,6 @@ fn sample(properties: &str, extra: &str) -> TestDir {
     dir
 }
 
-fn inspect(dir: &TestDir, locale: &str, tool: bool) -> Value {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_eska"));
-    cmd.current_dir(&dir.0).args(["--lang", locale]);
-    let output = if tool {
-        let mut child = cmd
-            .args(["tools", "call", "metadata.inspect"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        write!(child.stdin.take().unwrap(), "{}", json!({"objectId":ID})).unwrap();
-        child.wait_with_output().unwrap()
-    } else {
-        cmd.args(["metadata", "inspect", "--object", ID])
-            .output()
-            .unwrap()
-    };
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
-    let mut reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(reply["schema_version"], 1);
-    reply["result"].take()
-}
-
 #[test]
 fn exact_rows_editor_and_reveal_in_both_locales() {
     let records = format!("<RegisterRecords xmlns:a='http://v8.1c.ru/8.3/xcf/readable'>
@@ -81,8 +54,8 @@ fn exact_rows_editor_and_reveal_in_both_locales() {
     let before = super::super::bytes(&dir.0);
     let mut previous = None;
     for locale in ["ru-RU", "en-US"] {
-        let result = inspect(&dir, locale, false);
-        assert_eq!(inspect(&dir, locale, true), result);
+        let result = inspect(&dir, ID, locale, false);
+        assert_eq!(inspect(&dir, ID, locale, true), result);
         if let Some(previous) = previous {
             assert_eq!(previous, result);
         }
@@ -180,15 +153,6 @@ fn malformed_or_repeated_rows_cannot_fall_back_to_generic_typed_references() {
     }
 }
 
-fn assert_raw(field: &Value) {
-    assert!(field.get("presentation").is_none(), "{field}");
-    if let Some(children) = field["value"]["fields"].as_array() {
-        for child in children {
-            assert_raw(child);
-        }
-    }
-}
-
 #[test]
 fn register_records_require_a_configuration_document_and_preserve_sequence_links() {
     let records = format!("<RegisterRecords>{STOCK}</RegisterRecords>");
@@ -214,13 +178,7 @@ fn register_records_require_a_configuration_document_and_preserve_sequence_links
         "accumulation-register:Stock"
     );
 
-    fs::write(dir.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
-    let config = src.join("Configuration.xml");
-    let xml = fs::read_to_string(&config).unwrap().replace(
-        "</Properties>",
-        "<ConfigurationExtensionPurpose>Patch</ConfigurationExtensionPurpose></Properties>",
-    );
-    fs::write(config, xml).unwrap();
+    super::make_extension(&dir);
     assert_raw(property(&read_sheet(&dir, ID), "RegisterRecords"));
 }
 

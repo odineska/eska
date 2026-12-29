@@ -1,10 +1,10 @@
-//! Read Designer option members and document registers without expanding the referenced branches.
+//! Read Designer option references and document registers without expanding the referenced branches.
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     ProjectType,
     configurator::ConfiguratorSchema,
-    metadata_edit::{reference_lists, reference_parts},
+    metadata_edit::{reference_parts, references},
     metadata_model::{
         CollectionKind, MetadataKind as K, MetadataProperty, MetadataValue, NodeId, ObjectId,
     },
@@ -26,17 +26,17 @@ pub enum MemberIssue {
     Unavailable,
 }
 
-/// Borrow the verified chain while its descriptor is resident. The index always
-/// refers to the original XML row, even when siblings are resolved together.
+/// Borrow the verified chain while its descriptor is resident.
 pub struct ListMember<'a> {
-    pub index: usize,
+    /// Original XML row, or None for the option's scalar Location.
+    pub index: Option<usize>,
     pub kind: K,
     pub name: &'a str,
     pub path: Result<&'a [&'a ParsedObject], MemberIssue>,
 }
 
 struct Row<'a> {
-    index: usize,
+    index: Option<usize>,
     parts: Vec<(K, &'a str)>,
 }
 
@@ -158,61 +158,78 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
     }
 }
 
-fn rows(owner: K, fields: &[MetadataProperty]) -> Vec<Row<'_>> {
+fn member_parts(raw: &str) -> Option<Vec<(K, &str)>> {
+    if raw.len() > MAX_MEMBER_PATH_BYTES || raw.matches('.').count() >= 2 * MAX_MEMBER_DEPTH {
+        return None;
+    }
+    let parts = reference_parts(raw)?;
+    parts
+        .iter()
+        .zip(raw.split('.').step_by(2))
+        .all(|((kind, name), tag)| kind.designer_tag() == tag && validate_name(name).is_ok())
+        .then_some(parts)
+}
+
+fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>) -> Vec<Row<'a>> {
     let mut unique = HashMap::new();
     for (index, field) in fields.iter().enumerate() {
         let Some(raw) = member_text(owner, field) else {
             continue;
         };
-        if raw.len() > MAX_MEMBER_PATH_BYTES || raw.matches('.').count() >= 2 * MAX_MEMBER_DEPTH {
-            continue;
-        }
-        let Some(parts) = reference_parts(raw) else {
+        let Some(parts) = member_parts(raw) else {
             continue;
         };
         let supported = match owner {
-            K::Document => reference_lists::accepts("BasicRegister", &parts),
+            K::Document => references::accepts("BasicRegister", &parts),
             K::FunctionalOption => option_member(&parts),
             _ => false,
         };
-        if !supported
-            || parts
-                .iter()
-                .zip(raw.split('.').step_by(2))
-                .any(|((kind, name), tag)| {
-                    kind.designer_tag() != tag || validate_name(name).is_err()
-                })
-        {
+        if !supported {
             continue;
         }
         unique
             .entry(collision_key(raw))
             .and_modify(|row| *row = None)
-            .or_insert(Some(Row { index, parts }));
+            .or_insert(Some(Row {
+                index: Some(index),
+                parts,
+            }));
     }
     let mut rows = unique.into_values().flatten().collect::<Vec<_>>();
+    // Location and Content are independent, even when they name the same object.
+    // Group them only after checking duplicates, to read each descriptor once.
+    if owner == K::FunctionalOption
+        && let Some(parts) = location.and_then(member_parts)
+        && references::accepts("FunctionalOptionLocation", &parts)
+    {
+        rows.push(Row { index: None, parts });
+    }
     rows.sort_unstable_by(|a, b| a.parts.cmp(&b.parts));
     rows
 }
 
 impl ProjectSession {
-    /// Resolve a direct `Content` or `RegisterRecords` list from the selected configuration.
+    /// Resolve a direct `Content` or `RegisterRecords` list and the option's direct `Location`.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
     pub fn list_members(
         &mut self,
         id: &ObjectId,
         fields: &[MetadataProperty],
+        location: Option<&str>,
         mut emit: impl FnMut(ListMember<'_>),
     ) {
-        if fields.len() > MAX_MEMBERS
-            || self.project().configuration().project_type() != ProjectType::Configuration
-        {
+        if self.project().configuration().project_type() != ProjectType::Configuration {
             return;
         }
         let Ok(owner) = self.object(id) else {
             return;
         };
-        let rows = rows(owner.kind, fields);
+        let fields = if fields.len() > MAX_MEMBERS {
+            &[]
+        } else {
+            fields
+        };
+        let rows = rows(owner.kind, fields, location);
         if rows.is_empty() || !self.list_owner(id) {
             return;
         }
@@ -388,9 +405,29 @@ impl ProjectSession {
         path: &mut Vec<&'a ParsedObject>,
         emit: &mut impl FnMut(ListMember<'_>),
     ) {
+        // A scalar selector needs all spelling collisions, but no index of
+        // unrelated siblings. Reuse the same folded key as the batch lookup.
+        let single = match rows {
+            [row] if row.parts.len() == 2 => {
+                let (kind, name) = row.parts[1];
+                Some((kind, collision_key(name)))
+            }
+            _ => None,
+        };
+        let mut folded = String::new();
         let mut children = HashMap::new();
         for object in parsed.objects.iter().skip(1) {
             let meta = &object.metadata;
+            if let Some((kind, wanted)) = &single {
+                if meta.kind() != *kind || meta.parent() != Some(path[0].metadata.id()) {
+                    continue;
+                }
+                folded.clear();
+                append_key(&mut folded, meta.name());
+                if &folded != wanted {
+                    continue;
+                }
+            }
             children
                 .entry((meta.parent(), meta.kind(), collision_key(meta.name())))
                 .and_modify(|value| *value = None)
@@ -421,6 +458,41 @@ impl ProjectSession {
                 Ok(())
             });
             row.present(resolved.map(|()| path.as_slice()), emit);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{K, rows};
+
+    #[test]
+    fn functional_option_location_accepts_exact_editor_paths_only() {
+        for raw in [
+            "Constant.Enabled",
+            "Catalog.Settings.Attribute.Active",
+            "InformationRegister.Settings.Resource.Active",
+            "InformationRegister.Settings.Attribute.Active",
+        ] {
+            let candidates = rows(K::FunctionalOption, &[], Some(raw));
+            assert_eq!(candidates.len(), 1, "{raw}");
+            assert_eq!(candidates[0].index, None);
+            assert!(rows(K::Document, &[], Some(raw)).is_empty());
+        }
+        for raw in [
+            "Catalog.Settings",
+            "Catalog.Settings.TabularSection.Items.Attribute.Active",
+            "InformationRegister.Settings.Dimension.Active",
+            "Document.Order.Attribute.Active",
+            "Constant.Enabled/Other",
+            "Constant. Enabled",
+            "Constant.123",
+            "Constant..Enabled",
+        ] {
+            assert!(
+                rows(K::FunctionalOption, &[], Some(raw)).is_empty(),
+                "{raw}"
+            );
         }
     }
 }

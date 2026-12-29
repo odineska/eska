@@ -143,9 +143,11 @@ impl<'a> Presenter<'a> {
         path: &mut Vec<&'f PropertyKey>,
         declaration: Option<PropertyView>,
     ) {
-        // A typed child must not bypass list validation, even under a malformed
+        // A typed child must not bypass selector validation, even under a malformed
         // wrapper. Sequences have their own RegisterRecords selector.
-        if (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)
+        if (field.key.name == "Location"
+            && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))
+            || (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)
             || (field.key.name == "Content" && self.owner == MetadataKind::FunctionalOption)
         {
             return;

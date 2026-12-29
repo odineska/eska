@@ -130,7 +130,6 @@ fn top_level(owner: MetadataKind, name: &str) -> bool {
             )
             | (K::AddressingAttribute, "AddressingDimension")
             | (K::BusinessProcess, "Task")
-            | (K::FunctionalOption, "Location")
             | (K::Report, "SettingsStorage" | "VariantsStorage")
             | (K::Command | K::CommonCommand, "Group")
     )

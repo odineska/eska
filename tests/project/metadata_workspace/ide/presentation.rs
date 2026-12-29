@@ -1,9 +1,58 @@
 //! End-to-end reference/type presentation through an independent stdio client.
 
 use super::{Client, TestDir, Value, context, fixture, json};
-use std::fs;
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+};
 
+mod functional_option_location;
 mod register_records;
+
+fn inspect(dir: &TestDir, id: &str, locale: &str, tool: bool) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_eska"));
+    cmd.current_dir(&dir.0).args(["--lang", locale]);
+    let output = if tool {
+        let mut child = cmd
+            .args(["tools", "call", "metadata.inspect"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{}", json!({"objectId":id})).unwrap();
+        child.wait_with_output().unwrap()
+    } else {
+        cmd.args(["metadata", "inspect", "--object", id])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    let mut reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["schema_version"], 1);
+    reply["result"].take()
+}
+
+fn make_extension(dir: &TestDir) {
+    fs::write(dir.0.join("eska.toml"), "[project]\ntype='extension'\n").unwrap();
+    let config = dir.0.join("src/Configuration.xml");
+    let xml = fs::read_to_string(&config).unwrap().replace(
+        "</Properties>",
+        "<ConfigurationExtensionPurpose>Patch</ConfigurationExtensionPurpose></Properties>",
+    );
+    fs::write(config, xml).unwrap();
+}
+
+fn assert_raw(field: &Value) {
+    assert!(field.get("presentation").is_none(), "{field}");
+    if let Some(children) = field["value"]["fields"].as_array() {
+        for child in children {
+            assert_raw(child);
+        }
+    }
+}
 
 /// Find an original property by its XML identity, retaining all source fields for assertions.
 fn property<'a>(value: &'a Value, name: &str) -> &'a Value {

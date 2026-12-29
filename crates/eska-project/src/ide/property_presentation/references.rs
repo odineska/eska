@@ -90,17 +90,36 @@ impl Presenter<'_> {
             MetadataKind::Document => "RegisterRecords",
             _ => return,
         };
-        let Some(index) = unique_index(fields, name) else {
-            return;
+        let list = unique_index(fields, name);
+        let rows = list
+            .and_then(|i| plain_record(&fields[i].property))
+            .unwrap_or_default();
+        let location = if self.owner == MetadataKind::FunctionalOption {
+            unique_index(fields, "Location")
+        } else {
+            None
         };
-        let Some(rows) = plain_record(&fields[index].property) else {
+        let raw = location.and_then(|i| {
+            let field = &fields[i].property;
+            match &field.value {
+                MetadataValue::Text(raw) if field.qualifiers.is_empty() => Some(raw.as_str()),
+                _ => None,
+            }
+        });
+        if let (Some(index), Some("")) = (location, raw) {
+            values[index]["presentation"] =
+                json!({"kind":"empty", "caption": self.caption("platform-presentation-unset")});
+        }
+        if rows.is_empty() && raw.is_none_or(str::is_empty) {
             return;
-        };
-        let Some(children) = values[index]["value"]["fields"].as_array_mut() else {
-            return;
-        };
+        }
         let labels = self.labels;
-        self.project.list_members(id, rows, |member| {
+        self.project.list_members(id, rows, raw, |member| {
+            let field = match member.index {
+                Some(index) => list.and_then(|i| values[i]["value"]["fields"].get_mut(index)),
+                None => location.map(|i| &mut values[i]),
+            };
+            let Some(field) = field else { return };
             let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str(),
                 "category":labels.caption(&format!("platform-kind-{}", member.kind.as_str()))});
             match member.path {
@@ -121,7 +140,7 @@ impl Presenter<'_> {
                 }
                 Ok([]) => return,
             }
-            children[member.index]["presentation"] = result;
+            field["presentation"] = result;
         });
     }
 
