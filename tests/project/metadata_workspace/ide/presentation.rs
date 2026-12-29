@@ -9,6 +9,7 @@ use std::{
 
 mod based_on;
 mod catalog_owners;
+mod characteristic_fields;
 mod common_attribute_content;
 mod common_command_group;
 mod data_lock_fields;

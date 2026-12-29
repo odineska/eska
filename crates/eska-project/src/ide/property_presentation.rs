@@ -13,7 +13,9 @@ use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser::LocatedProperty,
-    metadata_workspace::{OwnFieldList, ProjectSession},
+    metadata_workspace::{
+        OwnFieldList, ProjectSession, is_characteristic_field, supports_characteristic_fields,
+    },
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -158,6 +160,11 @@ impl<'a> Presenter<'a> {
                         | MetadataKind::Subsystem
                 ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
+            || (supports_characteristic_fields(self.owner)
+                && ((field.key.name == "Characteristics"
+                    && !matches!(field.value, MetadataValue::Record(_)))
+                    || (is_characteristic_field(&field.key.name)
+                        && path.iter().any(|key| key.name == "Characteristics"))))
             || (self.owner == MetadataKind::Catalog && field.key.name == "Owners")
             || OwnFieldList::InputByString.matches_property(self.owner, &field.key.name)
             || OwnFieldList::DataLockFields.matches_property(self.owner, &field.key.name)

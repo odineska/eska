@@ -9,6 +9,7 @@ use eska_project_core::project::{
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
         FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember,
+        supports_characteristic_fields,
     },
 };
 use serde_json::{Value, json};
@@ -88,6 +89,9 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_own_fields(id, fields, values);
+        if supports_characteristic_fields(self.owner) {
+            self.annotate_characteristic_fields(id, fields, values);
+        }
         if self.owner == MetadataKind::Catalog {
             self.annotate_catalog_owners(id, fields, values);
         }
@@ -102,6 +106,48 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_characteristic_fields(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "Characteristics") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let labels = self.labels;
+        self.project.characteristic_fields(id, rows, |link| {
+            let Some(row) = values[index]["value"]["fields"]
+                .get_mut(link.row)
+                .and_then(|r| r["value"]["fields"].get_mut(link.group))
+                .and_then(|g| g["value"]["fields"].get_mut(link.field))
+            else {
+                return;
+            };
+            let category = labels.caption(&format!("platform-kind-{}", link.member.kind.as_str()));
+            let Some(mut result) = member_reference(&link.member, category) else {
+                return;
+            };
+            if let Some(name) = link.standard {
+                let Some(caption) =
+                    super::reference_values::standard_attribute_caption(labels, name)
+                else {
+                    return;
+                };
+                result = super::reference_values::standard_attribute_presentation(
+                    labels,
+                    result,
+                    link.member.name,
+                    caption,
+                );
+            }
+            row["presentation"] = result;
+        });
     }
 
     fn annotate_catalog_owners(

@@ -1,6 +1,10 @@
 //! Read Designer list members without expanding the referenced branches.
 
 mod catalog_owners;
+mod characteristic_fields;
+pub use characteristic_fields::{
+    CharacteristicField, is_characteristic_field, supports_characteristic_fields,
+};
 mod own_fields;
 pub use own_fields::{OwnFieldList, OwnFieldMember};
 

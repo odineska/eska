@@ -86,7 +86,7 @@ fn standard_field(list: OwnFieldList, kind: K, name: &str) -> bool {
     }
 }
 
-fn scalar<'a>(root: &'a ParsedObject, name: &str) -> Result<Option<&'a str>, ()> {
+pub(super) fn scalar<'a>(root: &'a ParsedObject, name: &str) -> Result<Option<&'a str>, ()> {
     let mut fields =
         root.properties.as_deref().ok_or(())?.iter().filter(|p| {
             p.property.key.namespace.as_deref() == Some(MD) && p.property.key.name == name
