@@ -10,7 +10,7 @@ use crate::project::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-const SELECTORS: [&str; 16] = [
+const SELECTORS: [&str; 20] = [
     "DefaultObjectForm",
     "DefaultListForm",
     "DefaultChoiceForm",
@@ -19,6 +19,10 @@ const SELECTORS: [&str; 16] = [
     "DefaultRecordForm",
     "DefaultForm",
     "DefaultSettingsForm",
+    "DefaultVariantForm",
+    "DefaultReportForm",
+    "DefaultReportVariantForm",
+    "DefaultReportSettingsForm",
     "DefaultSaveForm",
     "DefaultLoadForm",
     "AuxiliaryObjectForm",
@@ -71,10 +75,13 @@ impl<'a> FormSelectors<'a> {
             })
     }
 
-    /// Defer the existing non-local IDE lookup until duplicate keys are known.
-    pub fn nonlocal_indices(&self, owner: MetadataKind) -> impl Iterator<Item = usize> {
-        self.candidates().filter_map(move |(key, index, raw)| {
-            let allowed = match (owner, key) {
+    /// Only observed non-local selector families are admitted.
+    pub(in crate::project::metadata_workspace) fn nonlocal_candidates(
+        &self,
+        owner: MetadataKind,
+    ) -> impl Iterator<Item = (&'static str, usize, &'a str)> {
+        self.candidates()
+            .filter(move |(key, _, raw)| match (owner, *key) {
                 (MetadataKind::Document, "DefaultChoiceForm") => raw
                     .strip_prefix("DocumentJournal.")
                     .and_then(|s| s.split_once(".Form."))
@@ -82,14 +89,20 @@ impl<'a> FormSelectors<'a> {
                         validate_name(journal).is_ok() && validate_name(form).is_ok()
                     }),
                 (MetadataKind::Configuration, _)
-                | (MetadataKind::Report, "DefaultForm" | "DefaultSettingsForm")
+                | (
+                    MetadataKind::Report,
+                    "DefaultForm" | "DefaultSettingsForm" | "DefaultVariantForm",
+                )
                 | (MetadataKind::Constant | MetadataKind::DataProcessor, "DefaultForm") => raw
                     .strip_prefix("CommonForm.")
                     .is_some_and(|s| validate_name(s).is_ok()),
                 _ => false,
-            };
-            allowed.then_some(index)
-        })
+            })
+    }
+
+    /// Original indices of non-local selectors in the inspected sheet.
+    pub fn nonlocal_indices(&self, owner: MetadataKind) -> impl Iterator<Item = usize> {
+        self.nonlocal_candidates(owner).map(|(_, index, _)| index)
     }
 
     /// Resolve each distinct name once, including missing and unavailable targets.

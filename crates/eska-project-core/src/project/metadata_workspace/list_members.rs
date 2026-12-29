@@ -9,6 +9,7 @@ mod field_links;
 mod own_fields;
 mod saved_selectors;
 pub use saved_selectors::{SavedSelector, supports_command_group, supports_picture_reference};
+mod form_members;
 mod root_scalars;
 pub use field_links::{
     ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,

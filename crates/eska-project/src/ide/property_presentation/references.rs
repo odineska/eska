@@ -65,6 +65,16 @@ impl Presenter<'_> {
         forms: &FormSelectors<'_>,
         values: &mut [Value],
     ) {
+        let labels = self.labels;
+        self.project.nonlocal_form_members(id, forms, |member| {
+            let Some(field) = member.index.and_then(|i| values.get_mut(i)) else {
+                return;
+            };
+            let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
+            if let Some(result) = member_reference(&member, category) {
+                field["presentation"] = result;
+            }
+        });
         let forms = forms.resolve(self.project, id);
         if forms.is_empty() {
             return;

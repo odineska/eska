@@ -212,11 +212,6 @@ pub fn properties(
         })
         .collect();
     if configuration {
-        if matches!(view, PropertyView::Ide) {
-            for index in forms.nonlocal_indices(owner) {
-                presenter.annotate(&fields[index].property, &mut values[index], None);
-            }
-        }
         presenter.annotate_forms(id, &forms, &mut values);
         presenter.annotate_members(id, fields, &mut values);
     }

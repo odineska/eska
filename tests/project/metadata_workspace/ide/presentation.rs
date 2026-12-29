@@ -27,6 +27,7 @@ mod functional_option_parameter_use;
 mod inline_command_group;
 mod input_by_string;
 mod journal_column_references;
+mod nonlocal_form_selectors;
 mod picture_reference;
 mod predefined_fill_navigation;
 mod register_records;
@@ -653,7 +654,7 @@ fn process_owned_form_selectors_require_canonical_declarations_and_descriptors()
 }
 
 #[test]
-fn process_owned_form_selectors_distinguish_report_aliases_and_keep_common_forms() {
+fn process_owned_form_selectors_distinguish_report_aliases_and_verify_common_forms() {
     let directory = owned_form_fixture();
     let source = directory.0.join("src");
     fs::create_dir_all(source.join("Reports/Probe/Forms")).unwrap();
@@ -700,10 +701,14 @@ fn process_owned_form_selectors_distinguish_report_aliases_and_keep_common_forms
         } else {
             assert!(view.get("target").is_none());
         }
-        assert_eq!(
-            property(&result, "DefaultSettingsForm")["presentation"]["target"],
-            "common-form:Main"
-        );
+        let common = &property(&result, "DefaultSettingsForm")["presentation"];
+        // The common-form selector is independent of the local selector, but
+        // neither may navigate from a noncanonical report source.
+        if root == "Report" && tag == "Report" {
+            assert_eq!(common["target"], "common-form:Main");
+        } else {
+            assert!(common.get("target").is_none());
+        }
     }
 }
 

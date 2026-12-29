@@ -284,7 +284,7 @@ impl ProjectSession {
             && object.metadata.kind() == K::Attribute
             && choice_form::matches_saved(object, field, ty)
         {
-            self.resolve_choice_form(&parts, |member| {
+            self.resolve_named_form_member(&parts, None, |member| {
                 emit(FieldPropertyMember::ChoiceForm(member));
             });
         }
