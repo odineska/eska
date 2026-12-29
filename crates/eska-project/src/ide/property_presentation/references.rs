@@ -8,10 +8,11 @@ use eska_project_core::project::{
     },
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
-        FieldLinkList, FieldPropertyMember, FormSelectors, ListMember, MemberIssue, ObjectSummary,
-        OwnFieldList, OwnFieldMember, StandardFieldLink, is_empty_fill_reference,
-        is_enum_fill_candidate, is_predefined_fill_candidate, root_scalar_properties,
-        standard_link_list, supports_characteristic_fields, supports_field_links,
+        FieldLinkList, FieldLinkMember, FieldPropertyMember, FormSelectors, ListMember,
+        MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, StandardFieldLink,
+        is_empty_fill_reference, is_enum_fill_candidate, is_predefined_fill_candidate,
+        root_scalar_properties, standard_link_list, supports_characteristic_fields,
+        supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -223,7 +224,11 @@ impl Presenter<'_> {
         let fill = fill.filter(|(_, field)| {
             is_enum_fill_candidate(field) || is_predefined_fill_candidate(field)
         });
-        if link.is_none() && choice.is_none() && fill.is_none() {
+        let choice_values = unique_index(fields, "ChoiceParameters").and_then(|index| {
+            let rows = plain_record(&fields[index].property)?;
+            (!rows.is_empty()).then_some((index, rows))
+        });
+        if link.is_none() && choice.is_none() && fill.is_none() && choice_values.is_none() {
             return;
         }
         let lists = [
@@ -238,9 +243,30 @@ impl Presenter<'_> {
             id,
             &lists,
             fill.map(|(_, field)| field),
+            choice_values.map_or(&[][..], |(_, rows)| rows),
             |projection| {
                 let (list, member) = match projection {
                     FieldPropertyMember::Link(list, member) => (list, member),
+                    FieldPropertyMember::ChoiceValue(member) => {
+                        let Some((index, _)) = choice_values else {
+                            return;
+                        };
+                        let Some(row) = member
+                            .index
+                            .and_then(|i| values[index]["value"]["fields"].get_mut(i))
+                        else {
+                            return;
+                        };
+                        let Some(value) = row["value"]["fields"].get_mut(0) else {
+                            return;
+                        };
+                        if let Some(result) =
+                            member_reference(&member, labels.caption("platform-kind-enum-value"))
+                        {
+                            value["presentation"] = result;
+                        }
+                        return;
+                    }
                     FieldPropertyMember::SavedFill(member) => {
                         if let Some((index, _)) = fill {
                             let key = match member.kind {
@@ -262,40 +288,7 @@ impl Presenter<'_> {
                 }) else {
                     return;
                 };
-                let Some(field_index) = member.member.index else {
-                    return;
-                };
-                let Some(row) = values[index]["value"]["fields"].get_mut(field_index) else {
-                    return;
-                };
-                let row = match list {
-                    FieldLinkList::Type => row,
-                    FieldLinkList::ChoiceParameters => {
-                        let Some(field) = row["value"]["fields"].get_mut(1) else {
-                            return;
-                        };
-                        field
-                    }
-                };
-                let category =
-                    labels.caption(&format!("platform-kind-{}", member.member.kind.as_str()));
-                let Some(mut result) = member_reference(&member.member, category) else {
-                    return;
-                };
-                if let Some(name) = member.standard {
-                    let Some(caption) =
-                        super::reference_values::standard_attribute_caption(labels, name)
-                    else {
-                        return;
-                    };
-                    result = super::reference_values::standard_attribute_presentation(
-                        labels,
-                        result,
-                        member.member.name,
-                        caption,
-                    );
-                }
-                row["presentation"] = result;
+                apply_field_link(labels, &mut values[index], list, &member);
             },
         );
     }
@@ -627,13 +620,24 @@ fn localized_name<'a>(name: &'a str, synonyms: &'a [LocalizedText], language: &s
 }
 
 fn apply_standard_link(labels: &super::Labels, property: &mut Value, link: &StandardFieldLink<'_>) {
-    let Some(index) = link.link.member.index else {
+    if link.link.standard.is_some() {
+        apply_field_link(labels, property, link.list, &link.link);
+    }
+}
+
+fn apply_field_link(
+    labels: &super::Labels,
+    property: &mut Value,
+    list: FieldLinkList,
+    member: &FieldLinkMember<'_>,
+) {
+    let Some(index) = member.member.index else {
         return;
     };
     let Some(row) = property["value"]["fields"].get_mut(index) else {
         return;
     };
-    let data = match link.list {
+    let data = match list {
         FieldLinkList::Type => row,
         FieldLinkList::ChoiceParameters => {
             let Some(data) = row["value"]["fields"].get_mut(1) else {
@@ -642,20 +646,21 @@ fn apply_standard_link(labels: &super::Labels, property: &mut Value, link: &Stan
             data
         }
     };
-    let Some(name) = link.link.standard else {
+    let category = labels.caption(&format!("platform-kind-{}", member.member.kind.as_str()));
+    let Some(mut result) = member_reference(&member.member, category) else {
         return;
     };
-    let Some(caption) = super::reference_values::standard_attribute_caption(labels, name) else {
-        return;
-    };
-    let category = labels.caption(&format!("platform-kind-{}", link.link.member.kind.as_str()));
-    let Some(result) = member_reference(&link.link.member, category) else {
-        return;
-    };
-    data["presentation"] = super::reference_values::standard_attribute_presentation(
-        labels,
-        result,
-        link.link.member.name,
-        caption,
-    );
+    if let Some(name) = member.standard {
+        let Some(caption) = super::reference_values::standard_attribute_caption(labels, name)
+        else {
+            return;
+        };
+        result = super::reference_values::standard_attribute_presentation(
+            labels,
+            result,
+            member.member.name,
+            caption,
+        );
+    }
+    data["presentation"] = result;
 }

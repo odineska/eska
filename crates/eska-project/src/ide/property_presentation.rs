@@ -15,9 +15,9 @@ use eska_project_core::project::{
     metadata_parser::LocatedProperty,
     metadata_workspace::{
         FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field,
-        is_empty_fill_candidate, is_enum_fill_candidate, is_predefined_fill_candidate,
-        root_scalar_target, standard_link_list, supports_characteristic_fields,
-        supports_field_links,
+        is_choice_enum_candidate, is_empty_fill_candidate, is_enum_fill_candidate,
+        is_predefined_fill_candidate, root_scalar_target, standard_link_list,
+        supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -191,6 +191,13 @@ impl<'a> Presenter<'a> {
                 || is_predefined_fill_candidate(field))
             && self.project.project().configuration().project_type()
                 == eska_project_core::project::ProjectType::Configuration)
+            || (supports_field_links(self.owner)
+                && path.len() == 2
+                && path[0].name == "ChoiceParameters"
+                && path[1].name == "item"
+                && is_choice_enum_candidate(field)
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
             || (path.is_empty() && root_scalar_target(self.owner, &field.key.name).is_some())
             || (field.key.name == "Location"
                 && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))

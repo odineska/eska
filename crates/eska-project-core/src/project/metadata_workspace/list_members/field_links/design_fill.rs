@@ -10,10 +10,7 @@ use crate::project::{
     metadata_workspace::{ProjectSession, WorkspaceError},
 };
 
-fn typed_raw(field: &MetadataProperty) -> Option<&str> {
-    if field.key.name != "FillValue" {
-        return None;
-    }
+pub(super) fn typed_design_raw(field: &MetadataProperty) -> Option<&str> {
     match &field.value {
         MetadataValue::TypedText { text, key }
             if key.namespace.as_deref() == Some(READABLE) && key.name == "DesignTimeRef" =>
@@ -22,6 +19,11 @@ fn typed_raw(field: &MetadataProperty) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+fn typed_raw(field: &MetadataProperty) -> Option<&str> {
+    (field.key.name == "FillValue").then_some(())?;
+    typed_design_raw(field)
 }
 
 fn strict_raw(field: &MetadataProperty) -> Option<&str> {
@@ -41,7 +43,11 @@ fn strict_raw(field: &MetadataProperty) -> Option<&str> {
 /// Recognize the observed typed named-value family even if its wrapper is malformed.
 #[must_use]
 pub fn is_enum_fill_candidate(field: &MetadataProperty) -> bool {
-    typed_raw(field).is_some_and(|raw| {
+    field.key.name == "FillValue" && is_named_enum_value(field)
+}
+
+pub(super) fn is_named_enum_value(field: &MetadataProperty) -> bool {
+    typed_design_raw(field).is_some_and(|raw| {
         let raw = raw.trim();
         raw.starts_with("Enum.") && raw.split('.').nth(2) == Some("EnumValue")
     })

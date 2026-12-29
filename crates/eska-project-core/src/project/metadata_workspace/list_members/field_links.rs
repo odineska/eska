@@ -1,5 +1,7 @@
 //! Read existing field links without changing their writer or runtime semantics.
+mod choice_values;
 mod design_fill;
+pub use choice_values::is_choice_enum_candidate;
 mod standard_links;
 pub use design_fill::{
     is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
@@ -50,6 +52,7 @@ pub struct FieldLinkMember<'a> {
 pub enum FieldPropertyMember<'a> {
     Link(FieldLinkList, FieldLinkMember<'a>),
     SavedFill(ListMember<'a>),
+    ChoiceValue(ListMember<'a>),
 }
 
 fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
@@ -71,13 +74,13 @@ fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
         _ => None,
     }
 }
-fn matches_link(current: &ParsedObject, list: FieldLinkList, fields: &[MetadataProperty]) -> bool {
+fn matches_record(current: &ParsedObject, name: &str, fields: &[MetadataProperty]) -> bool {
     let Some(properties) = current.properties.as_deref() else {
         return false;
     };
-    let mut matching = properties.iter().filter(|p| {
-        p.property.key.namespace.as_deref() == Some(MD) && p.property.key.name == list.property()
-    });
+    let mut matching = properties
+        .iter()
+        .filter(|p| p.property.key.namespace.as_deref() == Some(MD) && p.property.key.name == name);
     let Some(field) = matching.next() else {
         return false;
     };
@@ -209,12 +212,15 @@ impl ProjectSession {
         id: &ObjectId,
         lists: &[(FieldLinkList, &[MetadataProperty])],
         fill: Option<&MetadataProperty>,
+        choice_values: &[MetadataProperty],
         mut emit: impl FnMut(FieldPropertyMember<'_>),
     ) {
         let fill = fill
             .and_then(|field| design_fill::selection(field).map(|selection| (field, selection)));
+        let values = choice_values::rows(choice_values);
         if self.project().configuration().project_type() != ProjectType::Configuration
             || (fill.is_none()
+                && values.is_empty()
                 && !lists
                     .iter()
                     .any(|(_, fields)| !fields.is_empty() && fields.len() <= MAX_MEMBERS))
@@ -257,7 +263,7 @@ impl ProjectSession {
         for &(list, fields) in lists {
             if fields.is_empty()
                 || fields.len() > MAX_MEMBERS
-                || !matches_link(object, list, fields)
+                || !matches_record(object, list.property(), fields)
             {
                 continue;
             }
@@ -286,6 +292,11 @@ impl ProjectSession {
                     self.resolve_predefined_fill(kind, name, value, emit);
                 }
             }
+        }
+        if !values.is_empty() && matches_record(object, "ChoiceParameters", choice_values) {
+            self.resolve_rows(id, object.metadata.kind(), &values, &mut |member| {
+                emit(FieldPropertyMember::ChoiceValue(member));
+            });
         }
     }
 
