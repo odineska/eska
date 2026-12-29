@@ -152,7 +152,9 @@ impl<'a> Presenter<'a> {
             || (field.key.name == "Content"
                 && matches!(
                     self.owner,
-                    MetadataKind::FunctionalOption | MetadataKind::FilterCriterion
+                    MetadataKind::FunctionalOption
+                        | MetadataKind::FilterCriterion
+                        | MetadataKind::CommonAttribute
                 ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
             || (field.key.name == "Group" && self.owner == MetadataKind::CommonCommand)

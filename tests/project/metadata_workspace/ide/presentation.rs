@@ -7,6 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod common_attribute_content;
 mod common_command_group;
 mod filter_criterion_content;
 mod functional_option_location;

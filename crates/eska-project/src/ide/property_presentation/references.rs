@@ -86,7 +86,9 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         let name = match self.owner {
-            MetadataKind::FunctionalOption | MetadataKind::FilterCriterion => Some("Content"),
+            MetadataKind::FunctionalOption
+            | MetadataKind::FilterCriterion
+            | MetadataKind::CommonAttribute => Some("Content"),
             MetadataKind::FunctionalOptionsParameter => Some("Use"),
             MetadataKind::Document => Some("RegisterRecords"),
             MetadataKind::DocumentJournal => Some("RegisteredDocuments"),
@@ -119,12 +121,33 @@ impl Presenter<'_> {
             return;
         }
         let labels = self.labels;
+        let common_attribute = self.owner == MetadataKind::CommonAttribute;
+        let unset = common_attribute.then(
+            || json!({"kind":"empty", "caption":labels.caption("platform-presentation-unset")}),
+        );
         self.project.list_members(id, rows, raw, |member| {
             let field = match member.index {
                 Some(index) => list.and_then(|i| values[i]["value"]["fields"].get_mut(index)),
                 None => scalar.map(|i| &mut values[i]),
             };
             let Some(field) = field else { return };
+            // The shared resolver admits only the exact Item/Metadata/Use/ConditionalSeparation
+            // row, so index zero is the original Metadata field, not the entire record.
+            let field = if common_attribute {
+                let Some(fields) = field["value"]["fields"].as_array_mut() else {
+                    return;
+                };
+                let [metadata, _, condition] = fields.as_mut_slice() else {
+                    return;
+                };
+                // Keep the prior localized empty-condition label; do not calculate separation.
+                if let Some(unset) = &unset {
+                    condition["presentation"] = unset.clone();
+                }
+                metadata
+            } else {
+                field
+            };
             let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str(),
                 "category":labels.caption(&format!("platform-kind-{}", member.kind.as_str()))});
             match member.path {

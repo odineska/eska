@@ -135,11 +135,46 @@ fn collision_key(name: &str) -> String {
     key
 }
 
+/// Common attribute rows contain an explicit metadata selector and independent use flags.
+fn common_attribute_member(field: &MetadataProperty) -> Option<&str> {
+    if field.key.name != "Item" || !field.qualifiers.is_empty() {
+        return None;
+    }
+    let MetadataValue::Record(children) = &field.value else {
+        return None;
+    };
+    let [metadata, usage, condition] = children.as_slice() else {
+        return None;
+    };
+    let plain = |field: &MetadataProperty, key| {
+        field.key.namespace.as_deref() == Some(READABLE)
+            && field.key.name == key
+            && field.qualifiers.is_empty()
+    };
+    if !plain(metadata, "Metadata")
+        || !plain(usage, "Use")
+        || !plain(condition, "ConditionalSeparation")
+    {
+        return None;
+    }
+    match (&metadata.value, &usage.value, &condition.value) {
+        (MetadataValue::Text(raw), MetadataValue::Text(usage), MetadataValue::Text(condition))
+            if matches!(usage.as_str(), "Auto" | "Use" | "DontUse") && condition.is_empty() =>
+        {
+            Some(raw)
+        }
+        _ => None,
+    }
+}
+
 /// The parser resolves the `QName` at the item, including locally rebound prefixes.
 /// Typed list items also require the prefixed spelling and exactly one attribute.
 fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
     if field.key.namespace.as_deref() != Some(READABLE) {
         return None;
+    }
+    if owner == K::CommonAttribute {
+        return common_attribute_member(field);
     }
     match (
         owner,
@@ -229,6 +264,9 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
             K::Document => references::accepts("BasicRegister", &parts),
             K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
             K::Column => references::accepts("DocumentAttribute", &parts),
+            K::CommonAttribute => {
+                matches!(parts.as_slice(), [(kind, _)] if kind.collection_folder().is_some())
+            }
             K::FunctionalOption => option_member(&parts),
             K::FilterCriterion => match parts.as_slice() {
                 [(root, _), (K::Attribute, _)] => {
