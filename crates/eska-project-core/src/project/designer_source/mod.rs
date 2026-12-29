@@ -132,25 +132,43 @@ impl DesignerSource {
         relative: &std::path::Path,
         exact: bool,
     ) -> Result<Option<String>, SourceError> {
+        let mut input = String::new();
+        Ok(self
+            .read_xml_into(relative, exact, &mut input)?
+            .then_some(input))
+    }
+
+    /// Reuse storage for a batch of bounded reads. A missing file never leaves old input.
+    pub(crate) fn read_xml_into(
+        &self,
+        relative: &std::path::Path,
+        exact: bool,
+        input: &mut String,
+    ) -> Result<bool, SourceError> {
+        input.clear();
         let Some(path) = self.checked_file(relative)? else {
-            return Ok(None);
+            return Ok(false);
         };
         if exact && path.strip_prefix(self.project.source()).ok() != Some(relative) {
-            return Ok(None);
+            return Ok(false);
         }
         if let Some(snapshot) = &self.scoped_xml {
-            return Ok(snapshot.get(relative).cloned());
+            let Some(text) = snapshot.get(relative) else {
+                return Ok(false);
+            };
+            input.push_str(text);
+            return Ok(true);
         }
         let mut stats = self.io_stats.get();
         stats.xml_reads += 1;
         self.io_stats.set(stats);
         let started = std::time::Instant::now();
-        let input = opening::read_descriptor(&path)?;
+        opening::read_descriptor_into(&path, input)?;
         let mut stats = self.io_stats.get();
         stats.xml_bytes += input.len() as u64;
         stats.xml_read_nanos += started.elapsed().as_nanos();
         self.io_stats.set(stats);
-        Ok(Some(input))
+        Ok(true)
     }
 
     /// Reuse changed-path ownership discovery, including partial failures and read counters.

@@ -148,6 +148,7 @@ impl<'a> Presenter<'a> {
         if (field.key.name == "Location"
             && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))
             || (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)
+            || field.key.name == "RegisteredDocuments"
             || (field.key.name == "Content" && self.owner == MetadataKind::FunctionalOption)
         {
             return;

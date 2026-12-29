@@ -1,3 +1,5 @@
+mod journal;
+
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     metadata_model::{NodeId, ObjectId},
@@ -42,6 +44,7 @@ struct Entry {
     mode: PropertiesMode,
     bytes: usize,
     touched: u64,
+    journal_documents: journal::Documents,
 }
 
 #[derive(Debug, Default)]
@@ -342,6 +345,7 @@ impl ProjectSession {
                 mode,
                 bytes: input.len(),
                 touched: self.cache.clock,
+                journal_documents: journal::Documents::new(),
             },
         );
         self.cache.stats.descriptors += 1;
@@ -366,10 +370,18 @@ impl ProjectSession {
             .as_ref()
             .map(|text| <[u8; 32]>::from(Sha256::digest(text.as_bytes())));
         self.cache.stats.hash_nanos += started.elapsed().as_nanos();
-        if hash.as_ref() != self.fingerprints.get(&location.path) {
-            self.cache.remove(&location.path);
-            self.fingerprints.remove(&location.path);
-            return Err(WorkspaceError::SourceChanged(location.path));
+        self.verify_fingerprint(&location.path, hash.as_ref())
+    }
+
+    fn verify_fingerprint(
+        &mut self,
+        path: &PathBuf,
+        hash: Option<&[u8; 32]>,
+    ) -> Result<(), WorkspaceError> {
+        if hash != self.fingerprints.get(path) {
+            self.cache.remove(path);
+            self.fingerprints.remove(path);
+            return Err(WorkspaceError::SourceChanged(path.clone()));
         }
         Ok(())
     }

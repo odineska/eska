@@ -88,6 +88,7 @@ impl Presenter<'_> {
         let name = match self.owner {
             MetadataKind::FunctionalOption => "Content",
             MetadataKind::Document => "RegisterRecords",
+            MetadataKind::DocumentJournal => "RegisteredDocuments",
             _ => return,
         };
         let list = unique_index(fields, name);

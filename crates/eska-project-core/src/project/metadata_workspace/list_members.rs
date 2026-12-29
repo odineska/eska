@@ -1,4 +1,4 @@
-//! Read Designer option references and document registers without expanding the referenced branches.
+//! Read Designer option, document and journal references without expanding the referenced branches.
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -132,7 +132,7 @@ fn collision_key(name: &str) -> String {
 }
 
 /// The parser resolves the `QName` at the item, including locally rebound prefixes.
-/// Register rows also require the prefixed spelling and exactly one attribute.
+/// Typed list items also require the prefixed spelling and exactly one attribute.
 fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
     if field.key.namespace.as_deref() != Some(READABLE) {
         return None;
@@ -144,13 +144,17 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
         field.qualifiers.as_slice(),
     ) {
         (K::FunctionalOption, "Object", MetadataValue::Text(raw), []) => Some(raw),
-        (K::Document, "Item", MetadataValue::TypedText { text, key }, [(attr, value)])
-            if key.namespace.as_deref() == Some(READABLE)
-                && key.name == "MDObjectRef"
-                && attr.namespace.as_deref() == Some(XSI)
-                && attr.name == "type"
-                && value.trim() == value
-                && value.contains(':') =>
+        (
+            K::Document | K::DocumentJournal,
+            "Item",
+            MetadataValue::TypedText { text, key },
+            [(attr, value)],
+        ) if key.namespace.as_deref() == Some(READABLE)
+            && key.name == "MDObjectRef"
+            && attr.namespace.as_deref() == Some(XSI)
+            && attr.name == "type"
+            && value.trim() == value
+            && value.contains(':') =>
         {
             Some(text)
         }
@@ -181,6 +185,7 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
         };
         let supported = match owner {
             K::Document => references::accepts("BasicRegister", &parts),
+            K::DocumentJournal => references::accepts("Document", &parts),
             K::FunctionalOption => option_member(&parts),
             _ => false,
         };
@@ -209,7 +214,7 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
 }
 
 impl ProjectSession {
-    /// Resolve a direct `Content` or `RegisterRecords` list and the option's direct `Location`.
+    /// Resolve direct `Content`, `RegisterRecords` or `RegisteredDocuments` rows and the option's `Location`.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
     pub fn list_members(
         &mut self,
@@ -229,10 +234,12 @@ impl ProjectSession {
         } else {
             fields
         };
-        let rows = rows(owner.kind, fields, location);
+        let kind = owner.kind;
+        let rows = rows(kind, fields, location);
         if rows.is_empty() || !self.list_owner(id) {
             return;
         }
+        let mut journal = (kind == K::DocumentJournal).then(|| self.journal_batch(id));
         for group in rows.chunk_by(|a, b| a.parts[0].0 == b.parts[0].0) {
             let kind = group[0].parts[0].0;
             let by_owner = || group.chunk_by(|a, b| a.parts[0] == b.parts[0]);
@@ -244,7 +251,19 @@ impl ProjectSession {
                     .get(name)
                     .ok_or(MemberIssue::Missing)
                     .and_then(|id| id.as_ref().ok_or(MemberIssue::Unavailable));
-                self.member_group(owners, declared, &[], &mut emit);
+                if let (Some(batch), [row]) = (&mut journal, owners)
+                    && let Some(index) = row.index
+                {
+                    if let Err(issue) = declared.and_then(|id| {
+                        self.journal_member(batch, index, id, |object| {
+                            row.present(Ok(&[object]), &mut emit);
+                        })
+                    }) {
+                        row.present(Err(issue), &mut emit);
+                    }
+                } else {
+                    self.member_group(owners, declared, &[], &mut emit);
+                }
             }
         }
     }
@@ -265,13 +284,9 @@ impl ProjectSession {
         }
         let root = self.source.root().id().clone();
         self.verify_source(&root).is_ok()
-            && self.load(id, PropertiesMode::All).is_ok_and(|parsed| {
-                parsed
-                    .objects
-                    .first()
-                    .is_some_and(|o| o.metadata.id() == id)
-                    && !parsed.noncanonical_ids.contains(id)
-            })
+            && self
+                .load(id, PropertiesMode::All)
+                .is_ok_and(|parsed| parsed.canonical_root(id).is_some())
     }
 
     /// Check only the referenced root collections. Fold names to detect collisions,
@@ -338,11 +353,7 @@ impl ProjectSession {
                     _ => MemberIssue::Unavailable,
                 })?
         };
-        if parsed.noncanonical_ids.contains(id)
-            || parsed.objects.first().is_none_or(|o| o.metadata.id() != id)
-        {
-            return Err(MemberIssue::Unavailable);
-        }
+        parsed.canonical_root(id).ok_or(MemberIssue::Unavailable)?;
         Ok(parsed)
     }
 

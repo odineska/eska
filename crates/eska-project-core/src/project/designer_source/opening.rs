@@ -484,11 +484,14 @@ fn root_metadata(
 /// Read a bounded XML descriptor; modules and payloads never pass through this function.
 pub(super) fn read_descriptor(path: &Path) -> Result<String, SourceError> {
     let mut input = String::new();
+    read_descriptor_into(path, &mut input)?;
+    Ok(input)
+}
+
+pub(super) fn read_descriptor_into(path: &Path, input: &mut String) -> Result<(), SourceError> {
+    debug_assert_eq!(input, "");
     fs::File::open(path)
-        .and_then(|file| {
-            file.take(MAX_DESCRIPTOR_BYTES + 1)
-                .read_to_string(&mut input)
-        })
+        .and_then(|file| file.take(MAX_DESCRIPTOR_BYTES + 1).read_to_string(input))
         .map_err(|source| SourceError::Io {
             path: path.to_owned(),
             source,
@@ -498,7 +501,7 @@ pub(super) fn read_descriptor(path: &Path) -> Result<String, SourceError> {
             path: path.to_owned(),
         });
     }
-    Ok(input)
+    Ok(())
 }
 
 /// Check a source-relative candidate without treating a missing file as an existing location.
