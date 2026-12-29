@@ -237,6 +237,12 @@ impl<'a> Presenter<'a> {
                 && text(&field.value).is_some_and(|raw| !raw.is_empty())
                 && self.project.project().configuration().project_type()
                     == eska_project_core::project::ProjectType::Configuration)
+            || (path.is_empty()
+                && matches!(self.owner, MetadataKind::Dimension | MetadataKind::Resource)
+                && matches!(
+                    field.key.name.as_str(),
+                    "AccountingFlag" | "ExtDimensionAccountingFlag"
+                ))
             || (supports_picture_reference(self.owner)
                 && path.len() == 1
                 && path[0].name == "Picture"

@@ -1,5 +1,7 @@
 //! Read Designer list members without expanding the referenced branches.
 
+mod accounting_flags;
+pub use accounting_flags::accounting_flag_properties;
 mod catalog_owners;
 mod characteristic_fields;
 pub use characteristic_fields::{

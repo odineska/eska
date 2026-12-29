@@ -10,10 +10,11 @@ use eska_project_core::project::{
     metadata_workspace::{
         ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, FormSelectors,
         ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, SavedSelector,
-        StandardFieldLink, StandardFieldMember, is_empty_fill_reference, is_enum_fill_candidate,
-        is_predefined_fill_candidate, root_scalar_properties, standard_empty_profile,
-        standard_link_list, supports_characteristic_fields, supports_command_group,
-        supports_field_links, supports_picture_reference,
+        StandardFieldLink, StandardFieldMember, accounting_flag_properties,
+        is_empty_fill_reference, is_enum_fill_candidate, is_predefined_fill_candidate,
+        root_scalar_properties, standard_empty_profile, standard_link_list,
+        supports_characteristic_fields, supports_command_group, supports_field_links,
+        supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -106,6 +107,7 @@ impl Presenter<'_> {
         if self.owner == MetadataKind::AddressingAttribute {
             self.annotate_addressing_dimension(id, fields, values);
         }
+        self.annotate_accounting_flags(id, fields, values);
         self.annotate_saved_selectors(id, fields, values);
         self.annotate_own_fields(id, fields, values);
         self.annotate_standard_overrides(id, fields, values);
@@ -196,6 +198,38 @@ impl Presenter<'_> {
             };
             let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
             if let Some(result) = member_reference(&member, category) {
+                field["presentation"] = result;
+            }
+        });
+    }
+
+    fn annotate_accounting_flags(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let supported = accounting_flag_properties(self.owner);
+        if supported.is_empty() {
+            return;
+        }
+        for &(name, _) in supported {
+            if let Some(index) = unique_index(fields, name)
+                && fields[index].property.qualifiers.is_empty()
+                && matches!(&fields[index].property.value, MetadataValue::Text(raw) if raw.is_empty())
+            {
+                values[index]["presentation"] =
+                    json!({"kind":"empty","caption":self.caption("platform-presentation-unset")});
+            }
+        }
+        let labels = self.labels;
+        self.project.accounting_flag_members(id, fields, |member| {
+            if let Some(field) = member.index.and_then(|index| values.get_mut(index))
+                && let Some(result) = member_reference(
+                    &member,
+                    labels.caption(&format!("platform-kind-{}", member.kind.as_str())),
+                )
+            {
                 field["presentation"] = result;
             }
         });

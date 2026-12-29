@@ -108,9 +108,6 @@ fn top_level(owner: MetadataKind, name: &str) -> bool {
             K::CalculationRegister,
             "ChartOfCalculationTypes" | "Schedule" | "ScheduleValue" | "ScheduleDate"
         ) | (
-            K::Dimension | K::Resource,
-            "AccountingFlag" | "ExtDimensionAccountingFlag"
-        ) | (
             K::Dimension | K::Attribute,
             "ScheduleLink" | "RegisterDimension"
         ) | (K::Task, "MainAddressingAttribute")
