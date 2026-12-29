@@ -151,6 +151,7 @@ impl<'a> Presenter<'a> {
             || matches!(field.key.name.as_str(), "RegisteredDocuments" | "Documents")
             || (field.key.name == "Content" && self.owner == MetadataKind::FunctionalOption)
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
+            || (field.key.name == "Group" && self.owner == MetadataKind::CommonCommand)
         {
             return;
         }

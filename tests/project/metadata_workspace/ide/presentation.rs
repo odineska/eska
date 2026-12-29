@@ -7,6 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod common_command_group;
 mod functional_option_location;
 mod functional_option_parameter_use;
 mod register_records;

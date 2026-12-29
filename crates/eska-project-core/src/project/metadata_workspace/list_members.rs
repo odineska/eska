@@ -28,7 +28,7 @@ pub enum MemberIssue {
 
 /// Borrow the verified chain while its descriptor is resident.
 pub struct ListMember<'a> {
-    /// Original XML row, or None for the option's scalar Location.
+    /// Original XML row, or None for a verified scalar selector.
     pub index: Option<usize>,
     pub kind: K,
     pub name: &'a str,
@@ -174,7 +174,7 @@ fn member_parts(raw: &str) -> Option<Vec<(K, &str)>> {
         .then_some(parts)
 }
 
-fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>) -> Vec<Row<'a>> {
+fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -> Vec<Row<'a>> {
     let mut unique = HashMap::new();
     for (index, field) in fields.iter().enumerate() {
         let Some(raw) = member_text(owner, field) else {
@@ -206,9 +206,12 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
     let mut rows = unique.into_values().flatten().collect::<Vec<_>>();
     // Location and Content are independent, even when they name the same object.
     // Group them only after checking duplicates, to read each descriptor once.
-    if owner == K::FunctionalOption
-        && let Some(parts) = location.and_then(member_parts)
-        && references::accepts("FunctionalOptionLocation", &parts)
+    if let Some(parts) = scalar.and_then(member_parts)
+        && match owner {
+            K::FunctionalOption => references::accepts("FunctionalOptionLocation", &parts),
+            K::CommonCommand => matches!(parts.as_slice(), [(K::CommandGroup, _)]),
+            _ => false,
+        }
     {
         rows.push(Row { index: None, parts });
     }
@@ -217,13 +220,13 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
 }
 
 impl ProjectSession {
-    /// Resolve direct option members and parameter uses, document movements and journal or sequence documents.
+    /// Resolve verified lists and scalar selectors of configuration root objects.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
     pub fn list_members(
         &mut self,
         id: &ObjectId,
         fields: &[MetadataProperty],
-        location: Option<&str>,
+        scalar: Option<&str>,
         mut emit: impl FnMut(ListMember<'_>),
     ) {
         if self.project().configuration().project_type() != ProjectType::Configuration {
@@ -238,7 +241,7 @@ impl ProjectSession {
             fields
         };
         let kind = owner.kind;
-        let rows = rows(kind, fields, location);
+        let rows = rows(kind, fields, scalar);
         if rows.is_empty() || !self.list_owner(id) {
             return;
         }

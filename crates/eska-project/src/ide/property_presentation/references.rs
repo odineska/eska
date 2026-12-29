@@ -86,30 +86,31 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         let name = match self.owner {
-            MetadataKind::FunctionalOption => "Content",
-            MetadataKind::FunctionalOptionsParameter => "Use",
-            MetadataKind::Document => "RegisterRecords",
-            MetadataKind::DocumentJournal => "RegisteredDocuments",
-            MetadataKind::Sequence => "Documents",
+            MetadataKind::FunctionalOption => Some("Content"),
+            MetadataKind::FunctionalOptionsParameter => Some("Use"),
+            MetadataKind::Document => Some("RegisterRecords"),
+            MetadataKind::DocumentJournal => Some("RegisteredDocuments"),
+            MetadataKind::Sequence => Some("Documents"),
+            MetadataKind::CommonCommand => None,
             _ => return,
         };
-        let list = unique_index(fields, name);
+        let list = name.and_then(|name| unique_index(fields, name));
         let rows = list
             .and_then(|i| plain_record(&fields[i].property))
             .unwrap_or_default();
-        let location = if self.owner == MetadataKind::FunctionalOption {
-            unique_index(fields, "Location")
-        } else {
-            None
+        let scalar = match self.owner {
+            MetadataKind::FunctionalOption => unique_index(fields, "Location"),
+            MetadataKind::CommonCommand => unique_index(fields, "Group"),
+            _ => None,
         };
-        let raw = location.and_then(|i| {
+        let raw = scalar.and_then(|i| {
             let field = &fields[i].property;
             match &field.value {
                 MetadataValue::Text(raw) if field.qualifiers.is_empty() => Some(raw.as_str()),
                 _ => None,
             }
         });
-        if let (Some(index), Some("")) = (location, raw) {
+        if let (Some(index), Some("")) = (scalar, raw) {
             values[index]["presentation"] =
                 json!({"kind":"empty", "caption": self.caption("platform-presentation-unset")});
         }
@@ -120,7 +121,7 @@ impl Presenter<'_> {
         self.project.list_members(id, rows, raw, |member| {
             let field = match member.index {
                 Some(index) => list.and_then(|i| values[i]["value"]["fields"].get_mut(index)),
-                None => location.map(|i| &mut values[i]),
+                None => scalar.map(|i| &mut values[i]),
             };
             let Some(field) = field else { return };
             let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str(),
