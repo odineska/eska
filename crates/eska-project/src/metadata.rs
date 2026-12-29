@@ -1767,7 +1767,7 @@ fn inspect(
         }
     }
     Ok(
-        json!({"object":dto::object(&summary),"properties":dto::properties(labels, project, summary.kind, &properties, dto::PropertyView::Inspect),
+        json!({"object":dto::object(&summary),"properties":dto::properties(labels, project, id, summary.kind, &properties, dto::PropertyView::Inspect),
         "editing":editing::describe(labels, project, id, true)?,"children":children}),
     )
 }

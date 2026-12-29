@@ -11,8 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-// Resolved QName content and xsi:type annotations must be reparsed from older text-only caches.
-const VERSION: &str = concat!("metadata-5-", env!("CARGO_PKG_VERSION"));
+// Older summaries lack the original declaration checks needed for form references.
+const VERSION: &str = concat!("metadata-6-", env!("CARGO_PKG_VERSION"));
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Cache failures are observable but never prevent reading source metadata.

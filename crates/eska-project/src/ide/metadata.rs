@@ -1527,7 +1527,14 @@ fn properties(
         .object(&id)
         .map_err(|failure| errors::workspace(&failure))?
         .kind;
-    let values = dto::properties(labels, project, owner, &properties, dto::PropertyView::Ide);
+    let values = dto::properties(
+        labels,
+        project,
+        &id,
+        owner,
+        &properties,
+        dto::PropertyView::Ide,
+    );
     let mut result = json!({"properties":values});
     if let Some(picture) = project
         .picture_preview(&id)

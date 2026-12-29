@@ -39,6 +39,332 @@ fn write_reference_fixture(source: &std::path::Path) {
         "<CommonForm>Main</CommonForm><CommonForm>Broken</CommonForm><Catalog>Companies</Catalog>")).unwrap();
 }
 
+/// A form name is local to its owner even when another catalog exposes the same form.
+fn owned_form_fixture() -> TestDir {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    for owner in ["Probe", "Other"] {
+        let forms = source.join(format!("Catalogs/{owner}/Forms"));
+        fs::create_dir_all(&forms).unwrap();
+        let synonym = "<Synonym><v:item><v:lang>ru</v:lang><v:content>Карточка</v:content></v:item>
+            <v:item><v:lang>en</v:lang><v:content>Card</v:content></v:item></Synonym>";
+        fs::write(
+            forms.join("Main.xml"),
+            descriptor("Form", "Main", synonym, ""),
+        )
+        .unwrap();
+    }
+    fs::write(
+        source.join("Catalogs/Other.xml"),
+        descriptor("Catalog", "Other", "", "<Form>Main</Form>"),
+    )
+    .unwrap();
+    fs::write(
+        source.join("Configuration.xml"),
+        descriptor(
+            "Configuration",
+            "Test",
+            "",
+            "<Catalog>Probe</Catalog><Catalog>Other</Catalog>",
+        ),
+    )
+    .unwrap();
+    directory
+}
+
+#[test]
+fn process_owned_form_selectors_are_read_only_and_navigable() {
+    let directory = owned_form_fixture();
+    let source = directory.0.join("src");
+    let forms = source.join("Catalogs/Probe/Forms");
+    fs::write(
+        forms.join("Fallback.xml"),
+        descriptor("Form", "Fallback", "", ""),
+    )
+    .unwrap();
+    fs::write(forms.join("Broken.xml"), "<broken>").unwrap();
+    fs::write(
+        forms.join("Undeclared.xml"),
+        descriptor("Form", "Undeclared", "", ""),
+    )
+    .unwrap();
+    let fields = "<DefaultObjectForm>Catalog.Probe.Form.Main</DefaultObjectForm>
+        <AuxiliaryObjectForm>Catalog.Probe.Form.Fallback</AuxiliaryObjectForm>
+        <DefaultListForm>Catalog.Probe.Form.Undeclared</DefaultListForm>
+        <AuxiliaryListForm>Catalog.Probe.Form.Absent</AuxiliaryListForm>
+        <DefaultChoiceForm>Catalog.Probe.Form.Broken</DefaultChoiceForm><AuxiliaryChoiceForm/>";
+    let declarations =
+        "<Form>Main</Form><Form>Fallback</Form><Form>Absent</Form><Form>Broken</Form>";
+    fs::write(
+        source.join("Catalogs/Probe.xml"),
+        descriptor("Catalog", "Probe", fields, declarations),
+    )
+    .unwrap();
+    let before = super::bytes(&directory.0);
+    for locale in ["ru-RU", "en-US"] {
+        let mut client = Client::new(locale);
+        client.initialize(locale);
+        let open = client.open(&directory.0);
+        let result = client.ok(
+            "metadata/properties",
+            context(&open, json!({"objectId":"catalog:Probe"})),
+        );
+        for (key, name, caption) in [
+            (
+                "DefaultObjectForm",
+                "Main",
+                json!({"ru-RU":"Карточка","en-US":"Card"}),
+            ),
+            (
+                "AuxiliaryObjectForm",
+                "Fallback",
+                json!({"ru-RU":"Fallback","en-US":"Fallback"}),
+            ),
+        ] {
+            let field = property(&result, key);
+            let target = format!("catalog:Probe/form:{name}");
+            assert_eq!(field["value"]["text"], format!("Catalog.Probe.Form.{name}"));
+            assert_eq!(field["presentation"]["target"], target);
+            assert_eq!(field["presentation"]["caption"], caption);
+            let reveal = client.ok(
+                "metadata/reveal",
+                context(&open, json!({"objectId":target})),
+            );
+            assert_eq!(
+                reveal["ancestry"].as_array().unwrap().last().unwrap()["objectId"],
+                target
+            );
+        }
+        for (key, status) in [
+            ("DefaultListForm", "missing"),
+            ("AuxiliaryListForm", "missing"),
+            ("DefaultChoiceForm", "unavailable"),
+        ] {
+            let presentation = &property(&result, key)["presentation"];
+            assert_eq!(presentation["status"], status);
+            assert!(presentation.get("target").is_none());
+        }
+        assert_eq!(
+            property(&result, "AuxiliaryChoiceForm")["presentation"]["kind"],
+            "empty"
+        );
+        client.finish();
+    }
+    assert_eq!(super::bytes(&directory.0), before);
+}
+
+fn read_sheet(directory: &TestDir, id: &str) -> Value {
+    let mut client = Client::new("en-US");
+    client.initialize("en-US");
+    let open = client.open(&directory.0);
+    let result = client.ok(
+        "metadata/properties",
+        context(&open, json!({"objectId":id})),
+    );
+    client.finish();
+    result
+}
+
+#[test]
+fn process_owned_form_selectors_reject_unrelated_or_malformed_fields() {
+    let directory = owned_form_fixture();
+    let source = directory.0.join("src");
+    // All lookalike paths are resolvable by the general IDE lookup.
+    fs::create_dir_all(source.join("Documents/Probe/Forms")).unwrap();
+    fs::write(
+        source.join("Documents/Probe/Forms/Main.xml"),
+        descriptor("Form", "Main", "", ""),
+    )
+    .unwrap();
+    fs::write(
+        source.join("Documents/Probe.xml"),
+        descriptor("Document", "Probe", "", "<Form>Main</Form>"),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("CommonForms")).unwrap();
+    fs::write(
+        source.join("CommonForms/Main.xml"),
+        descriptor("CommonForm", "Main", "", ""),
+    )
+    .unwrap();
+    fs::write(source.join("Configuration.xml"), descriptor("Configuration","Test","",
+        "<Catalog>Probe</Catalog><Catalog>Other</Catalog><Document>Probe</Document><CommonForm>Main</CommonForm>")).unwrap();
+    let selector = "<DefaultObjectForm>Catalog.Probe.Form.Main</DefaultObjectForm>";
+    for fields in [
+        &selector.repeat(2),
+        &format!("{selector}<DefaultObjectForm/>"),
+        &format!("<Container>{selector}</Container>"),
+        "<DefaultObjectForm t:type='s:string'>Catalog.Probe.Form.Main</DefaultObjectForm>",
+        "<DefaultObjectForm t:type='r:MDObjectRef'>Catalog.Probe.Form.Main</DefaultObjectForm>",
+        "<DefaultObjectForm xmlns='urn:foreign' t:type='r:MDObjectRef'>Catalog.Probe.Form.Main</DefaultObjectForm>",
+        "<DefaultObjectForm>Catalog.Other.Form.Main</DefaultObjectForm>",
+        "<DefaultObjectForm>Document.Probe.Form.Main</DefaultObjectForm>",
+        "<DefaultObjectForm>CommonForm.Main</DefaultObjectForm>",
+        "<DefaultObjectForm>Catalog.Probe</DefaultObjectForm>",
+        "<DefaultObjectForm> Catalog.Probe.Form.Main</DefaultObjectForm>",
+        "<DefaultObjectForm>Catalog.Probe.Form.Main.More</DefaultObjectForm>",
+        "<DefaultRecordForm>Catalog.Probe.Form.Main</DefaultRecordForm>",
+    ] {
+        fs::write(
+            source.join("Catalogs/Probe.xml"),
+            descriptor("Catalog", "Probe", fields, "<Form>Main</Form>"),
+        )
+        .unwrap();
+        let result = read_sheet(&directory, "catalog:Probe");
+        for field in result["properties"].as_array().unwrap() {
+            assert!(field["presentation"].get("target").is_none(), "{fields}");
+            if let Some(nested) = field["value"]["fields"].as_array() {
+                for child in nested {
+                    assert!(child["presentation"].get("target").is_none(), "{fields}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn process_owned_form_selectors_require_canonical_declarations_and_descriptors() {
+    let directory = owned_form_fixture();
+    let source = directory.0.join("src");
+    let selector = "<DefaultObjectForm>Catalog.Probe.Form.Main</DefaultObjectForm>";
+    let owner = "<Catalog>Probe</Catalog>";
+    let declaration = "<Form>Main</Form>";
+    let inline = format!(
+        "<Catalog uuid='id'><Properties><Name>Probe</Name>{selector}</Properties><ChildObjects>{declaration}</ChildObjects></Catalog>"
+    );
+    let catalog = |forms| descriptor("Catalog", "Probe", selector, forms);
+    let duplicate = "<Catalog>Probe</Catalog><Catalog>Probe</Catalog>";
+    let qualified = "<Catalog t:type='s:string'>Probe</Catalog>";
+    let split = "<Form>Main</Form></ChildObjects><ChildObjects>";
+    for (root, object, status) in [
+        (duplicate, catalog(declaration), "unavailable"),
+        (qualified, catalog(declaration), "unavailable"),
+        (&inline, catalog(declaration), "unavailable"),
+        (
+            owner,
+            descriptor("Configuration", "Other", "", &inline),
+            "unavailable",
+        ),
+        (
+            owner,
+            catalog("<Form>Main</Form><Form>Main</Form>"),
+            "unavailable",
+        ),
+        (
+            owner,
+            catalog("<Form xmlns='urn:foreign'>Main</Form>"),
+            "missing",
+        ),
+        (
+            owner,
+            catalog("<Form t:type='s:string'>Main</Form>"),
+            "unavailable",
+        ),
+        (owner, catalog("<Form> Main </Form>"), "unavailable"),
+        (owner, catalog(split), "unavailable"),
+    ] {
+        fs::write(
+            source.join("Configuration.xml"),
+            descriptor("Configuration", "Test", "", root),
+        )
+        .unwrap();
+        fs::write(source.join("Catalogs/Probe.xml"), object).unwrap();
+        let result = read_sheet(&directory, "catalog:Probe");
+        let view = &property(&result, "DefaultObjectForm")["presentation"];
+        assert_eq!(view["status"], status);
+        assert!(view.get("target").is_none());
+    }
+}
+
+#[test]
+fn process_owned_form_selectors_distinguish_report_aliases_and_keep_common_forms() {
+    let directory = owned_form_fixture();
+    let source = directory.0.join("src");
+    fs::create_dir_all(source.join("Reports/Probe/Forms")).unwrap();
+    fs::create_dir_all(source.join("CommonForms")).unwrap();
+    fs::write(
+        source.join("Reports/Probe/Forms/Main.xml"),
+        descriptor("Form", "Main", "", ""),
+    )
+    .unwrap();
+    fs::write(
+        source.join("CommonForms/Main.xml"),
+        descriptor("CommonForm", "Main", "", ""),
+    )
+    .unwrap();
+    let default = "<DefaultForm>Report.Probe.Form.Main</DefaultForm>";
+    let settings = "<DefaultSettingsForm>CommonForm.Main</DefaultSettingsForm>";
+    for (root, tag, field, resolved) in [
+        ("Report", "Report", default, true),
+        ("ExternalReport", "Report", default, false),
+        ("Report", "ExternalReport", default, false),
+        (
+            "Report",
+            "Report",
+            "<DefaultForm>ExternalReport.Probe.Form.Main</DefaultForm>",
+            false,
+        ),
+    ] {
+        let children = format!("<{root}>Probe</{root}><CommonForm>Main</CommonForm>");
+        fs::write(
+            source.join("Configuration.xml"),
+            descriptor("Configuration", "Test", "", &children),
+        )
+        .unwrap();
+        let fields = format!("{field}{settings}");
+        fs::write(
+            source.join("Reports/Probe.xml"),
+            descriptor(tag, "Probe", &fields, "<Form>Main</Form>"),
+        )
+        .unwrap();
+        let result = read_sheet(&directory, "report:Probe");
+        let view = &property(&result, "DefaultForm")["presentation"];
+        if resolved {
+            assert_eq!(view["target"], "report:Probe/form:Main");
+        } else {
+            assert!(view.get("target").is_none());
+        }
+        assert_eq!(
+            property(&result, "DefaultSettingsForm")["presentation"]["target"],
+            "common-form:Main"
+        );
+    }
+}
+
+#[test]
+fn process_owned_form_selectors_recheck_the_target_before_navigation() {
+    let directory = owned_form_fixture();
+    let source = directory.0.join("src");
+    let selector = "<DefaultObjectForm>Catalog.Probe.Form.Main</DefaultObjectForm>";
+    fs::write(
+        source.join("Catalogs/Probe.xml"),
+        descriptor("Catalog", "Probe", selector, "<Form>Main</Form>"),
+    )
+    .unwrap();
+    let mut client = Client::new("en-US");
+    client.initialize("en-US");
+    let open = client.open(&directory.0);
+    let request = || context(&open, json!({"objectId":"catalog:Probe"}));
+    let first = client.ok("metadata/properties", request());
+    assert_eq!(
+        property(&first, "DefaultObjectForm")["presentation"]["target"],
+        "catalog:Probe/form:Main"
+    );
+    for xml in [
+        descriptor("CommonForm", "Main", "", ""),
+        descriptor("Form", "Main", "", "").replace("http://v8.1c.ru/8.3/MDClasses", "urn:foreign"),
+        descriptor("Form", " Main ", "", ""),
+    ] {
+        fs::write(source.join("Catalogs/Probe/Forms/Main.xml"), xml).unwrap();
+        let result = client.ok("metadata/properties", request());
+        let view = &property(&result, "DefaultObjectForm")["presentation"];
+        assert_eq!(view["status"], "unavailable");
+        assert!(view.get("target").is_none());
+    }
+    client.finish();
+}
+
 /// No index or tree walk is needed to present a reference and navigate its declared target.
 #[test]
 fn process_semantic_properties_keep_raw_values_and_both_locales() {

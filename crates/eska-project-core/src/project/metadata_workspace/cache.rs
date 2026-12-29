@@ -232,6 +232,7 @@ impl ProjectSession {
                 objects: Vec::new(),
                 references: Vec::new(),
                 diagnostics: Vec::new(),
+                noncanonical_ids: std::collections::BTreeSet::new(),
             }));
         };
         self.load_path(owner, path, mode, None, true)

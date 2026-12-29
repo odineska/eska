@@ -15,6 +15,7 @@ mod editing_linked;
 mod editing_references;
 mod editing_values;
 mod form_authoring;
+mod form_references;
 mod forms;
 mod object_structure;
 mod property_reference;
@@ -58,6 +59,7 @@ pub use editing_history::{HistoryOperation, PropertyReplay};
 pub use editing_linked::PropertyEditPlan;
 pub use editing_references::PropertyReferenceChoice;
 pub use editing_values::PropertyValueChoice;
+pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
 pub use object_structure::HtmlCreationLanguage;
 pub use query::{

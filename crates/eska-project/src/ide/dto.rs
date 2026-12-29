@@ -5,8 +5,8 @@ use eska_project_core::project::{
     configurator::{ChildrenState, TreeLabel, TreeNode},
     designer_source::{SourceLocation, SourceRole},
     metadata_model::{
-        CollectionKind, MetadataKind, MetadataProperty, MetadataValue, NodeId, PropertyKey,
-        ValueIssue,
+        CollectionKind, MetadataKind, MetadataProperty, MetadataValue, NodeId, ObjectId,
+        PropertyKey, ValueIssue,
     },
     metadata_parser::{Diagnostic, LocatedProperty, ParseIssue},
     metadata_workspace::{
@@ -185,11 +185,15 @@ pub enum PropertyView {
 pub fn properties(
     labels: &Labels,
     project: &mut ProjectSession,
+    id: &ObjectId,
     owner: MetadataKind,
     fields: &[LocatedProperty],
     view: PropertyView,
 ) -> Vec<Value> {
     use super::property_presentation::{Presenter, declared_type_index, empty_date_fill_index};
+    let mut forms = eska_project_core::project::metadata_workspace::FormSelectors::default();
+    let configuration = project.project().configuration().project_type()
+        == eska_project_core::project::ProjectType::Configuration;
     let mut presenter = Presenter::new(labels, project, owner);
     let declared = declared_type_index(owner, fields);
     let mut values: Vec<_> = fields
@@ -197,6 +201,9 @@ pub fn properties(
         .enumerate()
         .map(|(index, field)| {
             let mut value = property(labels, owner, field);
+            if configuration && forms.collect(index, &field.property) {
+                return value;
+            }
             let is_declaration = declared == Some(index);
             if is_declaration || matches!(view, PropertyView::Ide) {
                 presenter.annotate(&field.property, &mut value, is_declaration.then_some(view));
@@ -204,6 +211,14 @@ pub fn properties(
             value
         })
         .collect();
+    if configuration {
+        if matches!(view, PropertyView::Ide) {
+            for index in forms.nonlocal_indices(owner) {
+                presenter.annotate(&fields[index].property, &mut values[index], None);
+            }
+        }
+        presenter.annotate_forms(id, &forms, &mut values);
+    }
     if let Some(index) = empty_date_fill_index(owner, fields, declared) {
         values[index]["value"]["caption"] = labels.caption("platform-presentation-empty-date");
     }

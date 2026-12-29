@@ -3,8 +3,8 @@
 use super::{MD, Presenter, READABLE, key_is, reference_context, text};
 pub(super) use eska_project_core::project::metadata_edit::reference_parts;
 use eska_project_core::project::{
-    metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
-    metadata_workspace::ObjectSummary,
+    metadata_model::{MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey},
+    metadata_workspace::{FormSelectors, ObjectSummary},
 };
 use serde_json::{Value, json};
 
@@ -48,6 +48,40 @@ impl Presenter<'_> {
         self.resolved_reference(raw, &parts)
     }
 
+    /// Use the same projection in a one-shot inspection and in an IDE session.
+    pub(in crate::ide) fn annotate_forms(
+        &mut self,
+        id: &ObjectId,
+        forms: &FormSelectors<'_>,
+        values: &mut [Value],
+    ) {
+        let forms = forms.resolve(self.project, id);
+        if forms.is_empty() {
+            return;
+        }
+        let Ok(owner) = self.project.object(id) else {
+            return;
+        };
+        let detail = self.localized(|locale| reference_name(owner, locale.locale().as_str()));
+        for form in forms {
+            let mut result = self.reference_label(MetadataKind::Form, form.name);
+            self.reference_result(&mut result, form.target);
+            result["detail"] = detail.clone();
+            if let Some((&first, others)) = form.indices.split_first() {
+                for &index in others {
+                    values[index]["presentation"] = result.clone();
+                }
+                values[first]["presentation"] = result;
+            }
+        }
+    }
+
+    fn reference_label(&self, kind: MetadataKind, name: &str) -> Value {
+        json!({"kind":"reference", "metadataKind":kind.as_str(),
+            "caption":{"ru-RU":name,"en-US":name},
+            "category":self.caption(&format!("platform-kind-{}",kind.as_str()))})
+    }
+
     /// Deduplicate repeated targets within one property response, including failed reads.
     pub(super) fn resolved_reference(
         &mut self,
@@ -58,9 +92,7 @@ impl Presenter<'_> {
             return Some(reference.clone());
         }
         let &(kind, name) = parts.last()?;
-        let mut result = json!({"kind":"reference", "metadataKind":kind.as_str(),
-            "caption":{"ru-RU":name,"en-US":name},
-            "category":self.caption(&format!("platform-kind-{}",kind.as_str()))});
+        let mut result = self.reference_label(kind, name);
         let resolved = self.project.property_reference(parts);
         self.reference_result(&mut result, resolved);
         if parts.len() > 1 {

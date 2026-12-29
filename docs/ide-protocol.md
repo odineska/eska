@@ -201,6 +201,11 @@ EOF внутри кадра — exit 2. Broken pipe stdout — exit 1, без д
 - `{kind:"reference",caption:Caption,category:Caption,metadataKind,status,target?}` —
   ссылка на метаданные. `status`: `resolved`, `missing`, `unavailable`;
   `target:ObjectId` присутствует только при `resolved`, в текущем projectId.
+  У [ссылок на собственные формы](metadata-editing.md#ссылки-на-собственные-формы)
+  `metadataKind="form"`, `caption` содержит подпись формы, `detail` — подпись
+  владельца. `metadata/reveal` принимает полученный `target`. Проверки владельца,
+  объявления и дескриптора формы совпадают с CLI и Tools. Схема редактирования
+  от наличия перехода не зависит.
 - `{kind:"types",items:[PresentedItem]}` — распознанное описание типов целиком.
   `PresentedItem` содержит `caption:Caption`, необязательный `detail:Caption`
   для ограничений, а для типа объекта — также поля reference без обязательного
