@@ -1767,7 +1767,7 @@ fn inspect(
         }
     }
     Ok(
-        json!({"object":dto::object(&summary),"properties":properties.iter().map(|property| dto::property(labels, summary.kind, property)).collect::<Vec<_>>(),
+        json!({"object":dto::object(&summary),"properties":dto::properties(labels, summary.kind, &properties),
         "editing":editing::describe(labels, project, id, true)?,"children":children}),
     )
 }

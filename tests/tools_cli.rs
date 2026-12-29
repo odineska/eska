@@ -163,6 +163,68 @@ mod property_sample;
 mod support;
 
 #[test]
+fn empty_date_fill_caption_matches_cli_and_tools_without_changing_the_editor_value() {
+    let dir = property_sample::fixture();
+    let path = dir.0.join("src/Documents/Sale.xml");
+    let fill = r#"<FillValue xsi:type="xs:dateTime">0001-01-01T00:00:00</FillValue>"#;
+    let attribute = format!(
+        r#"<Attribute uuid="77777777-7777-4777-8777-777777777777"><Properties>
+        <Name>ДатаСобытия</Name>
+        <Type><v8:Type>xs:dateTime</v8:Type><v8:DateQualifiers><v8:DateFractions>DateTime</v8:DateFractions></v8:DateQualifiers></Type>
+        {fill}</Properties></Attribute>"#
+    );
+    let xml = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("</ChildObjects>", &format!("{attribute}</ChildObjects>"));
+    std::fs::write(&path, &xml).unwrap();
+    let before = property_sample::files(&dir.0);
+    let id = "document:Sale/attribute:ДатаСобытия";
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let property = &result["properties"][2];
+        assert_eq!(property["key"]["name"], "FillValue");
+        assert_eq!(property["qualifiers"][0]["value"], "xs:dateTime");
+        assert_eq!(
+            property["value"],
+            json!({"kind":"text","text":"0001-01-01T00:00:00",
+            "caption":{"ru-RU":"Пустая дата","en-US":"Empty date"}})
+        );
+        let range: std::ops::Range<usize> =
+            serde_json::from_value(property["range"].clone()).unwrap();
+        assert_eq!(&xml[range], fill);
+        let field = result["editing"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["path"][0]["key"]["name"] == "FillValue")
+            .unwrap();
+        assert_eq!(field["value"], property["value"]["text"]);
+        assert_eq!(
+            field["schema"]["types"][0]["constraints"]["fractions"],
+            "DateTime"
+        );
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
+#[test]
 fn property_type_and_value_choice_tools_route_exact_paths_and_type_keys_without_writing() {
     let dir = property_sample::fixture();
     let before = property_sample::files(&dir.0);

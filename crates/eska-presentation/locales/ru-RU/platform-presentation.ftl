@@ -77,6 +77,7 @@ platform-kind-parameter = Параметр
 platform-kind-integration-service-channel = Канал сервиса интеграции
 platform-presentation-unset = Не задано
 platform-presentation-empty-string = Пустая строка
+platform-presentation-empty-date = Пустая дата
 platform-presentation-boolean-true = Истина
 platform-presentation-boolean-false = Ложь
 platform-presentation-constraint = { $name }: { $value }

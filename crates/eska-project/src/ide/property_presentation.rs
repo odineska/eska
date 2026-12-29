@@ -12,6 +12,7 @@ use super::dto::Labels;
 use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
+    metadata_parser::LocatedProperty,
     metadata_workspace::ProjectSession,
 };
 use serde_json::{Value, json};
@@ -23,6 +24,62 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
+
+/// A typed empty date is distinct from nil, midnight in a time-only field and user text.
+pub(super) fn empty_date_fill_index(
+    owner: MetadataKind,
+    properties: &[LocatedProperty],
+) -> Option<usize> {
+    if !matches!(
+        owner,
+        MetadataKind::Attribute | MetadataKind::Dimension | MetadataKind::Resource
+    ) {
+        return None;
+    }
+    let unique = |name| {
+        let mut matches = properties
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| key_is(&field.property.key, MD, name));
+        let (index, field) = matches.next()?;
+        matches.next().is_none().then_some((index, &field.property))
+    };
+    let (index, fill) = unique("FillValue")?;
+    let MetadataValue::TypedText { text, key } = &fill.value else {
+        return None;
+    };
+    if text != "0001-01-01T00:00:00"
+        || !key_is(key, XS, "dateTime")
+        || !matches!(fill.qualifiers.as_slice(), [(attr, _)] if key_is(attr, XSI, "type"))
+    {
+        return None;
+    }
+    let (_, description) = unique("Type")?;
+    let [primitive, qualifiers] = plain_record(description)? else {
+        return None;
+    };
+    let [fractions] = plain_record(qualifiers)? else {
+        return None;
+    };
+    let MetadataValue::Text(part) = &fractions.value else {
+        return None;
+    };
+    (key_is(&primitive.key, CORE, "Type")
+        && primitive.qualifiers.is_empty()
+        && matches!(&primitive.value, MetadataValue::QualifiedText { key: declared, .. } if declared == key)
+        && key_is(&qualifiers.key, CORE, "DateQualifiers")
+        && key_is(&fractions.key, CORE, "DateFractions")
+        && fractions.qualifiers.is_empty()
+        && matches!(part.as_str(), "Date" | "DateTime"))
+        .then_some(index)
+}
+
+fn plain_record(field: &MetadataProperty) -> Option<&[MetadataProperty]> {
+    match &field.value {
+        MetadataValue::Record(fields) if field.qualifiers.is_empty() => Some(fields),
+        _ => None,
+    }
+}
 
 pub(super) struct Presenter<'a> {
     labels: &'a Labels,

@@ -175,8 +175,20 @@ pub fn diagnostic(value: &Diagnostic) -> Value {
     json!({"code":code,"range":{"start":value.range.start,"end":value.range.end},"details":details})
 }
 
+/// Only the full sheet can disambiguate a filling value using its sibling type declaration.
+pub fn properties(labels: &Labels, owner: MetadataKind, fields: &[LocatedProperty]) -> Vec<Value> {
+    let mut values: Vec<_> = fields
+        .iter()
+        .map(|field| property(labels, owner, field))
+        .collect();
+    if let Some(index) = super::property_presentation::empty_date_fill_index(owner, fields) {
+        values[index]["value"]["caption"] = labels.caption("platform-presentation-empty-date");
+    }
+    values
+}
+
 /// Preserve property order, namespace-aware keys and UTF-8 byte ranges.
-pub fn property(labels: &Labels, owner: MetadataKind, value: &LocatedProperty) -> Value {
+pub(super) fn property(labels: &Labels, owner: MetadataKind, value: &LocatedProperty) -> Value {
     let mut result = property_record(labels, owner, &value.property);
     result["range"] = json!({"start":value.range.start,"end":value.range.end});
     result

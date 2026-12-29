@@ -1528,14 +1528,10 @@ fn properties(
         .map_err(|failure| errors::workspace(&failure))?
         .kind;
     let mut presentation = super::property_presentation::Presenter::new(labels, project, owner);
-    let values: Vec<_> = properties
-        .iter()
-        .map(|property| {
-            let mut value = dto::property(labels, owner, property);
-            presentation.annotate(&property.property, &mut value);
-            value
-        })
-        .collect();
+    let mut values = dto::properties(labels, owner, &properties);
+    for (property, value) in properties.iter().zip(&mut values) {
+        presentation.annotate(&property.property, value);
+    }
     let mut result = json!({"properties":values});
     if let Some(picture) = project
         .picture_preview(&id)
