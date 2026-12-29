@@ -1,7 +1,10 @@
 //! Read existing field links without changing their writer or runtime semantics.
 mod design_fill;
 mod standard_links;
-pub use design_fill::{is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate};
+pub use design_fill::{
+    is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
+    is_predefined_fill_candidate,
+};
 pub use standard_links::{StandardFieldLink, standard_link_list};
 
 use super::{
@@ -46,7 +49,7 @@ pub struct FieldLinkMember<'a> {
 /// A single source descriptor can provide both field links and saved enum values.
 pub enum FieldPropertyMember<'a> {
     Link(FieldLinkList, FieldLinkMember<'a>),
-    EnumFill(ListMember<'a>),
+    SavedFill(ListMember<'a>),
 }
 
 fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
@@ -208,7 +211,8 @@ impl ProjectSession {
         fill: Option<&MetadataProperty>,
         mut emit: impl FnMut(FieldPropertyMember<'_>),
     ) {
-        let fill = fill.and_then(|field| design_fill::parts(field).map(|parts| (field, parts)));
+        let fill = fill
+            .and_then(|field| design_fill::selection(field).map(|selection| (field, selection)));
         if self.project().configuration().project_type() != ProjectType::Configuration
             || (fill.is_none()
                 && !lists
@@ -272,10 +276,16 @@ impl ProjectSession {
                 }),
             }
         }
-        if let Some((field, parts)) = fill
+        if let Some((field, selection)) = fill
             && design_fill::matches_saved(object, field)
         {
-            self.resolve_enum_fill(&parts, |member| emit(FieldPropertyMember::EnumFill(member)));
+            let emit = |member: ListMember<'_>| emit(FieldPropertyMember::SavedFill(member));
+            match selection {
+                design_fill::Selection::Enum(parts) => self.resolve_enum_fill(&parts, emit),
+                design_fill::Selection::Predefined { kind, name, value } => {
+                    self.resolve_predefined_fill(kind, name, value, emit);
+                }
+            }
         }
     }
 

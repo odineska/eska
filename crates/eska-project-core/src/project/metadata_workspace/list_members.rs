@@ -10,8 +10,8 @@ mod own_fields;
 mod root_scalars;
 pub use field_links::{
     FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,
-    is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate, standard_link_list,
-    supports_field_links,
+    is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
+    is_predefined_fill_candidate, standard_link_list, supports_field_links,
 };
 pub use own_fields::{OwnFieldList, OwnFieldMember};
 pub use root_scalars::{root_scalar_properties, root_scalar_target};

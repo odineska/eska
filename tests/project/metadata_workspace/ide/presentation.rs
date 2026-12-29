@@ -22,6 +22,7 @@ mod functional_option_location;
 mod functional_option_parameter_use;
 mod input_by_string;
 mod journal_column_references;
+mod predefined_fill_navigation;
 mod register_records;
 mod registered_documents;
 mod root_scalar_links;

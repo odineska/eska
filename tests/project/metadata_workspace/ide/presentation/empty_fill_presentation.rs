@@ -95,10 +95,16 @@ fn unobserved_and_nonempty_values_keep_the_previous_projection() {
         property(&read_sheet(&dir, CURRENT), "FillValue")["presentation"]["kind"],
         "empty"
     );
-    assert_raw(property(
-        &inspect(&dir, CURRENT, "en-US", false),
-        "FillValue",
-    ));
+    let missing = inspect(&dir, CURRENT, "en-US", false);
+    assert_eq!(
+        property(&missing, "FillValue")["presentation"]["status"],
+        "missing"
+    );
+    assert!(
+        property(&missing, "FillValue")["presentation"]
+            .get("target")
+            .is_none()
+    );
     let dir = make(FILL, "", "");
     super::make_extension(&dir);
     assert_raw(property(

@@ -10,8 +10,8 @@ use eska_project_core::project::{
     metadata_workspace::{
         FieldLinkList, FieldPropertyMember, FormSelectors, ListMember, MemberIssue, ObjectSummary,
         OwnFieldList, OwnFieldMember, StandardFieldLink, is_empty_fill_reference,
-        is_enum_fill_candidate, root_scalar_properties, standard_link_list,
-        supports_characteristic_fields, supports_field_links,
+        is_enum_fill_candidate, is_predefined_fill_candidate, root_scalar_properties,
+        standard_link_list, supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -220,7 +220,9 @@ impl Presenter<'_> {
                 "caption":self.caption("platform-presentation-empty-reference")
             });
         }
-        let fill = fill.filter(|(_, field)| is_enum_fill_candidate(field));
+        let fill = fill.filter(|(_, field)| {
+            is_enum_fill_candidate(field) || is_predefined_fill_candidate(field)
+        });
         if link.is_none() && choice.is_none() && fill.is_none() {
             return;
         }
@@ -239,9 +241,14 @@ impl Presenter<'_> {
             |projection| {
                 let (list, member) = match projection {
                     FieldPropertyMember::Link(list, member) => (list, member),
-                    FieldPropertyMember::EnumFill(member) => {
+                    FieldPropertyMember::SavedFill(member) => {
                         if let Some((index, _)) = fill {
-                            let category = labels.caption("platform-kind-enum-value");
+                            let key = match member.kind {
+                                MetadataKind::EnumValue => "platform-kind-enum-value",
+                                MetadataKind::PredefinedItem => "platform-kind-predefined-item",
+                                _ => return,
+                            };
+                            let category = labels.caption(key);
                             if let Some(result) = member_reference(&member, category) {
                                 values[index]["presentation"] = result;
                             }
