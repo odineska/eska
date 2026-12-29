@@ -1,5 +1,6 @@
 //! Read Designer list members without expanding the referenced branches.
 
+mod catalog_owners;
 mod own_fields;
 pub use own_fields::{OwnFieldList, OwnFieldMember};
 

@@ -1,8 +1,5 @@
 //! Explicit same-owner selectors; neither runtime search nor effective data locking.
-use super::{
-    K, ListMember, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, READABLE, Row, collision_key,
-    member_parts, member_text,
-};
+use super::{K, ListMember, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, READABLE, Row, collision_key};
 use crate::project::{
     ProjectType,
     metadata_edit::choice_fields::standard,
@@ -11,7 +8,7 @@ use crate::project::{
     metadata_rename::validate_name,
     metadata_workspace::ProjectSession,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// These lists use the same XML shape but their standard field domains differ.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -293,49 +290,5 @@ impl ProjectSession {
                 });
             }
         }
-    }
-
-    /// Owner is applicable only when the explicitly named catalog owners are
-    /// themselves canonical, registered and readable. No hierarchical expansion.
-    fn catalog_has_owners(&mut self, root: &ParsedObject) -> bool {
-        let Some(properties) = root.properties.as_deref() else {
-            return false;
-        };
-        let mut matches = properties.iter().filter(|p| {
-            p.property.key.namespace.as_deref() == Some(MD) && p.property.key.name == "Owners"
-        });
-        let Some(property) = matches.next() else {
-            return false;
-        };
-        if matches.next().is_some() || !property.property.qualifiers.is_empty() {
-            return false;
-        }
-        let MetadataValue::Record(items) = &property.property.value else {
-            return false;
-        };
-        if items.is_empty() || items.len() > MAX_MEMBERS {
-            return false;
-        }
-        let mut names = Vec::with_capacity(items.len());
-        let mut unique = HashSet::with_capacity(items.len());
-        for item in items {
-            let Some(parts) = member_text(K::Catalog, item).and_then(member_parts) else {
-                return false;
-            };
-            let [(K::Catalog, name)] = parts.as_slice() else {
-                return false;
-            };
-            if !unique.insert(collision_key(name)) {
-                return false;
-            }
-            names.push(*name);
-        }
-        let declared = self.root_declarations(K::Catalog, names.iter().copied());
-        names.iter().all(|name| {
-            declared
-                .get(name)
-                .and_then(Option::as_ref)
-                .is_some_and(|id| self.member_descriptor(id).is_ok())
-        })
     }
 }

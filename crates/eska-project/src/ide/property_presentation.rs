@@ -158,6 +158,7 @@ impl<'a> Presenter<'a> {
                         | MetadataKind::Subsystem
                 ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
+            || (self.owner == MetadataKind::Catalog && field.key.name == "Owners")
             || OwnFieldList::InputByString.matches_property(self.owner, &field.key.name)
             || OwnFieldList::DataLockFields.matches_property(self.owner, &field.key.name)
             || (field.key.name == "BasedOn"

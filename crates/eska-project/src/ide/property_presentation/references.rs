@@ -88,6 +88,9 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_own_fields(id, fields, values);
+        if self.owner == MetadataKind::Catalog {
+            self.annotate_catalog_owners(id, fields, values);
+        }
         if self.owner == MetadataKind::EventSubscription {
             self.annotate_event_sources(id, fields, values);
             return;
@@ -99,6 +102,33 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_catalog_owners(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "Owners") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let labels = self.labels;
+        self.project.catalog_owner_members(id, rows, |member| {
+            let Some(row) = member
+                .index
+                .and_then(|i| values[index]["value"]["fields"].get_mut(i))
+            else {
+                return;
+            };
+            let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
+            if let Some(result) = member_reference(&member, category) {
+                row["presentation"] = result;
+            }
+        });
     }
 
     fn annotate_own_fields(
