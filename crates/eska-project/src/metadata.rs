@@ -1766,10 +1766,20 @@ fn inspect(
             }
         }
     }
-    Ok(
-        json!({"object":dto::object(&summary),"properties":dto::properties(labels, project, id, summary.kind, &properties, dto::PropertyView::Inspect),
-        "editing":editing::describe(labels, project, id, true)?,"children":children}),
-    )
+    // Move the sheet and editor into the response without copying every list row.
+    let mut result = json!({});
+    result["object"] = dto::object(&summary);
+    result["properties"] = Value::Array(dto::properties(
+        labels,
+        project,
+        id,
+        summary.kind,
+        &properties,
+        dto::PropertyView::Inspect,
+    ));
+    result["editing"] = editing::describe(labels, project, id, true)?;
+    result["children"] = Value::Array(children);
+    Ok(result)
 }
 
 /// Bound input files and stdin identically, rejecting unknown operation envelope members.

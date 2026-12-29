@@ -79,13 +79,18 @@ impl Presenter<'_> {
         }
     }
 
-    pub(in crate::ide) fn annotate_option_content(
+    pub(in crate::ide) fn annotate_members(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
-        let Some(index) = unique_index(fields, "Content") else {
+        let name = match self.owner {
+            MetadataKind::FunctionalOption => "Content",
+            MetadataKind::Document => "RegisterRecords",
+            _ => return,
+        };
+        let Some(index) = unique_index(fields, name) else {
             return;
         };
         let Some(rows) = plain_record(&fields[index].property) else {
@@ -95,7 +100,7 @@ impl Presenter<'_> {
             return;
         };
         let labels = self.labels;
-        self.project.functional_option_members(id, rows, |member| {
+        self.project.list_members(id, rows, |member| {
             let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str(),
                 "category":labels.caption(&format!("platform-kind-{}", member.kind.as_str()))});
             match member.path {

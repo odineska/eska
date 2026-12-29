@@ -3,6 +3,8 @@
 use super::{Client, TestDir, Value, context, fixture, json};
 use std::fs;
 
+mod register_records;
+
 /// Find an original property by its XML identity, retaining all source fields for assertions.
 fn property<'a>(value: &'a Value, name: &str) -> &'a Value {
     value["properties"]

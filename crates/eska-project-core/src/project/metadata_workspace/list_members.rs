@@ -1,10 +1,10 @@
-//! Read Designer `FunctionalOption` membership without expanding the referenced branches.
+//! Read Designer option members and document registers without expanding the referenced branches.
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     ProjectType,
     configurator::ConfiguratorSchema,
-    metadata_edit::reference_parts,
+    metadata_edit::{reference_lists, reference_parts},
     metadata_model::{
         CollectionKind, MetadataKind as K, MetadataProperty, MetadataValue, NodeId, ObjectId,
     },
@@ -13,6 +13,7 @@ use crate::project::{
 };
 use std::{collections::HashMap, sync::Arc};
 
+const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 // Limit descriptor fan-out independently of the XML parser's byte and node limits.
 const MAX_MEMBERS: usize = 1024;
@@ -27,7 +28,7 @@ pub enum MemberIssue {
 
 /// Borrow the verified chain while its descriptor is resident. The index always
 /// refers to the original XML row, even when siblings are resolved together.
-pub struct FunctionalOptionMember<'a> {
+pub struct ListMember<'a> {
     pub index: usize,
     pub kind: K,
     pub name: &'a str,
@@ -43,10 +44,10 @@ impl Row<'_> {
     fn present(
         &self,
         path: Result<&[&ParsedObject], MemberIssue>,
-        emit: &mut impl FnMut(FunctionalOptionMember<'_>),
+        emit: &mut impl FnMut(ListMember<'_>),
     ) {
         if let Some(&(kind, name)) = self.parts.last() {
-            emit(FunctionalOptionMember {
+            emit(ListMember {
                 index: self.index,
                 kind,
                 name,
@@ -58,7 +59,7 @@ impl Row<'_> {
 
 /// Only observed configuration members, with inline fields constrained by the
 /// actual owner's collections. Subsystems use separate descriptors at every level.
-fn supported(parts: &[(K, &str)]) -> bool {
+fn option_member(parts: &[(K, &str)]) -> bool {
     let [(root, _), rest @ ..] = parts else {
         return false;
     };
@@ -130,24 +131,51 @@ fn collision_key(name: &str) -> String {
     key
 }
 
-fn rows(fields: &[MetadataProperty]) -> Vec<Row<'_>> {
+/// The parser resolves the `QName` at the item, including locally rebound prefixes.
+/// Register rows also require the prefixed spelling and exactly one attribute.
+fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
+    if field.key.namespace.as_deref() != Some(READABLE) {
+        return None;
+    }
+    match (
+        owner,
+        field.key.name.as_str(),
+        &field.value,
+        field.qualifiers.as_slice(),
+    ) {
+        (K::FunctionalOption, "Object", MetadataValue::Text(raw), []) => Some(raw),
+        (K::Document, "Item", MetadataValue::TypedText { text, key }, [(attr, value)])
+            if key.namespace.as_deref() == Some(READABLE)
+                && key.name == "MDObjectRef"
+                && attr.namespace.as_deref() == Some(XSI)
+                && attr.name == "type"
+                && value.trim() == value
+                && value.contains(':') =>
+        {
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
+fn rows(owner: K, fields: &[MetadataProperty]) -> Vec<Row<'_>> {
     let mut unique = HashMap::new();
     for (index, field) in fields.iter().enumerate() {
-        let MetadataValue::Text(raw) = &field.value else {
+        let Some(raw) = member_text(owner, field) else {
             continue;
         };
-        if field.key.namespace.as_deref() != Some(READABLE)
-            || field.key.name != "Object"
-            || !field.qualifiers.is_empty()
-            || raw.len() > MAX_MEMBER_PATH_BYTES
-            || raw.matches('.').count() >= 2 * MAX_MEMBER_DEPTH
-        {
+        if raw.len() > MAX_MEMBER_PATH_BYTES || raw.matches('.').count() >= 2 * MAX_MEMBER_DEPTH {
             continue;
         }
         let Some(parts) = reference_parts(raw) else {
             continue;
         };
-        if !supported(&parts)
+        let supported = match owner {
+            K::Document => reference_lists::accepts("BasicRegister", &parts),
+            K::FunctionalOption => option_member(&parts),
+            _ => false,
+        };
+        if !supported
             || parts
                 .iter()
                 .zip(raw.split('.').step_by(2))
@@ -168,21 +196,24 @@ fn rows(fields: &[MetadataProperty]) -> Vec<Row<'_>> {
 }
 
 impl ProjectSession {
-    /// Resolve one unqualified Content record from the selected configuration.
+    /// Resolve a direct `Content` or `RegisterRecords` list from the selected configuration.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
-    pub fn functional_option_members(
+    pub fn list_members(
         &mut self,
         id: &ObjectId,
         fields: &[MetadataProperty],
-        mut emit: impl FnMut(FunctionalOptionMember<'_>),
+        mut emit: impl FnMut(ListMember<'_>),
     ) {
         if fields.len() > MAX_MEMBERS
             || self.project().configuration().project_type() != ProjectType::Configuration
         {
             return;
         }
-        let rows = rows(fields);
-        if rows.is_empty() || !self.option_owner(id) {
+        let Ok(owner) = self.object(id) else {
+            return;
+        };
+        let rows = rows(owner.kind, fields);
+        if rows.is_empty() || !self.list_owner(id) {
             return;
         }
         for group in rows.chunk_by(|a, b| a.parts[0].0 == b.parts[0].0) {
@@ -201,16 +232,15 @@ impl ProjectSession {
         }
     }
 
-    fn option_owner(&mut self, id: &ObjectId) -> bool {
+    fn list_owner(&mut self, id: &ObjectId) -> bool {
         let Ok(owner) = self.object(id) else {
             return false;
         };
-        if owner.kind != K::FunctionalOption
-            || owner.parent.is_some()
+        if owner.parent.is_some()
             || validate_name(&owner.name).is_err()
             || self.noncanonical_root_ids.contains(self.source.root().id())
             || self
-                .root_declarations(K::FunctionalOption, [owner.name.as_str()])
+                .root_declarations(owner.kind, [owner.name.as_str()])
                 .get(owner.name.as_str())
                 != Some(&Some(id.clone()))
         {
@@ -304,7 +334,7 @@ impl ProjectSession {
         rows: &[Row<'_>],
         declared: Result<&ObjectId, MemberIssue>,
         parents: &[&ParsedObject],
-        emit: &mut impl FnMut(FunctionalOptionMember<'_>),
+        emit: &mut impl FnMut(ListMember<'_>),
     ) {
         let parsed = match declared.and_then(|id| self.member_descriptor(id)) {
             Ok(parsed) => parsed,
@@ -356,7 +386,7 @@ impl ProjectSession {
         parsed: &'a ParsedDescriptor,
         rows: &[Row<'_>],
         path: &mut Vec<&'a ParsedObject>,
-        emit: &mut impl FnMut(FunctionalOptionMember<'_>),
+        emit: &mut impl FnMut(ListMember<'_>),
     ) {
         let mut children = HashMap::new();
         for object in parsed.objects.iter().skip(1) {
