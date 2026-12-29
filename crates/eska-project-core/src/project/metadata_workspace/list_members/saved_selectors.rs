@@ -1,4 +1,4 @@
-//! Exact saved common-picture references, including inline commands and nested subsystems.
+//! Exact saved picture and command-group selectors on canonical owners.
 use super::{K, ListMember, MD, READABLE, Row, field_links::inline_path, member_parts};
 use crate::project::{
     ProjectType,
@@ -17,9 +17,21 @@ pub const fn supports_picture_reference(kind: K) -> bool {
     )
 }
 
-fn picture(fields: &[LocatedProperty]) -> Option<(usize, &LocatedProperty)> {
+/// The only saved group selector owners; native group enumerations are not links.
+#[must_use]
+pub const fn supports_command_group(kind: K) -> bool {
+    matches!(kind, K::Command | K::CommonCommand)
+}
+
+#[derive(Clone, Copy)]
+pub enum SavedSelector {
+    Picture(usize),
+    CommandGroup,
+}
+
+fn unique<'a>(fields: &'a [LocatedProperty], name: &str) -> Option<(usize, &'a LocatedProperty)> {
     let mut matching = fields.iter().enumerate().filter(|(_, f)| {
-        f.property.key.namespace.as_deref() == Some(MD) && f.property.key.name == "Picture"
+        f.property.key.namespace.as_deref() == Some(MD) && f.property.key.name == name
     });
     let (index, field) = matching.next()?;
     (matching.next().is_none() && field.property.qualifiers.is_empty()).then_some((index, field))
@@ -46,14 +58,45 @@ fn reference(field: &MetadataProperty) -> Option<(usize, &str)> {
     Some((index, raw))
 }
 
+fn picture(fields: &[LocatedProperty]) -> Option<(usize, Row<'_>)> {
+    let (index, field) = unique(fields, "Picture")?;
+    let (child, raw) = reference(&field.property)?;
+    if !raw.starts_with("CommonPicture.") {
+        return None;
+    }
+    let parts = member_parts(raw)?;
+    matches!(parts.as_slice(), [(K::CommonPicture, _)]).then_some((
+        child,
+        Row {
+            index: Some(index),
+            parts,
+        },
+    ))
+}
+
+fn group(fields: &[LocatedProperty]) -> Option<Row<'_>> {
+    let (index, field) = unique(fields, "Group")?;
+    let MetadataValue::Text(raw) = &field.property.value else {
+        return None;
+    };
+    if !raw.starts_with("CommandGroup.") {
+        return None;
+    }
+    let parts = member_parts(raw)?;
+    matches!(parts.as_slice(), [(K::CommandGroup, _)]).then_some(Row {
+        index: Some(index),
+        parts,
+    })
+}
+
 impl ProjectSession {
-    /// Verify only the observed owner and exact registered common-picture target.
-    /// The member index identifies the original Picture property; reference is its original child.
-    pub fn picture_members(
+    /// Validate the saved source once per object, even if a command has both
+    /// Picture and Group references. Only actual metadata targets are projected.
+    pub fn saved_selector_members(
         &mut self,
         id: &ObjectId,
         provided: &[LocatedProperty],
-        mut emit: impl FnMut(usize, ListMember<'_>),
+        mut emit: impl FnMut(SavedSelector, ListMember<'_>),
     ) {
         if self.project().configuration().project_type() != ProjectType::Configuration {
             return;
@@ -63,42 +106,48 @@ impl ProjectSession {
         if !supports_picture_reference(kind) {
             return;
         }
-        let Some((index, field)) = picture(provided) else {
-            return;
-        };
-        let Some((reference, raw)) = reference(&field.property) else {
-            return;
-        };
-        let Some(parts) = member_parts(raw) else {
-            return;
-        };
-        if !matches!(parts.as_slice(), [(K::CommonPicture, _)]) {
+        let picture = picture(provided);
+        let group = supports_command_group(kind)
+            .then(|| group(provided))
+            .flatten();
+        if picture.is_none() && group.is_none() {
             return;
         }
-        let Some(parsed) = self.picture_owner(id, kind) else {
+        let Some(parsed) = self.selector_owner(id, kind) else {
             return;
         };
-        let Some(object) = parsed
+        let Some(fields) = parsed
             .objects
             .iter()
             .find(|object| object.metadata.id() == id)
+            .and_then(|object| object.properties.as_deref())
         else {
             return;
         };
-        let Some((_, saved)) = object.properties.as_deref().and_then(picture) else {
-            return;
+        let matches = |row: &Row<'_>, name| {
+            row.index
+                .and_then(|i| provided.get(i))
+                .is_some_and(|field| {
+                    unique(fields, name).is_some_and(|(_, saved)| saved.property == field.property)
+                })
         };
-        if saved.property != field.property {
-            return;
+        if let Some((reference, row)) = picture
+            && matches(&row, "Picture")
+        {
+            self.resolve_rows(id, kind, &[row], &mut |member| {
+                emit(SavedSelector::Picture(reference), member);
+            });
         }
-        let row = Row {
-            index: Some(index),
-            parts,
-        };
-        self.resolve_rows(id, kind, &[row], &mut |member| emit(reference, member));
+        if let Some(row) = group
+            && matches(&row, "Group")
+        {
+            self.resolve_rows(id, kind, &[row], &mut |member| {
+                emit(SavedSelector::CommandGroup, member);
+            });
+        }
     }
 
-    fn picture_owner(&mut self, id: &ObjectId, kind: K) -> Option<Arc<ParsedDescriptor>> {
+    fn selector_owner(&mut self, id: &ObjectId, kind: K) -> Option<Arc<ParsedDescriptor>> {
         if kind == K::Subsystem {
             self.subsystem_list_owner(id)?;
             let parsed = self.load(id, PropertiesMode::All).ok()?;
@@ -122,6 +171,7 @@ impl ProjectSession {
                     | K::Document
                     | K::DocumentJournal
                     | K::DataProcessor
+                    | K::Report
                     | K::ChartOfAccounts
                     | K::InformationRegister
             )

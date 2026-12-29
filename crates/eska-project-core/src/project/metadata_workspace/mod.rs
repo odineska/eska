@@ -64,13 +64,13 @@ pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
 pub use list_members::{
     CharacteristicField, ChoiceValueLocation, EventSourceMember, FieldLinkList, FieldLinkMember,
-    FieldPropertyMember, ListMember, MemberIssue, OwnFieldList, OwnFieldMember, StandardFieldLink,
-    StandardFieldMember, is_characteristic_field, is_choice_array_candidate,
+    FieldPropertyMember, ListMember, MemberIssue, OwnFieldList, OwnFieldMember, SavedSelector,
+    StandardFieldLink, StandardFieldMember, is_characteristic_field, is_choice_array_candidate,
     is_choice_array_value_candidate, is_choice_value_candidate, is_empty_fill_candidate,
     is_empty_fill_reference, is_enum_fill_candidate, is_predefined_fill_candidate,
     is_standard_empty_candidate, root_scalar_properties, root_scalar_target,
     standard_empty_profile, standard_link_list, supports_characteristic_fields,
-    supports_field_links, supports_picture_reference,
+    supports_command_group, supports_field_links, supports_picture_reference,
 };
 pub use object_structure::HtmlCreationLanguage;
 pub use query::{

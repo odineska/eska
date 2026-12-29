@@ -9,11 +9,11 @@ use eska_project_core::project::{
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
         ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, FormSelectors,
-        ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, StandardFieldLink,
-        StandardFieldMember, is_empty_fill_reference, is_enum_fill_candidate,
+        ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, SavedSelector,
+        StandardFieldLink, StandardFieldMember, is_empty_fill_reference, is_enum_fill_candidate,
         is_predefined_fill_candidate, root_scalar_properties, standard_empty_profile,
-        standard_link_list, supports_characteristic_fields, supports_field_links,
-        supports_picture_reference,
+        standard_link_list, supports_characteristic_fields, supports_command_group,
+        supports_field_links, supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -93,7 +93,7 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_root_scalars(id, fields, values);
-        self.annotate_picture_reference(id, fields, values);
+        self.annotate_saved_selectors(id, fields, values);
         self.annotate_own_fields(id, fields, values);
         self.annotate_standard_overrides(id, fields, values);
         if supports_field_links(self.owner) {
@@ -118,7 +118,7 @@ impl Presenter<'_> {
         self.annotate_members_for(id, fields, values, false);
     }
 
-    fn annotate_picture_reference(
+    fn annotate_saved_selectors(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
@@ -127,18 +127,29 @@ impl Presenter<'_> {
         if !supports_picture_reference(self.owner) {
             return;
         }
+        if supports_command_group(self.owner)
+            && let Some(index) = unique_index(fields, "Group")
+            && fields[index].property.qualifiers.is_empty()
+            && matches!(&fields[index].property.value,MetadataValue::Text(raw) if raw.is_empty())
+        {
+            values[index]["presentation"] =
+                json!({"kind":"empty","caption":self.caption("platform-presentation-unset")});
+        }
         let labels = self.labels;
         self.project
-            .picture_members(id, fields, |reference, member| {
-                let Some(value) = member
-                    .index
-                    .and_then(|index| values.get_mut(index))
-                    .and_then(|p| p["value"]["fields"].get_mut(reference))
-                else {
+            .saved_selector_members(id, fields, |selector, member| {
+                let Some(property) = member.index.and_then(|index| values.get_mut(index)) else {
                     return;
                 };
-                if let Some(result) =
-                    member_reference(&member, labels.caption("platform-kind-common-picture"))
+                let (value, category) = match selector {
+                    SavedSelector::Picture(reference) => (
+                        property["value"]["fields"].get_mut(reference),
+                        "platform-kind-common-picture",
+                    ),
+                    SavedSelector::CommandGroup => (Some(property), "platform-kind-command-group"),
+                };
+                if let Some(value) = value
+                    && let Some(result) = member_reference(&member, labels.caption(category))
                 {
                     value["presentation"] = result;
                 }
@@ -479,7 +490,6 @@ impl Presenter<'_> {
                 MetadataKind::DocumentJournal => Some("RegisteredDocuments"),
                 MetadataKind::Column => Some("References"),
                 MetadataKind::Sequence => Some("Documents"),
-                MetadataKind::CommonCommand => None,
                 _ => return,
             }
         };
@@ -492,7 +502,6 @@ impl Presenter<'_> {
         } else {
             match self.owner {
                 MetadataKind::FunctionalOption => unique_index(fields, "Location"),
-                MetadataKind::CommonCommand => unique_index(fields, "Group"),
                 _ => None,
             }
         };

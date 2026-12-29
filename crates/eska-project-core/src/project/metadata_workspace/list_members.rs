@@ -7,8 +7,8 @@ pub use characteristic_fields::{
 };
 mod field_links;
 mod own_fields;
-mod picture_refs;
-pub use picture_refs::supports_picture_reference;
+mod saved_selectors;
+pub use saved_selectors::{SavedSelector, supports_command_group, supports_picture_reference};
 mod root_scalars;
 pub use field_links::{
     ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,
@@ -360,7 +360,6 @@ fn rows<'a>(
     if let Some(parts) = scalar.and_then(member_parts)
         && match owner {
             K::FunctionalOption => references::accepts("FunctionalOptionLocation", &parts),
-            K::CommonCommand => matches!(parts.as_slice(), [(K::CommandGroup, _)]),
             _ => false,
         }
     {

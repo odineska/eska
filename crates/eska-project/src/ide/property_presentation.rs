@@ -18,8 +18,8 @@ use eska_project_core::project::{
         is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
         is_empty_fill_candidate, is_enum_fill_candidate, is_predefined_fill_candidate,
         is_standard_empty_candidate, root_scalar_target, standard_empty_profile,
-        standard_link_list, supports_characteristic_fields, supports_field_links,
-        supports_picture_reference,
+        standard_link_list, supports_characteristic_fields, supports_command_group,
+        supports_field_links, supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -307,6 +307,11 @@ impl<'a> Presenter<'a> {
                 ))
             || (field.key.name == "Source" && self.owner == MetadataKind::EventSubscription)
             || (field.key.name == "Group" && self.owner == MetadataKind::CommonCommand)
+            || (field.key.name == "Group"
+                && path.is_empty()
+                && supports_command_group(self.owner)
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
             || (field.key.name == "References" && self.owner == MetadataKind::Column)
         {
             return;
