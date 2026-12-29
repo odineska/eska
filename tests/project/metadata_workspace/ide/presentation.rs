@@ -36,6 +36,7 @@ mod root_scalar_links;
 mod standard_empty_fill;
 mod standard_field_links;
 mod subsystem_content;
+mod task_addressing;
 mod type_link_navigation;
 
 fn inspect(dir: &TestDir, id: &str, locale: &str, tool: bool) -> Value {

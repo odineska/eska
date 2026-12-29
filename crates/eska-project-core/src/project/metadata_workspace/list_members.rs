@@ -11,6 +11,7 @@ mod saved_selectors;
 pub use saved_selectors::{SavedSelector, supports_command_group, supports_picture_reference};
 mod form_members;
 mod root_scalars;
+mod task_addressing;
 pub use field_links::{
     ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,
     StandardFieldMember, is_choice_array_candidate, is_choice_array_value_candidate,

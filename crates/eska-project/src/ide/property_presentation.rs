@@ -280,6 +280,9 @@ impl<'a> Presenter<'a> {
                 && self.project.project().configuration().project_type()
                     == eska_project_core::project::ProjectType::Configuration)
             || (path.is_empty() && root_scalar_target(self.owner, &field.key.name).is_some())
+            || (path.is_empty()
+                && self.owner == MetadataKind::AddressingAttribute
+                && field.key.name == "AddressingDimension")
             || (field.key.name == "Location"
                 && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))
             || (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)

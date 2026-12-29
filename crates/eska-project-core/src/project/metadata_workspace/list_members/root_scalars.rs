@@ -1,5 +1,5 @@
-//! Exact, observed scalar root selectors. The target kind is part of the property contract.
-use super::{K, ListMember, MD, Row, member_parts};
+//! Exact saved scalar selectors on canonical root objects.
+use super::{K, ListMember, MD, Row, field_links::inline_path, member_parts};
 use crate::project::{
     ProjectType,
     metadata_model::{MetadataValue, ObjectId},
@@ -7,7 +7,7 @@ use crate::project::{
     metadata_workspace::ProjectSession,
 };
 
-/// Supported properties and their required root metadata kinds.
+/// Supported properties and their required metadata target kinds.
 #[must_use]
 pub const fn root_scalar_properties(kind: K) -> &'static [(&'static str, K)] {
     match kind {
@@ -25,6 +25,7 @@ pub const fn root_scalar_properties(kind: K) -> &'static [(&'static str, K)] {
         K::Task => &[
             ("Addressing", K::InformationRegister),
             ("CurrentPerformer", K::SessionParameter),
+            ("MainAddressingAttribute", K::AddressingAttribute),
         ],
         _ => &[],
     }
@@ -37,7 +38,7 @@ pub fn root_scalar_target(kind: K, property: &str) -> Option<K> {
         .find_map(|(name, target)| (*name == property).then_some(*target))
 }
 
-fn unique_field<'a>(
+pub(super) fn unique_field<'a>(
     fields: &'a [LocatedProperty],
     name: &str,
 ) -> Option<(usize, &'a LocatedProperty)> {
@@ -49,7 +50,7 @@ fn unique_field<'a>(
 }
 
 impl ProjectSession {
-    /// Project only explicitly saved, canonical root-object links; no inverse traversal.
+    /// Project only explicitly saved links of canonical root objects; no inverse traversal.
     /// Index identifies each original property, including multiple links to one target.
     pub fn root_scalar_members(
         &mut self,
@@ -73,7 +74,12 @@ impl ProjectSession {
             let Some(parts) = member_parts(raw) else {
                 continue;
             };
-            if !matches!(parts.as_slice(), [(target, _)] if *target == expected) {
+            let allowed = if expected == K::AddressingAttribute {
+                matches!(parts.as_slice(), [(K::Task, task), (K::AddressingAttribute, _)] if *task == owner.name)
+            } else {
+                matches!(parts.as_slice(), [(target, _)] if *target == expected)
+            };
+            if !allowed {
                 continue;
             }
             rows.push(Row {
@@ -101,7 +107,19 @@ impl ProjectSession {
                 return false;
             };
             let field = &field.property;
-            unique_field(fields, &field.key.name).is_some_and(|(_, saved)| &saved.property == field)
+            if !unique_field(fields, &field.key.name)
+                .is_some_and(|(_, saved)| &saved.property == field)
+            {
+                return false;
+            }
+            // The main addressing attribute must be an inline child of this very task.
+            // Reuse the already verified descriptor rather than resolving the root again.
+            if field.key.name == "MainAddressingAttribute" && kind == K::Task {
+                let path = inline_path(&parsed, root, &row.parts);
+                row.present(path.as_deref().map_err(|issue| *issue), &mut emit);
+                return false;
+            }
+            true
         });
         rows.sort_unstable_by(|a, b| a.parts.cmp(&b.parts));
         self.resolve_rows(id, kind, &rows, &mut emit);

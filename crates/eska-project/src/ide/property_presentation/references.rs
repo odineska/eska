@@ -103,6 +103,9 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_root_scalars(id, fields, values);
+        if self.owner == MetadataKind::AddressingAttribute {
+            self.annotate_addressing_dimension(id, fields, values);
+        }
         self.annotate_saved_selectors(id, fields, values);
         self.annotate_own_fields(id, fields, values);
         self.annotate_standard_overrides(id, fields, values);
@@ -196,6 +199,31 @@ impl Presenter<'_> {
                 field["presentation"] = result;
             }
         });
+    }
+
+    fn annotate_addressing_dimension(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        if let Some(index) = unique_index(fields, "AddressingDimension")
+            && fields[index].property.qualifiers.is_empty()
+            && matches!(&fields[index].property.value, MetadataValue::Text(raw) if raw.is_empty())
+        {
+            values[index]["presentation"] =
+                json!({"kind":"empty","caption":self.caption("platform-presentation-unset")});
+        }
+        let labels = self.labels;
+        self.project
+            .addressing_dimension_member(id, fields, |member| {
+                if let Some(field) = member.index.and_then(|index| values.get_mut(index))
+                    && let Some(result) =
+                        member_reference(&member, labels.caption("platform-kind-dimension"))
+                {
+                    field["presentation"] = result;
+                }
+            });
     }
 
     fn annotate_standard_overrides(
