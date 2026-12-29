@@ -147,8 +147,9 @@ impl ProjectSession {
         hash
     }
 
-    /// Reuse already parsed lazy-tree data without filling the navigation cache from a full scan.
-    pub(super) fn cached_support_descriptor(
+    /// Probe the bounded cache without loading another descriptor. Callers must
+    /// check the requested identity and any freshness requirements themselves.
+    pub(super) fn cached_descriptor_summary(
         &mut self,
         id: &ObjectId,
     ) -> Option<Arc<ParsedDescriptor>> {

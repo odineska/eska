@@ -218,6 +218,9 @@ pub fn properties(
             }
         }
         presenter.annotate_forms(id, &forms, &mut values);
+        if owner == MetadataKind::FunctionalOption {
+            presenter.annotate_option_content(id, fields, &mut values);
+        }
     }
     if let Some(index) = empty_date_fill_index(owner, fields, declared) {
         values[index]["value"]["caption"] = labels.caption("platform-presentation-empty-date");

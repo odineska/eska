@@ -143,6 +143,11 @@ impl<'a> Presenter<'a> {
         path: &mut Vec<&'f PropertyKey>,
         declaration: Option<PropertyView>,
     ) {
+        // Only a unique, direct Content may bind membership. Even an explicit
+        // xsi:type inside a malformed wrapper must not bypass those checks.
+        if self.owner == MetadataKind::FunctionalOption && field.key.name == "Content" {
+            return;
+        }
         if matches!(declaration, Some(PropertyView::Inspect)) {
             if let Some(types) = self.types(field, declaration) {
                 wire["presentation"] = types;

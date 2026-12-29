@@ -73,6 +73,261 @@ fn owned_form_fixture() -> TestDir {
     directory
 }
 
+fn functional_option_content_fixture(content: &str, declarations: &str, document: &str) -> TestDir {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    fs::create_dir_all(source.join("FunctionalOptions")).unwrap();
+    fs::create_dir_all(source.join("Documents")).unwrap();
+    fs::write(
+        source.join("Configuration.xml"),
+        descriptor(
+            "Configuration",
+            "Test",
+            "",
+            &format!("<FunctionalOption>Enabled</FunctionalOption>{declarations}"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        source.join("FunctionalOptions/Enabled.xml"),
+        descriptor("FunctionalOption", "Enabled", content, "").replacen(
+            "<MetaDataObject ",
+            "<MetaDataObject version='2.20' ",
+            1,
+        ),
+    )
+    .unwrap();
+    fs::write(source.join("Documents/Order.xml"), document).unwrap();
+    directory
+}
+
+fn functional_option_content_document() -> String {
+    descriptor(
+        "Document",
+        "Order",
+        "<Synonym><v:item><v:lang>ru</v:lang><v:content>Заказ</v:content></v:item><v:item><v:lang>en</v:lang><v:content>Order caption</v:content></v:item></Synonym>",
+        "<TabularSection uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Lines</Name><Synonym><v:item><v:lang>ru</v:lang><v:content>Строки</v:content></v:item><v:item><v:lang>en</v:lang><v:content>Lines caption</v:content></v:item></Synonym></Properties><ChildObjects><Attribute uuid='33333333-3333-4333-8333-333333333333'><Properties><Name>Code</Name></Properties></Attribute></ChildObjects></TabularSection>",
+    )
+}
+
+#[test]
+fn process_functional_option_content_resolves_exact_nested_owner_and_reveals() {
+    let content = "<Content><r:Object>Document.Order.TabularSection.Lines.Attribute.Code</r:Object><r:Object>Document.Order.TabularSection.Other.Attribute.Code</r:Object></Content>";
+    let directory = functional_option_content_fixture(
+        content,
+        "<Document>Order</Document>",
+        &functional_option_content_document(),
+    );
+    let before = super::bytes(&directory.0);
+    for locale in ["ru-RU", "en-US"] {
+        let mut client = Client::new(locale);
+        client.initialize(locale);
+        let open = client.open(&directory.0);
+        let result = client.ok(
+            "metadata/properties",
+            context(&open, json!({"objectId":"functional-option:Enabled"})),
+        );
+        let rows = property(&result, "Content")["value"]["fields"]
+            .as_array()
+            .unwrap();
+        let presentation = &rows[0]["presentation"];
+        let target = "document:Order/tabular-section:Lines/attribute:Code";
+        assert_eq!(presentation["kind"], "reference");
+        assert_eq!(presentation["status"], "resolved");
+        assert_eq!(presentation["target"], target);
+        assert_eq!(
+            presentation["caption"],
+            json!({"ru-RU":"Code","en-US":"Code"})
+        );
+        assert_eq!(
+            presentation["detail"],
+            json!({"ru-RU":"Заказ › Строки","en-US":"Order caption › Lines caption"})
+        );
+        assert_eq!(rows[1]["presentation"]["status"], "missing");
+        assert!(rows[1]["presentation"].get("target").is_none());
+        let reveal = client.ok(
+            "metadata/reveal",
+            context(&open, json!({"objectId":target})),
+        );
+        assert_eq!(
+            reveal["ancestry"].as_array().unwrap().last().unwrap()["objectId"],
+            target
+        );
+        client.finish();
+    }
+    assert_eq!(super::bytes(&directory.0), before);
+}
+
+#[test]
+fn process_functional_option_content_ambiguous_and_invalid_descriptors_are_unavailable() {
+    let content = "<Content><r:Object>Document.Order.TabularSection.Lines.Attribute.Code</r:Object></Content>";
+    let document = functional_option_content_document();
+    let duplicate_target = document.replace("</ChildObjects></TabularSection>",
+        "<Attribute uuid='44444444-4444-4444-8444-444444444444'><Properties><Name>Code</Name></Properties></Attribute></ChildObjects></TabularSection>");
+    for (declarations, document) in [
+        (
+            "<Document>Order</Document><Document>Order</Document>",
+            document.as_str(),
+        ),
+        (
+            "<Document>Order</Document><Document>order</Document>",
+            document.as_str(),
+        ),
+        ("<Document>Order</Document>", duplicate_target.as_str()),
+        ("<Document>Order</Document>", "<broken>"),
+    ] {
+        let directory = functional_option_content_fixture(content, declarations, document);
+        let before = super::bytes(&directory.0);
+        let result = read_sheet(&directory, "functional-option:Enabled");
+        let presentation = &property(&result, "Content")["value"]["fields"][0]["presentation"];
+        assert_eq!(presentation["kind"], "reference");
+        assert_eq!(presentation["status"], "unavailable");
+        assert!(presentation.get("target").is_none());
+        assert_eq!(super::bytes(&directory.0), before);
+    }
+}
+
+#[test]
+fn process_functional_option_content_lookalikes_and_ambiguous_rows_are_not_actionable() {
+    fn no_targets(value: &Value) {
+        match value {
+            Value::Object(fields) => {
+                assert!(!fields.contains_key("target"), "{value}");
+                for value in fields.values() {
+                    no_targets(value);
+                }
+            }
+            Value::Array(values) => values.iter().for_each(no_targets),
+            _ => {}
+        }
+    }
+    let row = "<r:Object>Document.Order.TabularSection.Lines.Attribute.Code</r:Object>";
+    let content = format!("<Content>{row}</Content>");
+    for content in [
+        content.repeat(2),
+        format!("<Content>{row}{row}</Content>"),
+        format!("<Content>{row}<r:Object>Document.order.TabularSection.lines.Attribute.code</r:Object></Content>"),
+        format!("<Content flag='true'>{row}</Content>"),
+        "<Content><r:Object flag='true'>Document.Order.TabularSection.Lines.Attribute.Code</r:Object></Content>".into(),
+        "<Content><r:Object t:type='r:MDObjectRef'>Document.Order.TabularSection.Lines.Attribute.Code</r:Object></Content>".into(),
+        "<Content><r:Object> Document.Order.TabularSection.Lines.Attribute.Code </r:Object></Content>".into(),
+        format!("<Wrapper>{content}</Wrapper>"),
+        "<Wrapper><Content><r:Object t:type='r:MDObjectRef'>Document.Order</r:Object></Content></Wrapper>".into(),
+        format!("<Content><Wrapper>{row}</Wrapper></Content>"),
+        format!("<Content xmlns='urn:foreign'>{row}</Content>"),
+        "<Content><Object xmlns='urn:foreign' t:type='r:MDObjectRef'>Document.Order.TabularSection.Lines.Attribute.Code</Object></Content>".into(),
+        "<Content><r:Object>Document.Order.TablePart.Lines.Attribute.Code</r:Object></Content>".into(),
+    ] {
+        let directory = functional_option_content_fixture(
+            &content, "<Document>Order</Document>", &functional_option_content_document());
+        let before = super::bytes(&directory.0);
+        let result = read_sheet(&directory, "functional-option:Enabled");
+        no_targets(&result["properties"]);
+        assert_eq!(super::bytes(&directory.0), before);
+    }
+}
+
+#[test]
+fn process_functional_option_content_checks_nested_subsystems_and_stale_sources() {
+    let content = "<Content><r:Object>Subsystem.Sales.Subsystem.Orders</r:Object>
+        <r:Object>Subsystem.Other.Subsystem.Orders</r:Object>
+        <r:Object>Document.Order.Command.Print</r:Object></Content>";
+    let directory = functional_option_content_fixture(
+        content,
+        "<Subsystem>Sales</Subsystem><Subsystem>Other</Subsystem><Document>Order</Document>",
+        &descriptor(
+            "Document",
+            "Order",
+            "",
+            "<Command uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Print</Name></Properties></Command>",
+        ),
+    );
+    let source = directory.0.join("src");
+    let subsystems = source.join("Subsystems");
+    for parent in ["Sales", "Other"] {
+        let children = subsystems.join(parent).join("Subsystems");
+        fs::create_dir_all(&children).unwrap();
+        fs::write(
+            children.join("Orders.xml"),
+            descriptor("Subsystem", "Orders", "", ""),
+        )
+        .unwrap();
+        let declarations = if parent == "Sales" {
+            "<Subsystem>Orders</Subsystem>"
+        } else {
+            ""
+        };
+        fs::write(
+            subsystems.join(format!("{parent}.xml")),
+            descriptor("Subsystem", parent, "", declarations),
+        )
+        .unwrap();
+    }
+    let mut client = Client::new("en-US");
+    client.initialize("en-US");
+    let open = client.open(&directory.0);
+    let request = || context(&open, json!({"objectId":"functional-option:Enabled"}));
+    let first = client.ok("metadata/properties", request());
+    let rows = &property(&first, "Content")["value"]["fields"];
+    assert_eq!(rows[1]["presentation"]["status"], "missing");
+    assert!(rows[1]["presentation"].get("target").is_none());
+    for (index, target) in [
+        (0, "subsystem:Sales/subsystem:Orders"),
+        (2, "document:Order/command:Print"),
+    ] {
+        assert_eq!(rows[index]["presentation"]["target"], target);
+        let reveal = client.ok(
+            "metadata/reveal",
+            context(&open, json!({"objectId":target})),
+        );
+        assert_eq!(
+            reveal["ancestry"].as_array().unwrap().last().unwrap()["objectId"],
+            target
+        );
+    }
+
+    // A watcher notification has not arrived yet. Neither a stale ancestor
+    // nor a cached target can authorize navigation after source changes.
+    fs::write(
+        subsystems.join("Sales.xml"),
+        descriptor("Subsystem", "Sales", "", ""),
+    )
+    .unwrap();
+    fs::write(
+        source.join("Documents/Order.xml"),
+        descriptor("Document", "Other", "", ""),
+    )
+    .unwrap();
+    let second = client.ok("metadata/properties", request());
+    let rows = &property(&second, "Content")["value"]["fields"];
+    for index in [0, 2] {
+        assert_eq!(rows[index]["presentation"]["status"], "unavailable");
+        assert!(rows[index]["presentation"].get("target").is_none());
+    }
+    client.finish();
+}
+
+#[test]
+fn process_functional_option_content_limits_fan_out_without_truncating_raw_rows() {
+    for count in [1024, 1025] {
+        let padding = "<r:Object/>".repeat(count - 1);
+        let content = format!("<Content><r:Object>Document.Order</r:Object>{padding}</Content>");
+        let directory = functional_option_content_fixture(
+            &content,
+            "<Document>Order</Document>",
+            &functional_option_content_document(),
+        );
+        let result = read_sheet(&directory, "functional-option:Enabled");
+        let rows = property(&result, "Content")["value"]["fields"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), count);
+        assert_eq!(rows[0]["value"]["text"], "Document.Order");
+        assert_eq!(rows[0].get("presentation").is_some(), count == 1024);
+    }
+}
+
 #[test]
 fn process_owned_form_selectors_are_read_only_and_navigable() {
     let directory = owned_form_fixture();

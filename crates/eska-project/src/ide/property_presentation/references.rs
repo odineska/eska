@@ -1,10 +1,13 @@
 //! Explicit reference syntax is interpreted only in schema-defined property contexts.
 
-use super::{MD, Presenter, READABLE, key_is, reference_context, text};
+use super::{MD, Presenter, READABLE, key_is, plain_record, reference_context, text, unique_index};
 pub(super) use eska_project_core::project::metadata_edit::reference_parts;
 use eska_project_core::project::{
-    metadata_model::{MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey},
-    metadata_workspace::{FormSelectors, ObjectSummary},
+    metadata_model::{
+        LocalizedText, MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey,
+    },
+    metadata_parser::{LocatedProperty, ParsedObject},
+    metadata_workspace::{FormSelectors, MemberIssue, ObjectSummary},
 };
 use serde_json::{Value, json};
 
@@ -76,6 +79,47 @@ impl Presenter<'_> {
         }
     }
 
+    pub(in crate::ide) fn annotate_option_content(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "Content") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let Some(children) = values[index]["value"]["fields"].as_array_mut() else {
+            return;
+        };
+        let labels = self.labels;
+        self.project.functional_option_members(id, rows, |member| {
+            let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str(),
+                "category":labels.caption(&format!("platform-kind-{}", member.kind.as_str()))});
+            match member.path {
+                Ok([parents @ .., target]) => {
+                    result["target"] = json!(target.metadata.id());
+                    result["status"] = json!("resolved");
+                    result["caption"] = member_caption(&[target]);
+                    if !parents.is_empty() {
+                        result["detail"] = member_caption(parents);
+                    }
+                }
+                Err(issue) => {
+                    result["caption"] = json!({"ru-RU":member.name,"en-US":member.name});
+                    result["status"] = json!(match issue {
+                        MemberIssue::Missing => "missing",
+                        MemberIssue::Unavailable => "unavailable",
+                    });
+                }
+                Ok([]) => return,
+            }
+            children[member.index]["presentation"] = result;
+        });
+    }
+
     fn reference_label(&self, kind: MetadataKind, name: &str) -> Value {
         json!({"kind":"reference", "metadataKind":kind.as_str(),
             "caption":{"ru-RU":name,"en-US":name},
@@ -116,22 +160,36 @@ impl Presenter<'_> {
 
 /// Follow the selected language, then another nonempty synonym, then the exact object name.
 pub(in crate::ide) fn reference_name(object: &ObjectSummary, language: &str) -> String {
+    localized_name(&object.name, &object.synonyms, language).to_owned()
+}
+
+fn member_caption(path: &[&ParsedObject]) -> Value {
+    let caption = |language| {
+        let mut text = String::new();
+        for object in path {
+            let name = object.metadata.name();
+            let label = localized_name(name, &object.synonyms, language);
+            if !text.is_empty() {
+                text.push_str(" › ");
+            }
+            // Do not amplify a large owner synonym across every field of a list.
+            text.push_str(if label.len() <= 512 { label } else { name });
+        }
+        text
+    };
+    json!({"ru-RU":caption("ru-RU"), "en-US":caption("en-US")})
+}
+
+fn localized_name<'a>(name: &'a str, synonyms: &'a [LocalizedText], language: &str) -> &'a str {
     let base = language.split('-').next().unwrap_or(language);
-    object
-        .synonyms
+    synonyms
         .iter()
         .find(|s| s.language.eq_ignore_ascii_case(language) && !s.content.trim().is_empty())
         .or_else(|| {
-            object
-                .synonyms
+            synonyms
                 .iter()
                 .find(|s| s.language.eq_ignore_ascii_case(base) && !s.content.trim().is_empty())
         })
-        .or_else(|| {
-            object
-                .synonyms
-                .iter()
-                .find(|s| !s.content.trim().is_empty())
-        })
-        .map_or_else(|| object.name.clone(), |s| s.content.trim().to_owned())
+        .or_else(|| synonyms.iter().find(|s| !s.content.trim().is_empty()))
+        .map_or(name, |s| s.content.trim())
 }

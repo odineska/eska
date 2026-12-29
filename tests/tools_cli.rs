@@ -283,6 +283,117 @@ fn owned_form_references_match_cli_and_tools_and_preserve_the_editor_schema() {
     }
 }
 
+fn write_functional_option_fixture(dir: &support::TestDir, content: &str) -> String {
+    let configuration = dir.0.join("src/Configuration.xml");
+    let xml = std::fs::read_to_string(&configuration).unwrap().replace(
+        "</ChildObjects>",
+        "<FunctionalOption>SalesEnabled</FunctionalOption></ChildObjects>",
+    );
+    std::fs::write(configuration, xml).unwrap();
+    let xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"
+        xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">
+        <FunctionalOption uuid="55555555-5555-4555-8555-555555555555">
+        <Properties><Name>SalesEnabled</Name>{content}</Properties>
+        </FunctionalOption></MetaDataObject>"#
+    );
+    let options = dir.0.join("src/FunctionalOptions");
+    std::fs::create_dir_all(&options).unwrap();
+    std::fs::write(options.join("SalesEnabled.xml"), &xml).unwrap();
+    xml
+}
+
+#[test]
+fn functional_option_content_matches_cli_and_tools_without_changing_raw_rows_or_source() {
+    let dir = property_sample::fixture();
+    let rows = [
+        "Document.Sale.Attribute.Target",
+        "Document.Sale",
+        "Document.Sale.Attribute.Absent",
+        "Document.Sale.Attribute.Target.Extra",
+    ];
+    let content = format!(
+        "<Content><xr:Object>{}</xr:Object></Content>",
+        rows.join("</xr:Object><xr:Object>")
+    );
+    let xml = write_functional_option_fixture(&dir, &content);
+    let before = property_sample::files(&dir.0);
+    let id = "functional-option:SalesEnabled";
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let property = result["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"]["name"] == "Content")
+            .unwrap();
+        let range: std::ops::Range<usize> =
+            serde_json::from_value(property["range"].clone()).unwrap();
+        assert_eq!(&xml[range], content);
+        assert_eq!(property["qualifiers"], json!([]));
+        assert_eq!(property["value"]["kind"], "record");
+        let fields = property["value"]["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), rows.len());
+        for (field, raw) in fields.iter().zip(rows) {
+            assert_eq!(
+                field["key"],
+                json!({
+                    "namespace":"http://v8.1c.ru/8.3/xcf/readable", "name":"Object"
+                })
+            );
+            assert_eq!(field["qualifiers"], json!([]));
+            assert_eq!(field["value"], json!({"kind":"text","text":raw}));
+        }
+        for (field, target, caption) in [
+            (&fields[0], "document:Sale/attribute:Target", "Target"),
+            (&fields[1], "document:Sale", "Sale"),
+        ] {
+            let presentation = &field["presentation"];
+            assert_eq!(presentation["kind"], "reference");
+            assert_eq!(presentation["status"], "resolved");
+            assert_eq!(presentation["target"], target);
+            assert_eq!(
+                presentation["caption"],
+                json!({"ru-RU":caption,"en-US":caption})
+            );
+        }
+        assert_eq!(
+            fields[0]["presentation"]["detail"],
+            json!({"ru-RU":"Sale","en-US":"Sale"})
+        );
+        assert!(fields[1]["presentation"].get("detail").is_none());
+        assert_eq!(fields[2]["presentation"]["kind"], "reference");
+        assert_eq!(fields[2]["presentation"]["status"], "missing");
+        assert!(fields[2]["presentation"].get("target").is_none());
+        assert!(fields[3].get("presentation").is_none());
+        assert!(
+            result["editing"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|field| field["path"][0]["key"]["name"] != "Content")
+        );
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
 #[test]
 fn empty_date_fill_caption_matches_cli_and_tools_without_changing_the_editor_value() {
     let dir = property_sample::fixture();
