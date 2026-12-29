@@ -95,7 +95,8 @@ impl ProjectSession {
         }
         self.cache.stats.parses += 1;
         self.cache.stats.last_parsed = Some(path.clone());
-        let object = metadata_parser::document_root_summary(&batch.input, id)
+        // Reuse the admission buffer for the projection before the second read.
+        let object = metadata_parser::document_root_summary(&batch.input, id, &mut batch.check)
             .map_err(|_| MemberIssue::Unavailable)?;
         // Match ordinary admission: a concurrent rewrite must not publish a mixed snapshot.
         if !self

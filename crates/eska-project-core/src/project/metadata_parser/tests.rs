@@ -359,7 +359,7 @@ fn document_root_summaries_match_canonical_roots_without_projecting_inline_child
     ] {
         let full = parse(&xml, None, PropertiesMode::Summary).ok();
         let expected = full.as_ref().and_then(|d| d.canonical_root(&id));
-        let actual = document_root_summary(&xml, &id).ok();
+        let actual = document_root_summary(&xml, &id, &mut String::new()).ok();
         let fields = |o: &ParsedObject| (o.metadata.clone(), o.synonyms.clone(), o.range.clone());
         assert_eq!(actual.as_ref().map(fields), expected.map(fields), "{xml}");
         if let Some(root) = actual {

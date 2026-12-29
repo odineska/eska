@@ -1,5 +1,6 @@
 //! Bounded, per-descriptor Designer parsing into owned summaries and optional properties.
 
+mod document_children;
 mod predefined;
 pub(crate) mod values;
 pub(crate) use predefined::parse as parse_predefined;
@@ -201,6 +202,10 @@ pub fn configuration_collection_summary(
 
 pub(super) fn parse_xml(input: &str, nodes_limit: u32) -> Result<Document<'_>, ParseError> {
     check_envelope(input)?;
+    parse_bounded_dom(input, nodes_limit)
+}
+
+fn parse_bounded_dom(input: &str, nodes_limit: u32) -> Result<Document<'_>, ParseError> {
     Document::parse_with_options(
         input,
         ParsingOptions {
@@ -259,9 +264,20 @@ pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, P
 pub(super) fn document_root_summary(
     input: &str,
     id: &ObjectId,
+    scratch: &mut String,
 ) -> Result<ParsedObject, ParseError> {
-    let document = parse_xml(input, MAX_DESCRIPTOR_NODES)?;
-    let node = root_object(&document)?;
+    let mut children = document_children::Children::default();
+    scan_envelope(input, |depth, offset, event| {
+        children.observe(depth, offset, event);
+    })?;
+    if let Some(summary) = children.summary(input, id, scratch) {
+        return Ok(summary);
+    }
+    summarize_document(&parse_bounded_dom(input, MAX_DESCRIPTOR_NODES)?, id)
+}
+
+fn summarize_document(document: &Document<'_>, id: &ObjectId) -> Result<ParsedObject, ParseError> {
+    let node = root_object(document)?;
     let (metadata, properties, canonical) =
         object_metadata(node, None).map_err(ParseError::Invalid)?;
     let mut groups = node
@@ -280,7 +296,7 @@ pub(super) fn document_root_summary(
             .descendants()
             .any(|n| n.has_tag_name((MD_NAMESPACE, "Configuration")))
     }) {
-        let parsed = parse_descriptor(&document, None, PropertiesMode::Summary)?;
+        let parsed = parse_descriptor(document, None, PropertiesMode::Summary)?;
         if parsed.canonical_root(id).is_none() {
             return Err(ParseError::Invalid(invalid(node)));
         }
@@ -369,6 +385,13 @@ thread_local! {
 
 /// Bound nesting before entering roxmltree's recursive tokenizer, including debug builds.
 pub(super) fn check_envelope(input: &str) -> Result<(), ParseError> {
+    scan_envelope(input, |_, _, _| {})
+}
+
+fn scan_envelope(
+    input: &str,
+    mut observe: impl FnMut(usize, usize, &quick_xml::events::Event<'_>),
+) -> Result<(), ParseError> {
     use quick_xml::events::Event;
     #[cfg(test)]
     XML_ENVELOPE_CHECKS.set(XML_ENVELOPE_CHECKS.get() + 1);
@@ -379,7 +402,9 @@ pub(super) fn check_envelope(input: &str) -> Result<(), ParseError> {
     let mut reader = quick_xml::Reader::from_str(input);
     let mut depth = 0_usize;
     loop {
-        match reader.read_event().map_err(ParseError::Envelope)? {
+        let event = reader.read_event().map_err(ParseError::Envelope)?;
+        observe(depth, input.len() - reader.get_ref().len(), &event);
+        match event {
             Event::Start(_) => {
                 depth += 1;
                 if depth > MAX_DEPTH {
