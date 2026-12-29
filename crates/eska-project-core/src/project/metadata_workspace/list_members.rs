@@ -21,6 +21,9 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 // Limit descriptor fan-out independently of the XML parser's byte and node limits.
 const MAX_MEMBERS: usize = 1024;
+// The observed largest subsystem contains 2,407 entries. Keep a separate bound.
+const MAX_SUBSYSTEM_MEMBERS: usize = 4096;
+const MAX_SUBSYSTEM_OWNER_DEPTH: usize = 32;
 const MAX_MEMBER_PATH_BYTES: usize = 1024;
 const MAX_MEMBER_DEPTH: usize = 4;
 
@@ -189,7 +192,8 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
             | K::Sequence
             | K::FunctionalOptionsParameter
             | K::FilterCriterion
-            | K::Column,
+            | K::Column
+            | K::Subsystem,
             "Item",
             MetadataValue::TypedText { text, key },
             [(attr, value)],
@@ -267,6 +271,10 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
             K::CommonAttribute => {
                 matches!(parts.as_slice(), [(kind, _)] if kind.collection_folder().is_some())
             }
+            K::Subsystem => {
+                matches!(parts.as_slice(), [(kind, _)] if kind.collection_folder().is_some())
+                    || parts.iter().all(|(kind, _)| *kind == K::Subsystem)
+            }
             K::FunctionalOption => option_member(&parts),
             K::FilterCriterion => match parts.as_slice() {
                 [(root, _), (K::Attribute, _)] => {
@@ -311,6 +319,26 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
     rows
 }
 
+/// Resolve only an exact, unambiguous declared child subsystem.
+fn subsystem_child<'a>(
+    parsed: &'a ParsedDescriptor,
+    owner: &ObjectId,
+    name: &str,
+) -> Result<&'a ObjectId, MemberIssue> {
+    let mut matches = parsed.references.iter().filter(|item| {
+        item.kind == K::Subsystem
+            && &item.owner == owner
+            && crate::project::metadata_rename::same_name(&item.name, name)
+    });
+    match matches.next() {
+        Some(item) if matches.next().is_some() || parsed.noncanonical_ids.contains(&item.id) => {
+            Err(MemberIssue::Unavailable)
+        }
+        Some(item) if item.name == name => Ok(&item.id),
+        _ => Err(MemberIssue::Missing),
+    }
+}
+
 impl ProjectSession {
     /// Resolve verified root selectors and document journal column references.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
@@ -327,18 +355,23 @@ impl ProjectSession {
         let Ok(owner) = self.object(id) else {
             return;
         };
-        let fields = if fields.len() > MAX_MEMBERS {
-            &[]
-        } else {
-            fields
-        };
         let kind = owner.kind;
+        let limit = if kind == K::Subsystem {
+            MAX_SUBSYSTEM_MEMBERS
+        } else {
+            MAX_MEMBERS
+        };
+        let fields = if fields.len() > limit { &[] } else { fields };
         let mut rows = rows(kind, fields, scalar);
         if rows.is_empty() {
             return;
         }
         if kind == K::Column {
             if !self.journal_column_rows(id, &mut rows) || rows.is_empty() {
+                return;
+            }
+        } else if kind == K::Subsystem {
+            if self.subsystem_list_owner(id).is_none() {
                 return;
             }
         } else if self.list_owner(id).is_none() {
@@ -391,6 +424,32 @@ impl ProjectSession {
         let parsed = self.load(id, PropertiesMode::All).ok()?;
         parsed.canonical_root(id)?;
         Some(parsed)
+    }
+
+    /// Verify a separately stored subsystem through its exact declared ancestry.
+    /// Do not treat other descendants as root selector owners.
+    fn subsystem_list_owner(&mut self, id: &ObjectId) -> Option<Arc<ParsedDescriptor>> {
+        let parts = crate::project::designer_source::identity_parts(id).ok()?;
+        if parts.len() > MAX_SUBSYSTEM_OWNER_DEPTH
+            || parts
+                .iter()
+                .any(|part| part.kind != K::Subsystem || validate_name(&part.name).is_err())
+        {
+            return None;
+        }
+        let (root, rest) = parts.split_first()?;
+        let mut owner = ObjectId::from_parts(None, K::Subsystem.as_str(), &root.name);
+        let mut parsed = self.list_owner(&owner)?;
+        for child in rest {
+            let target = subsystem_child(&parsed, &owner, &child.name).ok()?;
+            let next = ObjectId::from_parts(Some(&owner), K::Subsystem.as_str(), &child.name);
+            if target != &next {
+                return None;
+            }
+            parsed = self.member_descriptor(&next).ok()?;
+            owner = next;
+        }
+        (&owner == id).then_some(parsed)
     }
 
     /// A column may name only an attribute of a document registered in its own journal.
@@ -539,21 +598,7 @@ impl ProjectSession {
         if object.metadata.kind() == K::Subsystem {
             for children in nested.chunk_by(|a, b| a.parts[depth] == b.parts[depth]) {
                 let name = children[0].parts[depth].1;
-                let mut matches = parsed.references.iter().filter(|item| {
-                    item.kind == K::Subsystem
-                        && &item.owner == object.metadata.id()
-                        && crate::project::metadata_rename::same_name(&item.name, name)
-                });
-                let target = match matches.next() {
-                    Some(item)
-                        if matches.next().is_some()
-                            || parsed.noncanonical_ids.contains(&item.id) =>
-                    {
-                        Err(MemberIssue::Unavailable)
-                    }
-                    Some(item) if item.name == name => Ok(&item.id),
-                    _ => Err(MemberIssue::Missing),
-                };
+                let target = subsystem_child(&parsed, object.metadata.id(), name);
                 self.member_group(children, target, &path, emit);
             }
         } else {

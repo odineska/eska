@@ -88,7 +88,8 @@ impl Presenter<'_> {
         let name = match self.owner {
             MetadataKind::FunctionalOption
             | MetadataKind::FilterCriterion
-            | MetadataKind::CommonAttribute => Some("Content"),
+            | MetadataKind::CommonAttribute
+            | MetadataKind::Subsystem => Some("Content"),
             MetadataKind::FunctionalOptionsParameter => Some("Use"),
             MetadataKind::Document => Some("RegisterRecords"),
             MetadataKind::DocumentJournal => Some("RegisteredDocuments"),

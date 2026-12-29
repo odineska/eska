@@ -155,6 +155,7 @@ impl<'a> Presenter<'a> {
                     MetadataKind::FunctionalOption
                         | MetadataKind::FilterCriterion
                         | MetadataKind::CommonAttribute
+                        | MetadataKind::Subsystem
                 ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
             || (field.key.name == "Group" && self.owner == MetadataKind::CommonCommand)
