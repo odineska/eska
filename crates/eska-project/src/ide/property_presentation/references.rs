@@ -87,6 +87,7 @@ impl Presenter<'_> {
     ) {
         let name = match self.owner {
             MetadataKind::FunctionalOption => "Content",
+            MetadataKind::FunctionalOptionsParameter => "Use",
             MetadataKind::Document => "RegisterRecords",
             MetadataKind::DocumentJournal => "RegisteredDocuments",
             MetadataKind::Sequence => "Documents",

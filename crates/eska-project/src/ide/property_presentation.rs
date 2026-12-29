@@ -150,6 +150,7 @@ impl<'a> Presenter<'a> {
             || (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)
             || matches!(field.key.name.as_str(), "RegisteredDocuments" | "Documents")
             || (field.key.name == "Content" && self.owner == MetadataKind::FunctionalOption)
+            || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
         {
             return;
         }

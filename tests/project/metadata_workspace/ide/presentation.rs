@@ -8,6 +8,7 @@ use std::{
 };
 
 mod functional_option_location;
+mod functional_option_parameter_use;
 mod register_records;
 mod registered_documents;
 

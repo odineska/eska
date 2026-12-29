@@ -145,7 +145,7 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
     ) {
         (K::FunctionalOption, "Object", MetadataValue::Text(raw), []) => Some(raw),
         (
-            K::Document | K::DocumentJournal | K::Sequence,
+            K::Document | K::DocumentJournal | K::Sequence | K::FunctionalOptionsParameter,
             "Item",
             MetadataValue::TypedText { text, key },
             [(attr, value)],
@@ -187,6 +187,9 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
             K::Document => references::accepts("BasicRegister", &parts),
             K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
             K::FunctionalOption => option_member(&parts),
+            K::FunctionalOptionsParameter => {
+                references::accepts("FunctionalOptionParameterUse", &parts)
+            }
             _ => false,
         };
         if !supported {
@@ -214,7 +217,7 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], location: Option<&'a str>)
 }
 
 impl ProjectSession {
-    /// Resolve direct option members, document movements and journal or sequence documents.
+    /// Resolve direct option members and parameter uses, document movements and journal or sequence documents.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
     pub fn list_members(
         &mut self,
