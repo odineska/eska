@@ -3,7 +3,7 @@
 use crate::{
     Component, Error, Operation, QueryPolicy,
     process::OwnedChild,
-    query::{Stream, reader},
+    query::{Stream, output_poll_interval, reader, wait_for_output},
 };
 #[cfg(unix)]
 const TERMINATE: i32 = signal_hook::consts::signal::SIGTERM;
@@ -137,8 +137,10 @@ fn receive(
     let mut status = None;
     let mut stdout = None;
     let mut stderr = None;
+    let mut pending = None;
+    let mut final_retry = false;
     loop {
-        while let Ok((stream, result)) = receiver.try_recv() {
+        while let Some((stream, result)) = pending.take().or_else(|| receiver.try_recv().ok()) {
             match stream {
                 Stream::Stdout => stdout = Some(result?),
                 Stream::Stderr => stderr = Some(result?),
@@ -180,7 +182,8 @@ fn receive(
                 stderr: stderr.take().ok_or(Error::InvalidResponse)?,
             });
         }
-        thread::sleep(std::time::Duration::from_millis(10));
+        let interval = output_poll_interval(stdout.is_some() && stderr.is_some(), &mut final_retry);
+        pending = wait_for_output(&receiver, interval);
     }
 }
 
@@ -252,6 +255,37 @@ mod tests {
         trigger.join().unwrap();
         assert!(matches!(result, Err(Error::Cancelled)));
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    /// Both streams may close while the direct child is still alive.
+    #[test]
+    fn closed_pipes_do_not_hide_timeout_and_owned_child_cleanup() {
+        let directory = TestDir::new();
+        let mut command = Command::new("python3");
+        command
+            .args([
+                "-c",
+                "import os,time; os.close(1); os.close(2); time.sleep(30)",
+            ])
+            .current_dir(&directory.0);
+        let cleaned = AtomicBool::new(false);
+        let started = Instant::now();
+        let timeout = Duration::from_millis(150);
+        let result = run(
+            Component::Fmt,
+            &mut command,
+            None,
+            QueryPolicy {
+                timeout,
+                output_limit: 1024,
+                cancellation_grace: Duration::ZERO,
+            },
+            || cleaned.store(true, Ordering::Release),
+        );
+        assert!(matches!(result, Err(Error::Timeout)));
+        assert!(cleaned.load(Ordering::Acquire));
+        assert!(started.elapsed() >= timeout);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     /// Both pipes drain while the complete input is sent; no partial response or broken-pipe success is accepted.

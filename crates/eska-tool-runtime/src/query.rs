@@ -9,7 +9,7 @@ use std::{
     process::Command,
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_OUTPUT: u64 = 1024 * 1024;
@@ -143,6 +143,34 @@ fn rejection(value: &Value) -> Option<(String, Option<String>)> {
         return None;
     }
     Some((code.to_owned(), detail))
+}
+
+/// A pipe may reach EOF just before the child exit is observable. Allow one
+/// short final check, then return to the ordinary bounded polling interval
+/// even if a child closes its streams long before finishing.
+pub const fn output_poll_interval(complete: bool, retried: &mut bool) -> Duration {
+    if complete && !*retried {
+        *retried = true;
+        Duration::from_millis(1)
+    } else {
+        Duration::from_millis(10)
+    }
+}
+
+/// Receive completed pipe output as soon as it is ready, retaining the bounded
+/// polling interval for cancellation and child exit when no reader can wake us.
+pub fn wait_for_output<T>(receiver: &mpsc::Receiver<T>, interval: Duration) -> Option<T> {
+    let started = Instant::now();
+    match receiver.recv_timeout(interval) {
+        Ok(output) => Some(output),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            // Closing both pipes does not necessarily mean the process exited.
+            // Avoid a tight try_wait loop, or a second full interval after EOF.
+            thread::sleep(interval.saturating_sub(started.elapsed()));
+            None
+        }
+    }
 }
 
 /// Drain one stream concurrently, retaining at most the protocol's fixed maximum.
@@ -341,5 +369,60 @@ mod tests {
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
             Err(nix::errno::Errno::ESRCH)
         );
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::{output_poll_interval, wait_for_output};
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn completed_output_wakes_before_poll_deadline() {
+        let (sender, receiver) = mpsc::channel();
+        let producer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            sender.send(17).unwrap();
+        });
+        let started = Instant::now();
+        assert_eq!(wait_for_output(&receiver, Duration::from_secs(3)), Some(17));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        producer.join().unwrap();
+    }
+
+    #[test]
+    fn closing_streams_allows_one_short_check_not_continuous_fast_polling() {
+        let mut retried = false;
+        assert_eq!(
+            output_poll_interval(false, &mut retried),
+            Duration::from_millis(10)
+        );
+        assert!(!retried);
+        assert_eq!(
+            output_poll_interval(true, &mut retried),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            output_poll_interval(true, &mut retried),
+            Duration::from_millis(10)
+        );
+        assert_eq!(
+            output_poll_interval(true, &mut retried),
+            Duration::from_millis(10)
+        );
+    }
+
+    #[test]
+    fn disconnected_reader_keeps_child_poll_bounded_without_spinning() {
+        let (sender, receiver) = mpsc::channel::<u8>();
+        drop(sender);
+        let started = Instant::now();
+        let interval = Duration::from_millis(30);
+        assert_eq!(wait_for_output(&receiver, interval), None);
+        assert!(started.elapsed() >= interval);
     }
 }
