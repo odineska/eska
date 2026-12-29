@@ -4,7 +4,7 @@ use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     ProjectType,
     configurator::ConfiguratorSchema,
-    metadata_edit::{reference_parts, references},
+    metadata_edit::{TypeDomain, reference_parts, references, type_sets},
     metadata_model::{
         CollectionKind, MetadataKind as K, MetadataProperty, MetadataValue, NodeId, ObjectId,
     },
@@ -17,6 +17,8 @@ use std::{
 };
 
 const MD: &str = "http://v8.1c.ru/8.3/MDClasses";
+const CORE: &str = "http://v8.1c.ru/8.1/data/core";
+const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 // Limit descriptor fan-out independently of the XML parser's byte and node limits.
@@ -40,6 +42,19 @@ pub struct ListMember<'a> {
     pub kind: K,
     pub name: &'a str,
     pub path: Result<&'a [&'a ParsedObject], MemberIssue>,
+}
+
+/// An explicit event source family or a named selector. A family is never a target.
+pub enum EventSourceMember<'a> {
+    Family {
+        index: usize,
+        kind: K,
+        family: &'a str,
+    },
+    Named {
+        family: &'a str,
+        member: ListMember<'a>,
+    },
 }
 
 struct Row<'a> {
@@ -339,6 +354,76 @@ fn subsystem_child<'a>(
     }
 }
 
+/// Designer stores named `DefinedType` sources in `TypeSet`, not `Type`.
+/// Keep qualified family identity: object and manager for one metadata object
+/// are distinct source selectors. Do not change the writer's separate domain.
+struct EventSourceRows<'a> {
+    named: Vec<Row<'a>>,
+    families: Vec<(usize, K, &'a str)>,
+}
+
+fn event_source_rows(fields: &[MetadataProperty]) -> Option<EventSourceRows<'_>> {
+    if fields.is_empty() || fields.len() > MAX_MEMBERS {
+        return None;
+    }
+    let families = type_sets::families(TypeDomain::EventSource);
+    let families: HashMap<_, _> = families
+        .iter()
+        .map(|(family, kind)| (family.as_str(), *kind))
+        .collect();
+    let mut unique = HashSet::with_capacity(fields.len());
+    let mut rows = Vec::with_capacity(fields.len());
+    let mut sets = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let MetadataValue::QualifiedText { text, key } = &field.value else {
+            return None;
+        };
+        if field.key.namespace.as_deref() != Some(CORE)
+            || !field.qualifiers.is_empty()
+            || key.namespace.as_deref() != Some(CFG)
+            || text.trim() != text
+            || !text.contains(':')
+            || key.name.len() > MAX_MEMBER_PATH_BYTES
+            || !unique.insert(collision_key(&key.name))
+        {
+            return None;
+        }
+        let (family, name) = key
+            .name
+            .split_once('.')
+            .map_or((key.name.as_str(), None), |(f, n)| (f, Some(n)));
+        let kind = *families.get(family)?;
+        match (field.key.name.as_str(), name) {
+            ("TypeSet", None) if kind != K::DefinedType => sets.push((index, kind, family)),
+            // Designer also emits unqualified manager families as Type.
+            ("Type", None) if family.ends_with("Manager") && family != "ConstantValueManager" => {
+                sets.push((index, kind, family));
+            }
+            ("Type", Some(name)) if kind != K::DefinedType && kind != K::Recalculation => {
+                validate_name(name).ok()?;
+                rows.push(Row {
+                    index: Some(index),
+                    parts: vec![(kind, name)],
+                });
+            }
+            ("TypeSet", Some(name)) if kind == K::DefinedType => {
+                validate_name(name).ok()?;
+                rows.push(Row {
+                    index: Some(index),
+                    parts: vec![(kind, name)],
+                });
+            }
+            // Named recalculation paths have a different ownership discriminator.
+            _ => return None,
+        }
+    }
+    rows.sort_unstable_by(|a, b| a.parts.cmp(&b.parts));
+    Some(EventSourceRows {
+        named: rows,
+        families: sets,
+    })
+}
+
 impl ProjectSession {
     /// Resolve verified root selectors and document journal column references.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
@@ -377,6 +462,56 @@ impl ProjectSession {
         } else if self.list_owner(id).is_none() {
             return;
         }
+        self.resolve_rows(id, kind, &rows, &mut emit);
+    }
+
+    /// Only a canonical, complete event source list is projected. No family expansion.
+    pub fn event_source_members(
+        &mut self,
+        id: &ObjectId,
+        fields: &[MetadataProperty],
+        mut emit: impl FnMut(EventSourceMember<'_>),
+    ) -> bool {
+        if self.project().configuration().project_type() != ProjectType::Configuration
+            || !self
+                .object(id)
+                .is_ok_and(|owner| owner.kind == K::EventSubscription)
+        {
+            return false;
+        }
+        let Some(rows) = event_source_rows(fields) else {
+            return false;
+        };
+        if self.list_owner(id).is_none() {
+            return false;
+        }
+        for (index, kind, family) in rows.families {
+            emit(EventSourceMember::Family {
+                index,
+                kind,
+                family,
+            });
+        }
+        self.resolve_rows(id, K::EventSubscription, &rows.named, &mut |member| {
+            let Some(index) = member.index else { return };
+            let MetadataValue::QualifiedText { key, .. } = &fields[index].value else {
+                return;
+            };
+            let Some((family, _)) = key.name.split_once('.') else {
+                return;
+            };
+            emit(EventSourceMember::Named { family, member });
+        });
+        true
+    }
+
+    fn resolve_rows(
+        &mut self,
+        id: &ObjectId,
+        kind: K,
+        rows: &[Row<'_>],
+        emit: &mut impl FnMut(ListMember<'_>),
+    ) {
         let mut documents =
             matches!(kind, K::DocumentJournal | K::Sequence).then(|| self.document_batch(id));
         for group in rows.chunk_by(|a, b| a.parts[0].0 == b.parts[0].0) {
@@ -395,13 +530,13 @@ impl ProjectSession {
                 {
                     if let Err(issue) = declared.and_then(|id| {
                         self.document_member(batch, index, id, |object| {
-                            row.present(Ok(&[object]), &mut emit);
+                            row.present(Ok(&[object]), emit);
                         })
                     }) {
-                        row.present(Err(issue), &mut emit);
+                        row.present(Err(issue), emit);
                     }
                 } else {
-                    self.member_group(owners, declared, &[], &mut emit);
+                    self.member_group(owners, declared, &[], emit);
                 }
             }
         }

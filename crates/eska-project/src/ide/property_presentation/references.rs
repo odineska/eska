@@ -7,7 +7,7 @@ use eska_project_core::project::{
         LocalizedText, MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey,
     },
     metadata_parser::{LocatedProperty, ParsedObject},
-    metadata_workspace::{FormSelectors, MemberIssue, ObjectSummary},
+    metadata_workspace::{FormSelectors, ListMember, MemberIssue, ObjectSummary},
 };
 use serde_json::{Value, json};
 
@@ -85,6 +85,10 @@ impl Presenter<'_> {
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
+        if self.owner == MetadataKind::EventSubscription {
+            self.annotate_event_sources(id, fields, values);
+            return;
+        }
         let name = match self.owner {
             MetadataKind::FunctionalOption
             | MetadataKind::FilterCriterion
@@ -149,27 +153,10 @@ impl Presenter<'_> {
             } else {
                 field
             };
-            let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str(),
-                "category":labels.caption(&format!("platform-kind-{}", member.kind.as_str()))});
-            match member.path {
-                Ok([parents @ .., target]) => {
-                    result["target"] = json!(target.metadata.id());
-                    result["status"] = json!("resolved");
-                    result["caption"] = member_caption(&[target]);
-                    if !parents.is_empty() {
-                        result["detail"] = member_caption(parents);
-                    }
-                }
-                Err(issue) => {
-                    result["caption"] = json!({"ru-RU":member.name,"en-US":member.name});
-                    result["status"] = json!(match issue {
-                        MemberIssue::Missing => "missing",
-                        MemberIssue::Unavailable => "unavailable",
-                    });
-                }
-                Ok([]) => return,
+            let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
+            if let Some(result) = member_reference(&member, category) {
+                field["presentation"] = result;
             }
-            field["presentation"] = result;
         });
     }
 
@@ -214,6 +201,30 @@ impl Presenter<'_> {
 /// Follow the selected language, then another nonempty synonym, then the exact object name.
 pub(in crate::ide) fn reference_name(object: &ObjectSummary, language: &str) -> String {
     localized_name(&object.name, &object.synonyms, language).to_owned()
+}
+
+pub(super) fn member_reference(member: &ListMember<'_>, category: Value) -> Option<Value> {
+    let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str()});
+    result["category"] = category;
+    match member.path {
+        Ok([parents @ .., target]) => {
+            result["target"] = json!(target.metadata.id());
+            result["status"] = json!("resolved");
+            result["caption"] = member_caption(&[target]);
+            if !parents.is_empty() {
+                result["detail"] = member_caption(parents);
+            }
+        }
+        Err(issue) => {
+            result["caption"] = json!({"ru-RU":member.name,"en-US":member.name});
+            result["status"] = json!(match issue {
+                MemberIssue::Missing => "missing",
+                MemberIssue::Unavailable => "unavailable",
+            });
+        }
+        Ok([]) => return None,
+    }
+    Some(result)
 }
 
 fn member_caption(path: &[&ParsedObject]) -> Value {

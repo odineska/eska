@@ -143,4 +143,12 @@ platform-type-set-Task = Any task
 platform-type-set-Report = Any report
 platform-type-set-DataProcessor = Any data processor
 
+platform-type-set-InformationRegister = Any information register
+platform-type-set-AccumulationRegister = Any accumulation register
+platform-type-set-AccountingRegister = Any accounting register
+platform-type-set-CalculationRegister = Any calculation register
+platform-type-set-Sequence = Any sequence
+platform-type-set-Recalculation = Any recalculation
+platform-type-set-Constant = Any constant
+platform-type-set-DocumentJournal = Any document journal
 platform-type-set-BusinessProcessRoutePointRef = Business process route point reference

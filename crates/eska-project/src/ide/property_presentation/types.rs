@@ -1,9 +1,11 @@
 //! Compact type descriptions are emitted only when every field has known semantics.
 
-use super::{CFG, CORE, MD, Presenter, PropertyView, XS, key_is, text};
+use super::{CFG, CORE, MD, Presenter, PropertyView, XS, key_is, plain_record, text, unique_index};
 use eska_presentation::localization::LocalizationValue;
-use eska_project_core::project::metadata_model::{
-    MetadataKind, MetadataProperty, MetadataValue, PropertyKey,
+use eska_project_core::project::{
+    metadata_model::{MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey},
+    metadata_parser::LocatedProperty,
+    metadata_workspace::EventSourceMember,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -50,6 +52,57 @@ pub(in crate::ide) fn type_category(
 }
 
 impl Presenter<'_> {
+    /// Event sources have their own verified read domain and are visible to CLI/Tools as well.
+    pub(super) fn annotate_event_sources(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "Source") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let labels = self.labels;
+        let mut items = Vec::new();
+        let mut categories = BTreeMap::<String, Value>::new();
+        if self.project.event_source_members(id, rows, |source| {
+            let (index, item) = match source {
+                EventSourceMember::Family { index, kind, family } => {
+                    let role = generated_type(family).and_then(|(_, role)| role)
+                        .or_else(|| (family == "RecalculationRecordSet").then_some("record-set"));
+                    let mut item = json!({"caption":labels.caption(&format!("platform-type-set-{}", kind.designer_tag()))});
+                    if let Some(role) = role {
+                        item["category"] = labels.caption(&format!("platform-type-role-{role}"));
+                    }
+                    (index, item)
+                }
+                EventSourceMember::Named { family, member } => {
+                    let (Some(index), kind) = (member.index, member.kind) else { return };
+                    if !categories.contains_key(family) {
+                        let caption = |locale: &eska_presentation::localization::Localizer| {
+                            type_category(locale, family).unwrap_or_else(|| locale.text(&format!("platform-kind-{}", kind.as_str())))
+                        };
+                        let value = json!({"ru-RU":caption(&labels.ru),"en-US":caption(&labels.en)});
+                        categories.insert(family.to_owned(), value);
+                    }
+                    let Some(category) = categories.get(family).cloned() else { return };
+                    let Some(item) = super::references::member_reference(&member, category) else { return };
+                    (index, item)
+                }
+            };
+            if items.is_empty() {
+                items.resize(rows.len(), Value::Null);
+            }
+            items[index] = item;
+        }) && items.len() == rows.len() && items.iter().all(|item| !item.is_null()) {
+            values[index]["presentation"] = json!({"kind":"types"});
+            values[index]["presentation"]["items"] = Value::Array(items);
+        }
+    }
+
     /// Collapse the XML Type wrapper only if no unknown qualifiers or children would disappear.
     pub(super) fn types(
         &mut self,

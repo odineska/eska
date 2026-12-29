@@ -9,6 +9,7 @@ use std::{
 
 mod common_attribute_content;
 mod common_command_group;
+mod event_subscription_source;
 mod filter_criterion_content;
 mod functional_option_location;
 mod functional_option_parameter_use;
