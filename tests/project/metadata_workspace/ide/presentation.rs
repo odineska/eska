@@ -22,6 +22,7 @@ mod journal_column_references;
 mod register_records;
 mod registered_documents;
 mod subsystem_content;
+mod type_link_navigation;
 
 fn inspect(dir: &TestDir, id: &str, locale: &str, tool: bool) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_eska"));

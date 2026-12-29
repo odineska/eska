@@ -6,7 +6,9 @@ pub use characteristic_fields::{
     CharacteristicField, is_characteristic_field, supports_characteristic_fields,
 };
 mod own_fields;
+mod type_link;
 pub use own_fields::{OwnFieldList, OwnFieldMember};
+pub use type_link::{TypeLinkMember, supports_type_link_field};
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{

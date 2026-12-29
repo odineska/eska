@@ -9,7 +9,7 @@ use eska_project_core::project::{
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
         FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember,
-        supports_characteristic_fields,
+        supports_characteristic_fields, supports_type_link_field,
     },
 };
 use serde_json::{Value, json};
@@ -89,6 +89,9 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_own_fields(id, fields, values);
+        if supports_type_link_field(self.owner) {
+            self.annotate_type_link(id, fields, values);
+        }
         if supports_characteristic_fields(self.owner) {
             self.annotate_characteristic_fields(id, fields, values);
         }
@@ -106,6 +109,44 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_type_link(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "LinkByType") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let labels = self.labels;
+        self.project.type_link_member(id, rows, |link| {
+            let Some(row) = values[index]["value"]["fields"].get_mut(0) else {
+                return;
+            };
+            let category = labels.caption(&format!("platform-kind-{}", link.member.kind.as_str()));
+            let Some(mut result) = member_reference(&link.member, category) else {
+                return;
+            };
+            if let Some(name) = link.standard {
+                let Some(caption) =
+                    super::reference_values::standard_attribute_caption(labels, name)
+                else {
+                    return;
+                };
+                result = super::reference_values::standard_attribute_presentation(
+                    labels,
+                    result,
+                    link.member.name,
+                    caption,
+                );
+            }
+            row["presentation"] = result;
+        });
     }
 
     fn annotate_characteristic_fields(

@@ -15,6 +15,7 @@ use eska_project_core::project::{
     metadata_parser::LocatedProperty,
     metadata_workspace::{
         OwnFieldList, ProjectSession, is_characteristic_field, supports_characteristic_fields,
+        supports_type_link_field,
     },
 };
 use serde_json::{Value, json};
@@ -160,6 +161,9 @@ impl<'a> Presenter<'a> {
                         | MetadataKind::Subsystem
                 ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
+            || (supports_type_link_field(self.owner)
+                && field.key.name == "DataPath"
+                && path.iter().any(|key| key.name == "LinkByType"))
             || (supports_characteristic_fields(self.owner)
                 && ((field.key.name == "Characteristics"
                     && !matches!(field.value, MetadataValue::Record(_)))
