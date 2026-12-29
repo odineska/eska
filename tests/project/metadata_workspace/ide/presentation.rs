@@ -682,6 +682,49 @@ fn process_owned_form_selectors_distinguish_report_aliases_and_keep_common_forms
 }
 
 #[test]
+fn process_owned_form_selectors_recheck_the_registry_until_refresh() {
+    let directory = owned_form_fixture();
+    let source = directory.0.join("src");
+    let selector = "<DefaultObjectForm>Catalog.Probe.Form.Main</DefaultObjectForm>";
+    fs::write(
+        source.join("Catalogs/Probe.xml"),
+        descriptor("Catalog", "Probe", selector, "<Form>Main</Form>"),
+    )
+    .unwrap();
+    let mut client = Client::new("en-US");
+    client.initialize("en-US");
+    let mut open = client.open(&directory.0);
+    let sheet = |client: &mut Client, open: &Value| {
+        let request = context(open, json!({"objectId":"catalog:Probe"}));
+        let result = client.ok("metadata/properties", request);
+        property(&result, "DefaultObjectForm")["presentation"].clone()
+    };
+    let target = "catalog:Probe/form:Main";
+    assert_eq!(sheet(&mut client, &open)["target"], target);
+
+    // No file event. Neither a warm owner nor a retry on the root may grant a link.
+    let config = source.join("Configuration.xml");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(&config, original.replace("<Catalog>Probe</Catalog>", "")).unwrap();
+    let stale = sheet(&mut client, &open);
+    assert_eq!(stale["status"], "unavailable");
+    assert!(stale.get("target").is_none());
+    for _ in 0..2 {
+        let request = context(&open, json!({"objectId":"configuration:Test"}));
+        let reply = client.request("metadata/properties", request);
+        assert_eq!(reply["error"]["data"]["kind"], "source_changed");
+        assert_eq!(sheet(&mut client, &open), stale);
+    }
+
+    fs::write(config, original.replace("<Catalog>Other</Catalog>", "")).unwrap();
+    let root = &open["projects"][0]["root"];
+    let fresh = client.ok("metadata/refresh", context(&open, json!({"node":root})));
+    open["projects"][0]["generation"] = fresh["generation"].clone();
+    assert_eq!(sheet(&mut client, &open)["target"], target);
+    client.finish();
+}
+
+#[test]
 fn process_owned_form_selectors_recheck_the_target_before_navigation() {
     let directory = owned_form_fixture();
     let source = directory.0.join("src");

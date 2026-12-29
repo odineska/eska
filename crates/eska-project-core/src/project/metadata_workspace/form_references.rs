@@ -173,6 +173,8 @@ impl ProjectSession {
         {
             return None;
         }
+        // The owner's declaration belongs to Configuration.xml, not to the form.
+        self.verify_source(&self.source.root().id().clone()).ok()?;
         let parsed = self.load(owner, PropertiesMode::All).ok()?;
         // A normal load also accepts inline descendants. Only a descriptor root
         // may own these selectors, and it must be checked before tree expansion.

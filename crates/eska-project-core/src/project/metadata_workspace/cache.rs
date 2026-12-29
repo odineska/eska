@@ -380,7 +380,11 @@ impl ProjectSession {
     ) -> Result<(), WorkspaceError> {
         if hash != self.fingerprints.get(path) {
             self.cache.remove(path);
-            self.fingerprints.remove(path);
+            // Only a root refresh can replace the declarations in the tree.
+            // A second properties request must not rebind them to a newer root.
+            if path != self.source.descriptor() {
+                self.fingerprints.remove(path);
+            }
             return Err(WorkspaceError::SourceChanged(path.clone()));
         }
         Ok(())
