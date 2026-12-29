@@ -1358,9 +1358,9 @@ printf '%s\n' '{"owner":"information-register:ИсторияЦен","allKinds":t
 и `metadata.add_apply` с полным планом и `--allow-write`.
 Для реквизита накопления со ссылкой выберите один ID перечисления.
 У `Turnovers/Automatic` с одним `PriorDate` проверьте ветки `types.items.oneOf`.
-Передайте ровно один элемент в `types` — `{"kind":"date","fractions":"date"}`
-или `{"kind":"boolean"}`. Старая схема с единственным вариантом даты
-не разрешает Булево.
+Передайте ровно один элемент в `types` — `{"kind":"date","fractions":"date"}`,
+`{"kind":"boolean"}` или `{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}`.
+Используйте только вариант, который предлагает текущая схема реквизита.
 [Условия профиля и снимки](metadata-creation.md#реквизит-регистра-накопления)
 одинаковы для Tools, CLI и RPC.
 Инструмент `metadata.create_preview` относится к другой

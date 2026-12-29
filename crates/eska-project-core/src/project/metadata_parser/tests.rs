@@ -324,3 +324,47 @@ fn configuration_collection_summary_preserves_selected_references() {
     assert_eq!(ids, ["document:Zulu", "catalog:Inline", "document:A&B"]);
     assert!(configuration_collection_summary(&xml[..xml.len() - 1], |_| false).is_err());
 }
+
+#[test]
+fn document_root_summaries_match_canonical_roots_without_projecting_inline_children() {
+    let id = ObjectId::from_parts(None, "document", "Order");
+    let child = object("Attribute", "Date", "");
+    let valid = descriptor(&object("Document", "Order", &child)).replace(
+        "</m:Name></m:Properties>",
+        "</m:Name><m:Synonym><v:item><v:lang>en</v:lang><v:content>New &amp; old</v:content></v:item></m:Synonym></m:Properties>",
+    );
+    let nested = |name| {
+        descriptor(&object(
+            "Document",
+            "Order",
+            &object(
+                "Configuration",
+                "Cfg",
+                &format!("<m:Document>{name}</m:Document>"),
+            ),
+        ))
+    };
+    for xml in [
+        valid.clone(),
+        valid.replace("<m:Name>Order", "<m:Name> Order"),
+        valid.replace("<m:Name>Order", "<m:Name tag='x'>Order"),
+        valid.replace("uuid=\"shared\"", "uuid=\"\""),
+        valid.replace("</m:Document>", "<m:ChildObjects/></m:Document>"),
+        valid.replace("</m:ChildObjects>", "<x:Invalid/></m:ChildObjects>"),
+        valid.replace("</m:ChildObjects>", "<m:Invalid></m:ChildObjects>"),
+        valid.replace("<m:Name>Order", "<m:Name>Other"),
+        valid.replace("m:Document", "m:Catalog"),
+        nested("Other"),
+        nested("Order"),
+    ] {
+        let full = parse(&xml, None, PropertiesMode::Summary).ok();
+        let expected = full.as_ref().and_then(|d| d.canonical_root(&id));
+        let actual = document_root_summary(&xml, &id, &mut String::new()).ok();
+        let fields = |o: &ParsedObject| (o.metadata.clone(), o.synonyms.clone(), o.range.clone());
+        assert_eq!(actual.as_ref().map(fields), expected.map(fields), "{xml}");
+        if let Some(root) = actual {
+            assert_eq!(root.children, []);
+            assert!(root.properties.is_none());
+        }
+    }
+}

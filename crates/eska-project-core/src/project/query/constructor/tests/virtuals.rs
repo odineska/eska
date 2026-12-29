@@ -1,5 +1,102 @@
 use super::*;
 
+#[test]
+fn virtual_aliases_distinguish_registers_and_tables_within_one_statement() {
+    let first = "SELECT 1 FROM T AS RatesSliceFirst;\n";
+    let mut value = constructor(&format!("{first}SELECT 2"));
+    for (table, alias) in [
+        ("InformationRegister.Rates.SliceLast", "ratesslicelast"),
+        ("InformationRegister.Prices.SliceLast", ""),
+        ("InformationRegister.Rates.SliceFirst", ""),
+        ("InformationRegister.Rates.SliceLast", ""),
+        ("InformationRegister.Rates.SliceLast", ""),
+    ] {
+        apply(
+            &mut value,
+            &Action::Compose {
+                statement: 1,
+                selection: None,
+                expression: Expression::VirtualSource {
+                    table: table.into(),
+                    alias: alias.into(),
+                    parameters: vec![],
+                },
+            },
+        );
+    }
+    assert!(value.text().starts_with(first));
+    let sources = value.model().statements[1].source_bindings(value.text());
+    assert_eq!(
+        sources.iter().map(|s| s.alias.as_str()).collect::<Vec<_>>(),
+        [
+            "ratesslicelast",
+            "PricesSliceLast",
+            "RatesSliceFirst",
+            "RatesSliceLast2",
+            "RatesSliceLast3",
+        ]
+    );
+}
+
+#[test]
+fn only_recognized_virtual_paths_include_the_register_in_the_alias() {
+    for (table, expected) in [
+        ("AccumulationRegister.Stock.Balance", "StockBalance"),
+        ("РегистрБухгалтерии.Учет.ОборотыДтКт()", "УчетОборотыДтКт"),
+        ("CalculationRegister.Pay.baseWages", "PaybaseWages"),
+        ("AccumulationRegister.Stock", "Stock"),
+        ("Document.Invoice.Balance", "Balance"),
+    ] {
+        let mut value = constructor("SELECT 1");
+        apply(
+            &mut value,
+            &Action::Compose {
+                statement: 0,
+                selection: None,
+                expression: Expression::Source {
+                    table: table.into(),
+                    alias: String::new(),
+                },
+            },
+        );
+        assert_eq!(
+            value.text(),
+            format!("SELECT 1\nFROM {table} AS {expected}\n")
+        );
+    }
+}
+
+#[test]
+fn invalid_virtual_paths_and_aliases_leave_the_constructor_unchanged() {
+    let mut value = constructor("SELECT 1");
+    for (table, alias) in [
+        ("InformationRegister..SliceLast", ""),
+        ("InformationRegister.1Rates.SliceLast", ""),
+        ("InformationRegister.Bad-Name.SliceLast", ""),
+        ("InformationRegister.Rates.More.SliceLast", ""),
+        ("InformationRegister.Rates.Balance", ""),
+        ("Catalog.Rates.SliceLast", ""),
+        ("РегистрСведений.Курсы.СрезПоследних", "Курсы.Срез"),
+        ("InformationRegister.Rates.SliceLast", "R WHERE 1"),
+    ] {
+        let action = Action::Compose {
+            statement: 0,
+            selection: None,
+            expression: Expression::VirtualSource {
+                table: table.into(),
+                alias: alias.into(),
+                parameters: vec![],
+            },
+        };
+        assert_eq!(
+            value.apply(1, &action).unwrap_err(),
+            Error::InvalidExpression
+        );
+        assert_eq!(value.text(), "SELECT 1");
+        assert_eq!(value.revision(), 1);
+    }
+}
+
 /// Calculation base suffixes follow the same case-insensitive query spelling as ordinary virtual tables.
 #[test]
 fn calculation_base_names_are_case_insensitive() {
@@ -20,6 +117,7 @@ fn calculation_base_names_are_case_insensitive() {
 fn virtual_sources_without_parentheses_retain_parameter_controls_and_exact_text() {
     for original in [
         "SELECT R.QuantityBalance FROM AccumulationRegister.Stock.Balance AS R",
+        "SELECT 1 FROM InformationRegister.Rates.SliceLast",
         "ВЫБРАТЬ Р.КоличествоОстаток ИЗ РегистрНакопления.Stock.Остатки КАК Р",
     ] {
         let mut value = constructor(original);

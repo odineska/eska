@@ -63,46 +63,51 @@ fn accumulation_attribute_rpc_requires_register_attribute_negotiation() {
 }
 
 #[test]
-fn accumulation_attribute_rpc_keeps_direct_date_and_refuses_imported_boolean_before_137() {
+fn accumulation_attribute_rpc_keeps_legacy_choices_and_refuses_newer_plans() {
     let date = &PROFILES[3];
     let boolean = &PROFILES[4];
-    for minor in [132, 133, 135, 136] {
+    let number = &PROFILES[5];
+    for minor in 132..=137 {
         let stand = support::TestDir::new();
-        date.populate(&stand.0);
-        let (mut current, mut input) = open(&stand, "en", true, 137);
-        let source = fs::read_to_string(stand.0.join(date.register)).unwrap();
-        input["request"] = boolean.request(&json!(snapshot(&source)))["request"].take();
-        let plan = current.request("metadata/previewCreate", &input);
-        current.finish();
-
+        let supported = if minor == 137 { boolean } else { date };
+        supported.populate(&stand.0);
         let (mut client, mut args) = open(&stand, "ru", true, minor);
-        let single = legacy_date_schema(&mut client, args.clone(), date.owner, minor);
-        for (method, key, value) in [
-            ("metadata/previewCreate", "request", &input["request"]),
-            ("metadata/create", "prepared", &plan["prepared"]),
-        ] {
-            let mut rejected = args.clone();
-            rejected[key] = value.clone();
-            let reply = client.response(method, &rejected);
-            assert_eq!(reply["error"]["data"]["kind"], "creation_invalid");
-            assert_eq!(
-                reply["error"]["data"]["details"],
-                json!({"field":"types","reason":"unsupported_type"})
-            );
-            date.assert_files(&stand.0, None);
+        let single = legacy_scalar_schema(&mut client, args.clone(), date.owner, minor);
+        let (mut current, mut input) = open(&stand, "en", true, 138);
+        for profile in [number, boolean] {
+            if minor == 137 && profile.is_boolean() {
+                continue;
+            }
+            input["request"] = profile.request(&single["snapshot"])["request"].take();
+            let plan = current.request("metadata/previewCreate", &input);
+            for (method, key, value) in [
+                ("metadata/previewCreate", "request", &input["request"]),
+                ("metadata/create", "prepared", &plan["prepared"]),
+            ] {
+                let mut rejected = args.clone();
+                rejected[key] = value.clone();
+                let reply = client.response(method, &rejected);
+                assert_eq!(reply["error"]["data"]["kind"], "creation_invalid");
+                assert_eq!(
+                    reply["error"]["data"]["details"],
+                    json!({"field":"types","reason":"unsupported_type"})
+                );
+                supported.assert_files(&stand.0, None);
+            }
         }
-        args["request"] = date.request(&single["snapshot"])["request"].take();
+        current.finish();
+        args["request"] = supported.request(&single["snapshot"])["request"].take();
         let preview = client.request("metadata/previewCreate", &args);
-        let expected = date.expected_output(&stand.0, &preview);
+        let expected = supported.expected_output(&stand.0, &preview);
         args["prepared"] = preview["prepared"].clone();
         let created = client.request("metadata/create", &args);
         assert_eq!(created["uuid"], preview["prepared"]["identity"]["uuid"]);
-        date.assert_files(&stand.0, Some(&expected));
+        supported.assert_files(&stand.0, Some(&expected));
         client.finish();
     }
 }
 
-fn legacy_date_schema(client: &mut Client, mut args: Value, owner: &str, minor: u32) -> Value {
+fn legacy_scalar_schema(client: &mut Client, mut args: Value, owner: &str, minor: u32) -> Value {
     args["owner"] = json!(owner);
     let default = client.request("metadata/creationSchema", &args);
     assert_eq!(default["kinds"], json!(["resource"]));
@@ -111,20 +116,41 @@ fn legacy_date_schema(client: &mut Client, mut args: Value, owner: &str, minor: 
     assert_eq!(single["snapshot"], default["snapshot"]);
     assert_eq!(single["writable"], true);
     let choices = &single["capabilities"]["primitiveTypes"];
-    assert_eq!(choices.as_array().unwrap().len(), 1);
+    assert_eq!(
+        choices.as_array().unwrap().len(),
+        if minor == 137 { 2 } else { 1 }
+    );
+    let no_number = |caps: &Value| {
+        assert!(caps.get("numberQualifiers").is_none());
+        assert_eq!(caps["allowedSign"], json!([]));
+        assert_eq!(caps["limits"], json!({"nameUtf16Max":80}));
+        for key in ["digits", "fractionDigits", "nonNegative"] {
+            assert!(caps["fieldCaptions"].get(key).is_none());
+        }
+    };
+    no_number(&single["capabilities"]);
     assert_eq!(
         choices[0]["default"],
         json!({"kind":"date","fractions":"date"})
     );
     let add = &single["requestSchemas"]["add"];
     let item = &add["properties"]["request"]["properties"]["types"]["items"];
-    assert_eq!(
-        item,
-        &json!({
-            "type":"object","additionalProperties":false,"required":["kind","fractions"],
-            "properties":{"kind":{"const":"date"},"fractions":{"const":"date"}}
-        })
-    );
+    let date = json!({
+        "type":"object","additionalProperties":false,"required":["kind","fractions"],
+        "properties":{"kind":{"const":"date"},"fractions":{"const":"date"}}
+    });
+    if minor == 137 {
+        assert_eq!(choices[1]["default"], json!({"kind":"boolean"}));
+        assert_eq!(
+            item,
+            &json!({"oneOf":[date, {
+                "type":"object","additionalProperties":false,"required":["kind"],
+                "properties":{"kind":{"const":"boolean"}}
+            }]})
+        );
+    } else {
+        assert_eq!(item, &date);
+    }
     args.as_object_mut().unwrap().remove("kind");
     args["allKinds"] = json!(true);
     if minor >= 135 {
@@ -137,6 +163,7 @@ fn legacy_date_schema(client: &mut Client, mut args: Value, owner: &str, minor: 
             "/result/requestSchemas/addAttribute"
         );
         let index = usize::try_from(option["typeSet"].as_u64().unwrap()).unwrap();
+        no_number(&all["typeSets"][index]["capabilities"]);
         assert_eq!(
             all["typeSets"][index]["capabilities"]["primitiveTypes"],
             *choices
@@ -151,13 +178,13 @@ fn legacy_date_schema(client: &mut Client, mut args: Value, owner: &str, minor: 
 }
 
 #[test]
-fn accumulation_attribute_rpc_offers_both_scalars_and_requires_write_opt_in() {
+fn accumulation_attribute_rpc_offers_verified_types_and_requires_write_opt_in() {
     for profile in &PROFILES {
         let mut schemas = None;
         for (locale, write) in [("en", false), ("ru", true), ("en", true)] {
             let stand = support::TestDir::new();
             profile.populate(&stand.0);
-            let minor = if profile.is_primitive() { 137 } else { 135 };
+            let minor = if profile.is_primitive() { 138 } else { 135 };
             let (mut client, context) = open(&stand, locale, write, minor);
             let mut selector = context.clone();
             selector["owner"] = json!(profile.owner);
@@ -467,10 +494,14 @@ fn accumulation_attribute_rpc_preserves_type_and_edits_flags_and_comment() {
         (&PROFILES[3], "PriorDate"),
         (&PROFILES[4], "ProbeBoolean"),
         (&PROFILES[4], "PriorDate"),
+        (&PROFILES[5], "ProbeNumber"),
+        (&PROFILES[5], "PriorDate"),
     ] {
         let original = profile.native_output(profile.native_uuid);
         assert!(original[attribute_range(&original, name)].contains(
-            if profile.is_boolean() && name == "ProbeBoolean" {
+            if profile.is_number() && name == "ProbeNumber" {
+                "<v8:Type>xs:decimal</v8:Type>"
+            } else if profile.is_boolean() && name == "ProbeBoolean" {
                 "<v8:Type>xs:boolean</v8:Type>"
             } else if profile.is_primitive() {
                 "<v8:DateFractions>Date</v8:DateFractions>"
@@ -483,19 +514,17 @@ fn accumulation_attribute_rpc_preserves_type_and_edits_flags_and_comment() {
 }
 
 #[test]
-fn accumulation_attribute_rpc_edits_existing_synonym_and_flags_on_string_and_enum() {
+fn accumulation_attribute_rpc_edits_existing_synonym_and_flags() {
+    let synonym = concat!(
+        "<Synonym><v8:item><v8:lang>ru</v8:lang>",
+        "<v8:content>Прежнее состояние</v8:content></v8:item></Synonym>"
+    );
     let profile = &PROFILES[0];
     let name = "PriorState";
     let mut original = profile.native_output(profile.native_uuid);
     let range = attribute_range(&original, name);
     assert_eq!(original[range.clone()].matches("<Synonym/>").count(), 1);
-    let localized = original[range.clone()].replace(
-        "<Synonym/>",
-        concat!(
-            "<Synonym><v8:item><v8:lang>ru</v8:lang>",
-            "<v8:content>Прежнее состояние</v8:content></v8:item></Synonym>"
-        ),
-    );
+    let localized = original[range.clone()].replace("<Synonym/>", synonym);
     assert!(localized.contains(ENUM_TYPE));
     assert!(localized.contains("<Synonym>"));
     original.replace_range(range, &localized);
@@ -512,6 +541,13 @@ fn accumulation_attribute_rpc_edits_existing_synonym_and_flags_on_string_and_enu
     assert!(string.contains("<v8:Type>xs:string</v8:Type>"));
     original.replace_range(attribute_range(&original, name), &string);
     check_attribute_edits(profile, name, &original, "ru", true);
+
+    let profile = &PROFILES[5];
+    let mut original = profile.native_output(profile.native_uuid);
+    let range = attribute_range(&original, profile.name());
+    let localized = original[range.clone()].replace("<Synonym/>", synonym);
+    original.replace_range(range, &localized);
+    check_attribute_edits(profile, profile.name(), &original, "en", true);
 }
 
 fn assert_attribute_schema(editing: &Value) {
@@ -568,6 +604,22 @@ fn forbidden_type_edits(attribute: &str) -> Vec<(Value, Value)> {
             json!({"kind":"text","value":"Time"}),
         ));
     }
+    if attribute.contains("<v8:NumberQualifiers>") {
+        for (key, value) in [
+            ("Digits", "16"),
+            ("FractionDigits", "3"),
+            ("AllowedSign", "Nonnegative"),
+        ] {
+            forbidden.push((
+                json!([
+                    step(MD, "Type"),
+                    step(CORE, "NumberQualifiers"),
+                    step(CORE, key)
+                ]),
+                json!({"kind":"text","value":value}),
+            ));
+        }
+    }
     forbidden
 }
 
@@ -581,7 +633,8 @@ fn check_attribute_edits(
     let stand = support::TestDir::new();
     profile.populate(&stand.0);
     std::fs::write(stand.0.join(profile.register), original).unwrap();
-    let (mut client, mut target) = open(&stand, locale, true, 135);
+    let minor = if profile.is_number() { 138 } else { 135 };
+    let (mut client, mut target) = open(&stand, locale, true, minor);
     target["objectId"] = json!(format!("{}/attribute:{name}", profile.owner));
     let editing = client.request("metadata/propertyEditing", &target);
     assert_eq!(editing["writable"], true);

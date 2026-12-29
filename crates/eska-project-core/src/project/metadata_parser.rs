@@ -1,10 +1,15 @@
 //! Bounded, per-descriptor Designer parsing into owned summaries and optional properties.
 
+mod document_children;
 mod predefined;
 pub(crate) mod values;
 pub(crate) use predefined::parse as parse_predefined;
 
-use std::{collections::HashSet, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+    path::PathBuf,
+};
 
 use roxmltree::{Document, Node, ParsingOptions};
 
@@ -81,6 +86,18 @@ pub struct ParsedDescriptor {
     pub objects: Vec<ParsedObject>,
     pub references: Vec<MetadataReference>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Identities accepted for browsing that cannot prove an exact Designer reference.
+    /// Keep only exceptions, since a configuration can declare thousands of objects.
+    pub(crate) noncanonical_ids: BTreeSet<ObjectId>,
+}
+
+impl ParsedDescriptor {
+    /// Inline objects and tolerant browsing aliases cannot establish a root reference.
+    pub(super) fn canonical_root(&self, id: &ObjectId) -> Option<&ParsedObject> {
+        self.objects
+            .first()
+            .filter(|o| o.metadata.id() == id && !self.noncanonical_ids.contains(id))
+    }
 }
 
 /// A failure is local to this descriptor, not a failed project-wide discovery.
@@ -185,6 +202,10 @@ pub fn configuration_collection_summary(
 
 pub(super) fn parse_xml(input: &str, nodes_limit: u32) -> Result<Document<'_>, ParseError> {
     check_envelope(input)?;
+    parse_bounded_dom(input, nodes_limit)
+}
+
+fn parse_bounded_dom(input: &str, nodes_limit: u32) -> Result<Document<'_>, ParseError> {
     Document::parse_with_options(
         input,
         ParsingOptions {
@@ -217,6 +238,7 @@ fn read_descriptor(
             objects: Vec::new(),
             references: Vec::new(),
             diagnostics: Vec::new(),
+            noncanonical_ids: BTreeSet::new(),
         },
         identities: HashSet::new(),
         mode,
@@ -231,9 +253,81 @@ fn read_descriptor(
 /// descendants. Creation reference validation needs the same root checks as a
 /// full descriptor parse, but does not consume child summaries or diagnostics.
 pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, ParseError> {
-    let (metadata, _) =
+    let (metadata, _, _) =
         object_metadata(root_object(document)?, None).map_err(ParseError::Invalid)?;
     Ok(metadata.id().clone())
+}
+
+/// A sequence or journal needs only the canonical document root and its localized names.
+/// Validate the entire XML, including the tail after Properties. Only a nested
+/// Configuration could give a descendant the same unqualified ID as the root.
+pub(super) fn document_root_summary(
+    input: &str,
+    id: &ObjectId,
+    scratch: &mut String,
+) -> Result<ParsedObject, ParseError> {
+    let mut children = document_children::Children::default();
+    scan_envelope(input, |depth, offset, event| {
+        children.observe(depth, offset, event);
+    })?;
+    if let Some(summary) = children.summary(input, id, scratch) {
+        return Ok(summary);
+    }
+    summarize_document(&parse_bounded_dom(input, MAX_DESCRIPTOR_NODES)?, id)
+}
+
+fn summarize_document(document: &Document<'_>, id: &ObjectId) -> Result<ParsedObject, ParseError> {
+    let node = root_object(document)?;
+    let (metadata, properties, canonical) =
+        object_metadata(node, None).map_err(ParseError::Invalid)?;
+    let mut groups = node
+        .children()
+        .filter(|n| n.has_tag_name((MD_NAMESPACE, "ChildObjects")));
+    let children = groups.next();
+    if !canonical
+        || metadata.kind() != MetadataKind::Document
+        || metadata.id() != id
+        || groups.next().is_some()
+    {
+        return Err(ParseError::Invalid(invalid(node)));
+    }
+    if children.is_some_and(|group| {
+        group
+            .descendants()
+            .any(|n| n.has_tag_name((MD_NAMESPACE, "Configuration")))
+    }) {
+        let parsed = parse_descriptor(document, None, PropertiesMode::Summary)?;
+        if parsed.canonical_root(id).is_none() {
+            return Err(ParseError::Invalid(invalid(node)));
+        }
+    }
+    Ok(ParsedObject {
+        metadata,
+        synonyms: object_synonyms(properties, &mut Vec::new()),
+        range: node.range(),
+        children: Vec::new(),
+        properties: None,
+    })
+}
+
+fn object_synonyms(
+    properties: Node<'_, '_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<LocalizedText> {
+    let mut synonyms = Vec::new();
+    for synonym in properties
+        .children()
+        .filter(|node| node.has_tag_name((MD_NAMESPACE, "Synonym")))
+    {
+        match values::localized(synonym) {
+            Some(texts) => synonyms.extend(texts),
+            None => diagnostics.push(Diagnostic {
+                range: synonym.range(),
+                issue: ParseIssue::UnsupportedValue,
+            }),
+        }
+    }
+    synonyms
 }
 
 fn root_object<'a, 'i>(document: &'a Document<'i>) -> Result<Node<'a, 'i>, ParseError> {
@@ -254,7 +348,7 @@ fn root_object<'a, 'i>(document: &'a Document<'i>) -> Result<Node<'a, 'i>, Parse
 fn object_metadata<'a, 'i>(
     node: Node<'a, 'i>,
     parent: Option<ObjectId>,
-) -> Result<(MetadataObject, Node<'a, 'i>), Diagnostic> {
+) -> Result<(MetadataObject, Node<'a, 'i>, bool), Diagnostic> {
     let kind = kind(node)?;
     let mut property_nodes = node
         .children()
@@ -266,18 +360,21 @@ fn object_metadata<'a, 'i>(
     let mut names = properties
         .children()
         .filter(|node| node.has_tag_name((MD_NAMESPACE, "Name")));
-    let name = names
+    let name_node = names
         .next()
-        .and_then(simple_text)
         .filter(|_| names.next().is_none())
         .ok_or_else(|| invalid(node))?;
+    let name = simple_text(name_node).ok_or_else(|| invalid(node))?;
+    let canonical = node.tag_name().name() == kind.designer_tag()
+        && name_node.attributes().len() == 0
+        && name == name.trim();
     let uuid = node
         .attribute("uuid")
         .filter(|uuid| !uuid.is_empty())
         .ok_or_else(|| invalid(node))?;
     let metadata = MetadataObject::new(kind, name.trim().to_owned(), uuid.to_owned(), parent)
         .map_err(|_| invalid(node))?;
-    Ok((metadata, properties))
+    Ok((metadata, properties, canonical))
 }
 
 #[cfg(test)]
@@ -288,6 +385,13 @@ thread_local! {
 
 /// Bound nesting before entering roxmltree's recursive tokenizer, including debug builds.
 pub(super) fn check_envelope(input: &str) -> Result<(), ParseError> {
+    scan_envelope(input, |_, _, _| {})
+}
+
+fn scan_envelope(
+    input: &str,
+    mut observe: impl FnMut(usize, usize, &quick_xml::events::Event<'_>),
+) -> Result<(), ParseError> {
     use quick_xml::events::Event;
     #[cfg(test)]
     XML_ENVELOPE_CHECKS.set(XML_ENVELOPE_CHECKS.get() + 1);
@@ -298,7 +402,9 @@ pub(super) fn check_envelope(input: &str) -> Result<(), ParseError> {
     let mut reader = quick_xml::Reader::from_str(input);
     let mut depth = 0_usize;
     loop {
-        match reader.read_event().map_err(ParseError::Envelope)? {
+        let event = reader.read_event().map_err(ParseError::Envelope)?;
+        observe(depth, input.len() - reader.get_ref().len(), &event);
+        match event {
             Event::Start(_) => {
                 depth += 1;
                 if depth > MAX_DEPTH {
@@ -329,28 +435,21 @@ impl Parser {
         parent: Option<ObjectId>,
         configuration_collections: Option<&dyn Fn(MetadataKind) -> bool>,
     ) -> Result<ObjectId, Diagnostic> {
-        let (metadata, properties) = object_metadata(node, parent)?;
+        let (metadata, properties, canonical) = object_metadata(node, parent)?;
         let kind = metadata.kind();
         let id = metadata.id().clone();
+        // A configuration child with inline properties is not a declaration
+        // of a separate descriptor, even if a matching file exists on disk.
+        if !canonical || (!self.result.objects.is_empty() && metadata.parent().is_none()) {
+            self.result.noncanonical_ids.insert(id.clone());
+        }
         if !self.identities.insert(id.clone()) {
             return Err(Diagnostic {
                 range: node.range(),
                 issue: ParseIssue::DuplicateIdentity(id),
             });
         }
-        let mut synonyms = Vec::new();
-        for synonym in properties
-            .children()
-            .filter(|node| node.has_tag_name((MD_NAMESPACE, "Synonym")))
-        {
-            match values::localized(synonym) {
-                Some(texts) => synonyms.extend(texts),
-                None => self.result.diagnostics.push(Diagnostic {
-                    range: synonym.range(),
-                    issue: ParseIssue::UnsupportedValue,
-                }),
-            }
-        }
+        let synonyms = object_synonyms(properties, &mut self.result.diagnostics);
         let all = (self.mode == PropertiesMode::All).then(|| {
             properties
                 .children()
@@ -369,9 +468,17 @@ impl Parser {
             children: Vec::new(),
             properties: all,
         });
-        for child in node
+        let mut groups = node
             .children()
             .filter(|node| node.has_tag_name((MD_NAMESPACE, "ChildObjects")))
+            .peekable();
+        let first = groups.next();
+        if groups.peek().is_some() {
+            self.result.noncanonical_ids.insert(id.clone());
+        }
+        for child in first
+            .into_iter()
+            .chain(groups)
             .flat_map(|node| node.children())
             .filter(Node::is_element)
         {
@@ -391,7 +498,12 @@ impl Parser {
             };
             match result {
                 Ok(child_id) => self.result.objects[index].children.push(child_id),
-                Err(diagnostic) => self.result.diagnostics.push(diagnostic),
+                Err(diagnostic) => {
+                    if let ParseIssue::DuplicateIdentity(id) = &diagnostic.issue {
+                        self.result.noncanonical_ids.insert(id.clone());
+                    }
+                    self.result.diagnostics.push(diagnostic);
+                }
             }
         }
         Ok(id)
@@ -405,23 +517,33 @@ impl Parser {
         parent: Option<&ObjectId>,
     ) -> Result<ObjectId, Diagnostic> {
         let kind = kind(node)?;
-        let name = simple_text(node)
+        let text = simple_text(node)
             .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| invalid(node))?
-            .trim()
-            .to_owned();
-        let id = ObjectId::from_parts(parent, kind.as_str(), &name);
+            .ok_or_else(|| invalid(node))?;
+        let name = text.trim();
+        let id = ObjectId::from_parts(parent, kind.as_str(), name);
         if !self.identities.insert(id.clone()) {
             return Err(Diagnostic {
                 range: node.range(),
                 issue: ParseIssue::DuplicateIdentity(id),
             });
         }
+        if node.tag_name().name() != kind.designer_tag()
+            || node.attributes().len() != 0
+            || text != name
+            || (parent.is_none() && self.result.objects[0].metadata.id() != owner)
+        {
+            self.result.noncanonical_ids.insert(id.clone());
+        }
         self.result.references.push(MetadataReference {
             id: id.clone(),
             owner: owner.clone(),
             kind,
-            name,
+            name: if text.len() == name.len() {
+                text
+            } else {
+                name.to_owned()
+            },
             range: node.range(),
         });
         Ok(id)

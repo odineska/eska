@@ -32,7 +32,7 @@ pub fn capabilities(labels: &Labels, value: &CreationCapabilities) -> Value {
     result["fieldCaptions"] = field_captions(
         labels,
         value.owner_kinds == [MetadataKind::AccumulationRegister],
-        accumulation_field(value),
+        accumulation_field(value).is_none() || !value.number_qualifiers.is_empty(),
         !value.date_fractions.is_empty(),
     );
     result
@@ -52,7 +52,7 @@ fn accumulation_field(value: &CreationCapabilities) -> Option<CreationKind> {
 fn field_captions(
     labels: &Labels,
     accumulation: bool,
-    field: Option<CreationKind>,
+    has_numbers: bool,
     has_dates: bool,
 ) -> Value {
     let properties = [
@@ -73,7 +73,7 @@ fn field_captions(
             .filter(|(key, _, _)| match *key {
                 "length" | "fixed" => !accumulation,
                 "fractions" => !accumulation || has_dates,
-                "digits" | "fractionDigits" | "nonNegative" => field.is_none(),
+                "digits" | "fractionDigits" | "nonNegative" => has_numbers,
                 _ => true,
             })
             .map(|(key, namespace, property)| {
@@ -182,19 +182,39 @@ pub fn schema(labels: &Labels, value: &CreationSchema) -> Value {
     result
 }
 
-// Filter the typed choices before building either the picker or its request schema.
-// The same boundary applies to a prepared plan imported from another connection.
+fn accumulation_attribute(owner: &ObjectId, kind: CreationKind) -> bool {
+    kind == CreationKind::Attribute && owner.as_str().starts_with("accumulation-register:")
+}
+
+// Other owners allow Serde's implicit Any. This closed wire schema requires
+// an explicit sign even when the request is nested in a portable plan.
+pub fn explicit_number_sign(request: &CreateRequest, wire: &Value) -> bool {
+    !accumulation_attribute(&request.owner, request.kind)
+        || !matches!(request.types.as_slice(), [CreateType::Number { .. }])
+        || wire["types"][0]["nonNegative"].is_boolean()
+}
+
+// Apply the same projection to discovery and plans imported from another connection.
 fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &CreateType) -> bool {
-    !(minor < super::ACCUMULATION_BOOLEAN_MINOR
-        && kind == CreationKind::Attribute
-        && matches!(value, CreateType::Boolean {})
-        && owner.as_str().starts_with("accumulation-register:"))
+    !accumulation_attribute(owner, kind)
+        || match value {
+            CreateType::Boolean {} => minor >= super::ACCUMULATION_BOOLEAN_MINOR,
+            CreateType::Number { .. } => minor >= super::ACCUMULATION_NUMBER_MINOR,
+            _ => true,
+        }
 }
 
 fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) {
     if let Some(kind) = accumulation_field(caps) {
         caps.primitive_types
             .retain(|choice| type_available(minor, owner, kind, &choice.default));
+        if !caps
+            .primitive_types
+            .iter()
+            .any(|choice| matches!(choice.default, CreateType::Number { .. }))
+        {
+            caps.number_qualifiers.clear();
+        }
     }
 }
 
@@ -248,6 +268,16 @@ fn scalar_item(value: &CreateType) -> Value {
         CreateType::Boolean {} => json!({
             "type":"object","additionalProperties":false,"required":["kind"],
             "properties":{"kind":{"const":"boolean"}}
+        }),
+        CreateType::Number {
+            digits,
+            fraction_digits,
+            non_negative,
+        } => json!({
+            "type":"object","additionalProperties":false,
+            "required":["kind","digits","fractionDigits","nonNegative"],
+            "properties":{"kind":{"const":"number"},"digits":{"const":digits},
+                "fractionDigits":{"const":fraction_digits},"nonNegative":{"const":non_negative}}
         }),
         // A new primitive needs its own closed schema before a client may submit it.
         _ => Value::Bool(false),
@@ -451,7 +481,7 @@ pub fn register_schema(
     }
     let mut result = json!({
         "schemaVersion":1, "owner":schema.owner, "snapshot":schema.snapshot,
-        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels, accumulation, None, has_dates),
+        "xmlContext":context, "languages":schema.languages, "fieldCaptions":field_captions(labels, accumulation, true, has_dates),
         "defaultKind":RegisterCreationSchema::DEFAULT_KIND, "kindRequired":true,
         "writable":!available.is_empty(), "availableKinds":available,
         "kindOptions":options,
@@ -563,6 +593,9 @@ pub(super) fn query(
         }
         "metadata/previewCreate" => {
             let request: CreateRequest = params::decode(&args["request"])?;
+            if !explicit_number_sign(&request, &args["request"]) {
+                return Err(error(-32602));
+            }
             let value = project.preview_create(&request).map_err(failure)?;
             check_types(minor, &request)?;
             Ok(plan(&value))
@@ -584,6 +617,9 @@ pub(super) fn apply(
         return Err(domain("generation_exhausted", json!({})));
     }
     let prepared: PreparedCreate = params::decode(&args["prepared"])?;
+    if !explicit_number_sign(&prepared.request, &args["prepared"]["request"]) {
+        return Err(error(-32602));
+    }
     if let Err(reason) = check_types(minor, &prepared.request) {
         // Preserve core diagnostics for other profiles and stale inputs. A rejected
         // plan never enters the publication path, even if it is otherwise valid.

@@ -36,6 +36,11 @@ impl ProjectSession {
             }
         }
         self.search_index.settle();
+        if self.search_index.state != IndexState::Building
+            && let Some(cache) = &mut self.source.disk_cache
+        {
+            cache.flush();
+        }
         self.search_progress()
     }
 

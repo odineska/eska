@@ -1,4 +1,4 @@
-//! Byte-exact `EnumRef`, date and boolean attribute controls from Designer 8.3.27.2342, XML 2.20.
+//! Byte-exact accumulation attribute controls from Designer 8.3.27.2342, XML 2.20.
 use eska_project_core::project::metadata_edit::{snapshot, snapshot_bytes};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -23,6 +23,7 @@ enum AttributeType {
     Reference,
     Date,
     Boolean,
+    Number,
 }
 
 pub struct Profile {
@@ -37,7 +38,7 @@ pub struct Profile {
     native_v2: &'static str,
 }
 
-pub const PROFILES: [Profile; 5] = [
+pub const PROFILES: [Profile; 6] = [
     Profile {
         owner: "accumulation-register:F_AccumTurnovers",
         register: TURNOVERS,
@@ -93,7 +94,22 @@ pub const PROFILES: [Profile; 5] = [
         probe: include_bytes!("Turnovers-Automatic-Boolean.Probe.bsl"),
         native_v2: include_str!("Turnovers-Automatic-Boolean.v2.xml"),
     },
+    Profile {
+        owner: "accumulation-register:F_AccumTurnovers",
+        register: TURNOVERS,
+        native_uuid: "6fd4e158-862c-4e0d-8752-fd379cc3efbd",
+        offset: 5224,
+        attribute_type: AttributeType::Number,
+        balance: include_bytes!("../accumulation-dimension/F_AccumBalance.xml"),
+        turnovers: include_bytes!("Turnovers-Automatic-Date.v1.xml"),
+        probe: include_bytes!("Turnovers-Automatic-Number.Probe.bsl"),
+        native_v2: include_str!("Turnovers-Automatic-Number.v2.xml"),
+    },
 ];
+
+fn number() -> Value {
+    json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false})
+}
 
 impl Profile {
     pub fn is_primitive(&self) -> bool {
@@ -108,11 +124,16 @@ impl Profile {
         self.attribute_type == AttributeType::Boolean
     }
 
+    pub fn is_number(&self) -> bool {
+        self.attribute_type == AttributeType::Number
+    }
+
     pub const fn name(&self) -> &'static str {
         match self.attribute_type {
             AttributeType::Reference => "ProbeState",
             AttributeType::Date => "ProbeDate",
             AttributeType::Boolean => "ProbeBoolean",
+            AttributeType::Number => "ProbeNumber",
         }
     }
 
@@ -150,11 +171,33 @@ impl Profile {
             json!([{"kind":"boolean"},{"kind":"boolean"}]),
             json!([{"kind":"date","fractions":"date"},{"kind":"boolean"}]),
         ];
+        if self.is_number() {
+            for key in ["digits", "fractionDigits", "nonNegative"] {
+                let mut missing = number();
+                missing.as_object_mut().unwrap().remove(key);
+                invalid.push(json!([missing]));
+            }
+            for (key, value) in [
+                ("digits", json!(14)),
+                ("digits", json!(16)),
+                ("fractionDigits", json!(1)),
+                ("fractionDigits", json!(3)),
+                ("nonNegative", json!(true)),
+                ("allowedSign", json!("Any")),
+            ] {
+                let mut changed = number();
+                changed[key] = value;
+                invalid.push(json!([changed]));
+            }
+            invalid.push(json!([number(), {"kind":"boolean"}]));
+            invalid.push(json!([number(), number()]));
+        }
         if self.is_primitive() {
             invalid.push(json!([{"kind":"reference","object":ENUM}]));
         } else {
             invalid.push(json!([{"kind":"date","fractions":"date"}]));
             invalid.push(json!([{"kind":"boolean"}]));
+            invalid.push(json!([number()]));
         }
         invalid
     }
@@ -223,6 +266,7 @@ impl Profile {
             AttributeType::Reference => json!({"kind":"reference","object":ENUM}),
             AttributeType::Date => json!({"kind":"date","fractions":"date"}),
             AttributeType::Boolean => json!({"kind":"boolean"}),
+            AttributeType::Number => number(),
         };
         json!({"schemaVersion":1,"request":{"owner":self.owner,"snapshot":owner_snapshot,
             "kind":"attribute","name":self.name(),"types":[member]}})
@@ -230,16 +274,16 @@ impl Profile {
 
     fn assert_capabilities(&self, caps: &Value) {
         assert_eq!(caps["allowedLength"], json!([]));
-        assert_eq!(caps["allowedSign"], json!([]));
-        assert_eq!(caps["limits"], json!({"nameUtf16Max":80}));
-        assert!(caps.get("numberQualifiers").is_none());
         if !self.is_primitive() {
+            assert_eq!(caps["allowedSign"], json!([]));
+            assert_eq!(caps["limits"], json!({"nameUtf16Max":80}));
+            assert!(caps.get("numberQualifiers").is_none());
             assert_eq!(caps["primitiveTypes"], json!([]));
             assert_eq!(caps["dateFractions"], json!([]));
             return;
         }
         let primitive = caps["primitiveTypes"].as_array().unwrap();
-        assert_eq!(primitive.len(), 2);
+        assert_eq!(primitive.len(), 3);
         assert_eq!(
             primitive[0]["key"],
             json!({"namespace":"http://www.w3.org/2001/XMLSchema","name":"dateTime"})
@@ -253,10 +297,29 @@ impl Profile {
             json!({"namespace":"http://www.w3.org/2001/XMLSchema","name":"boolean"})
         );
         assert_eq!(primitive[1]["default"], json!({"kind":"boolean"}));
+        assert_eq!(
+            primitive[2]["key"],
+            json!({"namespace":"http://www.w3.org/2001/XMLSchema","name":"decimal"})
+        );
+        assert_eq!(primitive[2]["default"], number());
+        assert_eq!(
+            caps["numberQualifiers"],
+            json!([{"digits":15,"fractionDigits":2,"nonNegative":false}])
+        );
+        assert_eq!(
+            caps["limits"],
+            json!({"nameUtf16Max":80,"numberDigitsMin":15,"numberDigitsMax":15})
+        );
+        assert_eq!(caps["allowedSign"].as_array().unwrap().len(), 1);
+        assert_eq!(caps["allowedSign"][0]["value"], false);
         let fractions = caps["dateFractions"].as_array().unwrap();
         assert_eq!(fractions.len(), 1);
         assert_eq!(fractions[0]["value"], "date");
         for lang in ["ru-RU", "en-US"] {
+            assert_ne!(
+                caps["allowedSign"][0]["caption"][lang].as_str().unwrap(),
+                ""
+            );
             assert_ne!(fractions[0]["caption"][lang].as_str().unwrap(), "");
             for row in primitive {
                 assert_ne!(row["caption"][lang].as_str().unwrap(), "");
@@ -310,7 +373,12 @@ impl Profile {
             self.assert_capabilities(caps);
         }
         let captions = &single["capabilities"]["fieldCaptions"];
-        assert!(captions.get("digits").is_none());
+        for key in ["digits", "fractionDigits", "nonNegative"] {
+            assert_eq!(captions.get(key).is_some(), self.is_primitive());
+            if self.is_primitive() {
+                assert_eq!(captions[key], all["fieldCaptions"][key]);
+            }
+        }
         assert_eq!(captions.get("fractions").is_some(), self.is_primitive());
         assert_eq!(
             captions.get("fractions"),
@@ -338,18 +406,7 @@ impl Profile {
             assert_eq!(types["minItems"], 1);
             assert_eq!(types["maxItems"], 1);
             if self.is_primitive() {
-                let alternatives = types["items"]["oneOf"].as_array().unwrap();
-                assert_eq!(alternatives.len(), 2);
-                let date = &alternatives[0];
-                assert_eq!(date["additionalProperties"], false);
-                assert_eq!(date["required"], json!(["kind", "fractions"]));
-                assert_eq!(date["properties"]["kind"]["const"], "date");
-                assert_eq!(date["properties"]["fractions"]["const"], "date");
-                let boolean = &alternatives[1];
-                assert_eq!(boolean["additionalProperties"], false);
-                assert_eq!(boolean["required"], json!(["kind"]));
-                assert_eq!(boolean["properties"]["kind"]["const"], "boolean");
-                assert_eq!(boolean["properties"].as_object().unwrap().len(), 1);
+                Self::assert_scalar_items(&types["items"]);
             } else {
                 assert_eq!(
                     types["items"]["properties"]["object"]["enum"],
@@ -363,11 +420,28 @@ impl Profile {
         }
     }
 
+    fn assert_scalar_items(items: &Value) {
+        assert_eq!(
+            items,
+            &json!({"oneOf":[
+                {"type":"object","additionalProperties":false,"required":["kind","fractions"],
+                    "properties":{"kind":{"const":"date"},"fractions":{"const":"date"}}},
+                {"type":"object","additionalProperties":false,"required":["kind"],
+                    "properties":{"kind":{"const":"boolean"}}},
+                {"type":"object","additionalProperties":false,
+                    "required":["kind","digits","fractionDigits","nonNegative"],
+                    "properties":{"kind":{"const":"number"},"digits":{"const":15},
+                        "fractionDigits":{"const":2},"nonNegative":{"const":false}}}
+            ]})
+        );
+    }
+
     const fn fragment_len(&self) -> usize {
         match self.attribute_type {
             AttributeType::Reference => 987,
             AttributeType::Date => 1056,
             AttributeType::Boolean => 953,
+            AttributeType::Number => 1139,
         }
     }
 
@@ -381,6 +455,7 @@ impl Profile {
         let prepared = &plan["prepared"];
         let uuid = prepared["identity"]["uuid"].as_str().unwrap();
         assert_eq!(uuid.len(), 36);
+        assert_ne!(uuid, self.native_uuid);
         assert_eq!(uuid.as_bytes()[14], b'4');
         assert!(matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
         let expected = self.native_output(uuid);
@@ -429,7 +504,11 @@ impl Profile {
         assert_eq!(fragment.len(), self.fragment_len());
         assert_eq!(
             fragment.matches("\r\n").count(),
-            if self.is_date() { 34 } else { 31 }
+            match self.attribute_type {
+                AttributeType::Date => 34,
+                AttributeType::Number => 36,
+                _ => 31,
+            }
         );
         assert_eq!(
             fragment
@@ -446,12 +525,12 @@ impl Profile {
             assert!(fragment.contains("<v8:Type>xs:boolean</v8:Type>"));
             assert!(!fragment.contains("Qualifiers"));
         }
+        assert_eq!(fragment.contains("NumberQualifiers"), self.is_number());
         for forbidden in [
             "DenyIncompleteValues",
             "UseInTotals",
             "DefaultValue",
             "FillValue",
-            "NumberQualifiers",
         ] {
             assert!(!fragment.contains(forbidden));
         }
@@ -477,10 +556,11 @@ impl Profile {
     }
 }
 
-/// Unknown variants and Boolean qualifiers are rejected while decoding the wire request.
+/// Malformed requests are rejected before checking the owner's type matrix.
 pub fn invalid_wire_types(types: &Value) -> bool {
     let first = &types[0];
     first["kind"] == "typeSet"
+        || (first["kind"] == "number" && first.as_object().is_some_and(|fields| fields.len() != 4))
         || (first["kind"] == "boolean" && first.as_object().is_some_and(|fields| fields.len() > 1))
 }
 
@@ -578,6 +658,25 @@ pub fn forged_plans(profile: &Profile, plan: &Value, mut reject: impl FnMut(&Val
             forged = plan.clone();
             forged["prepared"]["request"]["types"][0]["fractions"] = json!("dateTime");
             reject(&forged);
+        }
+        if profile.is_number() {
+            for key in ["digits", "fractionDigits", "nonNegative"] {
+                let mut missing = plan.clone();
+                missing["prepared"]["request"]["types"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(key);
+                reject(&missing);
+            }
+            for (key, value) in [
+                ("digits", json!(16)),
+                ("fractionDigits", json!(3)),
+                ("nonNegative", json!(true)),
+            ] {
+                let mut altered = plan.clone();
+                altered["prepared"]["request"]["types"][0][key] = value;
+                reject(&altered);
+            }
         }
     }
     for (pointer, value) in [

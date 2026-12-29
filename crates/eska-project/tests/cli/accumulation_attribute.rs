@@ -90,7 +90,9 @@ fn accumulation_attribute_preserves_the_first_plan_and_exact_native_bytes_on_all
             profile.name(),
             "--type",
         ];
-        if profile.is_boolean() {
+        if profile.is_number() {
+            flags.extend(["number", "--digits", "15", "--fraction-digits", "2"]);
+        } else if profile.is_boolean() {
             flags.push("boolean");
         } else if profile.is_date() {
             flags.extend(["date", "--date-fractions", "date"]);
@@ -399,7 +401,7 @@ fn accumulation_attribute_does_not_cross_native_profile_boundaries_or_replace_re
 #[test]
 fn accumulation_attribute_rechecks_each_dependency_lease_and_owner_permissions() {
     use eska_project_core::project::source_lock::SourceLease;
-    for profile in [&PROFILES[0], &PROFILES[3], &PROFILES[4]] {
+    for profile in [&PROFILES[0], &PROFILES[3], &PROFILES[4], &PROFILES[5]] {
         let stand = fixture(profile);
         let saved = first_plan(profile, &stand);
         for (_, file) in profile.dependencies() {
@@ -425,7 +427,7 @@ fn accumulation_attribute_rechecks_each_dependency_lease_and_owner_permissions()
 #[cfg(unix)]
 #[test]
 fn accumulation_attribute_requires_original_paths_even_for_identical_bytes() {
-    for profile in [&PROFILES[0], &PROFILES[3], &PROFILES[4]] {
+    for profile in [&PROFILES[0], &PROFILES[3], &PROFILES[4], &PROFILES[5]] {
         let stand = fixture(profile);
         let saved = first_plan(profile, &stand);
         let input = profile.request(&saved["result"]["snapshot"]);

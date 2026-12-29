@@ -1291,7 +1291,9 @@ fn metadata_children(
             writable,
         )
         .map_err(|failure| errors::workspace(&failure))?;
-    Ok(json!({"nodes":nodes.into_iter().map(|node|labels.node(node)).collect::<Vec<_>>()}))
+    let mut result = json!({});
+    result["nodes"] = Value::Array(nodes.into_iter().map(|node| labels.node(node)).collect());
+    Ok(result)
 }
 
 fn metadata_read(
@@ -1510,7 +1512,7 @@ fn properties(
             .iter()
             .map(|property| {
                 let mut value = dto::standard_attribute_property(labels, kind, &label, property);
-                presentation.annotate(property, &mut value);
+                presentation.annotate(property, &mut value, None);
                 value
             })
             .collect();
@@ -1525,16 +1527,17 @@ fn properties(
         .object(&id)
         .map_err(|failure| errors::workspace(&failure))?
         .kind;
-    let mut presentation = super::property_presentation::Presenter::new(labels, project, owner);
-    let values: Vec<_> = properties
-        .iter()
-        .map(|property| {
-            let mut value = dto::property(labels, owner, property);
-            presentation.annotate(&property.property, &mut value);
-            value
-        })
-        .collect();
-    let mut result = json!({"properties":values});
+    let values = dto::properties(
+        labels,
+        project,
+        &id,
+        owner,
+        &properties,
+        dto::PropertyView::Ide,
+    );
+    // A single register list can contain hundreds of fully presented rows.
+    let mut result = json!({});
+    result["properties"] = Value::Array(values);
     if let Some(picture) = project
         .picture_preview(&id)
         .map_err(|failure| errors::workspace(&failure))?

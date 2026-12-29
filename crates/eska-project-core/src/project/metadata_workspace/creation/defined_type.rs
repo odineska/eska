@@ -4,8 +4,9 @@ mod accumulation;
 mod information;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
+    sync::mpsc,
 };
 
 use roxmltree::Node;
@@ -154,7 +155,9 @@ impl DefinedTypeProfile {
 
     const fn number_choices(self) -> &'static [NumberQualifiers] {
         match self {
-            Self::AccumulationResource220 => const { &[number(15, 2, false)] },
+            Self::AccumulationResource220 | Self::AccumulationPriorDateAttribute220 => {
+                const { &[number(15, 2, false)] }
+            }
             Self::PeriodicAttribute220(types) => types.numbers,
             _ => &[],
         }
@@ -199,7 +202,7 @@ impl DefinedTypeProfile {
         {
             return self.date_choices().contains(fractions);
         }
-        if self == Self::AccumulationResource220 {
+        if matches!(value, CreateType::Number { .. }) && !self.number_choices().is_empty() {
             return self
                 .number_choices()
                 .iter()
@@ -216,9 +219,6 @@ impl DefinedTypeProfile {
                     VariableString::Exact(expected) => *length == expected,
                 },
                 CreateType::Boolean {} => types.boolean,
-                CreateType::Number { .. } => {
-                    types.numbers.iter().any(|&q| CreateType::from(q) == *value)
-                }
                 _ => false,
             };
         }
@@ -830,41 +830,21 @@ impl ProjectSession {
         }
     }
 
-    /// Both discovery and the actual plan validate the same target bytes in
-    /// bounded independent batches. Only a plan retains content snapshots.
+    /// Discovery and planning use the same bounded validation window.
+    /// Discovery deduplicates members and plans reject duplicates, so completion
+    /// order cannot affect the map. Only a plan retains content snapshots.
     fn resolve_reference_targets<'a, T: Send>(
         &self,
         members: impl IntoIterator<Item = &'a ReferenceMember>,
         profile: DefinedTypeProfile,
         verify: impl Fn(&TargetInput, DefinedTypeProfile) -> Option<T> + Sync,
     ) -> BTreeMap<ReferenceMember, T> {
-        let mut valid = BTreeMap::new();
         let max_workers = std::thread::available_parallelism()
             .map_or(1, |count| count.get().min(DISCOVERY_MAX_WORKERS));
-        let mut batch = Vec::new();
-        let mut bytes = 0;
-        for (kind, name) in members {
-            let Some(target) = self.read_reference_target(*kind, name, Some(profile)) else {
-                continue;
-            };
-            if !batch.is_empty()
-                && (batch.len() == max_workers
-                    || bytes + target.input.len() > DISCOVERY_BATCH_BYTES)
-            {
-                valid.extend(validate_batch(std::mem::take(&mut batch), profile, &verify));
-                bytes = 0;
-            }
-            if target.input.len() >= DISCOVERY_BATCH_BYTES {
-                if let Some(value) = verify(&target, profile) {
-                    valid.insert(target.member, value);
-                }
-            } else {
-                bytes += target.input.len();
-                batch.push(target);
-            }
-        }
-        valid.extend(validate_batch(batch, profile, &verify));
-        valid
+        let targets = members
+            .into_iter()
+            .filter_map(|(kind, name)| self.read_reference_target(*kind, name, Some(profile)));
+        validate_targets(targets, max_workers, profile, &verify)
     }
 
     fn defined_specs(
@@ -1025,43 +1005,129 @@ fn checked_target(
     Some(())
 }
 
-fn validate_batch<T: Send>(
-    batch: Vec<TargetInput>,
+// A worker owns at most one descriptor at a time. Its reply releases both
+// the slot and its share of the input budget, even for an invalid target.
+struct TargetWorker<T> {
+    send: mpsc::SyncSender<TargetInput>,
+    reply: mpsc::Receiver<Option<(ReferenceMember, T)>>,
+}
+
+fn validate_targets<T: Send>(
+    mut targets: impl Iterator<Item = TargetInput>,
+    max_workers: usize,
     profile: DefinedTypeProfile,
     verify: &(impl Fn(&TargetInput, DefinedTypeProfile) -> Option<T> + Sync),
-) -> Vec<(ReferenceMember, T)> {
-    // A single very large descriptor is always validated alone; small batches
-    // avoid launching workers for tiny projects or tiny XML payloads.
-    if batch.len() < 2 || batch.iter().map(|target| target.input.len()).sum::<usize>() < 32 * 1024 {
-        return batch
-            .into_iter()
-            .filter_map(|target| verify(&target, profile).map(|value| (target.member, value)))
-            .collect();
+) -> BTreeMap<ReferenceMember, T> {
+    let check = |target: TargetInput| verify(&target, profile).map(|value| (target.member, value));
+    let mut valid = BTreeMap::new();
+    if max_workers <= 1 {
+        return targets.filter_map(check).collect();
     }
+    // Delay thread startup until there is enough input to share.
+    let mut first = Vec::new();
+    let mut bytes = 0;
+    for target in targets.by_ref() {
+        if target.input.len() >= DISCOVERY_BATCH_BYTES {
+            valid.extend(std::mem::take(&mut first).into_iter().filter_map(&check));
+            valid.extend(check(target));
+            bytes = 0;
+            continue;
+        }
+        bytes += target.input.len();
+        first.push(target);
+        if first.len() >= 2 && bytes >= 32 * 1024 {
+            let rest = first.into_iter().chain(targets);
+            let limit = rest
+                .size_hint()
+                .1
+                .map_or(max_workers, |n| n.min(max_workers));
+            validate_parallel(rest, limit, check, &mut valid);
+            return valid;
+        }
+        if first.len() == max_workers {
+            valid.extend(std::mem::take(&mut first).into_iter().filter_map(&check));
+            bytes = 0;
+        }
+    }
+    valid.extend(first.into_iter().filter_map(check));
+    valid
+}
+
+fn validate_parallel<T: Send>(
+    targets: impl Iterator<Item = TargetInput>,
+    limit: usize,
+    check: impl Fn(TargetInput) -> Option<(ReferenceMember, T)> + Sync,
+    valid: &mut BTreeMap<ReferenceMember, T>,
+) {
+    let check = &check;
     std::thread::scope(|scope| {
-        // Start the entire batch before joining; joining directly in a lazy
-        // iterator would serialize the supposedly parallel validations.
-        let mut workers = Vec::with_capacity(batch.len());
-        let mut valid = Vec::new();
-        for target in &batch {
-            match std::thread::Builder::new().spawn_scoped(scope, move || {
-                verify(target, profile).map(|value| (target.member.clone(), value))
-            }) {
-                Ok(worker) => workers.push(worker),
-                Err(_) => {
-                    if let Some(value) = verify(target, profile) {
-                        valid.push((target.member.clone(), value));
+        let mut idle = Vec::new();
+        let mut workers = Vec::new();
+        for _ in 0..limit {
+            let (send, work) = mpsc::sync_channel(1);
+            let (done, reply) = mpsc::sync_channel(1);
+            let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, move || {
+                for target in work {
+                    if done.send(check(target)).is_err() {
+                        break;
                     }
                 }
+            }) else {
+                break;
+            };
+            workers.push(worker);
+            idle.push(TargetWorker { send, reply });
+        }
+
+        let mut pending = VecDeque::<(usize, TargetWorker<T>)>::new();
+        let mut active_bytes = 0;
+        for target in targets {
+            let len = target.input.len();
+            // Reuse finished workers first. Only wait for the oldest job
+            // when no other result is ready and the next input cannot fit.
+            while !pending.is_empty()
+                && (idle.is_empty()
+                    || len >= DISCOVERY_BATCH_BYTES
+                    || active_bytes + len > DISCOVERY_BATCH_BYTES)
+            {
+                let ready = pending.iter().enumerate().find_map(|(i, (_, worker))| {
+                    worker.reply.try_recv().ok().map(|result| (i, result))
+                });
+                let index = ready.as_ref().map_or(0, |(i, _)| *i);
+                let Some((size, worker)) = pending.remove(index) else {
+                    break;
+                };
+                active_bytes -= size;
+                if let Some((_, result)) = ready {
+                    valid.extend(result);
+                } else {
+                    valid.extend(worker.reply.recv().ok().flatten());
+                }
+                idle.push(worker);
+            }
+            if len < DISCOVERY_BATCH_BYTES
+                && let Some(worker) = idle.pop()
+            {
+                match worker.send.send(target) {
+                    Ok(()) => {
+                        active_bytes += len;
+                        pending.push_back((len, worker));
+                    }
+                    Err(error) => valid.extend(check(error.0)),
+                }
+            } else {
+                valid.extend(check(target));
             }
         }
-        valid.extend(
-            workers
-                .into_iter()
-                .filter_map(|worker| worker.join().ok().flatten()),
-        );
-        valid
-    })
+        for (_, worker) in pending {
+            valid.extend(worker.reply.recv().ok().flatten());
+        }
+        drop(idle);
+        // A failed worker contributes no result, just like an invalid target.
+        for worker in workers {
+            let _ = worker.join();
+        }
+    });
 }
 
 // A named composite preserves its TypeSet, but every member still needs a
@@ -2091,7 +2157,7 @@ mod tests {
     }
 
     #[test]
-    fn accumulation_resource_number_matrix_is_closed() {
+    fn accumulation_resource_and_prior_date_attribute_number_matrix_is_closed() {
         let profile = DefinedTypeProfile::AccumulationResource220;
         assert!(!profile.has_named_types());
         assert_eq!(profile.direct_reference_kinds(), []);
@@ -2103,14 +2169,17 @@ mod tests {
             CreateType::from(number(15, 2, false))
         );
         assert_eq!(caps.number_qualifiers, [number(15, 2, false)]);
+        let attribute = DefinedTypeProfile::AccumulationPriorDateAttribute220;
         for digits in 0..=38 {
             for fraction in 0..=digits {
                 for sign in [false, true] {
                     let value = CreateType::from(number(digits, fraction, sign));
-                    assert_eq!(
-                        profile.supports_register_primitive(&value),
-                        (digits, fraction, sign) == (15, 2, false)
-                    );
+                    for owner in [profile, attribute] {
+                        assert_eq!(
+                            owner.supports_register_primitive(&value),
+                            (digits, fraction, sign) == (15, 2, false)
+                        );
+                    }
                 }
             }
         }
@@ -2373,6 +2442,53 @@ mod tests {
     }
 
     #[test]
+    fn discovery_checks_each_target_once_within_the_worker_and_byte_limits() {
+        use std::sync::Mutex;
+
+        let limit = DISCOVERY_BATCH_BYTES;
+        let sizes = [limit + 1, 32_768, 1, limit / 2, limit / 2, 0, limit];
+        for workers in [1, 2, 4] {
+            let targets = sizes
+                .into_iter()
+                .cycle()
+                .take(35)
+                .enumerate()
+                .map(|(i, size)| {
+                    let name = format!("Item{i}");
+                    TargetInput {
+                        member: (MetadataKind::Catalog, name.clone()),
+                        id: ObjectId::from_parts(None, "catalog", &name),
+                        path: PathBuf::from(name),
+                        input: "x".repeat(size),
+                    }
+                });
+            let state = Mutex::new((0_usize, 0_usize, BTreeSet::new()));
+            let valid = validate_targets(
+                targets,
+                workers,
+                DefinedTypeProfile::Attribute220,
+                &|target, _| {
+                    let size = target.input.len();
+                    let mut active = state.lock().unwrap();
+                    active.0 += 1;
+                    active.1 += size;
+                    assert!(active.0 <= workers && (active.0 == 1 || active.1 <= limit));
+                    assert!(active.2.insert(target.member.clone()));
+                    drop(active);
+                    std::thread::yield_now();
+                    let mut active = state.lock().unwrap();
+                    active.0 -= 1;
+                    active.1 -= size;
+                    drop(active);
+                    (size != 0).then_some(size)
+                },
+            );
+            assert_eq!(state.into_inner().unwrap().2.len(), 35);
+            assert_eq!(valid.len(), 30);
+        }
+    }
+
+    #[test]
     fn discovery_batch_rejects_invalid_targets_and_keeps_valid_ones() {
         let make = |name: &str, version: &str, borrowed: bool| {
             let kind = MetadataKind::Catalog;
@@ -2408,13 +2524,13 @@ mod tests {
             .collect();
         assert_eq!(expected.len(), 2);
         assert_eq!(
-            validate_batch(
-                batch,
+            validate_targets(
+                batch.into_iter(),
+                4,
                 DefinedTypeProfile::Attribute220,
                 &TargetInput::checked
             )
-            .into_iter()
-            .map(|(member, ())| member)
+            .into_keys()
             .collect::<BTreeSet<_>>(),
             expected.into_iter().collect::<BTreeSet<_>>()
         );
@@ -2429,17 +2545,16 @@ mod tests {
                 )
             })
             .collect();
-        let actual: BTreeMap<_, _> = validate_batch(
-            batch,
+        let actual: BTreeMap<_, _> = validate_targets(
+            batch.into_iter(),
+            4,
             DefinedTypeProfile::Attribute220,
             &|target, profile| {
                 target
                     .valid(profile)
                     .then(|| (target.path.clone(), snapshot(&target.input)))
             },
-        )
-        .into_iter()
-        .collect();
+        );
         assert_eq!(actual, expected);
     }
 }

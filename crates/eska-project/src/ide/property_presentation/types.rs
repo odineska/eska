@@ -1,12 +1,13 @@
 //! Compact type descriptions are emitted only when every field has known semantics.
 
-use super::{CFG, CORE, MD, Presenter, XS, key_is, text};
+use super::{CFG, CORE, MD, Presenter, PropertyView, XS, key_is, text};
 use eska_presentation::localization::LocalizationValue;
 use eska_project_core::project::metadata_model::{
     MetadataKind, MetadataProperty, MetadataValue, PropertyKey,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Form property records reuse the same generated-type vocabulary as metadata properties.
 pub(in crate::ide) fn qualified_type_caption(
@@ -50,7 +51,11 @@ pub(in crate::ide) fn type_category(
 
 impl Presenter<'_> {
     /// Collapse the XML Type wrapper only if no unknown qualifiers or children would disappear.
-    pub(super) fn types(&mut self, field: &MetadataProperty) -> Option<Value> {
+    pub(super) fn types(
+        &mut self,
+        field: &MetadataProperty,
+        declaration: Option<PropertyView>,
+    ) -> Option<Value> {
         if !matches!(
             field.key.namespace.as_deref(),
             Some(MD | CORE | "http://v8.1c.ru/8.3/xcf/predef")
@@ -60,46 +65,24 @@ impl Presenter<'_> {
         ) {
             return None;
         }
-        let MetadataValue::Record(fields) = &field.value else {
-            return None;
-        };
-        let mut qualifiers = Vec::new();
-        let mut keys = BTreeSet::new();
-        for child in fields {
-            if !child.qualifiers.is_empty() {
-                return None;
-            }
-            if key_is(&child.key, CORE, "Type") || key_is(&child.key, CORE, "TypeSet") {
-                let MetadataValue::QualifiedText { key, .. } = &child.value else {
-                    return None;
-                };
-                keys.insert((key.namespace.as_deref(), key.name.as_str()));
-            } else {
-                let primitive = qualifier_primitive(child)?;
-                if qualifiers.iter().any(|(name, _)| *name == primitive) {
-                    return None;
-                }
-                qualifiers.push((primitive, child));
-            }
-        }
-        if keys.is_empty()
-            || qualifiers
-                .iter()
-                .any(|(name, _)| !keys.contains(&(Some(XS), *name)))
-        {
+        let description = TypeDescription::parse(field)?;
+        let structured = declaration.is_some() && description.complete;
+        // Unqualified lists can name many unrelated objects. Only the IDE needs those targets.
+        if matches!(declaration, Some(PropertyView::Inspect)) && !structured {
             return None;
         }
         let mut items = Vec::new();
-        for child in fields {
-            if let MetadataValue::QualifiedText { key, .. } = &child.value {
-                let mut item = self.type_item(key)?;
-                if let Some((_, qualifier)) =
-                    qualifiers.iter().find(|(name, _)| key_is(key, XS, name))
-                {
-                    item["detail"] = self.qualifier_caption(field, qualifier)?;
+        for key in description.members {
+            let mut item = self.type_item(key)?;
+            if key.namespace.as_deref() == Some(XS)
+                && let Some(qualifier) = description.qualifiers.get(key.name.as_str())
+            {
+                item["detail"] = self.qualifier_caption(field, qualifier.field)?;
+                if structured {
+                    item["constraints"] = json!(qualifier.constraints);
                 }
-                items.push(item);
             }
+            items.push(item);
         }
         Some(json!({"kind":"types","items":items}))
     }
@@ -209,8 +192,129 @@ impl Presenter<'_> {
     }
 }
 
+/// Match each group by expanded primitive name, independently of the member order.
+struct TypeDescription<'a> {
+    members: Vec<&'a PropertyKey>,
+    qualifiers: BTreeMap<&'static str, Qualifier<'a>>,
+    complete: bool,
+}
+
+impl<'a> TypeDescription<'a> {
+    fn parse(field: &'a MetadataProperty) -> Option<Self> {
+        let MetadataValue::Record(fields) = &field.value else {
+            return None;
+        };
+        let mut qualifiers = BTreeMap::new();
+        let mut keys = BTreeSet::new();
+        let mut members = Vec::new();
+        let mut complete = field.qualifiers.is_empty();
+        for child in fields {
+            if !child.qualifiers.is_empty() {
+                return None;
+            }
+            if key_is(&child.key, CORE, "Type") || key_is(&child.key, CORE, "TypeSet") {
+                let MetadataValue::QualifiedText { key, .. } = &child.value else {
+                    return None;
+                };
+                members.push(key);
+                let unique = keys.insert((key.namespace.as_deref(), key.name.as_str()));
+                complete &= unique
+                    && qualifiers.is_empty()
+                    && !(child.key.name == "TypeSet" && key.namespace.as_deref() == Some(XS));
+            } else {
+                let qualifier = parse_qualifier(child)?;
+                complete &= qualifier.constraints.is_some();
+                if qualifiers.insert(qualifier.primitive, qualifier).is_some() {
+                    return None;
+                }
+            }
+        }
+        if keys.is_empty()
+            || qualifiers
+                .keys()
+                .any(|name| !keys.contains(&(Some(XS), *name)))
+        {
+            return None;
+        }
+        Some(Self {
+            members,
+            complete: complete && !qualifiers.is_empty(),
+            qualifiers,
+        })
+    }
+}
+
+/// Only explicit, complete groups have machine-readable dimensions. The existing detail
+/// caption can also describe a partial group without supplying any missing defaults.
+struct Qualifier<'a> {
+    primitive: &'static str,
+    field: &'a MetadataProperty,
+    constraints: Option<Constraints<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Constraints<'a> {
+    String {
+        length: u32,
+        allowed_length: &'a str,
+    },
+    Number {
+        digits: u32,
+        fraction_digits: u32,
+        allowed_sign: &'a str,
+    },
+    Date {
+        date_fractions: &'a str,
+    },
+}
+
+fn constraints<'a>(primitive: &str, values: &BTreeMap<&str, &'a str>) -> Option<Constraints<'a>> {
+    let number = |name: &str| {
+        let raw = values.get(name)?;
+        if !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        raw.parse::<u32>().ok()
+    };
+    match primitive {
+        "string" => {
+            let length = number("Length")?;
+            let allowed_length = *values.get("AllowedLength")?;
+            (i32::try_from(length).is_ok() && matches!(allowed_length, "Variable" | "Fixed"))
+                .then_some(Constraints::String {
+                    length,
+                    allowed_length,
+                })
+        }
+        "decimal" => {
+            let digits = number("Digits")?;
+            let fraction_digits = number("FractionDigits")?;
+            let allowed_sign = *values.get("AllowedSign")?;
+            ((1..=38).contains(&digits)
+                && fraction_digits <= digits
+                && matches!(allowed_sign, "Any" | "Nonnegative"))
+            .then_some(Constraints::Number {
+                digits,
+                fraction_digits,
+                allowed_sign,
+            })
+        }
+        "dateTime" => {
+            let date_fractions = *values.get("DateFractions")?;
+            matches!(date_fractions, "Date" | "DateTime" | "Time")
+                .then_some(Constraints::Date { date_fractions })
+        }
+        _ => None,
+    }
+}
+
 /// A closed list prevents future or foreign constraints from being hidden in a compact row.
-fn qualifier_primitive(field: &MetadataProperty) -> Option<&'static str> {
+fn parse_qualifier(field: &MetadataProperty) -> Option<Qualifier<'_>> {
     if field.key.namespace.as_deref() != Some(CORE) {
         return None;
     }
@@ -224,16 +328,24 @@ fn qualifier_primitive(field: &MetadataProperty) -> Option<&'static str> {
     let MetadataValue::Record(fields) = &field.value else {
         return None;
     };
-    let mut seen = BTreeSet::new();
-    (!fields.is_empty()
-        && fields.iter().all(|child| {
-            child.qualifiers.is_empty()
-                && child.key.namespace.as_deref() == Some(CORE)
-                && names.contains(&child.key.name.as_str())
-                && seen.insert(&child.key.name)
-                && text(&child.value).is_some_and(|v| !v.trim().is_empty())
-        }))
-    .then_some(primitive)
+    let mut values = BTreeMap::new();
+    for child in fields {
+        let name = child.key.name.as_str();
+        let raw = text(&child.value)?;
+        if !child.qualifiers.is_empty()
+            || child.key.namespace.as_deref() != Some(CORE)
+            || !names.contains(&name)
+            || raw.trim().is_empty()
+            || values.insert(name, raw).is_some()
+        {
+            return None;
+        }
+    }
+    (!fields.is_empty()).then(|| Qualifier {
+        primitive,
+        field,
+        constraints: constraints(primitive, &values),
+    })
 }
 
 /// Generated type families differ from metadata kinds; only audited platform names are mapped.
@@ -311,4 +423,82 @@ fn generated_type(prefix: &str) -> Option<(&str, Option<&str>)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CORE, MD, TypeDescription, XS};
+    use crate::ide::property_presentation::declared_type_index;
+    use eska_project_core::project::{
+        metadata_model::MetadataKind,
+        metadata_parser::{PropertiesMode, parse},
+    };
+
+    fn has_constraints(owner: MetadataKind, source: &str) -> bool {
+        let xml = format!(
+            r#"<MetaDataObject xmlns="{MD}" xmlns:v="{CORE}" xmlns:s="{XS}"
+            xmlns:q="{XS}" xmlns:f="urn:foreign"><DefinedType uuid="test">
+            <Properties><Name>Example</Name>{source}</Properties></DefinedType></MetaDataObject>"#
+        );
+        let parsed = parse(&xml, None, PropertiesMode::All).unwrap();
+        let properties = parsed.objects[0].properties.as_ref().unwrap();
+        declared_type_index(owner, properties)
+            .and_then(|index| TypeDescription::parse(&properties[index].property))
+            .is_some_and(|description| description.complete)
+    }
+
+    #[test]
+    fn type_constraints_require_one_direct_declaration_and_unambiguous_groups() {
+        let member = "<v:Type>s:decimal</v:Type>";
+        let group = "<v:NumberQualifiers><v:Digits>15</v:Digits><v:FractionDigits>2</v:FractionDigits><v:AllowedSign>Any</v:AllowedSign></v:NumberQualifiers>";
+        let valid = format!("<Type>{member}{group}</Type>");
+        let supported = |xml: &str| has_constraints(MetadataKind::DefinedType, xml);
+        assert!(supported(&valid));
+        assert!(!has_constraints(MetadataKind::Document, &valid));
+        for malformed in [
+            format!("{valid}{valid}"),
+            format!("<Other>{valid}</Other>"),
+            format!("<Type>{member}{group}{group}</Type>"),
+            format!("<Type>{group}{member}</Type>"),
+            format!("<Type>{member}<v:Type>q:decimal</v:Type>{group}</Type>"),
+            valid.replace("<Type>", "<Type extra='1'>"),
+            valid.replace("v:Type", "v:TypeSet"),
+            valid.replace("s:decimal", "s:string"),
+            valid.replace("s:decimal", "f:decimal"),
+            valid.replace("s:decimal", "undeclared:decimal"),
+            valid.replace("v:NumberQualifiers", "f:NumberQualifiers"),
+            valid.replace("v:Digits", "f:Digits"),
+            valid.replace("<v:Digits>", "<v:Digits extra='1'>"),
+            valid.replace("<v:Digits>", "<v:Digits>5</v:Digits><v:Digits>"),
+            valid.replace("<v:Digits>", "<v:Future/><v:Digits>"),
+            valid.replace("<v:Digits>15</v:Digits>", ""),
+            valid.replace(">15<", ">0<"),
+            valid.replace(">15<", ">39<"),
+            valid.replace(">2<", ">16<"),
+            valid.replace(">2<", ">-1<"),
+            valid.replace(">Any<", ">Other<"),
+        ] {
+            assert!(!supported(&malformed), "{malformed}");
+        }
+    }
+
+    #[test]
+    fn type_constraints_preserve_zero_and_do_not_infer_missing_values() {
+        let string = "<Type><v:Type>s:string</v:Type><v:StringQualifiers><v:Length>0</v:Length><v:AllowedLength>Variable</v:AllowedLength></v:StringQualifiers></Type>";
+        let date = "<Type><v:Type>s:dateTime</v:Type><v:DateQualifiers><v:DateFractions>Date</v:DateFractions></v:DateQualifiers></Type>";
+        let supported = |xml: &str| has_constraints(MetadataKind::Constant, xml);
+        assert!(supported(string));
+        assert!(supported(date));
+        for malformed in [
+            string.replace(">0<", ">-1<"),
+            string.replace(">0<", ">4294967296<"),
+            string.replace("Variable", "Unknown"),
+            string.replace("<v:AllowedLength>Variable</v:AllowedLength>", ""),
+            date.replace(">Date<", ">Unknown<"),
+            date.replace("<v:DateFractions>Date</v:DateFractions>", ""),
+            date.replace("v:DateFractions", "f:DateFractions"),
+        ] {
+            assert!(!supported(&malformed), "{malformed}");
+        }
+    }
 }

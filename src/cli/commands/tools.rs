@@ -318,7 +318,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: workflow::ADD.preview,
-        description: "Preview an accumulation register dimension or attribute (one reference, date with fractions=date, or boolean without qualifiers as offered by the schema), or a qualified string or number in a catalog or document owned by the configuration, including a column in an existing tabular section. Pass the full schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Follow requestSchemas.add and supply every qualifier. Stop if the schema is missing.",
+        description: "Preview an accumulation register dimension or attribute (one reference, date with fractions=date, boolean without qualifiers, or number with digits=15, fractionDigits=2 and nonNegative=false as offered by the schema), or a qualified string or number in a catalog or document owned by the configuration, including a column in an existing tabular section. Pass the full schemaVersion 1 envelope from metadata.create_schema for the explicit kind. Follow requestSchemas.add and supply every qualifier. Stop if the schema is missing.",
         effect: "preview",
         argv: &["metadata", "add", "--input=-", "--dry-run", "--no-input"],
         fields: &[text("project", "project", false), body("request")],

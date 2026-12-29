@@ -162,6 +162,403 @@ mod property_diagnostics;
 mod property_sample;
 mod support;
 
+fn write_owned_form_fixture(dir: &support::TestDir) -> (String, String) {
+    let forms = dir.0.join("src/Documents/Sale/Forms");
+    std::fs::create_dir_all(&forms).unwrap();
+    let md = "http://v8.1c.ru/8.3/MDClasses";
+    let form = format!(
+        r#"<MetaDataObject xmlns="{md}" xmlns:s="http://v8.1c.ru/8.1/data/core">
+      <Form uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Карточка</Name>
+      <Synonym><s:item><s:lang>ru</s:lang><s:content>Продажа</s:content></s:item></Synonym>
+      </Properties></Form></MetaDataObject>"#
+    );
+    std::fs::write(forms.join("Карточка.xml"), &form).unwrap();
+    std::fs::write(forms.join("Wrong.xml"), &form).unwrap();
+    let main = format!(
+        r#"<m:DefaultObjectForm xmlns:m="{md}">Document.Sale.Form.Карточка</m:DefaultObjectForm>"#
+    );
+    let fields = format!(
+        r#"{main}
+        <AuxiliaryObjectForm>Document.Sale.Form.Карточка</AuxiliaryObjectForm>
+        <DefaultListForm>Document.Sale.Form.Wrong</DefaultListForm>
+        <DefaultChoiceForm>Document.Sale.Form.Absent</DefaultChoiceForm>
+        <DefaultFolderForm>Document.Sale.Form.Карточка</DefaultFolderForm>
+        <AuxiliaryChoiceForm>Document.Sale.Form.Карточка.Other</AuxiliaryChoiceForm>
+        <AuxiliaryListForm/>
+        <DefaultObjectForm xmlns="urn:alien">Document.Sale.Form.Карточка</DefaultObjectForm>"#
+    );
+    let path = dir.0.join("src/Documents/Sale.xml");
+    let xml = std::fs::read_to_string(&path)
+        .unwrap()
+        .replacen("</Properties>", &format!("{fields}</Properties>"), 1)
+        .replace(
+            "<ChildObjects>",
+            "<ChildObjects><Form>Карточка</Form><Form>Wrong</Form>",
+        );
+    let xml = format!("\u{feff}{xml}");
+    std::fs::write(&path, &xml).unwrap();
+    (xml, main)
+}
+
+#[test]
+fn owned_form_references_match_cli_and_tools_and_preserve_the_editor_schema() {
+    let dir = property_sample::fixture();
+    let (xml, main) = write_owned_form_fixture(&dir);
+    let before = property_sample::files(&dir.0);
+    let id = "document:Sale";
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let fields = result["properties"].as_array().unwrap();
+        let property = |key| {
+            fields
+                .iter()
+                .find(|field| field["key"]["name"] == key)
+                .unwrap()
+        };
+        let card = property("DefaultObjectForm");
+        let range: std::ops::Range<usize> = serde_json::from_value(card["range"].clone()).unwrap();
+        assert_eq!(&xml[range], main);
+        assert_eq!(
+            card["value"],
+            json!({"kind":"text","text":"Document.Sale.Form.Карточка"})
+        );
+        assert_eq!(card["qualifiers"], json!([]));
+        assert_eq!(
+            card["presentation"],
+            json!({
+                "kind":"reference","metadataKind":"form","status":"resolved",
+                "target":"document:Sale/form:Карточка",
+                "category":{"ru-RU":"Форма","en-US":"Form"},
+                "caption":{"ru-RU":"Продажа","en-US":"Продажа"},
+                "detail":{"ru-RU":"Sale","en-US":"Sale"}
+            })
+        );
+        assert_eq!(
+            card["presentation"],
+            property("AuxiliaryObjectForm")["presentation"]
+        );
+        for (key, status) in [
+            ("DefaultListForm", "unavailable"),
+            ("DefaultChoiceForm", "missing"),
+        ] {
+            let reference = &property(key)["presentation"];
+            assert_eq!(reference["status"], status);
+            assert!(reference.get("target").is_none());
+        }
+        for key in [
+            "DefaultFolderForm",
+            "AuxiliaryChoiceForm",
+            "AuxiliaryListForm",
+        ] {
+            assert!(property(key).get("presentation").is_none());
+        }
+        assert!(fields.last().unwrap().get("presentation").is_none());
+        let editor = result["editing"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["path"][0]["key"]["name"] == "DefaultObjectForm")
+            .unwrap();
+        assert_eq!(editor["value"], card["value"]["text"]);
+        assert_eq!(editor["schema"]["domain"], "DocumentForm");
+        assert!(editor.get("presentation").is_none());
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
+fn write_functional_option_fixture(dir: &support::TestDir, content: &str) -> String {
+    let configuration = dir.0.join("src/Configuration.xml");
+    let xml = std::fs::read_to_string(&configuration).unwrap().replace(
+        "</ChildObjects>",
+        "<FunctionalOption>SalesEnabled</FunctionalOption></ChildObjects>",
+    );
+    std::fs::write(configuration, xml).unwrap();
+    let xml = format!(
+        r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"
+        xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">
+        <FunctionalOption uuid="55555555-5555-4555-8555-555555555555">
+        <Properties><Name>SalesEnabled</Name>{content}</Properties>
+        </FunctionalOption></MetaDataObject>"#
+    );
+    let options = dir.0.join("src/FunctionalOptions");
+    std::fs::create_dir_all(&options).unwrap();
+    std::fs::write(options.join("SalesEnabled.xml"), &xml).unwrap();
+    xml
+}
+
+#[test]
+fn functional_option_content_matches_cli_and_tools_without_changing_raw_rows_or_source() {
+    let dir = property_sample::fixture();
+    let rows = [
+        "Document.Sale.Attribute.Target",
+        "Document.Sale",
+        "Document.Sale.Attribute.Absent",
+        "Document.Sale.Attribute.Target.Extra",
+    ];
+    let content = format!(
+        "<Content><xr:Object>{}</xr:Object></Content>",
+        rows.join("</xr:Object><xr:Object>")
+    );
+    let xml = write_functional_option_fixture(&dir, &content);
+    let before = property_sample::files(&dir.0);
+    let id = "functional-option:SalesEnabled";
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let property = result["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"]["name"] == "Content")
+            .unwrap();
+        let range: std::ops::Range<usize> =
+            serde_json::from_value(property["range"].clone()).unwrap();
+        assert_eq!(&xml[range], content);
+        assert_eq!(property["qualifiers"], json!([]));
+        assert_eq!(property["value"]["kind"], "record");
+        let fields = property["value"]["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), rows.len());
+        for (field, raw) in fields.iter().zip(rows) {
+            assert_eq!(
+                field["key"],
+                json!({
+                    "namespace":"http://v8.1c.ru/8.3/xcf/readable", "name":"Object"
+                })
+            );
+            assert_eq!(field["qualifiers"], json!([]));
+            assert_eq!(field["value"], json!({"kind":"text","text":raw}));
+        }
+        for (field, target, caption) in [
+            (&fields[0], "document:Sale/attribute:Target", "Target"),
+            (&fields[1], "document:Sale", "Sale"),
+        ] {
+            let presentation = &field["presentation"];
+            assert_eq!(presentation["kind"], "reference");
+            assert_eq!(presentation["status"], "resolved");
+            assert_eq!(presentation["target"], target);
+            assert_eq!(
+                presentation["caption"],
+                json!({"ru-RU":caption,"en-US":caption})
+            );
+        }
+        assert_eq!(
+            fields[0]["presentation"]["detail"],
+            json!({"ru-RU":"Sale","en-US":"Sale"})
+        );
+        assert!(fields[1]["presentation"].get("detail").is_none());
+        assert_eq!(fields[2]["presentation"]["kind"], "reference");
+        assert_eq!(fields[2]["presentation"]["status"], "missing");
+        assert!(fields[2]["presentation"].get("target").is_none());
+        assert!(fields[3].get("presentation").is_none());
+        assert!(
+            result["editing"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|field| field["path"][0]["key"]["name"] != "Content")
+        );
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
+#[test]
+fn empty_date_fill_caption_matches_cli_and_tools_without_changing_the_editor_value() {
+    let dir = property_sample::fixture();
+    let path = dir.0.join("src/Documents/Sale.xml");
+    let fill = r#"<FillValue xsi:type="xs:dateTime">0001-01-01T00:00:00</FillValue>"#;
+    let attribute = format!(
+        r#"<Attribute uuid="77777777-7777-4777-8777-777777777777"><Properties>
+        <Name>ДатаСобытия</Name>
+        <Type><v8:Type>xs:dateTime</v8:Type><v8:DateQualifiers><v8:DateFractions>DateTime</v8:DateFractions></v8:DateQualifiers></Type>
+        {fill}</Properties></Attribute>"#
+    );
+    let xml = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("</ChildObjects>", &format!("{attribute}</ChildObjects>"));
+    std::fs::write(&path, &xml).unwrap();
+    let before = property_sample::files(&dir.0);
+    let id = "document:Sale/attribute:ДатаСобытия";
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let property = &result["properties"][2];
+        assert_eq!(property["key"]["name"], "FillValue");
+        assert_eq!(property["qualifiers"][0]["value"], "xs:dateTime");
+        assert_eq!(
+            property["value"],
+            json!({"kind":"text","text":"0001-01-01T00:00:00",
+            "caption":{"ru-RU":"Пустая дата","en-US":"Empty date"}})
+        );
+        let range: std::ops::Range<usize> =
+            serde_json::from_value(property["range"].clone()).unwrap();
+        assert_eq!(&xml[range], fill);
+        let field = result["editing"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["path"][0]["key"]["name"] == "FillValue")
+            .unwrap();
+        assert_eq!(field["value"], property["value"]["text"]);
+        assert_eq!(
+            field["schema"]["types"][0]["constraints"]["fractions"],
+            "DateTime"
+        );
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
+#[test]
+fn direct_type_constraints_match_cli_and_tools_without_changing_editing_or_source() {
+    let dir = property_sample::fixture();
+    let path = dir.0.join("src/Documents/Sale.xml");
+    let content = "<v8:Type>xs:string</v8:Type><v8:Type>xs:dateTime</v8:Type><v8:Type>xs:decimal</v8:Type>
+        <v8:NumberQualifiers><v8:Digits>12</v8:Digits><v8:FractionDigits>0</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers>
+        <v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>
+        <v8:DateQualifiers><v8:DateFractions>DateTime</v8:DateFractions></v8:DateQualifiers>";
+    let type_xml = format!("<Type>{content}</Type>");
+    let other_xml = format!("<Other>{content}</Other>");
+    let attribute = format!(
+        r#"<Attribute uuid="77777777-7777-4777-8777-777777777778"><Properties>
+        <Name>СмешанныйТип</Name>{type_xml}{other_xml}</Properties></Attribute>"#
+    );
+    let xml = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("</ChildObjects>", &format!("{attribute}</ChildObjects>"));
+    std::fs::write(&path, &xml).unwrap();
+    let before = property_sample::files(&dir.0);
+    let id = "document:Sale/attribute:СмешанныйТип";
+    let expected = [
+        json!({"kind":"string","length":0,"allowedLength":"Variable"}),
+        json!({"kind":"date","dateFractions":"DateTime"}),
+        json!({"kind":"number","digits":12,"fractionDigits":0,"allowedSign":"Any"}),
+    ];
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let properties = result["properties"].as_array().unwrap();
+        let property = &properties[1];
+        assert_eq!(property["key"]["name"], "Type");
+        assert_eq!(property["presentation"]["kind"], "types");
+        let items = property["presentation"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected.len());
+        for ((item, constraints), (ru, en)) in items.iter().zip(&expected).zip([
+            ("Строка", "String"),
+            ("Дата", "Date"),
+            ("Число", "Number"),
+        ]) {
+            assert_eq!(&item["constraints"], constraints);
+            assert_eq!(item["caption"], json!({"ru-RU":ru,"en-US":en}));
+        }
+        for (item, ru, en) in [
+            (&items[0], "Переменная", "Variable"),
+            (&items[1], "Дата и время", "Date and time"),
+            (&items[2], "Любой", "Any"),
+        ] {
+            assert!(item["detail"]["ru-RU"].as_str().unwrap().contains(ru));
+            assert!(item["detail"]["en-US"].as_str().unwrap().contains(en));
+        }
+        let other = &properties[2];
+        assert_eq!(other["key"]["name"], "Other");
+        assert!(other.get("presentation").is_none());
+        assert_eq!(other["value"], property["value"]);
+        for (property, source) in [(property, &type_xml), (other, &other_xml)] {
+            let range: std::ops::Range<usize> =
+                serde_json::from_value(property["range"].clone()).unwrap();
+            assert_eq!(&xml[range], source);
+        }
+        let fields = result["editing"]["fields"].as_array().unwrap();
+        assert!(
+            fields
+                .iter()
+                .all(|field| field["path"][0]["key"]["name"] != "Other")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field["path"][0]["key"]["name"] == "Type"
+                    && field["schema"]["kind"] == "types")
+        );
+        let members: Vec<_> = fields
+            .iter()
+            .filter(|field| field["schema"]["kind"] == "dataType")
+            .map(|field| field["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(members, ["xs:string", "xs:dateTime", "xs:decimal"]);
+        assert!(
+            fields
+                .iter()
+                .all(|field| field["schema"].get("constraints").is_none()
+                    && field.get("presentation").is_none())
+        );
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
 #[test]
 fn property_type_and_value_choice_tools_route_exact_paths_and_type_keys_without_writing() {
     let dir = property_sample::fixture();

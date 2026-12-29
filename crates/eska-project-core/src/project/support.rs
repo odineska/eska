@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use super::metadata_objects::xml::valid_uuid;
+
 /// Effective object policy; unrestricted objects retain their origin separately.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,9 +74,9 @@ impl Support {
             let id = tokens.uuid()?;
             let locked = tokens.flag()?;
             let configuration_uuid = tokens.uuid()?;
-            let version = tokens.take()?;
-            let vendor = tokens.take()?;
-            let name = tokens.take()?;
+            let version = tokens.take()?.to_owned();
+            let vendor = tokens.take()?.to_owned();
+            let name = tokens.take()?.to_owned();
             let size = tokens.number()?;
             if size > 1_000_000 {
                 return Err(tokens.error("too_many_objects"));
@@ -217,11 +219,10 @@ impl Tokens {
         }
     }
     /// Consume one scalar, rejecting truncation explicitly.
-    fn take(&mut self) -> Result<String, ParseError> {
+    fn take(&mut self) -> Result<&str, ParseError> {
         let value = self
             .values
             .get(self.next)
-            .cloned()
             .ok_or_else(|| self.error("truncated"))?;
         self.next += 1;
         Ok(value)
@@ -234,7 +235,7 @@ impl Tokens {
     }
     /// Unknown enum values must not silently enable editing.
     fn flag(&mut self) -> Result<bool, ParseError> {
-        match self.take()?.as_str() {
+        match self.take()? {
             "0" => Ok(false),
             "1" => Ok(true),
             _ => Err(self.error("invalid_flag")),
@@ -243,15 +244,7 @@ impl Tokens {
     /// UUID matching is case-insensitive but requires the canonical hyphenated shape.
     fn uuid(&mut self) -> Result<String, ParseError> {
         let value = self.take()?;
-        if value.len() != 36
-            || !value.bytes().enumerate().all(|(i, c)| {
-                if [8, 13, 18, 23].contains(&i) {
-                    c == b'-'
-                } else {
-                    c.is_ascii_hexdigit()
-                }
-            })
-        {
+        if !valid_uuid(value) {
             return Err(self.error("invalid_uuid"));
         }
         Ok(value.to_ascii_lowercase())

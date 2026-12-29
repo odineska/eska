@@ -1,3 +1,5 @@
+mod documents;
+
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
     metadata_model::{NodeId, ObjectId},
@@ -42,6 +44,7 @@ struct Entry {
     mode: PropertiesMode,
     bytes: usize,
     touched: u64,
+    documents: documents::Documents,
 }
 
 #[derive(Debug, Default)]
@@ -147,8 +150,9 @@ impl ProjectSession {
         hash
     }
 
-    /// Reuse already parsed lazy-tree data without filling the navigation cache from a full scan.
-    pub(super) fn cached_support_descriptor(
+    /// Probe the bounded cache without loading another descriptor. Callers must
+    /// check the requested identity and any freshness requirements themselves.
+    pub(super) fn cached_descriptor_summary(
         &mut self,
         id: &ObjectId,
     ) -> Option<Arc<ParsedDescriptor>> {
@@ -232,6 +236,7 @@ impl ProjectSession {
                 objects: Vec::new(),
                 references: Vec::new(),
                 diagnostics: Vec::new(),
+                noncanonical_ids: std::collections::BTreeSet::new(),
             }));
         };
         self.load_path(owner, path, mode, None, true)
@@ -272,8 +277,11 @@ impl ProjectSession {
         let cached = self
             .source
             .disk_cache
-            .as_ref()
-            .and_then(|cache| cache.get(&key, hash));
+            .as_mut()
+            .and_then(|cache| match mode {
+                PropertiesMode::Summary => cache.get_summary(&key, hash),
+                PropertiesMode::All => cache.get(&key, hash),
+            });
         let parsed = if let Some(parsed) = cached {
             parsed
         } else {
@@ -290,8 +298,14 @@ impl ProjectSession {
                     source,
                 })
             })?;
-            if let Some(cache) = &self.source.disk_cache {
-                cache.put(&key, hash, &parsed);
+            if let Some(cache) = &mut self.source.disk_cache {
+                if mode == PropertiesMode::Summary
+                    && self.search_index.state == super::search::IndexState::Building
+                {
+                    cache.queue_summary(&key, hash, &parsed);
+                } else {
+                    cache.put(&key, hash, &parsed);
+                }
             }
             parsed
         };
@@ -331,6 +345,7 @@ impl ProjectSession {
                 mode,
                 bytes: input.len(),
                 touched: self.cache.clock,
+                documents: documents::Documents::new(),
             },
         );
         self.cache.stats.descriptors += 1;
@@ -355,10 +370,22 @@ impl ProjectSession {
             .as_ref()
             .map(|text| <[u8; 32]>::from(Sha256::digest(text.as_bytes())));
         self.cache.stats.hash_nanos += started.elapsed().as_nanos();
-        if hash.as_ref() != self.fingerprints.get(&location.path) {
-            self.cache.remove(&location.path);
-            self.fingerprints.remove(&location.path);
-            return Err(WorkspaceError::SourceChanged(location.path));
+        self.verify_fingerprint(&location.path, hash.as_ref())
+    }
+
+    fn verify_fingerprint(
+        &mut self,
+        path: &PathBuf,
+        hash: Option<&[u8; 32]>,
+    ) -> Result<(), WorkspaceError> {
+        if hash != self.fingerprints.get(path) {
+            self.cache.remove(path);
+            // Only a root refresh can replace the declarations in the tree.
+            // A second properties request must not rebind them to a newer root.
+            if path != self.source.descriptor() {
+                self.fingerprints.remove(path);
+            }
+            return Err(WorkspaceError::SourceChanged(path.clone()));
         }
         Ok(())
     }

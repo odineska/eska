@@ -1,10 +1,13 @@
 //! Explicit reference syntax is interpreted only in schema-defined property contexts.
 
-use super::{MD, Presenter, READABLE, key_is, reference_context, text};
+use super::{MD, Presenter, READABLE, key_is, plain_record, reference_context, text, unique_index};
 pub(super) use eska_project_core::project::metadata_edit::reference_parts;
 use eska_project_core::project::{
-    metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
-    metadata_workspace::ObjectSummary,
+    metadata_model::{
+        LocalizedText, MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey,
+    },
+    metadata_parser::{LocatedProperty, ParsedObject},
+    metadata_workspace::{FormSelectors, MemberIssue, ObjectSummary},
 };
 use serde_json::{Value, json};
 
@@ -48,6 +51,107 @@ impl Presenter<'_> {
         self.resolved_reference(raw, &parts)
     }
 
+    /// Use the same projection in a one-shot inspection and in an IDE session.
+    pub(in crate::ide) fn annotate_forms(
+        &mut self,
+        id: &ObjectId,
+        forms: &FormSelectors<'_>,
+        values: &mut [Value],
+    ) {
+        let forms = forms.resolve(self.project, id);
+        if forms.is_empty() {
+            return;
+        }
+        let Ok(owner) = self.project.object(id) else {
+            return;
+        };
+        let detail = self.localized(|locale| reference_name(owner, locale.locale().as_str()));
+        for form in forms {
+            let mut result = self.reference_label(MetadataKind::Form, form.name);
+            self.reference_result(&mut result, form.target);
+            result["detail"] = detail.clone();
+            if let Some((&first, others)) = form.indices.split_first() {
+                for &index in others {
+                    values[index]["presentation"] = result.clone();
+                }
+                values[first]["presentation"] = result;
+            }
+        }
+    }
+
+    pub(in crate::ide) fn annotate_members(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let name = match self.owner {
+            MetadataKind::FunctionalOption => "Content",
+            MetadataKind::Document => "RegisterRecords",
+            MetadataKind::DocumentJournal => "RegisteredDocuments",
+            MetadataKind::Sequence => "Documents",
+            _ => return,
+        };
+        let list = unique_index(fields, name);
+        let rows = list
+            .and_then(|i| plain_record(&fields[i].property))
+            .unwrap_or_default();
+        let location = if self.owner == MetadataKind::FunctionalOption {
+            unique_index(fields, "Location")
+        } else {
+            None
+        };
+        let raw = location.and_then(|i| {
+            let field = &fields[i].property;
+            match &field.value {
+                MetadataValue::Text(raw) if field.qualifiers.is_empty() => Some(raw.as_str()),
+                _ => None,
+            }
+        });
+        if let (Some(index), Some("")) = (location, raw) {
+            values[index]["presentation"] =
+                json!({"kind":"empty", "caption": self.caption("platform-presentation-unset")});
+        }
+        if rows.is_empty() && raw.is_none_or(str::is_empty) {
+            return;
+        }
+        let labels = self.labels;
+        self.project.list_members(id, rows, raw, |member| {
+            let field = match member.index {
+                Some(index) => list.and_then(|i| values[i]["value"]["fields"].get_mut(index)),
+                None => location.map(|i| &mut values[i]),
+            };
+            let Some(field) = field else { return };
+            let mut result = json!({"kind":"reference", "metadataKind":member.kind.as_str(),
+                "category":labels.caption(&format!("platform-kind-{}", member.kind.as_str()))});
+            match member.path {
+                Ok([parents @ .., target]) => {
+                    result["target"] = json!(target.metadata.id());
+                    result["status"] = json!("resolved");
+                    result["caption"] = member_caption(&[target]);
+                    if !parents.is_empty() {
+                        result["detail"] = member_caption(parents);
+                    }
+                }
+                Err(issue) => {
+                    result["caption"] = json!({"ru-RU":member.name,"en-US":member.name});
+                    result["status"] = json!(match issue {
+                        MemberIssue::Missing => "missing",
+                        MemberIssue::Unavailable => "unavailable",
+                    });
+                }
+                Ok([]) => return,
+            }
+            field["presentation"] = result;
+        });
+    }
+
+    fn reference_label(&self, kind: MetadataKind, name: &str) -> Value {
+        json!({"kind":"reference", "metadataKind":kind.as_str(),
+            "caption":{"ru-RU":name,"en-US":name},
+            "category":self.caption(&format!("platform-kind-{}",kind.as_str()))})
+    }
+
     /// Deduplicate repeated targets within one property response, including failed reads.
     pub(super) fn resolved_reference(
         &mut self,
@@ -58,9 +162,7 @@ impl Presenter<'_> {
             return Some(reference.clone());
         }
         let &(kind, name) = parts.last()?;
-        let mut result = json!({"kind":"reference", "metadataKind":kind.as_str(),
-            "caption":{"ru-RU":name,"en-US":name},
-            "category":self.caption(&format!("platform-kind-{}",kind.as_str()))});
+        let mut result = self.reference_label(kind, name);
         let resolved = self.project.property_reference(parts);
         self.reference_result(&mut result, resolved);
         if parts.len() > 1 {
@@ -84,22 +186,36 @@ impl Presenter<'_> {
 
 /// Follow the selected language, then another nonempty synonym, then the exact object name.
 pub(in crate::ide) fn reference_name(object: &ObjectSummary, language: &str) -> String {
+    localized_name(&object.name, &object.synonyms, language).to_owned()
+}
+
+fn member_caption(path: &[&ParsedObject]) -> Value {
+    let caption = |language| {
+        let mut text = String::new();
+        for object in path {
+            let name = object.metadata.name();
+            let label = localized_name(name, &object.synonyms, language);
+            if !text.is_empty() {
+                text.push_str(" › ");
+            }
+            // Do not amplify a large owner synonym across every field of a list.
+            text.push_str(if label.len() <= 512 { label } else { name });
+        }
+        text
+    };
+    json!({"ru-RU":caption("ru-RU"), "en-US":caption("en-US")})
+}
+
+fn localized_name<'a>(name: &'a str, synonyms: &'a [LocalizedText], language: &str) -> &'a str {
     let base = language.split('-').next().unwrap_or(language);
-    object
-        .synonyms
+    synonyms
         .iter()
         .find(|s| s.language.eq_ignore_ascii_case(language) && !s.content.trim().is_empty())
         .or_else(|| {
-            object
-                .synonyms
+            synonyms
                 .iter()
                 .find(|s| s.language.eq_ignore_ascii_case(base) && !s.content.trim().is_empty())
         })
-        .or_else(|| {
-            object
-                .synonyms
-                .iter()
-                .find(|s| !s.content.trim().is_empty())
-        })
-        .map_or_else(|| object.name.clone(), |s| s.content.trim().to_owned())
+        .or_else(|| synonyms.iter().find(|s| !s.content.trim().is_empty()))
+        .map_or(name, |s| s.content.trim())
 }

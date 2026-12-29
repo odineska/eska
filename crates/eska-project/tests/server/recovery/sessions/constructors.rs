@@ -289,6 +289,60 @@ fn virtual_table_rpc_is_negotiated_and_never_mutates_the_canonical_draft() {
     }
 }
 
+/// Source aliases must not change a dynamic list's explicit or implicit SELECT fields.
+#[test]
+fn virtual_source_and_join_keep_the_dynamic_list_projection() {
+    let draft = "ВЫБРАТЬ Т.Код КАК Code, Т.Наименование ИЗ Справочник.Товары КАК Т";
+    let table = "РегистрСведений.ОчередьОбменаДокументами.СрезПоследних";
+    let alias = "ОчередьОбменаДокументамиСрезПоследних";
+    let period = "КОНЕЦПЕРИОДА(ДОБАВИТЬКДАТЕ(&Дата, ДЕНЬ, 1), ДЕНЬ)";
+    for locale in ["ru-RU", "en-US"] {
+        let (_directory, root, private) = source_fixture();
+        let mut client = Client::new(&root, locale);
+        let binding = source_connect_version(&mut client, &root, &private, locale, 32);
+        let owner = XML.replace("SELECT 1", draft);
+        let state = open_source(&mut client, &binding, &owner, false);
+        let opened = client.request(
+            "query/constructorOpen",
+            &source_args(
+                &binding,
+                json!({"querySessionId":state["querySessionId"],"revision":state["revision"]}),
+            ),
+        );
+        let before = &opened["constructor"]["statements"][0];
+        assert_eq!(opened["constructor"]["text"], draft);
+        for (expression, expected) in [
+            (
+                json!({"kind":"virtualSource","table":table,"alias":"","parameters":[period]}),
+                format!("{draft},\n{table}({period}) КАК {alias}"),
+            ),
+            (
+                json!({"kind":"virtualJoin","table":table,"alias":"","parameters":[period],
+                    "join":"left","left":"Т.Ссылка","comparison":"equal","right":"Товар"}),
+                format!(
+                    "{draft}\nЛЕВОЕ СОЕДИНЕНИЕ {table}({period}) КАК {alias} ПО Т.Ссылка = {alias}.Товар\n"
+                ),
+            ),
+        ] {
+            let args = constructor_args(
+                &binding,
+                &opened,
+                json!({"action":{"kind":"compose","statement":0,"selection":null,"expression":expression}}),
+            );
+            let result = client.request("query/constructorPreview", &args);
+            let after = &result["preview"]["statements"][0];
+            assert_eq!(result["preview"]["text"], expected);
+            assert_eq!(after["columns"], before["columns"]);
+            assert_eq!(after["clauses"][0], before["clauses"][0]);
+            assert_eq!(after["sources"][0], before["sources"][0]);
+            assert_eq!(after["sources"][1]["alias"], alias);
+            assert_eq!(after["sources"][1]["table"], table);
+            assert_eq!(after["sources"][1]["parameters"], json!([period]));
+        }
+        client.finish();
+    }
+}
+
 /// Catalog reads and typed operations use one constructor identity and cannot advance the canonical draft before Finish.
 #[test]
 fn visual_constructor_rpc_binds_catalog_and_operations_to_the_same_revision_and_application() {

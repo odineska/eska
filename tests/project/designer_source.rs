@@ -247,6 +247,39 @@ fn maps_registered_types_inline_elements_and_missing_candidates() {
     );
 }
 
+/// Literal percent escapes in names are data, even when they resemble a path separator.
+#[test]
+fn preserves_exact_descriptor_names_and_inline_escapes() {
+    let (_directory, source) = fixture("configuration", "Configuration.xml", "Configuration", "");
+    for name in ["Ёж.Отчёт", "Е\u{308}ж%2F%3A%25"] {
+        let path = format!("Catalogs/{name}.xml");
+        write(source.project().source(), &path, "descriptor");
+        let catalog = id(MetadataKind::Catalog, name, None);
+        let field = id(MetadataKind::Attribute, "Имя%2F", Some(&catalog));
+        let location = source.object_descriptor(&field).unwrap().unwrap();
+        assert_eq!(location.path, Path::new(&path));
+        assert_eq!(location.inline.len(), 1);
+        assert_eq!(location.inline[0].name, "Имя%2F");
+    }
+}
+
+/// A malformed suffix must fail before even testing whether a command has its own XML.
+#[test]
+fn validates_all_segments_before_probing_command_paths() {
+    let (_directory, source) = fixture("configuration", "Configuration.xml", "Configuration", "");
+    let catalog = id(MetadataKind::Catalog, "Товары", None);
+    let command = id(MetadataKind::Command, "Выбрать", Some(&catalog));
+    let before = source.io_stats().path_checks;
+    for name in [".", "..", "a/b", "a\\b", "a:b", "a\0b"] {
+        let field = id(MetadataKind::Attribute, name, Some(&command));
+        assert!(matches!(
+            source.object_descriptor(&field),
+            Err(SourceError::UnsupportedLocation { value }) if value == field.as_str()
+        ));
+    }
+    assert_eq!(source.io_stats().path_checks, before);
+}
+
 /// Binary-only modules disappear, while existing BSL paths are resolved without decoding BSL bytes.
 #[test]
 fn maps_modules_forms_commands_templates_and_subsystems() {

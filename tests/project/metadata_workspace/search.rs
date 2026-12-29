@@ -263,6 +263,36 @@ fn cancels_resumes_and_reindexes_changed_unopened_objects() {
     assert_eq!(session.cache_stats().last_parsed, Some(path));
 }
 
+/// An unopened form is known only to search. Its aliases must invalidate the same owner once.
+#[test]
+fn path_aliases_preserve_ordered_invalidation_of_unopened_owners() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    session.start_search_index();
+    finish(session);
+    let catalog = object(MetadataKind::Catalog, "Контрагенты", None);
+    let form = object(MetadataKind::Form, "ФормаЭлемента", Some(catalog));
+    let document = object(MetadataKind::Document, "Продажа", None);
+    let before = session.search_progress();
+    let report = session
+        .changed_paths(&[
+            "Documents/Продажа.xml".into(),
+            "Catalogs//Контрагенты/Forms/./ФормаЭлемента.xml".into(),
+            "Catalogs/Контрагенты/Forms/ФормаЭлемента/Ext/Form.xml".into(),
+        ])
+        .unwrap();
+    assert_eq!(report.generation, before.generation + 1);
+    assert_eq!(report.affected, [form, document]);
+    assert_eq!(session.search_progress().pending_descriptors, 2);
+    finish(session);
+    assert_eq!(
+        session.search_progress().indexed_objects,
+        before.indexed_objects
+    );
+}
+
 /// Root membership removes indexed descendants without rereading independent descriptors.
 #[test]
 fn root_deletion_removes_results_and_failed_descriptors_can_recover() {

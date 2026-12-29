@@ -159,6 +159,8 @@ Tools возвращает `invalid_backend_response`, при превышени
 `[{"kind":"date","fractions":"date"}]` (CLI `--type date --date-fractions date`).
 Для Булево передайте `[{"kind":"boolean"}]` (CLI `--type boolean`).
 Квалификаторы у Булево запрещены.
+Для Числа доступно только `[{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}]`
+(CLI `--type number --digits 15 --fraction-digits 2`). В JSON знак обязателен.
 Для остальных дочерних элементов используйте
 `metadata add` в CLI. Команды `copy` и `delete` также доступны через CLI. [Подробнее о Tools](metadata-authoring.md#интерфейс-для-ии-агентов-eska-tools).
 

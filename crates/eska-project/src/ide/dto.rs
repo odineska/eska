@@ -5,12 +5,12 @@ use eska_project_core::project::{
     configurator::{ChildrenState, TreeLabel, TreeNode},
     designer_source::{SourceLocation, SourceRole},
     metadata_model::{
-        CollectionKind, MetadataKind, MetadataProperty, MetadataValue, NodeId, PropertyKey,
-        ValueIssue,
+        CollectionKind, MetadataKind, MetadataProperty, MetadataValue, NodeId, ObjectId,
+        PropertyKey, ValueIssue,
     },
     metadata_parser::{Diagnostic, LocatedProperty, ParseIssue},
     metadata_workspace::{
-        ObjectSummary,
+        ObjectSummary, ProjectSession,
         search::{IndexProgress, IndexState, MatchRank, SearchHit},
     },
 };
@@ -63,14 +63,23 @@ impl Labels {
     }
     /// Project one node without serializing its potentially large children list.
     pub fn node(&self, value: &TreeNode) -> Value {
-        let label = self.label(&value.label);
         let state = match value.state {
             ChildrenState::Empty => "empty",
             ChildrenState::NonEmpty => "non_empty",
             ChildrenState::Unloaded => "unloaded",
             ChildrenState::Error => "error",
         };
-        let mut result = json!({"id":node_id(&value.id),"metadataKind":value.metadata_kind.map(MetadataKind::as_str),"parent":value.parent.as_ref().map(node_id),"label":label,"state":state,"expandedByDefault":value.expanded_by_default,"rootSection":value.root_section,"diagnostics":value.diagnostics.iter().map(diagnostic).collect::<Vec<_>>()});
+        let mut result = json!({
+            "metadataKind": value.metadata_kind.map(MetadataKind::as_str),
+            "state": state,
+            "expandedByDefault": value.expanded_by_default,
+            "rootSection": value.root_section,
+        });
+        // Move nested values directly to avoid serializing each subtree again via json!.
+        result["id"] = node_id(&value.id);
+        result["parent"] = value.parent.as_ref().map_or(Value::Null, node_id);
+        result["label"] = self.label(&value.label);
+        result["diagnostics"] = Value::Array(value.diagnostics.iter().map(diagnostic).collect());
         if let Some(kind) = value.metadata_kind {
             let kinds = eska_project_core::project::metadata_create::kinds_for_owner(kind);
             // Keep the old lightweight hints stable; resource discovery uses an explicit capability.
@@ -166,8 +175,59 @@ pub fn diagnostic(value: &Diagnostic) -> Value {
     json!({"code":code,"range":{"start":value.range.start,"end":value.range.end},"details":details})
 }
 
+#[derive(Clone, Copy)]
+pub enum PropertyView {
+    Inspect,
+    Ide,
+}
+
+/// Only the full sheet can disambiguate a filling value using its sibling type declaration.
+pub fn properties(
+    labels: &Labels,
+    project: &mut ProjectSession,
+    id: &ObjectId,
+    owner: MetadataKind,
+    fields: &[LocatedProperty],
+    view: PropertyView,
+) -> Vec<Value> {
+    use super::property_presentation::{Presenter, declared_type_index, empty_date_fill_index};
+    let mut forms = eska_project_core::project::metadata_workspace::FormSelectors::default();
+    let configuration = project.project().configuration().project_type()
+        == eska_project_core::project::ProjectType::Configuration;
+    let mut presenter = Presenter::new(labels, project, owner);
+    let declared = declared_type_index(owner, fields);
+    let mut values: Vec<_> = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let mut value = property(labels, owner, field);
+            if configuration && forms.collect(index, &field.property) {
+                return value;
+            }
+            let is_declaration = declared == Some(index);
+            if is_declaration || matches!(view, PropertyView::Ide) {
+                presenter.annotate(&field.property, &mut value, is_declaration.then_some(view));
+            }
+            value
+        })
+        .collect();
+    if configuration {
+        if matches!(view, PropertyView::Ide) {
+            for index in forms.nonlocal_indices(owner) {
+                presenter.annotate(&fields[index].property, &mut values[index], None);
+            }
+        }
+        presenter.annotate_forms(id, &forms, &mut values);
+        presenter.annotate_members(id, fields, &mut values);
+    }
+    if let Some(index) = empty_date_fill_index(owner, fields, declared) {
+        values[index]["value"]["caption"] = labels.caption("platform-presentation-empty-date");
+    }
+    values
+}
+
 /// Preserve property order, namespace-aware keys and UTF-8 byte ranges.
-pub fn property(labels: &Labels, owner: MetadataKind, value: &LocatedProperty) -> Value {
+pub(super) fn property(labels: &Labels, owner: MetadataKind, value: &LocatedProperty) -> Value {
     let mut result = property_record(labels, owner, &value.property);
     result["range"] = json!({"start":value.range.start,"end":value.range.end});
     result
@@ -231,7 +291,9 @@ fn field<'a>(
                 .map(|value| field(labels, owner, root, path, value))
                 .collect();
             path.pop();
-            json!({"kind":"record","fields":children})
+            let mut record = json!({"kind":"record"});
+            record["fields"] = Value::Array(children);
+            record
         }
         MetadataValue::Unsupported(issue) => {
             json!({"kind":"unsupported","issue":match issue { ValueIssue::MixedContent => "mixed_content", ValueIssue::InvalidLocalizedText => "invalid_localized_text" }})
@@ -282,7 +344,9 @@ fn field<'a>(
         .iter()
         .map(|(key, text)| qualifier(labels, value, key, text))
         .collect();
-    let mut result = json!({"key":value.key,"qualifiers":qualifiers,"value":content});
+    let mut result = json!({"key":value.key});
+    result["qualifiers"] = Value::Array(qualifiers);
+    result["value"] = content;
     let caption_owner = path.is_empty().then_some(owner);
     if let Some(caption) = translations(
         labels.ru.property_caption(caption_owner, &value.key),

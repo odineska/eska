@@ -3,6 +3,7 @@
 mod edits;
 pub(super) use edits::{augment, join_header, path_references, source_prefixes};
 
+use super::super::virtual_tables::VirtualTable;
 use super::{
     Action, Clause, ClauseKind, Error, Item, JoinKind, Model, Selection,
     lex::{self, Kind},
@@ -384,20 +385,19 @@ fn automatic_alias(
     if !alias.is_empty() {
         return Ok(None);
     }
+    let path = table.split('(').next().unwrap_or(table);
+    let virtual_alias =
+        VirtualTable::resolve(path).map(|_| path.split('.').skip(1).collect::<String>());
     let name = if table.starts_with('(') {
         if owner.russian {
             "ВложенныйЗапрос"
         } else {
             "NestedQuery"
         }
+    } else if let Some(name) = virtual_alias.as_deref() {
+        name
     } else {
-        table
-            .split('(')
-            .next()
-            .unwrap_or(table)
-            .rsplit('.')
-            .next()
-            .ok_or(Error::InvalidExpression)?
+        path.rsplit('.').next().ok_or(Error::InvalidExpression)?
     };
     identifier(name)?;
     let bindings = owner.source_bindings(input);
