@@ -55,7 +55,7 @@ fn source(dir: &TestDir, current: &str, root: &str, extra: &str) {
         &format!("{a}{b}{rows}{other}{extra}"),
     );
 }
-fn make(current: &str, root: &str, extra: &str) -> TestDir {
+pub(super) fn make(current: &str, root: &str, extra: &str) -> TestDir {
     let dir = fixture("", "", "<Document>Order</Document>");
     source(&dir, current, root, extra);
     dir

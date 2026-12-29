@@ -8,8 +8,8 @@ use eska_project_core::project::{
     },
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
-        FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember,
-        supports_characteristic_fields, supports_type_link_field,
+        FieldLinkList, FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList,
+        OwnFieldMember, supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -89,8 +89,8 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         self.annotate_own_fields(id, fields, values);
-        if supports_type_link_field(self.owner) {
-            self.annotate_type_link(id, fields, values);
+        if supports_field_links(self.owner) {
+            self.annotate_field_links(id, fields, values);
         }
         if supports_characteristic_fields(self.owner) {
             self.annotate_characteristic_fields(id, fields, values);
@@ -111,28 +111,58 @@ impl Presenter<'_> {
         self.annotate_members_for(id, fields, values, false);
     }
 
-    fn annotate_type_link(
+    fn annotate_field_links(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
-        let Some(index) = unique_index(fields, "LinkByType") else {
-            return;
+        let locate = |list: FieldLinkList| {
+            let index = unique_index(fields, list.property())?;
+            let rows = plain_record(&fields[index].property)?;
+            (!rows.is_empty()).then_some((index, rows))
         };
-        let Some(rows) = plain_record(&fields[index].property) else {
+        let link = locate(FieldLinkList::Type);
+        let choice = locate(FieldLinkList::ChoiceParameters);
+        if link.is_none() && choice.is_none() {
             return;
-        };
+        }
+        let lists = [
+            (FieldLinkList::Type, link.map_or(&[][..], |(_, rows)| rows)),
+            (
+                FieldLinkList::ChoiceParameters,
+                choice.map_or(&[][..], |(_, rows)| rows),
+            ),
+        ];
         let labels = self.labels;
-        self.project.type_link_member(id, rows, |link| {
-            let Some(row) = values[index]["value"]["fields"].get_mut(0) else {
+        self.project.field_link_members(id, &lists, |list, member| {
+            let Some((index, _)) = (match list {
+                FieldLinkList::Type => link,
+                FieldLinkList::ChoiceParameters => choice,
+            }) else {
                 return;
             };
-            let category = labels.caption(&format!("platform-kind-{}", link.member.kind.as_str()));
-            let Some(mut result) = member_reference(&link.member, category) else {
+            let Some(field_index) = member.member.index else {
                 return;
             };
-            if let Some(name) = link.standard {
+            let Some(row) = values[index]["value"]["fields"].get_mut(field_index) else {
+                return;
+            };
+            let row = match list {
+                FieldLinkList::Type => row,
+                FieldLinkList::ChoiceParameters => {
+                    let Some(field) = row["value"]["fields"].get_mut(1) else {
+                        return;
+                    };
+                    field
+                }
+            };
+            let category =
+                labels.caption(&format!("platform-kind-{}", member.member.kind.as_str()));
+            let Some(mut result) = member_reference(&member.member, category) else {
+                return;
+            };
+            if let Some(name) = member.standard {
                 let Some(caption) =
                     super::reference_values::standard_attribute_caption(labels, name)
                 else {
@@ -141,7 +171,7 @@ impl Presenter<'_> {
                 result = super::reference_values::standard_attribute_presentation(
                     labels,
                     result,
-                    link.member.name,
+                    member.member.name,
                     caption,
                 );
             }

@@ -1,12 +1,12 @@
-//! Read the declared type link without changing its existing writer or runtime semantics.
+//! Read existing field links without changing their writer or runtime semantics.
 use super::{
-    K, ListMember, MAX_MEMBER_PATH_BYTES, MD, MemberIssue, READABLE, member_parts,
-    own_fields::scalar,
+    K, ListMember, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, MemberIssue, READABLE, XSI,
+    collision_key, member_parts, own_fields::scalar,
 };
 use crate::project::{
     ProjectType,
     designer_source::identity_parts,
-    metadata_edit::choice_fields::standard,
+    metadata_edit::{choice_fields::standard, choice_links},
     metadata_model::{MetadataProperty, MetadataValue, ObjectId},
     metadata_parser::{ParsedDescriptor, ParsedObject},
     metadata_rename::{same_name, validate_name},
@@ -14,10 +14,26 @@ use crate::project::{
 };
 
 #[must_use]
-pub const fn supports_type_link_field(kind: K) -> bool {
+pub const fn supports_field_links(kind: K) -> bool {
     matches!(kind, K::Attribute | K::Dimension | K::Resource)
 }
-pub struct TypeLinkMember<'a> {
+/// Link sources share the same owner scope, but have independent row structures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldLinkList {
+    Type,
+    ChoiceParameters,
+}
+impl FieldLinkList {
+    #[must_use]
+    pub const fn property(self) -> &'static str {
+        match self {
+            Self::Type => "LinkByType",
+            Self::ChoiceParameters => "ChoiceParameterLinks",
+        }
+    }
+}
+
+pub struct FieldLinkMember<'a> {
     pub standard: Option<&'a str>,
     pub member: ListMember<'a>,
 }
@@ -41,12 +57,12 @@ fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
         _ => None,
     }
 }
-fn matches_link(current: &ParsedObject, fields: &[MetadataProperty]) -> bool {
+fn matches_link(current: &ParsedObject, list: FieldLinkList, fields: &[MetadataProperty]) -> bool {
     let Some(properties) = current.properties.as_deref() else {
         return false;
     };
     let mut matching = properties.iter().filter(|p| {
-        p.property.key.namespace.as_deref() == Some(MD) && p.property.key.name == "LinkByType"
+        p.property.key.namespace.as_deref() == Some(MD) && p.property.key.name == list.property()
     });
     let Some(field) = matching.next() else {
         return false;
@@ -54,6 +70,78 @@ fn matches_link(current: &ParsedObject, fields: &[MetadataProperty]) -> bool {
     matching.next().is_none()
         && field.property.qualifiers.is_empty()
         && matches!(&field.property.value,MetadataValue::Record(rows) if rows==fields)
+}
+
+fn choice_row(row: &MetadataProperty) -> Option<(&str, &str)> {
+    if row.key.namespace.as_deref() != Some(READABLE)
+        || row.key.name != "Link"
+        || !row.qualifiers.is_empty()
+    {
+        return None;
+    }
+    let MetadataValue::Record(fields) = &row.value else {
+        return None;
+    };
+    let [name, data, change] = fields.as_slice() else {
+        return None;
+    };
+    let plain = |field: &MetadataProperty, key| {
+        field.key.namespace.as_deref() == Some(READABLE)
+            && field.key.name == key
+            && field.qualifiers.is_empty()
+    };
+    if !plain(name, "Name")
+        || !plain(change, "ValueChange")
+        || data.key.namespace.as_deref() != Some(READABLE)
+        || data.key.name != "DataPath"
+    {
+        return None;
+    }
+    let [(attr, _)] = data.qualifiers.as_slice() else {
+        return None;
+    };
+    if attr.namespace.as_deref() != Some(XSI) || attr.name != "type" {
+        return None;
+    }
+    match (&name.value, &data.value, &change.value) {
+        (
+            MetadataValue::Text(name),
+            MetadataValue::TypedText { text, key },
+            MetadataValue::Text(change),
+        ) if key.namespace.as_deref() == Some("http://www.w3.org/2001/XMLSchema")
+            && key.name == "string"
+            && choice_links::valid_name(name)
+            && text.len() <= MAX_MEMBER_PATH_BYTES
+            && matches!(change.as_str(), "Clear" | "DontChange") =>
+        {
+            Some((name, text))
+        }
+        _ => None,
+    }
+}
+
+/// Existing distinct parameter names may explicitly use the same field.
+/// Only duplicate names are ambiguous. No map is needed for one row.
+fn visit_choice_rows<'a>(fields: &'a [MetadataProperty], mut emit: impl FnMut(usize, &'a str)) {
+    if let [row] = fields {
+        if let Some((_, raw)) = choice_row(row) {
+            emit(0, raw);
+        }
+        return;
+    }
+    let mut unique = std::collections::HashMap::with_capacity(fields.len());
+    for (index, row) in fields.iter().enumerate() {
+        let Some((name, raw)) = choice_row(row) else {
+            continue;
+        };
+        unique
+            .entry(collision_key(name))
+            .and_modify(|v| *v = None)
+            .or_insert(Some((index, raw)));
+    }
+    for (index, raw) in unique.into_values().flatten() {
+        emit(index, raw);
+    }
 }
 
 /// A single named inline path is checked with linear sibling lookup, avoiding a
@@ -102,27 +190,27 @@ fn scope_contains(current: &[(K, &str)], scope: &[(K, &str)]) -> bool {
 }
 
 impl ProjectSession {
-    pub fn type_link_member(
+    pub fn field_link_members(
         &mut self,
         id: &ObjectId,
-        fields: &[MetadataProperty],
-        mut emit: impl FnMut(TypeLinkMember<'_>),
+        lists: &[(FieldLinkList, &[MetadataProperty])],
+        mut emit: impl FnMut(FieldLinkList, FieldLinkMember<'_>),
     ) {
         if self.project().configuration().project_type() != ProjectType::Configuration
-            || !self
-                .object(id)
-                .is_ok_and(|o| supports_type_link_field(o.kind))
+            || !lists
+                .iter()
+                .any(|(_, fields)| !fields.is_empty() && fields.len() <= MAX_MEMBERS)
+            || !self.object(id).is_ok_and(|o| supports_field_links(o.kind))
         {
             return;
         }
-        let Some(raw) = raw_link(fields) else { return };
         let Ok(identity) = identity_parts(id) else {
             return;
         };
         let [root_part, rest @ ..] = identity.as_slice() else {
             return;
         };
-        if !matches!(rest,[field] if supports_type_link_field(field.kind))
+        if !matches!(rest,[field] if supports_field_links(field.kind))
             && !matches!(rest,[section,field] if section.kind==K::TabularSection&&field.kind==K::Attribute)
         {
             return;
@@ -141,13 +229,46 @@ impl ProjectSession {
         let Some(root) = parsed.canonical_root(&root_id) else {
             return;
         };
-        if !inline_path(&parsed, root, &current)
-            .ok()
-            .and_then(|path| path.last().copied())
-            .is_some_and(|object| object.metadata.id() == id && matches_link(object, fields))
-        {
+        let Ok(path) = inline_path(&parsed, root, &current) else {
+            return;
+        };
+        let Some(object) = path.last() else { return };
+        if object.metadata.id() != id {
             return;
         }
+        for &(list, fields) in lists {
+            if fields.is_empty()
+                || fields.len() > MAX_MEMBERS
+                || !matches_link(object, list, fields)
+            {
+                continue;
+            }
+            match list {
+                FieldLinkList::Type => {
+                    if let Some(raw) = raw_link(fields) {
+                        self.resolve_field_link(&parsed, root, &current, raw, 0, |member| {
+                            emit(list, member);
+                        });
+                    }
+                }
+                FieldLinkList::ChoiceParameters => visit_choice_rows(fields, |index, raw| {
+                    self.resolve_field_link(&parsed, root, &current, raw, index, |member| {
+                        emit(list, member);
+                    });
+                }),
+            }
+        }
+    }
+
+    fn resolve_field_link(
+        &mut self,
+        parsed: &ParsedDescriptor,
+        root: &ParsedObject,
+        current: &[(K, &str)],
+        raw: &str,
+        index: usize,
+        mut emit: impl FnMut(FieldLinkMember<'_>),
+    ) {
         let (source, standard) = raw
             .rsplit_once(".StandardAttribute.")
             .map_or((raw, None), |(owner, name)| (owner, Some(name)));
@@ -161,27 +282,27 @@ impl ProjectSession {
             return;
         }
         if let Some(standard) = standard {
-            if validate_name(standard).is_err() || !scope_contains(&current, &parts) {
+            if validate_name(standard).is_err() || !scope_contains(current, &parts) {
                 return;
             }
-        } else if !supports_type_link_field(kind)
+        } else if !supports_field_links(kind)
             || parts == current
-            || !scope_contains(&current, &parts[..parts.len() - 1])
+            || !scope_contains(current, &parts[..parts.len() - 1])
         {
             return;
         }
-        let resolved = inline_path(&parsed, root, &parts);
+        let resolved = inline_path(parsed, root, &parts);
         if let Some(standard) = standard {
             let Ok(path) = &resolved else { return };
             let Some(owner) = path.last() else { return };
-            if !self.type_link_standard(owner, standard) {
+            if !self.field_link_standard(owner, standard) {
                 return;
             }
         }
-        emit(TypeLinkMember {
+        emit(FieldLinkMember {
             standard,
             member: ListMember {
-                index: Some(0),
+                index: Some(index),
                 kind,
                 name,
                 path: resolved.as_deref().map_err(|issue| *issue),
@@ -189,7 +310,7 @@ impl ProjectSession {
         });
     }
 
-    fn type_link_standard(&mut self, owner: &ParsedObject, name: &str) -> bool {
+    fn field_link_standard(&mut self, owner: &ParsedObject, name: &str) -> bool {
         let kind = owner.metadata.kind();
         if kind == K::Document
             && name == "Number"

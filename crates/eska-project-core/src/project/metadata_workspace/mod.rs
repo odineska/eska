@@ -63,9 +63,9 @@ pub use editing_values::PropertyValueChoice;
 pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
 pub use list_members::{
-    CharacteristicField, EventSourceMember, ListMember, MemberIssue, OwnFieldList, OwnFieldMember,
-    TypeLinkMember, is_characteristic_field, supports_characteristic_fields,
-    supports_type_link_field,
+    CharacteristicField, EventSourceMember, FieldLinkList, FieldLinkMember, ListMember,
+    MemberIssue, OwnFieldList, OwnFieldMember, is_characteristic_field,
+    supports_characteristic_fields, supports_field_links,
 };
 pub use object_structure::HtmlCreationLanguage;
 pub use query::{
