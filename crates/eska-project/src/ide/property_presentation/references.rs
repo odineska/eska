@@ -8,13 +8,13 @@ use eska_project_core::project::{
     },
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
-        ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, FormSelectors,
-        ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, SavedSelector,
-        StandardFieldLink, StandardFieldMember, accounting_flag_properties,
-        is_empty_fill_reference, is_enum_fill_candidate, is_predefined_fill_candidate,
-        root_scalar_properties, standard_empty_profile, standard_link_list,
-        supports_characteristic_fields, supports_command_group, supports_field_links,
-        supports_picture_reference,
+        ChoiceValueLocation, ConfigurationSelector, FieldLinkList, FieldLinkMember,
+        FieldPropertyMember, FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList,
+        OwnFieldMember, SavedSelector, StandardFieldLink, StandardFieldMember,
+        accounting_flag_properties, configuration_scalar_properties, is_empty_fill_reference,
+        is_enum_fill_candidate, is_predefined_fill_candidate, root_scalar_properties,
+        standard_empty_profile, standard_link_list, supports_characteristic_fields,
+        supports_command_group, supports_field_links, supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -64,18 +64,23 @@ impl Presenter<'_> {
         &mut self,
         id: &ObjectId,
         forms: &FormSelectors<'_>,
+        fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
-        let labels = self.labels;
-        self.project.nonlocal_form_members(id, forms, |member| {
-            let Some(field) = member.index.and_then(|i| values.get_mut(i)) else {
-                return;
-            };
-            let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
-            if let Some(result) = member_reference(&member, category) {
-                field["presentation"] = result;
-            }
-        });
+        if self.owner == MetadataKind::Configuration {
+            self.annotate_configuration_selectors(id, fields, forms, values);
+        } else {
+            let labels = self.labels;
+            self.project.nonlocal_form_members(id, forms, |member| {
+                let Some(field) = member.index.and_then(|i| values.get_mut(i)) else {
+                    return;
+                };
+                let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
+                if let Some(result) = member_reference(&member, category) {
+                    field["presentation"] = result;
+                }
+            });
+        }
         let forms = forms.resolve(self.project, id);
         if forms.is_empty() {
             return;
@@ -165,6 +170,43 @@ impl Presenter<'_> {
                 };
                 if let Some(value) = value
                     && let Some(result) = member_reference(&member, labels.caption(category))
+                {
+                    value["presentation"] = result;
+                }
+            });
+    }
+
+    fn annotate_configuration_selectors(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        forms: &FormSelectors<'_>,
+        values: &mut [Value],
+    ) {
+        for &(name, _) in configuration_scalar_properties() {
+            if let Some(index) = unique_index(fields, name)
+                && fields[index].property.qualifiers.is_empty()
+                && matches!(&fields[index].property.value, MetadataValue::Text(raw) if raw.is_empty())
+            {
+                values[index]["presentation"] =
+                    json!({"kind":"empty","caption":self.caption("platform-presentation-unset")});
+            }
+        }
+        let labels = self.labels;
+        self.project
+            .configuration_selector_members(id, fields, forms, |selector, member| {
+                let Some(index) = member.index else { return };
+                let value = match selector {
+                    ConfigurationSelector::Scalar => values.get_mut(index),
+                    ConfigurationSelector::DefaultRoles(property) => {
+                        values[property]["value"]["fields"].get_mut(index)
+                    }
+                };
+                if let Some(value) = value
+                    && let Some(result) = member_reference(
+                        &member,
+                        labels.caption(&format!("platform-kind-{}", member.kind.as_str())),
+                    )
                 {
                     value["presentation"] = result;
                 }

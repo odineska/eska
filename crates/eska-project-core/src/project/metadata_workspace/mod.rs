@@ -63,9 +63,10 @@ pub use editing_values::PropertyValueChoice;
 pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
 pub use list_members::{
-    CharacteristicField, ChoiceValueLocation, EventSourceMember, FieldLinkList, FieldLinkMember,
-    FieldPropertyMember, ListMember, MemberIssue, OwnFieldList, OwnFieldMember, SavedSelector,
-    StandardFieldLink, StandardFieldMember, accounting_flag_properties, is_characteristic_field,
+    CharacteristicField, ChoiceValueLocation, ConfigurationSelector, EventSourceMember,
+    FieldLinkList, FieldLinkMember, FieldPropertyMember, ListMember, MemberIssue, OwnFieldList,
+    OwnFieldMember, SavedSelector, StandardFieldLink, StandardFieldMember,
+    accounting_flag_properties, configuration_scalar_properties, is_characteristic_field,
     is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
     is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
     is_predefined_fill_candidate, is_standard_empty_candidate, root_scalar_properties,

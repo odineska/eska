@@ -14,12 +14,12 @@ use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser::LocatedProperty,
     metadata_workspace::{
-        FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field,
-        is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
-        is_empty_fill_candidate, is_enum_fill_candidate, is_predefined_fill_candidate,
-        is_standard_empty_candidate, root_scalar_target, standard_empty_profile,
-        standard_link_list, supports_characteristic_fields, supports_command_group,
-        supports_field_links, supports_picture_reference,
+        FieldLinkList, OwnFieldList, ProjectSession, configuration_scalar_properties,
+        is_characteristic_field, is_choice_array_candidate, is_choice_array_value_candidate,
+        is_choice_value_candidate, is_empty_fill_candidate, is_enum_fill_candidate,
+        is_predefined_fill_candidate, is_standard_empty_candidate, root_scalar_target,
+        standard_empty_profile, standard_link_list, supports_characteristic_fields,
+        supports_command_group, supports_field_links, supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -243,6 +243,12 @@ impl<'a> Presenter<'a> {
                     field.key.name.as_str(),
                     "AccountingFlag" | "ExtDimensionAccountingFlag"
                 ))
+            || (path.is_empty()
+                && self.owner == MetadataKind::Configuration
+                && (field.key.name == "DefaultRoles"
+                    || configuration_scalar_properties()
+                        .iter()
+                        .any(|(name, _)| *name == field.key.name)))
             || (supports_picture_reference(self.owner)
                 && path.len() == 1
                 && path[0].name == "Picture"

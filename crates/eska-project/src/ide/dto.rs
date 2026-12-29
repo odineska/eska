@@ -212,7 +212,7 @@ pub fn properties(
         })
         .collect();
     if configuration {
-        presenter.annotate_forms(id, &forms, &mut values);
+        presenter.annotate_forms(id, &forms, fields, &mut values);
         presenter.annotate_members(id, fields, &mut values);
     }
     if let Some(index) = empty_date_fill_index(owner, fields, declared) {

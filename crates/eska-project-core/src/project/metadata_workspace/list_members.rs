@@ -4,9 +4,11 @@ mod accounting_flags;
 pub use accounting_flags::accounting_flag_properties;
 mod catalog_owners;
 mod characteristic_fields;
+mod configuration_selectors;
 pub use characteristic_fields::{
     CharacteristicField, is_characteristic_field, supports_characteristic_fields,
 };
+pub use configuration_selectors::{ConfigurationSelector, configuration_scalar_properties};
 mod field_links;
 mod own_fields;
 mod saved_selectors;
@@ -235,7 +237,8 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
             | K::FunctionalOptionsParameter
             | K::FilterCriterion
             | K::Column
-            | K::Subsystem,
+            | K::Subsystem
+            | K::Configuration,
             "Item",
             MetadataValue::TypedText { text, key },
             [(attr, value)],
@@ -320,6 +323,7 @@ fn rows<'a>(
             )
         } else {
             match owner {
+                K::Configuration => matches!(parts.as_slice(), [(K::Role, _)]),
                 K::Document => references::accepts("BasicRegister", &parts),
                 K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
                 K::Column => references::accepts("DocumentAttribute", &parts),

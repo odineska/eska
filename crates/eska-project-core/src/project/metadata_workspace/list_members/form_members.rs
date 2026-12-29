@@ -5,7 +5,6 @@ use super::{
 use crate::project::{
     ProjectType,
     metadata_model::{MetadataValue, ObjectId},
-    metadata_parser::PropertiesMode,
     metadata_workspace::{FormSelectors, ProjectSession},
 };
 
@@ -88,18 +87,13 @@ impl ProjectSession {
         if candidates.peek().is_none() {
             return;
         }
-        let parsed = if kind == K::Configuration && id == self.source.root().id() {
-            if self.noncanonical_root_ids.contains(id) {
-                return;
-            }
-            self.load(id, PropertiesMode::All).ok()
+        let parsed = if kind == K::Configuration {
+            self.configuration_selector_owner(id)
         } else {
             self.list_owner(id)
+                .filter(|_| self.verify_source(id).is_ok())
         };
         let Some(parsed) = parsed else { return };
-        if self.verify_source(id).is_err() {
-            return;
-        }
         let Some(fields) = parsed
             .canonical_root(id)
             .and_then(|root| root.properties.as_deref())
