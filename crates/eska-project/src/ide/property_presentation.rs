@@ -143,9 +143,11 @@ impl<'a> Presenter<'a> {
         path: &mut Vec<&'f PropertyKey>,
         declaration: Option<PropertyView>,
     ) {
-        // Only a unique, direct Content may bind membership. Even an explicit
-        // xsi:type inside a malformed wrapper must not bypass those checks.
-        if self.owner == MetadataKind::FunctionalOption && field.key.name == "Content" {
+        // A typed child must not bypass list validation, even under a malformed
+        // wrapper. Sequences have their own RegisterRecords selector.
+        if (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)
+            || (field.key.name == "Content" && self.owner == MetadataKind::FunctionalOption)
+        {
             return;
         }
         if matches!(declaration, Some(PropertyView::Inspect)) {

@@ -1535,7 +1535,9 @@ fn properties(
         &properties,
         dto::PropertyView::Ide,
     );
-    let mut result = json!({"properties":values});
+    // A single register list can contain hundreds of fully presented rows.
+    let mut result = json!({});
+    result["properties"] = Value::Array(values);
     if let Some(picture) = project
         .picture_preview(&id)
         .map_err(|failure| errors::workspace(&failure))?

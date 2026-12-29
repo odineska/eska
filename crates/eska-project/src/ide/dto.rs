@@ -218,9 +218,7 @@ pub fn properties(
             }
         }
         presenter.annotate_forms(id, &forms, &mut values);
-        if owner == MetadataKind::FunctionalOption {
-            presenter.annotate_option_content(id, fields, &mut values);
-        }
+        presenter.annotate_members(id, fields, &mut values);
     }
     if let Some(index) = empty_date_fill_index(owner, fields, declared) {
         values[index]["value"]["caption"] = labels.caption("platform-presentation-empty-date");
@@ -293,7 +291,9 @@ fn field<'a>(
                 .map(|value| field(labels, owner, root, path, value))
                 .collect();
             path.pop();
-            json!({"kind":"record","fields":children})
+            let mut record = json!({"kind":"record"});
+            record["fields"] = Value::Array(children);
+            record
         }
         MetadataValue::Unsupported(issue) => {
             json!({"kind":"unsupported","issue":match issue { ValueIssue::MixedContent => "mixed_content", ValueIssue::InvalidLocalizedText => "invalid_localized_text" }})
@@ -344,7 +344,9 @@ fn field<'a>(
         .iter()
         .map(|(key, text)| qualifier(labels, value, key, text))
         .collect();
-    let mut result = json!({"key":value.key,"qualifiers":qualifiers,"value":content});
+    let mut result = json!({"key":value.key});
+    result["qualifiers"] = Value::Array(qualifiers);
+    result["value"] = content;
     let caption_owner = path.is_empty().then_some(owner);
     if let Some(caption) = translations(
         labels.ru.property_caption(caption_owner, &value.key),
