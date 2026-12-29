@@ -309,6 +309,48 @@ fn process_functional_option_content_checks_nested_subsystems_and_stale_sources(
 }
 
 #[test]
+fn process_functional_option_content_checks_case_collisions_per_identifier() {
+    let document = descriptor("Document", "Order", "", "
+        <Attribute uuid='81111111-1111-4111-8111-000000000001'><Properties><Name>Σ</Name></Properties></Attribute>
+        <Attribute uuid='81111111-1111-4111-8111-000000000002'><Properties><Name>ς</Name></Properties></Attribute>
+        <Attribute uuid='81111111-1111-4111-8111-000000000003'><Properties><Name>ß</Name></Properties></Attribute>
+        <Attribute uuid='81111111-1111-4111-8111-000000000004'><Properties><Name>SS</Name></Properties></Attribute>
+        <Attribute uuid='81111111-1111-4111-8111-000000000005'><Properties><Name>AΣB</Name></Properties></Attribute>");
+    let directory = functional_option_content_fixture(
+        "<Content>
+           <r:Object>Document.Σ</r:Object>
+           <r:Object>Document.Order.Attribute.Σ</r:Object>
+           <r:Object>Document.Order.Attribute.AΣB</r:Object>
+           <r:Object>Document.Order.Attribute.AςB</r:Object>
+           <r:Object>Document.Order.Attribute.ß</r:Object>
+           <r:Object>Document.Order.Attribute.SS</r:Object>
+        </Content>",
+        "<Document>Σ</Document><Document>ς</Document><Document>Order</Document>",
+        &document,
+    );
+    fs::write(
+        directory.0.join("src/Documents/Σ.xml"),
+        descriptor("Document", "Σ", "", ""),
+    )
+    .unwrap();
+    let result = read_sheet(&directory, "functional-option:Enabled");
+    let rows = &property(&result, "Content")["value"]["fields"];
+    for index in [0, 1] {
+        assert_eq!(rows[index]["presentation"]["status"], "unavailable");
+        assert!(rows[index]["presentation"].get("target").is_none());
+    }
+    for index in [2, 3] {
+        assert!(rows[index].get("presentation").is_none());
+    }
+    for (index, name) in [(4, "ß"), (5, "SS")] {
+        assert_eq!(
+            rows[index]["presentation"]["target"],
+            format!("document:Order/attribute:{name}")
+        );
+    }
+}
+
+#[test]
 fn process_functional_option_content_limits_fan_out_without_truncating_raw_rows() {
     for count in [1024, 1025] {
         let padding = "<r:Object/>".repeat(count - 1);
