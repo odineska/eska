@@ -191,7 +191,7 @@ fn ambiguous_or_malformed_named_values_do_not_navigate() {
 }
 
 #[test]
-fn empty_and_predefined_variants_are_not_reinterpreted() {
+fn empty_and_extension_variants_are_not_named_links() {
     let dir = sample(
         "<FillValue t:type='r:DesignTimeRef'>Enum.Status.EmptyRef</FillValue>",
         "",
@@ -199,10 +199,10 @@ fn empty_and_predefined_variants_are_not_reinterpreted() {
     );
     let r = read_sheet(&dir, CURRENT);
     assert_eq!(property(&r, "FillValue")["presentation"]["kind"], "empty");
-    assert_raw(property(
-        &inspect(&dir, CURRENT, "en-US", false),
-        "FillValue",
-    ));
+    assert_eq!(
+        property(&inspect(&dir, CURRENT, "en-US", false), "FillValue"),
+        property(&r, "FillValue")
+    );
     let dir = sample(FILL, "", ACTIVE);
     super::make_extension(&dir);
     // Preserve previous generic IDE behavior outside the reviewed configuration profile.

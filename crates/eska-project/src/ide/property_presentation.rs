@@ -15,7 +15,7 @@ use eska_project_core::project::{
     metadata_parser::LocatedProperty,
     metadata_workspace::{
         FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field,
-        is_enum_fill_candidate, root_scalar_target, standard_link_list,
+        is_empty_fill_candidate, is_enum_fill_candidate, root_scalar_target, standard_link_list,
         supports_characteristic_fields, supports_field_links,
     },
 };
@@ -185,7 +185,7 @@ impl<'a> Presenter<'a> {
         // wrapper. Sequences have their own RegisterRecords selector.
         if (path.is_empty()
             && supports_field_links(self.owner)
-            && is_enum_fill_candidate(field)
+            && (is_enum_fill_candidate(field) || is_empty_fill_candidate(field))
             && self.project.project().configuration().project_type()
                 == eska_project_core::project::ProjectType::Configuration)
             || (path.is_empty() && root_scalar_target(self.owner, &field.key.name).is_some())

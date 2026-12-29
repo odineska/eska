@@ -1,7 +1,7 @@
 //! Read existing field links without changing their writer or runtime semantics.
-mod enum_fill;
+mod design_fill;
 mod standard_links;
-pub use enum_fill::is_enum_fill_candidate;
+pub use design_fill::{is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate};
 pub use standard_links::{StandardFieldLink, standard_link_list};
 
 use super::{
@@ -208,7 +208,7 @@ impl ProjectSession {
         fill: Option<&MetadataProperty>,
         mut emit: impl FnMut(FieldPropertyMember<'_>),
     ) {
-        let fill = fill.and_then(|field| enum_fill::parts(field).map(|parts| (field, parts)));
+        let fill = fill.and_then(|field| design_fill::parts(field).map(|parts| (field, parts)));
         if self.project().configuration().project_type() != ProjectType::Configuration
             || (fill.is_none()
                 && !lists
@@ -273,7 +273,7 @@ impl ProjectSession {
             }
         }
         if let Some((field, parts)) = fill
-            && enum_fill::matches_saved(object, field)
+            && design_fill::matches_saved(object, field)
         {
             self.resolve_enum_fill(&parts, |member| emit(FieldPropertyMember::EnumFill(member)));
         }

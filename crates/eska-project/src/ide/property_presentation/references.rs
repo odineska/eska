@@ -9,9 +9,9 @@ use eska_project_core::project::{
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
         FieldLinkList, FieldPropertyMember, FormSelectors, ListMember, MemberIssue, ObjectSummary,
-        OwnFieldList, OwnFieldMember, StandardFieldLink, is_enum_fill_candidate,
-        root_scalar_properties, standard_link_list, supports_characteristic_fields,
-        supports_field_links,
+        OwnFieldList, OwnFieldMember, StandardFieldLink, is_empty_fill_reference,
+        is_enum_fill_candidate, root_scalar_properties, standard_link_list,
+        supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -211,10 +211,16 @@ impl Presenter<'_> {
         };
         let link = locate(FieldLinkList::Type);
         let choice = locate(FieldLinkList::ChoiceParameters);
-        let fill = unique_index(fields, "FillValue").and_then(|index| {
-            let field = &fields[index].property;
-            is_enum_fill_candidate(field).then_some((index, field))
-        });
+        let fill = unique_index(fields, "FillValue").map(|index| (index, &fields[index].property));
+        if let Some((index, field)) = fill
+            && is_empty_fill_reference(field)
+        {
+            values[index]["presentation"] = json!({
+                "kind":"empty",
+                "caption":self.caption("platform-presentation-empty-reference")
+            });
+        }
+        let fill = fill.filter(|(_, field)| is_enum_fill_candidate(field));
         if link.is_none() && choice.is_none() && fill.is_none() {
             return;
         }
