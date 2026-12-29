@@ -104,33 +104,18 @@ fn top_level(owner: MetadataKind, name: &str) -> bool {
                 | "CommonSettingsStorage"
                 | "FormDataSettingsStorage"
                 | "DynamicListsSettingsStorage"
-        ) | (K::Document, "Numerator")
-            | (K::ChartOfCharacteristicTypes, "CharacteristicExtValues")
-            | (K::ChartOfAccounts, "ExtDimensionTypes")
-            | (K::AccountingRegister, "ChartOfAccounts")
-            | (
-                K::CalculationRegister,
-                "ChartOfCalculationTypes" | "Schedule" | "ScheduleValue" | "ScheduleDate"
-            )
-            | (
-                K::Dimension | K::Resource,
-                "AccountingFlag" | "ExtDimensionAccountingFlag"
-            )
-            | (
-                K::Dimension | K::Attribute,
-                "ScheduleLink" | "RegisterDimension"
-            )
-            | (
-                K::CommonAttribute,
-                "DataSeparationValue" | "DataSeparationUse" | "ConditionalSeparation"
-            )
-            | (
-                K::Task,
-                "Addressing" | "MainAddressingAttribute" | "CurrentPerformer"
-            )
+        ) | (
+            K::CalculationRegister,
+            "ChartOfCalculationTypes" | "Schedule" | "ScheduleValue" | "ScheduleDate"
+        ) | (
+            K::Dimension | K::Resource,
+            "AccountingFlag" | "ExtDimensionAccountingFlag"
+        ) | (
+            K::Dimension | K::Attribute,
+            "ScheduleLink" | "RegisterDimension"
+        ) | (K::Task, "MainAddressingAttribute")
             | (K::AddressingAttribute, "AddressingDimension")
-            | (K::BusinessProcess, "Task")
-            | (K::Report, "SettingsStorage" | "VariantsStorage")
+            | (K::Report, "SettingsStorage")
             | (K::Command | K::CommonCommand, "Group")
     )
 }

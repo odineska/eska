@@ -22,6 +22,7 @@ mod input_by_string;
 mod journal_column_references;
 mod register_records;
 mod registered_documents;
+mod root_scalar_links;
 mod standard_field_links;
 mod subsystem_content;
 mod type_link_navigation;

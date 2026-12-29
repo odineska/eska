@@ -9,8 +9,8 @@ use eska_project_core::project::{
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
         FieldLinkList, FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList,
-        OwnFieldMember, StandardFieldLink, standard_link_list, supports_characteristic_fields,
-        supports_field_links,
+        OwnFieldMember, StandardFieldLink, root_scalar_properties, standard_link_list,
+        supports_characteristic_fields, supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -89,6 +89,7 @@ impl Presenter<'_> {
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
+        self.annotate_root_scalars(id, fields, values);
         self.annotate_own_fields(id, fields, values);
         self.annotate_standard_overrides(id, fields, values);
         if supports_field_links(self.owner) {
@@ -111,6 +112,38 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_root_scalars(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let supported = root_scalar_properties(self.owner);
+        if supported.is_empty() {
+            return;
+        }
+        for &(name, _) in supported {
+            if let Some(index) = unique_index(fields, name) {
+                let field = &fields[index].property;
+                if field.qualifiers.is_empty()
+                    && matches!(&field.value, MetadataValue::Text(raw) if raw.is_empty())
+                {
+                    values[index]["presentation"] = json!({"kind":"empty","caption":self.caption("platform-presentation-unset")});
+                }
+            }
+        }
+        let labels = self.labels;
+        self.project.root_scalar_members(id, fields, |member| {
+            let Some(field) = member.index.and_then(|index| values.get_mut(index)) else {
+                return;
+            };
+            let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
+            if let Some(result) = member_reference(&member, category) {
+                field["presentation"] = result;
+            }
+        });
     }
 
     fn annotate_standard_overrides(

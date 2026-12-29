@@ -65,7 +65,8 @@ pub use forms::FormPreviewError;
 pub use list_members::{
     CharacteristicField, EventSourceMember, FieldLinkList, FieldLinkMember, ListMember,
     MemberIssue, OwnFieldList, OwnFieldMember, StandardFieldLink, is_characteristic_field,
-    standard_link_list, supports_characteristic_fields, supports_field_links,
+    root_scalar_properties, root_scalar_target, standard_link_list, supports_characteristic_fields,
+    supports_field_links,
 };
 pub use object_structure::HtmlCreationLanguage;
 pub use query::{
