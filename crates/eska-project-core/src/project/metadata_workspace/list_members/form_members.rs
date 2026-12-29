@@ -1,10 +1,11 @@
 //! Direct non-local form selectors and exact separately stored form declarations.
-use super::{K, ListMember, MD, MemberIssue, Row, member_parts};
+use super::{
+    K, ListMember, MD, MemberIssue, Row, member_parts, named_members::declared_named_child,
+};
 use crate::project::{
     ProjectType,
     metadata_model::{MetadataValue, ObjectId},
     metadata_parser::PropertiesMode,
-    metadata_rename::same_name,
     metadata_workspace::{FormSelectors, ProjectSession},
 };
 
@@ -43,21 +44,13 @@ impl ProjectSession {
             fail(MemberIssue::Unavailable);
             return;
         };
-        let mut matches = parsed.references.iter().filter(|r| {
-            r.kind == K::Form && &r.owner == root.metadata.id() && same_name(&r.name, name)
-        });
-        let Some(form) = matches.next() else {
-            fail(MemberIssue::Missing);
-            return;
+        let form = match declared_named_child(&parsed, root.metadata.id(), K::Form, name) {
+            Ok(form) => form,
+            Err(issue) => {
+                fail(issue);
+                return;
+            }
         };
-        if matches.next().is_some() || parsed.noncanonical_ids.contains(&form.id) {
-            fail(MemberIssue::Unavailable);
-            return;
-        }
-        if form.name != *name {
-            fail(MemberIssue::Missing);
-            return;
-        }
         let target = match self.member_descriptor(&form.id) {
             Ok(parsed) => parsed,
             Err(issue) => {

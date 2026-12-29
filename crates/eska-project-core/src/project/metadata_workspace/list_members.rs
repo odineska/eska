@@ -10,6 +10,7 @@ mod own_fields;
 mod saved_selectors;
 pub use saved_selectors::{SavedSelector, supports_command_group, supports_picture_reference};
 mod form_members;
+mod named_members;
 mod root_scalars;
 mod task_addressing;
 pub use field_links::{

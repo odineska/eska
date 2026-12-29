@@ -11,7 +11,10 @@ use crate::project::{
 #[must_use]
 pub const fn root_scalar_properties(kind: K) -> &'static [(&'static str, K)] {
     match kind {
-        K::Report => &[("VariantsStorage", K::SettingsStorage)],
+        K::Report => &[
+            ("VariantsStorage", K::SettingsStorage),
+            ("MainDataCompositionSchema", K::Template),
+        ],
         K::Document => &[("Numerator", K::DocumentNumerator)],
         K::BusinessProcess => &[("Task", K::Task)],
         K::ChartOfCharacteristicTypes => &[("CharacteristicExtValues", K::Catalog)],
@@ -76,6 +79,8 @@ impl ProjectSession {
             };
             let allowed = if expected == K::AddressingAttribute {
                 matches!(parts.as_slice(), [(K::Task, task), (K::AddressingAttribute, _)] if *task == owner.name)
+            } else if expected == K::Template {
+                matches!(parts.as_slice(), [(K::Report, report), (K::Template, _)] if *report == owner.name)
             } else {
                 matches!(parts.as_slice(), [(target, _)] if *target == expected)
             };
@@ -117,6 +122,12 @@ impl ProjectSession {
             if field.key.name == "MainAddressingAttribute" && kind == K::Task {
                 let path = inline_path(&parsed, root, &row.parts);
                 row.present(path.as_deref().map_err(|issue| *issue), &mut emit);
+                return false;
+            }
+            // Only the registered descriptor of this report's actual DCS template.
+            // The schema payload is never read or executed by this projection.
+            if field.key.name == "MainDataCompositionSchema" && kind == K::Report {
+                self.report_main_template(&parsed, root, row, &mut emit);
                 return false;
             }
             true

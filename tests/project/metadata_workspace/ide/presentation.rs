@@ -32,6 +32,7 @@ mod picture_reference;
 mod predefined_fill_navigation;
 mod register_records;
 mod registered_documents;
+mod report_main_template;
 mod root_scalar_links;
 mod standard_empty_fill;
 mod standard_field_links;
