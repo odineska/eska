@@ -9,9 +9,10 @@ mod field_links;
 mod own_fields;
 mod root_scalars;
 pub use field_links::{
-    FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,
-    is_choice_enum_candidate, is_empty_fill_candidate, is_empty_fill_reference,
-    is_enum_fill_candidate, is_predefined_fill_candidate, standard_link_list, supports_field_links,
+    ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,
+    is_choice_array_candidate, is_choice_array_enum_candidate, is_choice_enum_candidate,
+    is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
+    is_predefined_fill_candidate, standard_link_list, supports_field_links,
 };
 pub use own_fields::{OwnFieldList, OwnFieldMember};
 pub use root_scalars::{root_scalar_properties, root_scalar_target};

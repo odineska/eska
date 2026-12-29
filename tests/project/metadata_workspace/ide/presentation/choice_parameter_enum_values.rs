@@ -5,7 +5,7 @@ use serde_json::Value;
 const CURRENT: &str = "document:Order/attribute:State";
 const TARGET: &str = "enum:Status/enum-value:Active";
 const RAW: &str = "Enum.Status.EnumValue.Active";
-const ACTIVE: &str = "<EnumValue uuid='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'><Properties><Name>Active</Name><Synonym><v:item><v:lang>ru</v:lang><v:content>Активен</v:content></v:item></Synonym></Properties></EnumValue>";
+pub(super) const ACTIVE: &str = "<EnumValue uuid='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'><Properties><Name>Active</Name><Synonym><v:item><v:lang>ru</v:lang><v:content>Активен</v:content></v:item></Synonym></Properties></EnumValue>";
 fn scalar(name: &str, raw: &str) -> String {
     format!("<a:item name='{name}'><a:value t:type='r:DesignTimeRef'>{raw}</a:value></a:item>")
 }
@@ -19,7 +19,7 @@ fn field(kind: &str, name: &str, props: &str, n: u64) -> String {
         "<{kind} uuid='11111111-1111-4111-8111-{n:012x}'><Properties><Name>{name}</Name>{props}</Properties></{kind}>"
     )
 }
-fn sample(props: &str, values: &str) -> TestDir {
+pub(super) fn sample(props: &str, values: &str) -> TestDir {
     let dir = fixture(
         "",
         "",
@@ -100,7 +100,7 @@ fn scalar_values_match_all_interfaces_and_preserve_array_and_sibling_properties(
                 data(&r, 2)["value"]["fields"][0]["presentation"]["target"],
                 TARGET
             );
-            assert_raw(&data(&c, 2)["value"]["fields"][0]);
+            assert_eq!(data(&c, 2), data(&r, 2));
             assert_eq!(property(&r, "FillValue"), property(&c, "FillValue"));
             assert_eq!(property(&r, "FillValue")["presentation"]["target"], TARGET);
             let reveal = client.ok(

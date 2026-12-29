@@ -63,12 +63,12 @@ pub use editing_values::PropertyValueChoice;
 pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
 pub use list_members::{
-    CharacteristicField, EventSourceMember, FieldLinkList, FieldLinkMember, FieldPropertyMember,
-    ListMember, MemberIssue, OwnFieldList, OwnFieldMember, StandardFieldLink,
-    is_characteristic_field, is_choice_enum_candidate, is_empty_fill_candidate,
-    is_empty_fill_reference, is_enum_fill_candidate, is_predefined_fill_candidate,
-    root_scalar_properties, root_scalar_target, standard_link_list, supports_characteristic_fields,
-    supports_field_links,
+    CharacteristicField, ChoiceValueLocation, EventSourceMember, FieldLinkList, FieldLinkMember,
+    FieldPropertyMember, ListMember, MemberIssue, OwnFieldList, OwnFieldMember, StandardFieldLink,
+    is_characteristic_field, is_choice_array_candidate, is_choice_array_enum_candidate,
+    is_choice_enum_candidate, is_empty_fill_candidate, is_empty_fill_reference,
+    is_enum_fill_candidate, is_predefined_fill_candidate, root_scalar_properties,
+    root_scalar_target, standard_link_list, supports_characteristic_fields, supports_field_links,
 };
 pub use object_structure::HtmlCreationLanguage;
 pub use query::{

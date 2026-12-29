@@ -89,6 +89,10 @@ pub struct ParsedDescriptor {
     /// Identities accepted for browsing that cannot prove an exact Designer reference.
     /// Keep only exceptions, since a configuration can declare thousands of objects.
     pub(crate) noncanonical_ids: BTreeSet<ObjectId>,
+    /// Namespace-resolved `FixedArray` evidence, keyed by owning property byte start and original row.
+    /// Full descriptors only; no per-property storage or public wire change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) choice_fixed_arrays: Vec<(usize, usize)>,
 }
 
 impl ParsedDescriptor {
@@ -239,6 +243,7 @@ fn read_descriptor(
             references: Vec::new(),
             diagnostics: Vec::new(),
             noncanonical_ids: BTreeSet::new(),
+            choice_fixed_arrays: Vec::new(),
         },
         identities: HashSet::new(),
         mode,
@@ -454,9 +459,20 @@ impl Parser {
             properties
                 .children()
                 .filter(Node::is_element)
-                .map(|node| LocatedProperty {
-                    property: values::property(node, &mut self.result.diagnostics),
-                    range: node.range(),
+                .map(|node| {
+                    if matches!(
+                        kind,
+                        MetadataKind::Attribute | MetadataKind::Dimension | MetadataKind::Resource
+                    ) {
+                        values::collect_choice_fixed_arrays(
+                            node,
+                            &mut self.result.choice_fixed_arrays,
+                        );
+                    }
+                    LocatedProperty {
+                        property: values::property(node, &mut self.result.diagnostics),
+                        range: node.range(),
+                    }
                 })
                 .collect()
         });

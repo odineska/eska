@@ -15,9 +15,10 @@ use eska_project_core::project::{
     metadata_parser::LocatedProperty,
     metadata_workspace::{
         FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field,
-        is_choice_enum_candidate, is_empty_fill_candidate, is_enum_fill_candidate,
-        is_predefined_fill_candidate, root_scalar_target, standard_link_list,
-        supports_characteristic_fields, supports_field_links,
+        is_choice_array_candidate, is_choice_array_enum_candidate, is_choice_enum_candidate,
+        is_empty_fill_candidate, is_enum_fill_candidate, is_predefined_fill_candidate,
+        root_scalar_target, standard_link_list, supports_characteristic_fields,
+        supports_field_links,
     },
 };
 use serde_json::{Value, json};
@@ -137,7 +138,7 @@ impl<'a> Presenter<'a> {
         wire: &mut Value,
         declaration: Option<PropertyView>,
     ) {
-        self.annotate_at(field, wire, &mut Vec::new(), declaration, None);
+        self.annotate_at(field, wire, &mut Vec::new(), declaration, None, false);
     }
 
     pub(in crate::ide) fn annotate_virtual_standard(
@@ -152,19 +153,17 @@ impl<'a> Presenter<'a> {
             &mut Vec::new(),
             None,
             standard_link_list(self.owner, name),
+            false,
         );
     }
 
-    /// Keep the original property path to distinguish reused XML names.
-    fn annotate_at<'f>(
-        &mut self,
-        field: &'f MetadataProperty,
-        wire: &mut Value,
-        path: &mut Vec<&'f PropertyKey>,
-        declaration: Option<PropertyView>,
+    fn standard_block_for(
+        &self,
+        field: &MetadataProperty,
+        path: &[&PropertyKey],
         blocked_standard: Option<FieldLinkList>,
-    ) {
-        let blocked_standard = blocked_standard.or_else(|| {
+    ) -> Option<FieldLinkList> {
+        blocked_standard.or_else(|| {
             if field.key.name == "StandardAttribute"
                 && path.iter().any(|key| key.name == "StandardAttributes")
             {
@@ -176,10 +175,43 @@ impl<'a> Presenter<'a> {
             } else {
                 None
             }
-        });
+        })
+    }
+
+    fn choice_array_block_for(
+        &self,
+        field: &MetadataProperty,
+        path: &[&PropertyKey],
+        blocked_choice_array: bool,
+    ) -> bool {
+        blocked_choice_array
+            || (supports_field_links(self.owner)
+                && path.len() == 2
+                && path[0].name == "ChoiceParameters"
+                && path[1].name == "item"
+                && is_choice_array_candidate(field)
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
+    }
+
+    /// Keep the original property path to distinguish reused XML names.
+    fn annotate_at<'f>(
+        &mut self,
+        field: &'f MetadataProperty,
+        wire: &mut Value,
+        path: &mut Vec<&'f PropertyKey>,
+        declaration: Option<PropertyView>,
+        blocked_standard: Option<FieldLinkList>,
+        blocked_choice_array: bool,
+    ) {
+        let blocked_standard = self.standard_block_for(field, path, blocked_standard);
         if blocked_standard.is_some_and(|list| {
             field.key.name == "DataPath" && path.iter().any(|key| key.name == list.property())
         }) {
+            return;
+        }
+        let blocked_choice_array = self.choice_array_block_for(field, path, blocked_choice_array);
+        if blocked_choice_array && path.len() == 3 && is_choice_array_enum_candidate(field) {
             return;
         }
         // A typed child must not bypass selector validation, even under a malformed
@@ -254,7 +286,14 @@ impl<'a> Presenter<'a> {
         {
             path.push(&field.key);
             for (field, child) in fields.iter().zip(children) {
-                self.annotate_at(field, child, path, None, blocked_standard);
+                self.annotate_at(
+                    field,
+                    child,
+                    path,
+                    None,
+                    blocked_standard,
+                    blocked_choice_array,
+                );
             }
             path.pop();
         }

@@ -237,6 +237,7 @@ impl ProjectSession {
                 references: Vec::new(),
                 diagnostics: Vec::new(),
                 noncanonical_ids: std::collections::BTreeSet::new(),
+                choice_fixed_arrays: Vec::new(),
             }));
         };
         self.load_path(owner, path, mode, None, true)
@@ -270,8 +271,15 @@ impl ProjectSession {
         {
             return Err(WorkspaceError::SourceChanged(path));
         }
+        // Old full caches did not retain namespace proof for choice arrays.
+        // Keep summary keys and predefined payload keys intact.
+        let proof_schema = if mode == PropertiesMode::All && !predefined {
+            ":choice-array-1"
+        } else {
+            ""
+        };
         let key = format!(
-            "descriptor:{:?}:{owner}:{mode:?}",
+            "descriptor:{:?}:{owner}:{mode:?}{proof_schema}",
             path.as_os_str().as_encoded_bytes()
         );
         let cached = self

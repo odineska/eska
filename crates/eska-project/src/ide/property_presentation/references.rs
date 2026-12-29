@@ -247,18 +247,24 @@ impl Presenter<'_> {
             |projection| {
                 let (list, member) = match projection {
                     FieldPropertyMember::Link(list, member) => (list, member),
-                    FieldPropertyMember::ChoiceValue(member) => {
+                    FieldPropertyMember::ChoiceValue(location, member) => {
                         let Some((index, _)) = choice_values else {
                             return;
                         };
-                        let Some(row) = member
-                            .index
-                            .and_then(|i| values[index]["value"]["fields"].get_mut(i))
+                        let Some(row) = values[index]["value"]["fields"].get_mut(location.row)
                         else {
                             return;
                         };
                         let Some(value) = row["value"]["fields"].get_mut(0) else {
                             return;
+                        };
+                        let value = if let Some(element) = location.element {
+                            let Some(element) = value["value"]["fields"].get_mut(element) else {
+                                return;
+                            };
+                            element
+                        } else {
+                            value
                         };
                         if let Some(result) =
                             member_reference(&member, labels.caption("platform-kind-enum-value"))

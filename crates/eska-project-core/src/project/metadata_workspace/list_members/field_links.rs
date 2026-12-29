@@ -1,7 +1,10 @@
 //! Read existing field links without changing their writer or runtime semantics.
 mod choice_values;
 mod design_fill;
-pub use choice_values::is_choice_enum_candidate;
+pub use choice_values::{
+    ChoiceValueLocation, is_choice_array_candidate, is_choice_array_enum_candidate,
+    is_choice_enum_candidate,
+};
 mod standard_links;
 pub use design_fill::{
     is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
@@ -18,7 +21,7 @@ use crate::project::{
     designer_source::identity_parts,
     metadata_edit::{choice_fields::standard, choice_links},
     metadata_model::{MetadataProperty, MetadataValue, ObjectId},
-    metadata_parser::{ParsedDescriptor, ParsedObject},
+    metadata_parser::{LocatedProperty, ParsedDescriptor, ParsedObject},
     metadata_rename::{same_name, validate_name},
     metadata_workspace::ProjectSession,
 };
@@ -52,7 +55,7 @@ pub struct FieldLinkMember<'a> {
 pub enum FieldPropertyMember<'a> {
     Link(FieldLinkList, FieldLinkMember<'a>),
     SavedFill(ListMember<'a>),
-    ChoiceValue(ListMember<'a>),
+    ChoiceValue(ChoiceValueLocation, ListMember<'a>),
 }
 
 fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
@@ -74,19 +77,24 @@ fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
         _ => None,
     }
 }
-fn matches_record(current: &ParsedObject, name: &str, fields: &[MetadataProperty]) -> bool {
-    let Some(properties) = current.properties.as_deref() else {
-        return false;
-    };
+fn matched_record<'a>(
+    current: &'a ParsedObject,
+    name: &str,
+    fields: &[MetadataProperty],
+) -> Option<&'a LocatedProperty> {
+    let properties = current.properties.as_deref()?;
     let mut matching = properties
         .iter()
         .filter(|p| p.property.key.namespace.as_deref() == Some(MD) && p.property.key.name == name);
-    let Some(field) = matching.next() else {
-        return false;
-    };
-    matching.next().is_none()
+    let field = matching.next()?;
+    (matching.next().is_none()
         && field.property.qualifiers.is_empty()
-        && matches!(&field.property.value,MetadataValue::Record(rows) if rows==fields)
+        && matches!(&field.property.value, MetadataValue::Record(rows) if rows == fields))
+    .then_some(field)
+}
+
+fn matches_record(current: &ParsedObject, name: &str, fields: &[MetadataProperty]) -> bool {
+    matched_record(current, name, fields).is_some()
 }
 
 fn choice_row(row: &MetadataProperty) -> Option<(&str, &str)> {
@@ -217,7 +225,7 @@ impl ProjectSession {
     ) {
         let fill = fill
             .and_then(|field| design_fill::selection(field).map(|selection| (field, selection)));
-        let values = choice_values::rows(choice_values);
+        let mut values = choice_values::rows(choice_values);
         if self.project().configuration().project_type() != ProjectType::Configuration
             || (fill.is_none()
                 && values.is_empty()
@@ -293,9 +301,23 @@ impl ProjectSession {
                 }
             }
         }
-        if !values.is_empty() && matches_record(object, "ChoiceParameters", choice_values) {
+        if !values.is_empty()
+            && let Some(saved) = matched_record(object, "ChoiceParameters", choice_values)
+        {
+            values.retain(|row| {
+                row.index
+                    .map(ChoiceValueLocation::decode)
+                    .is_some_and(|loc| {
+                        loc.element.is_none()
+                            || parsed
+                                .choice_fixed_arrays
+                                .contains(&(saved.range.start, loc.row))
+                    })
+            });
             self.resolve_rows(id, object.metadata.kind(), &values, &mut |member| {
-                emit(FieldPropertyMember::ChoiceValue(member));
+                if let Some(location) = member.index.map(ChoiceValueLocation::decode) {
+                    emit(FieldPropertyMember::ChoiceValue(location, member));
+                }
             });
         }
     }
