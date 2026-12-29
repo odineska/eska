@@ -99,7 +99,7 @@ fn word_end(input: &str) -> usize {
 }
 
 /// Match the identifier alphabet conservatively; platform name validation is a separate boundary.
-fn identifier_start(character: char) -> bool {
+pub(super) fn identifier_start(character: char) -> bool {
     character == '_' || character.is_alphabetic()
 }
 

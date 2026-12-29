@@ -14,7 +14,9 @@ mod own_fields;
 mod saved_selectors;
 pub use saved_selectors::{SavedSelector, supports_command_group, supports_picture_reference};
 mod form_members;
+mod module_methods;
 mod named_members;
+pub use module_methods::ModuleMethodMember;
 mod root_scalars;
 mod task_addressing;
 pub use field_links::{
@@ -550,6 +552,17 @@ impl ProjectSession {
         if self.list_owner(id).is_none() {
             return false;
         }
+        self.emit_event_source_rows(id, fields, rows, &mut emit);
+        true
+    }
+
+    fn emit_event_source_rows(
+        &mut self,
+        id: &ObjectId,
+        fields: &[MetadataProperty],
+        rows: EventSourceRows<'_>,
+        emit: &mut impl FnMut(EventSourceMember<'_>),
+    ) {
         for (index, kind, family) in rows.families {
             emit(EventSourceMember::Family {
                 index,
@@ -567,7 +580,6 @@ impl ProjectSession {
             };
             emit(EventSourceMember::Named { family, member });
         });
-        true
     }
 
     fn resolve_rows(

@@ -5,7 +5,7 @@ use eska_presentation::localization::LocalizationValue;
 use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey},
     metadata_parser::LocatedProperty,
-    metadata_workspace::EventSourceMember,
+    metadata_workspace::{EventSourceMember, ModuleMethodMember},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -52,24 +52,38 @@ pub(in crate::ide) fn type_category(
 }
 
 impl Presenter<'_> {
-    /// Event sources have their own verified read domain and are visible to CLI/Tools as well.
-    pub(super) fn annotate_event_sources(
+    /// Event source and method selectors share one verified owner and never execute BSL.
+    pub(super) fn annotate_module_methods(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
-        let Some(index) = unique_index(fields, "Source") else {
-            return;
-        };
-        let Some(rows) = plain_record(&fields[index].property) else {
-            return;
-        };
+        let source = unique_index(fields, "Source")
+            .and_then(|index| plain_record(&fields[index].property).map(|rows| (index, rows)));
         let labels = self.labels;
         let mut items = Vec::new();
         let mut categories = BTreeMap::<String, Value>::new();
-        if self.project.event_source_members(id, rows, |source| {
-            let (index, item) = match source {
+        self.project.module_method_members(id, fields, |entry| {
+            let member = match entry {
+                ModuleMethodMember::Method { name, module } => {
+                    if let Some(value) = module.index.and_then(|index| values.get_mut(index))
+                        && let Some(mut result) = super::references::member_reference(&module, labels.caption("platform-presentation-procedure"))
+                    {
+                        result["detail"] = result["caption"].clone();
+                        result["caption"] = json!({"ru-RU":name,"en-US":name});
+                        value["presentation"] = result;
+                    }
+                    return;
+                }
+                ModuleMethodMember::Source { property, member } => {
+                    if source.is_none_or(|(index, _)| index != property) {
+                        return;
+                    }
+                    member
+                }
+            };
+            let (index, item) = match member {
                 EventSourceMember::Family { index, kind, family } => {
                     let role = generated_type(family).and_then(|(_, role)| role)
                         .or_else(|| (family == "RecalculationRecordSet").then_some("record-set"));
@@ -94,10 +108,19 @@ impl Presenter<'_> {
                 }
             };
             if items.is_empty() {
-                items.resize(rows.len(), Value::Null);
+                if let Some((_, rows)) = source {
+                    items.resize(rows.len(), Value::Null);
+                } else { return; }
             }
-            items[index] = item;
-        }) && items.len() == rows.len() && items.iter().all(|item| !item.is_null()) {
+            if let Some(value) = items.get_mut(index) {
+                *value = item;
+            }
+        });
+        if let Some((index, rows)) = source
+            && items.len() == rows.len()
+            && !items.is_empty()
+            && items.iter().all(|item| !item.is_null())
+        {
             values[index]["presentation"] = json!({"kind":"types"});
             values[index]["presentation"]["items"] = Value::Array(items);
         }

@@ -125,8 +125,11 @@ impl Presenter<'_> {
         if self.owner == MetadataKind::Catalog {
             self.annotate_catalog_owners(id, fields, values);
         }
-        if self.owner == MetadataKind::EventSubscription {
-            self.annotate_event_sources(id, fields, values);
+        if matches!(
+            self.owner,
+            MetadataKind::EventSubscription | MetadataKind::ScheduledJob
+        ) {
+            self.annotate_module_methods(id, fields, values);
             return;
         }
         if matches!(

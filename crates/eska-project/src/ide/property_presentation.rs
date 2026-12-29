@@ -249,6 +249,14 @@ impl<'a> Presenter<'a> {
                     || configuration_scalar_properties()
                         .iter()
                         .any(|(name, _)| *name == field.key.name)))
+            || (path.is_empty()
+                && matches!(
+                    (self.owner, field.key.name.as_str()),
+                    (MetadataKind::EventSubscription, "Handler")
+                        | (MetadataKind::ScheduledJob, "MethodName")
+                )
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
             || (supports_picture_reference(self.owner)
                 && path.len() == 1
                 && path[0].name == "Picture"
