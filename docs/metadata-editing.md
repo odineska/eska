@@ -37,6 +37,61 @@ eska metadata apply change.json
 `fields` — закрытый список разрешённых операций. Отсутствующее поле нельзя
 изменить, даже если его значение выглядит как строка или число.
 
+### Ссылки на собственные формы
+
+Для объекта основной конфигурации `eska metadata inspect`, инструмент
+`metadata.inspect` и RPC `metadata/properties` показывают ссылку на его форму
+в `properties[].presentation`. Например, при чтении документа `Sale` со свойством
+`<DefaultObjectForm>Document.Sale.Form.Card</DefaultObjectForm>` инспектор
+может вернуть такое представление.
+
+```json
+{
+  "kind": "reference",
+  "metadataKind": "form",
+  "status": "resolved",
+  "target": "document:Sale/form:Card",
+  "caption": {"ru-RU": "Карточка", "en-US": "Card"},
+  "category": {"ru-RU": "Форма", "en-US": "Form"},
+  "detail": {"ru-RU": "Продажа", "en-US": "Sale"}
+}
+```
+
+`caption` подписывает форму, `detail` — владельца. Для каждого языка инспектор
+берёт синоним, затем другой непустой синоним или точное имя. Для перехода
+используйте `target` в текущем проекте.
+
+Поддержаны `DefaultObjectForm`, `DefaultListForm`, `DefaultChoiceForm`,
+`DefaultFolderForm`, `DefaultFolderChoiceForm`, `DefaultRecordForm` и те же
+шесть имён с префиксом `Auxiliary` вместо `Default`. Также поддержаны
+`DefaultForm`, `DefaultSettingsForm`, `DefaultSaveForm` и `DefaultLoadForm`.
+Для каждого вида владельца действуют только свойства, которые каталог
+платформы относит к его формам.
+
+Для перехода нужны все подтверждения из Designer XML.
+
+1. В `Configuration.xml` есть единственное прямое объявление владельца
+   в `Configuration/ChildObjects`. Вид и имя совпадают с корневым объектом
+   его дескриптора, в примере это `Documents/Sale.xml`.
+2. В `Properties` этого объекта есть единственное прямое свойство с простым
+   текстом без атрибутов. Вид и имя в пути `Вид.Владелец.Form.Имя` совпадают
+   с владельцем с учётом регистра. Имена XML сопоставляются по URI
+   `http://v8.1c.ru/8.3/MDClasses`, префикс может отличаться.
+3. В `ChildObjects` владельца есть единственное объявление `<Form>Card</Form>`.
+   В отдельном дескрипторе `Documents/Sale/Forms/Card.xml` корневой объект
+   имеет вид `Form` и имя `Card`. Совпадения имени файла недостаточно.
+
+При отсутствии объявления формы или её файла статус — `missing`. Если
+дескриптор повреждён, имя не совпадает или объявление неоднозначно, возможен
+статус `unavailable`. Только `resolved` содержит `target`. Повторы свойства,
+чужое пространство имён, неверный тип, вложенная структура и путь к форме
+другого владельца не дают перехода к собственной форме. Общие формы и формы
+журналов документов не входят в эту группу.
+
+Значение `value.text`, квалификаторы и байтовый диапазон `range` сохраняются.
+Представление служит только для чтения. Допустимые изменения по-прежнему
+задаёт `editing.fields` или RPC `metadata/propertyEditing`.
+
 ### Квалификаторы типов при просмотре
 
 В `metadata inspect`, `metadata.inspect` и RPC `metadata/properties` найдите

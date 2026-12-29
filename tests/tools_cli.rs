@@ -164,6 +164,127 @@ mod property_diagnostics;
 mod property_sample;
 mod support;
 
+fn write_owned_form_fixture(dir: &support::TestDir) -> (String, String) {
+    let forms = dir.0.join("src/Documents/Sale/Forms");
+    std::fs::create_dir_all(&forms).unwrap();
+    let md = "http://v8.1c.ru/8.3/MDClasses";
+    let form = format!(
+        r#"<MetaDataObject xmlns="{md}" xmlns:s="http://v8.1c.ru/8.1/data/core">
+      <Form uuid="44444444-4444-4444-8444-444444444444"><Properties><Name>Карточка</Name>
+      <Synonym><s:item><s:lang>ru</s:lang><s:content>Продажа</s:content></s:item></Synonym>
+      </Properties></Form></MetaDataObject>"#
+    );
+    std::fs::write(forms.join("Карточка.xml"), &form).unwrap();
+    std::fs::write(forms.join("Wrong.xml"), &form).unwrap();
+    let main = format!(
+        r#"<m:DefaultObjectForm xmlns:m="{md}">Document.Sale.Form.Карточка</m:DefaultObjectForm>"#
+    );
+    let fields = format!(
+        r#"{main}
+        <AuxiliaryObjectForm>Document.Sale.Form.Карточка</AuxiliaryObjectForm>
+        <DefaultListForm>Document.Sale.Form.Wrong</DefaultListForm>
+        <DefaultChoiceForm>Document.Sale.Form.Absent</DefaultChoiceForm>
+        <DefaultFolderForm>Document.Sale.Form.Карточка</DefaultFolderForm>
+        <AuxiliaryChoiceForm>Document.Sale.Form.Карточка.Other</AuxiliaryChoiceForm>
+        <AuxiliaryListForm/>
+        <DefaultObjectForm xmlns="urn:alien">Document.Sale.Form.Карточка</DefaultObjectForm>"#
+    );
+    let path = dir.0.join("src/Documents/Sale.xml");
+    let xml = std::fs::read_to_string(&path)
+        .unwrap()
+        .replacen("</Properties>", &format!("{fields}</Properties>"), 1)
+        .replace(
+            "<ChildObjects>",
+            "<ChildObjects><Form>Карточка</Form><Form>Wrong</Form>",
+        );
+    let xml = format!("\u{feff}{xml}");
+    std::fs::write(&path, &xml).unwrap();
+    (xml, main)
+}
+
+#[test]
+fn owned_form_references_match_cli_and_tools_and_preserve_the_editor_schema() {
+    let dir = property_sample::fixture();
+    let (xml, main) = write_owned_form_fixture(&dir);
+    let before = property_sample::files(&dir.0);
+    let id = "document:Sale";
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let fields = result["properties"].as_array().unwrap();
+        let property = |key| {
+            fields
+                .iter()
+                .find(|field| field["key"]["name"] == key)
+                .unwrap()
+        };
+        let card = property("DefaultObjectForm");
+        let range: std::ops::Range<usize> = serde_json::from_value(card["range"].clone()).unwrap();
+        assert_eq!(&xml[range], main);
+        assert_eq!(
+            card["value"],
+            json!({"kind":"text","text":"Document.Sale.Form.Карточка"})
+        );
+        assert_eq!(card["qualifiers"], json!([]));
+        assert_eq!(
+            card["presentation"],
+            json!({
+                "kind":"reference","metadataKind":"form","status":"resolved",
+                "target":"document:Sale/form:Карточка",
+                "category":{"ru-RU":"Форма","en-US":"Form"},
+                "caption":{"ru-RU":"Продажа","en-US":"Продажа"},
+                "detail":{"ru-RU":"Sale","en-US":"Sale"}
+            })
+        );
+        assert_eq!(
+            card["presentation"],
+            property("AuxiliaryObjectForm")["presentation"]
+        );
+        for (key, status) in [
+            ("DefaultListForm", "unavailable"),
+            ("DefaultChoiceForm", "missing"),
+        ] {
+            let reference = &property(key)["presentation"];
+            assert_eq!(reference["status"], status);
+            assert!(reference.get("target").is_none());
+        }
+        for key in [
+            "DefaultFolderForm",
+            "AuxiliaryChoiceForm",
+            "AuxiliaryListForm",
+        ] {
+            assert!(property(key).get("presentation").is_none());
+        }
+        assert!(fields.last().unwrap().get("presentation").is_none());
+        let editor = result["editing"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["path"][0]["key"]["name"] == "DefaultObjectForm")
+            .unwrap();
+        assert_eq!(editor["value"], card["value"]["text"]);
+        assert_eq!(editor["schema"]["domain"], "DocumentForm");
+        assert!(editor.get("presentation").is_none());
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
 #[test]
 fn empty_date_fill_caption_matches_cli_and_tools_without_changing_the_editor_value() {
     let dir = property_sample::fixture();

@@ -4,7 +4,11 @@ mod predefined;
 pub(crate) mod values;
 pub(crate) use predefined::parse as parse_predefined;
 
-use std::{collections::HashSet, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+    path::PathBuf,
+};
 
 use roxmltree::{Document, Node, ParsingOptions};
 
@@ -81,6 +85,9 @@ pub struct ParsedDescriptor {
     pub objects: Vec<ParsedObject>,
     pub references: Vec<MetadataReference>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Identities accepted for browsing that cannot prove an exact Designer reference.
+    /// Keep only exceptions, since a configuration can declare thousands of objects.
+    pub(crate) noncanonical_ids: BTreeSet<ObjectId>,
 }
 
 /// A failure is local to this descriptor, not a failed project-wide discovery.
@@ -217,6 +224,7 @@ fn read_descriptor(
             objects: Vec::new(),
             references: Vec::new(),
             diagnostics: Vec::new(),
+            noncanonical_ids: BTreeSet::new(),
         },
         identities: HashSet::new(),
         mode,
@@ -231,7 +239,7 @@ fn read_descriptor(
 /// descendants. Creation reference validation needs the same root checks as a
 /// full descriptor parse, but does not consume child summaries or diagnostics.
 pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, ParseError> {
-    let (metadata, _) =
+    let (metadata, _, _) =
         object_metadata(root_object(document)?, None).map_err(ParseError::Invalid)?;
     Ok(metadata.id().clone())
 }
@@ -254,7 +262,7 @@ fn root_object<'a, 'i>(document: &'a Document<'i>) -> Result<Node<'a, 'i>, Parse
 fn object_metadata<'a, 'i>(
     node: Node<'a, 'i>,
     parent: Option<ObjectId>,
-) -> Result<(MetadataObject, Node<'a, 'i>), Diagnostic> {
+) -> Result<(MetadataObject, Node<'a, 'i>, bool), Diagnostic> {
     let kind = kind(node)?;
     let mut property_nodes = node
         .children()
@@ -266,18 +274,21 @@ fn object_metadata<'a, 'i>(
     let mut names = properties
         .children()
         .filter(|node| node.has_tag_name((MD_NAMESPACE, "Name")));
-    let name = names
+    let name_node = names
         .next()
-        .and_then(simple_text)
         .filter(|_| names.next().is_none())
         .ok_or_else(|| invalid(node))?;
+    let name = simple_text(name_node).ok_or_else(|| invalid(node))?;
+    let canonical = node.tag_name().name() == kind.designer_tag()
+        && name_node.attributes().len() == 0
+        && name == name.trim();
     let uuid = node
         .attribute("uuid")
         .filter(|uuid| !uuid.is_empty())
         .ok_or_else(|| invalid(node))?;
     let metadata = MetadataObject::new(kind, name.trim().to_owned(), uuid.to_owned(), parent)
         .map_err(|_| invalid(node))?;
-    Ok((metadata, properties))
+    Ok((metadata, properties, canonical))
 }
 
 #[cfg(test)]
@@ -329,9 +340,14 @@ impl Parser {
         parent: Option<ObjectId>,
         configuration_collections: Option<&dyn Fn(MetadataKind) -> bool>,
     ) -> Result<ObjectId, Diagnostic> {
-        let (metadata, properties) = object_metadata(node, parent)?;
+        let (metadata, properties, canonical) = object_metadata(node, parent)?;
         let kind = metadata.kind();
         let id = metadata.id().clone();
+        // A configuration child with inline properties is not a declaration
+        // of a separate descriptor, even if a matching file exists on disk.
+        if !canonical || (!self.result.objects.is_empty() && metadata.parent().is_none()) {
+            self.result.noncanonical_ids.insert(id.clone());
+        }
         if !self.identities.insert(id.clone()) {
             return Err(Diagnostic {
                 range: node.range(),
@@ -369,9 +385,17 @@ impl Parser {
             children: Vec::new(),
             properties: all,
         });
-        for child in node
+        let mut groups = node
             .children()
             .filter(|node| node.has_tag_name((MD_NAMESPACE, "ChildObjects")))
+            .peekable();
+        let first = groups.next();
+        if groups.peek().is_some() {
+            self.result.noncanonical_ids.insert(id.clone());
+        }
+        for child in first
+            .into_iter()
+            .chain(groups)
             .flat_map(|node| node.children())
             .filter(Node::is_element)
         {
@@ -391,7 +415,12 @@ impl Parser {
             };
             match result {
                 Ok(child_id) => self.result.objects[index].children.push(child_id),
-                Err(diagnostic) => self.result.diagnostics.push(diagnostic),
+                Err(diagnostic) => {
+                    if let ParseIssue::DuplicateIdentity(id) = &diagnostic.issue {
+                        self.result.noncanonical_ids.insert(id.clone());
+                    }
+                    self.result.diagnostics.push(diagnostic);
+                }
             }
         }
         Ok(id)
@@ -405,23 +434,33 @@ impl Parser {
         parent: Option<&ObjectId>,
     ) -> Result<ObjectId, Diagnostic> {
         let kind = kind(node)?;
-        let name = simple_text(node)
+        let text = simple_text(node)
             .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| invalid(node))?
-            .trim()
-            .to_owned();
-        let id = ObjectId::from_parts(parent, kind.as_str(), &name);
+            .ok_or_else(|| invalid(node))?;
+        let name = text.trim();
+        let id = ObjectId::from_parts(parent, kind.as_str(), name);
         if !self.identities.insert(id.clone()) {
             return Err(Diagnostic {
                 range: node.range(),
                 issue: ParseIssue::DuplicateIdentity(id),
             });
         }
+        if node.tag_name().name() != kind.designer_tag()
+            || node.attributes().len() != 0
+            || text != name
+            || (parent.is_none() && self.result.objects[0].metadata.id() != owner)
+        {
+            self.result.noncanonical_ids.insert(id.clone());
+        }
         self.result.references.push(MetadataReference {
             id: id.clone(),
             owner: owner.clone(),
             kind,
-            name,
+            name: if text.len() == name.len() {
+                text
+            } else {
+                name.to_owned()
+            },
             range: node.range(),
         });
         Ok(id)

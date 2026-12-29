@@ -46,6 +46,8 @@ pub struct ProjectSession {
     /// A root setting belongs to the session even when its descriptor leaves the bounded LRU.
     pub(super) standard_attribute_compatibility: String,
     pub(super) root_xml: super::xml_context::DescriptorContext,
+    /// Root declarations must remain unambiguous after eviction of Configuration.xml.
+    pub(super) noncanonical_root_ids: BTreeSet<ObjectId>,
     /// Only expanded standard groups record their explicitly referenced metadata dependencies.
     pub(super) standard_attribute_dependencies: BTreeMap<ObjectId, BTreeSet<ObjectId>>,
     pub(super) support_rules: super::support::RuleCache,
@@ -123,6 +125,7 @@ impl ProjectSession {
             generation: 0,
             standard_attribute_compatibility: String::new(),
             root_xml: super::xml_context::DescriptorContext::default(),
+            noncanonical_root_ids: BTreeSet::new(),
             standard_attribute_dependencies: BTreeMap::new(),
             support_cache: None,
             support_descriptors: super::support::SupportDescriptors::default(),
@@ -408,7 +411,7 @@ impl ProjectSession {
         self.expand_parsed(id, &parsed)
     }
 
-    fn expand_parsed(
+    pub(super) fn expand_parsed(
         &mut self,
         id: &ObjectId,
         parsed: &ParsedDescriptor,
@@ -487,6 +490,8 @@ impl ProjectSession {
         }
         self.retain_objects(parsed)?;
         if id == self.source.root().id() {
+            self.noncanonical_root_ids
+                .clone_from(&parsed.noncanonical_ids);
             self.root_xml = super::xml_context::DescriptorContext::from_descriptor(
                 parsed,
                 self.project().configuration().project_type(),
