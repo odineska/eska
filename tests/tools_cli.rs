@@ -227,6 +227,109 @@ fn empty_date_fill_caption_matches_cli_and_tools_without_changing_the_editor_val
 }
 
 #[test]
+fn direct_type_constraints_match_cli_and_tools_without_changing_editing_or_source() {
+    let dir = property_sample::fixture();
+    let path = dir.0.join("src/Documents/Sale.xml");
+    let content = "<v8:Type>xs:string</v8:Type><v8:Type>xs:dateTime</v8:Type><v8:Type>xs:decimal</v8:Type>
+        <v8:NumberQualifiers><v8:Digits>12</v8:Digits><v8:FractionDigits>0</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers>
+        <v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>
+        <v8:DateQualifiers><v8:DateFractions>DateTime</v8:DateFractions></v8:DateQualifiers>";
+    let type_xml = format!("<Type>{content}</Type>");
+    let other_xml = format!("<Other>{content}</Other>");
+    let attribute = format!(
+        r#"<Attribute uuid="77777777-7777-4777-8777-777777777778"><Properties>
+        <Name>СмешанныйТип</Name>{type_xml}{other_xml}</Properties></Attribute>"#
+    );
+    let xml = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("</ChildObjects>", &format!("{attribute}</ChildObjects>"));
+    std::fs::write(&path, &xml).unwrap();
+    let before = property_sample::files(&dir.0);
+    let id = "document:Sale/attribute:СмешанныйТип";
+    let expected = [
+        json!({"kind":"string","length":0,"allowedLength":"Variable"}),
+        json!({"kind":"date","dateFractions":"DateTime"}),
+        json!({"kind":"number","digits":12,"fractionDigits":0,"allowedSign":"Any"}),
+    ];
+    let mut previous = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eska"));
+        command
+            .current_dir(&dir.0)
+            .args(["--lang", locale, "metadata", "inspect", "--object", id]);
+        let cli = invoke(&mut command, None, true);
+        let tool = call(
+            &dir.0,
+            &["call", "metadata.inspect", "--lang", locale],
+            Some(&json!({"objectId":id})),
+            true,
+        );
+        let result = &cli["result"];
+        assert_eq!(&tool["result"], result);
+        if let Some(previous) = previous {
+            assert_eq!(&previous, result);
+        }
+        let properties = result["properties"].as_array().unwrap();
+        let property = &properties[1];
+        assert_eq!(property["key"]["name"], "Type");
+        assert_eq!(property["presentation"]["kind"], "types");
+        let items = property["presentation"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), expected.len());
+        for ((item, constraints), (ru, en)) in items.iter().zip(&expected).zip([
+            ("Строка", "String"),
+            ("Дата", "Date"),
+            ("Число", "Number"),
+        ]) {
+            assert_eq!(&item["constraints"], constraints);
+            assert_eq!(item["caption"], json!({"ru-RU":ru,"en-US":en}));
+        }
+        for (item, ru, en) in [
+            (&items[0], "Переменная", "Variable"),
+            (&items[1], "Дата и время", "Date and time"),
+            (&items[2], "Любой", "Any"),
+        ] {
+            assert!(item["detail"]["ru-RU"].as_str().unwrap().contains(ru));
+            assert!(item["detail"]["en-US"].as_str().unwrap().contains(en));
+        }
+        let other = &properties[2];
+        assert_eq!(other["key"]["name"], "Other");
+        assert!(other.get("presentation").is_none());
+        assert_eq!(other["value"], property["value"]);
+        for (property, source) in [(property, &type_xml), (other, &other_xml)] {
+            let range: std::ops::Range<usize> =
+                serde_json::from_value(property["range"].clone()).unwrap();
+            assert_eq!(&xml[range], source);
+        }
+        let fields = result["editing"]["fields"].as_array().unwrap();
+        assert!(
+            fields
+                .iter()
+                .all(|field| field["path"][0]["key"]["name"] != "Other")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field["path"][0]["key"]["name"] == "Type"
+                    && field["schema"]["kind"] == "types")
+        );
+        let members: Vec<_> = fields
+            .iter()
+            .filter(|field| field["schema"]["kind"] == "dataType")
+            .map(|field| field["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(members, ["xs:string", "xs:dateTime", "xs:decimal"]);
+        assert!(
+            fields
+                .iter()
+                .all(|field| field["schema"].get("constraints").is_none()
+                    && field.get("presentation").is_none())
+        );
+        assert_eq!(property_sample::files(&dir.0), before);
+        previous = Some(result.clone());
+    }
+}
+
+#[test]
 fn property_type_and_value_choice_tools_route_exact_paths_and_type_keys_without_writing() {
     let dir = property_sample::fixture();
     let before = property_sample::files(&dir.0);

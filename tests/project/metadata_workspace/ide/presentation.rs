@@ -192,6 +192,109 @@ fn process_empty_date_fill_keeps_the_raw_value_and_distinguishes_nil() {
     }
 }
 
+/// Structured constraints preserve type order and never change the inspected UTF-8 source.
+#[test]
+fn process_type_constraints_preserve_raw_ranges_and_both_locales() {
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let source = directory.0.join("src");
+    fs::write(
+        source.join("Configuration.xml"),
+        descriptor(
+            "Configuration",
+            "Пример",
+            "",
+            "<InformationRegister>Показатели</InformationRegister>",
+        ),
+    )
+    .unwrap();
+    let registers = source.join("InformationRegisters");
+    fs::create_dir_all(&registers).unwrap();
+    let valid = "<Type>
+        <v:Type>s:dateTime</v:Type><v:Type>s:boolean</v:Type><v:Type>s:decimal</v:Type><v:Type>s:string</v:Type>
+        <v:NumberQualifiers><v:Digits>15</v:Digits><v:FractionDigits>2</v:FractionDigits><v:AllowedSign>Nonnegative</v:AllowedSign></v:NumberQualifiers>
+        <v:StringQualifiers><v:Length>40</v:Length><v:AllowedLength>Fixed</v:AllowedLength></v:StringQualifiers>
+        <v:DateQualifiers><v:DateFractions>Time</v:DateFractions></v:DateQualifiers>
+        </Type>";
+    let invalid = valid.replace(">2<", ">16<");
+    let children = format!(
+        r#"<Resource uuid="22222222-2222-4222-8222-222222222222"><Properties>
+        <Name>Значение</Name>{valid}</Properties></Resource>
+        <Resource uuid="33333333-3333-4333-8333-333333333333"><Properties>
+        <Name>Ошибка</Name>{invalid}</Properties></Resource>"#
+    );
+    let xml = format!(
+        "\u{feff}{}",
+        descriptor("InformationRegister", "Показатели", "", &children)
+    );
+    fs::write(registers.join("Показатели.xml"), xml.as_bytes()).unwrap();
+    let before = super::bytes(&directory.0);
+    let mut expected = None;
+    for locale in ["ru-RU", "en-US"] {
+        let mut client = Client::new(locale);
+        client.initialize(locale);
+        let open = client.open(&directory.0);
+        let mut results = Vec::new();
+        for (name, raw) in [("Значение", valid), ("Ошибка", invalid.as_str())] {
+            let result = client.ok(
+                "metadata/properties",
+                context(
+                    &open,
+                    json!({"objectId":format!("information-register:Показатели/resource:{name}")}),
+                ),
+            );
+            let field = property(&result, "Type");
+            let range: std::ops::Range<usize> =
+                serde_json::from_value(field["range"].clone()).unwrap();
+            assert_eq!(&xml[range], raw);
+            assert_eq!(field["value"]["kind"], "record");
+            assert_eq!(field["presentation"]["kind"], "types");
+            let items = field["presentation"]["items"].as_array().unwrap();
+            assert_eq!(items.len(), 4);
+            if name == "Значение" {
+                assert_eq!(
+                    items[0]["constraints"],
+                    json!({"kind":"date","dateFractions":"Time"})
+                );
+                assert!(items[1].get("constraints").is_none());
+                assert_eq!(
+                    items[2]["constraints"],
+                    json!({"kind":"number","digits":15,"fractionDigits":2,"allowedSign":"Nonnegative"})
+                );
+                assert_eq!(
+                    items[3]["constraints"],
+                    json!({"kind":"string","length":40,"allowedLength":"Fixed"})
+                );
+                let fields = field["value"]["fields"].as_array().unwrap();
+                assert_eq!(fields.len(), 7);
+                for (field, raw_type) in
+                    fields
+                        .iter()
+                        .zip(["s:dateTime", "s:boolean", "s:decimal", "s:string"])
+                {
+                    assert_eq!(field["value"]["text"], raw_type);
+                }
+                assert_eq!(fields[4]["key"]["name"], "NumberQualifiers");
+                assert_eq!(fields[5]["key"]["name"], "StringQualifiers");
+                assert_eq!(fields[6]["key"]["name"], "DateQualifiers");
+            } else {
+                assert!(items.iter().all(|item| item.get("constraints").is_none()));
+                assert_eq!(
+                    field["value"]["fields"][4]["value"]["fields"][1]["value"]["text"],
+                    "16"
+                );
+            }
+            results.push(result["properties"].clone());
+        }
+        if let Some(expected) = &expected {
+            assert_eq!(&results, expected);
+        }
+        expected = Some(results);
+        client.finish();
+        assert_eq!(super::bytes(&directory.0), before);
+    }
+}
+
 /// Unsafe guesses and future type qualifiers remain visible through the original structure.
 #[test]
 fn process_unknown_type_shapes_and_foreign_annotations_stay_raw() {

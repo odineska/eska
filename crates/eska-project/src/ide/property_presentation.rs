@@ -8,7 +8,7 @@ mod types;
 pub(super) use references::reference_name;
 pub(super) use types::{qualified_type_caption, type_category};
 
-use super::dto::Labels;
+use super::dto::{Labels, PropertyView};
 use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
@@ -25,10 +25,39 @@ const XS: &str = "http://www.w3.org/2001/XMLSchema";
 const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 
+fn unique_index(properties: &[LocatedProperty], name: &str) -> Option<usize> {
+    let mut matches = properties
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| key_is(&field.property.key, MD, name));
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
+/// Only a single direct declaration can bind primitive qualifiers to this object's type.
+pub(super) fn declared_type_index(
+    owner: MetadataKind,
+    properties: &[LocatedProperty],
+) -> Option<usize> {
+    use MetadataKind as K;
+    match owner {
+        K::Attribute
+        | K::Dimension
+        | K::Resource
+        | K::Constant
+        | K::DefinedType
+        | K::SessionParameter
+        | K::ChartOfCharacteristicTypes
+        | K::CommonAttribute => unique_index(properties, "Type"),
+        _ => None,
+    }
+}
+
 /// A typed empty date is distinct from nil, midnight in a time-only field and user text.
 pub(super) fn empty_date_fill_index(
     owner: MetadataKind,
     properties: &[LocatedProperty],
+    declared: Option<usize>,
 ) -> Option<usize> {
     if !matches!(
         owner,
@@ -36,15 +65,9 @@ pub(super) fn empty_date_fill_index(
     ) {
         return None;
     }
-    let unique = |name| {
-        let mut matches = properties
-            .iter()
-            .enumerate()
-            .filter(|(_, field)| key_is(&field.property.key, MD, name));
-        let (index, field) = matches.next()?;
-        matches.next().is_none().then_some((index, &field.property))
-    };
-    let (index, fill) = unique("FillValue")?;
+    let description = &properties[declared?].property;
+    let index = unique_index(properties, "FillValue")?;
+    let fill = &properties[index].property;
     let MetadataValue::TypedText { text, key } = &fill.value else {
         return None;
     };
@@ -54,7 +77,6 @@ pub(super) fn empty_date_fill_index(
     {
         return None;
     }
-    let (_, description) = unique("Type")?;
     let [primitive, qualifiers] = plain_record(description)? else {
         return None;
     };
@@ -104,8 +126,13 @@ impl<'a> Presenter<'a> {
     }
 
     /// Attach presentation at any depth without replacing raw values or unknown structures.
-    pub(super) fn annotate(&mut self, field: &MetadataProperty, wire: &mut Value) {
-        self.annotate_at(field, wire, &mut Vec::new());
+    pub(super) fn annotate(
+        &mut self,
+        field: &MetadataProperty,
+        wire: &mut Value,
+        declaration: Option<PropertyView>,
+    ) {
+        self.annotate_at(field, wire, &mut Vec::new(), declaration);
     }
 
     /// Keep the original property path to distinguish reused XML names.
@@ -114,11 +141,18 @@ impl<'a> Presenter<'a> {
         field: &'f MetadataProperty,
         wire: &mut Value,
         path: &mut Vec<&'f PropertyKey>,
+        declaration: Option<PropertyView>,
     ) {
+        if matches!(declaration, Some(PropertyView::Inspect)) {
+            if let Some(types) = self.types(field, declaration) {
+                wire["presentation"] = types;
+            }
+            return;
+        }
         if let Some(presentation) = self
             .empty(field)
             .or_else(|| self.reference(field, path))
-            .or_else(|| self.types(field))
+            .or_else(|| self.types(field, declaration))
         {
             wire["presentation"] = presentation;
         }
@@ -127,7 +161,7 @@ impl<'a> Presenter<'a> {
         {
             path.push(&field.key);
             for (field, child) in fields.iter().zip(children) {
-                self.annotate_at(field, child, path);
+                self.annotate_at(field, child, path, None);
             }
             path.pop();
         }

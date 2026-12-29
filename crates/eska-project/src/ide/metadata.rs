@@ -1512,7 +1512,7 @@ fn properties(
             .iter()
             .map(|property| {
                 let mut value = dto::standard_attribute_property(labels, kind, &label, property);
-                presentation.annotate(property, &mut value);
+                presentation.annotate(property, &mut value, None);
                 value
             })
             .collect();
@@ -1527,11 +1527,7 @@ fn properties(
         .object(&id)
         .map_err(|failure| errors::workspace(&failure))?
         .kind;
-    let mut presentation = super::property_presentation::Presenter::new(labels, project, owner);
-    let mut values = dto::properties(labels, owner, &properties);
-    for (property, value) in properties.iter().zip(&mut values) {
-        presentation.annotate(&property.property, value);
-    }
+    let values = dto::properties(labels, project, owner, &properties, dto::PropertyView::Ide);
     let mut result = json!({"properties":values});
     if let Some(picture) = project
         .picture_preview(&id)
