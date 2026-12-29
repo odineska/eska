@@ -7,6 +7,7 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod based_on;
 mod common_attribute_content;
 mod common_command_group;
 mod event_subscription_source;

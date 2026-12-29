@@ -203,6 +203,8 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
         (K::FunctionalOption, "Object", MetadataValue::Text(raw), []) => Some(raw),
         (
             K::Document
+            | K::Catalog
+            | K::BusinessProcess
             | K::DocumentJournal
             | K::Sequence
             | K::FunctionalOptionsParameter
@@ -270,7 +272,12 @@ fn registered_documents(root: &ParsedObject) -> Option<HashSet<&str>> {
     Some(registered)
 }
 
-fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -> Vec<Row<'a>> {
+fn rows<'a>(
+    owner: K,
+    fields: &'a [MetadataProperty],
+    scalar: Option<&'a str>,
+    based_on: bool,
+) -> Vec<Row<'a>> {
     let mut unique = HashMap::new();
     for (index, field) in fields.iter().enumerate() {
         let Some(raw) = member_text(owner, field) else {
@@ -279,31 +286,40 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
         let Some(parts) = member_parts(raw) else {
             continue;
         };
-        let supported = match owner {
-            K::Document => references::accepts("BasicRegister", &parts),
-            K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
-            K::Column => references::accepts("DocumentAttribute", &parts),
-            K::CommonAttribute => {
-                matches!(parts.as_slice(), [(kind, _)] if kind.collection_folder().is_some())
-            }
-            K::Subsystem => {
-                matches!(parts.as_slice(), [(kind, _)] if kind.collection_folder().is_some())
-                    || parts.iter().all(|(kind, _)| *kind == K::Subsystem)
-            }
-            K::FunctionalOption => option_member(&parts),
-            K::FilterCriterion => match parts.as_slice() {
-                [(root, _), (K::Attribute, _)] => {
-                    ConfiguratorSchema::collections(*root).contains(&K::Attribute)
+        let supported = if based_on {
+            // BasedOn lists only explicit inputs to the current object, not the inverse.
+            matches!(
+                (owner, parts.as_slice()),
+                (K::Document | K::Catalog, [(K::Document | K::Catalog, _)])
+                    | (K::BusinessProcess, [(K::Catalog | K::Task, _)])
+            )
+        } else {
+            match owner {
+                K::Document => references::accepts("BasicRegister", &parts),
+                K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
+                K::Column => references::accepts("DocumentAttribute", &parts),
+                K::CommonAttribute => {
+                    matches!(parts.as_slice(), [(kind, _)] if kind.collection_folder().is_some())
                 }
-                [(root, _), (K::TabularSection, _), (K::Attribute, _)] => {
-                    ConfiguratorSchema::collections(*root).contains(&K::TabularSection)
+                K::Subsystem => {
+                    matches!(parts.as_slice(), [(kind, _)] if kind.collection_folder().is_some())
+                        || parts.iter().all(|(kind, _)| *kind == K::Subsystem)
+                }
+                K::FunctionalOption => option_member(&parts),
+                K::FilterCriterion => match parts.as_slice() {
+                    [(root, _), (K::Attribute, _)] => {
+                        ConfiguratorSchema::collections(*root).contains(&K::Attribute)
+                    }
+                    [(root, _), (K::TabularSection, _), (K::Attribute, _)] => {
+                        ConfiguratorSchema::collections(*root).contains(&K::TabularSection)
+                    }
+                    _ => false,
+                },
+                K::FunctionalOptionsParameter => {
+                    references::accepts("FunctionalOptionParameterUse", &parts)
                 }
                 _ => false,
-            },
-            K::FunctionalOptionsParameter => {
-                references::accepts("FunctionalOptionParameterUse", &parts)
             }
-            _ => false,
         };
         if !supported {
             continue;
@@ -432,6 +448,27 @@ impl ProjectSession {
         id: &ObjectId,
         fields: &[MetadataProperty],
         scalar: Option<&str>,
+        emit: impl FnMut(ListMember<'_>),
+    ) {
+        self.list_members_for(id, fields, scalar, false, emit);
+    }
+
+    /// Verified inputs to an observed `BasedOn` owner; never traverse the inverse or fill fields.
+    pub fn based_on_members(
+        &mut self,
+        id: &ObjectId,
+        fields: &[MetadataProperty],
+        emit: impl FnMut(ListMember<'_>),
+    ) {
+        self.list_members_for(id, fields, None, true, emit);
+    }
+
+    fn list_members_for(
+        &mut self,
+        id: &ObjectId,
+        fields: &[MetadataProperty],
+        scalar: Option<&str>,
+        based_on: bool,
         mut emit: impl FnMut(ListMember<'_>),
     ) {
         if self.project().configuration().project_type() != ProjectType::Configuration {
@@ -441,13 +478,13 @@ impl ProjectSession {
             return;
         };
         let kind = owner.kind;
-        let limit = if kind == K::Subsystem {
+        let limit = if !based_on && kind == K::Subsystem {
             MAX_SUBSYSTEM_MEMBERS
         } else {
             MAX_MEMBERS
         };
         let fields = if fields.len() > limit { &[] } else { fields };
-        let mut rows = rows(kind, fields, scalar);
+        let mut rows = rows(kind, fields, scalar, based_on);
         if rows.is_empty() {
             return;
         }
@@ -817,10 +854,10 @@ mod tests {
             "InformationRegister.Settings.Resource.Active",
             "InformationRegister.Settings.Attribute.Active",
         ] {
-            let candidates = rows(K::FunctionalOption, &[], Some(raw));
+            let candidates = rows(K::FunctionalOption, &[], Some(raw), false);
             assert_eq!(candidates.len(), 1, "{raw}");
             assert_eq!(candidates[0].index, None);
-            assert!(rows(K::Document, &[], Some(raw)).is_empty());
+            assert!(rows(K::Document, &[], Some(raw), false).is_empty());
         }
         for raw in [
             "Catalog.Settings",
@@ -833,7 +870,7 @@ mod tests {
             "Constant..Enabled",
         ] {
             assert!(
-                rows(K::FunctionalOption, &[], Some(raw)).is_empty(),
+                rows(K::FunctionalOption, &[], Some(raw), false).is_empty(),
                 "{raw}"
             );
         }

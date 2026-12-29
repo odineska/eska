@@ -89,27 +89,51 @@ impl Presenter<'_> {
             self.annotate_event_sources(id, fields, values);
             return;
         }
-        let name = match self.owner {
-            MetadataKind::FunctionalOption
-            | MetadataKind::FilterCriterion
-            | MetadataKind::CommonAttribute
-            | MetadataKind::Subsystem => Some("Content"),
-            MetadataKind::FunctionalOptionsParameter => Some("Use"),
-            MetadataKind::Document => Some("RegisterRecords"),
-            MetadataKind::DocumentJournal => Some("RegisteredDocuments"),
-            MetadataKind::Column => Some("References"),
-            MetadataKind::Sequence => Some("Documents"),
-            MetadataKind::CommonCommand => None,
-            _ => return,
+        if matches!(
+            self.owner,
+            MetadataKind::Document | MetadataKind::Catalog | MetadataKind::BusinessProcess
+        ) {
+            self.annotate_members_for(id, fields, values, true);
+        }
+        self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_members_for(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+        based_on: bool,
+    ) {
+        let name = if based_on {
+            Some("BasedOn")
+        } else {
+            match self.owner {
+                MetadataKind::FunctionalOption
+                | MetadataKind::FilterCriterion
+                | MetadataKind::CommonAttribute
+                | MetadataKind::Subsystem => Some("Content"),
+                MetadataKind::FunctionalOptionsParameter => Some("Use"),
+                MetadataKind::Document => Some("RegisterRecords"),
+                MetadataKind::DocumentJournal => Some("RegisteredDocuments"),
+                MetadataKind::Column => Some("References"),
+                MetadataKind::Sequence => Some("Documents"),
+                MetadataKind::CommonCommand => None,
+                _ => return,
+            }
         };
         let list = name.and_then(|name| unique_index(fields, name));
         let rows = list
             .and_then(|i| plain_record(&fields[i].property))
             .unwrap_or_default();
-        let scalar = match self.owner {
-            MetadataKind::FunctionalOption => unique_index(fields, "Location"),
-            MetadataKind::CommonCommand => unique_index(fields, "Group"),
-            _ => None,
+        let scalar = if based_on {
+            None
+        } else {
+            match self.owner {
+                MetadataKind::FunctionalOption => unique_index(fields, "Location"),
+                MetadataKind::CommonCommand => unique_index(fields, "Group"),
+                _ => None,
+            }
         };
         let raw = scalar.and_then(|i| {
             let field = &fields[i].property;
@@ -130,7 +154,7 @@ impl Presenter<'_> {
         let unset = common_attribute.then(
             || json!({"kind":"empty", "caption":labels.caption("platform-presentation-unset")}),
         );
-        self.project.list_members(id, rows, raw, |member| {
+        let emit = |member: ListMember<'_>| {
             let field = match member.index {
                 Some(index) => list.and_then(|i| values[i]["value"]["fields"].get_mut(index)),
                 None => scalar.map(|i| &mut values[i]),
@@ -157,7 +181,12 @@ impl Presenter<'_> {
             if let Some(result) = member_reference(&member, category) {
                 field["presentation"] = result;
             }
-        });
+        };
+        if based_on {
+            self.project.based_on_members(id, rows, emit);
+        } else {
+            self.project.list_members(id, rows, raw, emit);
+        }
     }
 
     fn reference_label(&self, kind: MetadataKind, name: &str) -> Value {
