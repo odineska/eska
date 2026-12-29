@@ -10,7 +10,7 @@ use eska_project_core::project::{
     },
     metadata_parser::{Diagnostic, LocatedProperty, ParseIssue},
     metadata_workspace::{
-        ObjectSummary,
+        ObjectSummary, ProjectSession,
         search::{IndexProgress, IndexState, MatchRank, SearchHit},
     },
 };
@@ -175,13 +175,36 @@ pub fn diagnostic(value: &Diagnostic) -> Value {
     json!({"code":code,"range":{"start":value.range.start,"end":value.range.end},"details":details})
 }
 
+#[derive(Clone, Copy)]
+pub enum PropertyView {
+    Inspect,
+    Ide,
+}
+
 /// Only the full sheet can disambiguate a filling value using its sibling type declaration.
-pub fn properties(labels: &Labels, owner: MetadataKind, fields: &[LocatedProperty]) -> Vec<Value> {
+pub fn properties(
+    labels: &Labels,
+    project: &mut ProjectSession,
+    owner: MetadataKind,
+    fields: &[LocatedProperty],
+    view: PropertyView,
+) -> Vec<Value> {
+    use super::property_presentation::{Presenter, declared_type_index, empty_date_fill_index};
+    let mut presenter = Presenter::new(labels, project, owner);
+    let declared = declared_type_index(owner, fields);
     let mut values: Vec<_> = fields
         .iter()
-        .map(|field| property(labels, owner, field))
+        .enumerate()
+        .map(|(index, field)| {
+            let mut value = property(labels, owner, field);
+            let is_declaration = declared == Some(index);
+            if is_declaration || matches!(view, PropertyView::Ide) {
+                presenter.annotate(&field.property, &mut value, is_declaration.then_some(view));
+            }
+            value
+        })
         .collect();
-    if let Some(index) = super::property_presentation::empty_date_fill_index(owner, fields) {
+    if let Some(index) = empty_date_fill_index(owner, fields, declared) {
         values[index]["value"]["caption"] = labels.caption("platform-presentation-empty-date");
     }
     values

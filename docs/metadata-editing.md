@@ -37,6 +37,54 @@ eska metadata apply change.json
 `fields` — закрытый список разрешённых операций. Отсутствующее поле нельзя
 изменить, даже если его значение выглядит как строка или число.
 
+### Квалификаторы типов при просмотре
+
+В `metadata inspect`, `metadata.inspect` и RPC `metadata/properties` найдите
+свойство `Type` в массиве `properties`. Если у него есть `presentation.kind="types"`,
+ограничения строки, числа и даты можно прочитать из `presentation.items[].constraints`
+без разбора локализованного `detail`. Элементы идут в порядке объявлений типов.
+Группа квалификаторов относится к своему типу независимо от её позиции среди
+других групп.
+
+| Тип | Группа Designer XML | Пример `constraints` |
+| --- | --- | --- |
+| Строка | `v8:StringQualifiers` | `{"kind":"string","length":40,"allowedLength":"Fixed"}` |
+| Число | `v8:NumberQualifiers` | `{"kind":"number","digits":15,"fractionDigits":2,"allowedSign":"Nonnegative"}` |
+| Дата | `v8:DateQualifiers` | `{"kind":"date","dateFractions":"Time"}` |
+
+Например, в таком фрагменте Designer XML 2.20 у первого элемента будет
+`dateFractions: "Time"`, у второго — длина числа 15 и точность 2.
+
+```xml
+<Type>
+  <v8:Type>xs:dateTime</v8:Type>
+  <v8:Type>xs:decimal</v8:Type>
+  <v8:NumberQualifiers>
+    <v8:Digits>15</v8:Digits>
+    <v8:FractionDigits>2</v8:FractionDigits>
+    <v8:AllowedSign>Nonnegative</v8:AllowedSign>
+  </v8:NumberQualifiers>
+  <v8:DateQualifiers><v8:DateFractions>Time</v8:DateFractions></v8:DateQualifiers>
+</Type>
+```
+
+Инспектор учитывает единственное прямое свойство `Type` у реквизита, измерения,
+ресурса, константы, определяемого типа, параметра сеанса, плана видов
+характеристик и общего реквизита. Имена сопоставляются по URI пространств имён.
+Допустимая длина строки бывает `Variable` или `Fixed`, допустимый знак числа —
+`Any` или `Nonnegative`, состав даты — `Date`, `Time` или `DateTime`.
+Нулевая длина строки передаётся как `0`. Длина числа лежит в диапазоне 1–38,
+точность — от нуля до длины числа.
+
+Объявления `v8:Type` и `v8:TypeSet` должны предшествовать группам. Для типа
+без группы инспектор не подставляет значения по умолчанию. Если записанная
+группа неполна, неизвестна, повторяется или неоднозначно связана с типом,
+всё описание остаётся без `constraints`. В CLI и Tools свойство получает
+`presentation` только при наличии распознанных квалификаторов. В RPC остаются
+доступны и прежние подписи типов. Исходные `value.fields`, диапазон XML
+и доступные действия в `editing.fields` сохраняются. Для проверки возможности
+записи используйте только схему редактирования.
+
 ### Пустая дата в значении заполнения
 
 Для реквизита, измерения или ресурса `metadata inspect`, `metadata.inspect`

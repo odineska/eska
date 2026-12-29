@@ -319,9 +319,11 @@ fn empty_date_fill_requires_an_unambiguous_date_field() {
         );
         let parsed = parse(&xml, None, PropertiesMode::All).unwrap();
         let field = &parsed.objects[1];
+        let properties = field.properties.as_ref().unwrap();
         super::property_presentation::empty_date_fill_index(
             field.metadata.kind(),
-            field.properties.as_ref().unwrap(),
+            properties,
+            super::property_presentation::declared_type_index(field.metadata.kind(), properties),
         )
     };
     let valid = format!("{date}{fill}");
