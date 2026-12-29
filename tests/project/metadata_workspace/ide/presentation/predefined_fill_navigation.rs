@@ -3,7 +3,7 @@ use super::input_by_string::{fixture, write};
 use super::{Client, TestDir, assert_raw, context, inspect, json, property, read_sheet};
 use std::fs;
 const CURRENT: &str = "catalog:Companies/attribute:State";
-fn item(name: &str, n: u64, children: &str) -> String {
+pub(super) fn item(name: &str, n: u64, children: &str) -> String {
     format!(
         "<Item id='aaaaaaaa-aaaa-4aaa-8aaa-{n:012x}'><Name>{name}</Name><Description>Название {name}</Description>{children}</Item>"
     )
@@ -13,7 +13,7 @@ fn payload(dir: &TestDir, relative: &str, body: &str) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p,format!("<PredefinedData xmlns='http://v8.1c.ru/8.3/xcf/predef' version='2.20'>{body}</PredefinedData>")).unwrap();
 }
-fn sample(
+pub(super) fn sample(
     fill: &str,
     catalog_items: &str,
     account_items: &str,

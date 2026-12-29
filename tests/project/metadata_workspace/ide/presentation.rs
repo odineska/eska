@@ -13,6 +13,7 @@ mod characteristic_fields;
 mod choice_array_enum_values;
 mod choice_field_navigation;
 mod choice_parameter_enum_values;
+mod choice_predefined_empty;
 mod common_attribute_content;
 mod common_command_group;
 mod data_lock_fields;

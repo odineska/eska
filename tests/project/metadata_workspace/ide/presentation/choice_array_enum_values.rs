@@ -69,7 +69,7 @@ fn exact_aliased_array_preserves_order_duplicates_and_other_values() {
                 );
             }
             assert_eq!(data(&r, 0, 1)["presentation"]["kind"], "empty");
-            assert_raw(data(&c, 0, 1));
+            assert_eq!(data(&c, 0, 1), data(&r, 0, 1));
             assert_raw(data(&r, 0, 4));
             assert_eq!(data(&r, 0, 4), data(&c, 0, 4));
             assert_eq!(

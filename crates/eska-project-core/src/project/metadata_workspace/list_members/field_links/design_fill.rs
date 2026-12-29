@@ -5,10 +5,11 @@ use super::{
 use crate::project::{
     designer_source::identity_parts,
     metadata_model::{MetadataProperty, MetadataValue, ObjectId},
-    metadata_parser::{ParsedObject, PropertiesMode},
+    metadata_parser::{ParsedDescriptor, ParsedObject, PropertiesMode},
     metadata_rename::{same_name, validate_name},
     metadata_workspace::{ProjectSession, WorkspaceError},
 };
+use std::sync::Arc;
 
 pub(super) fn typed_design_raw(field: &MetadataProperty) -> Option<&str> {
     match &field.value {
@@ -68,7 +69,11 @@ fn empty_kind(tag: &str) -> bool {
 /// Only the observed saved empty-reference families; other references keep their own paths.
 #[must_use]
 pub fn is_empty_fill_candidate(field: &MetadataProperty) -> bool {
-    typed_raw(field).is_some_and(|raw| {
+    field.key.name == "FillValue" && is_empty_design_candidate(field)
+}
+
+pub(super) fn is_empty_design_candidate(field: &MetadataProperty) -> bool {
+    typed_design_raw(field).is_some_and(|raw| {
         let mut tokens = raw.trim().split('.');
         tokens.next().is_some_and(empty_kind) && tokens.nth(1) == Some("EmptyRef")
     })
@@ -81,6 +86,10 @@ pub fn is_empty_fill_reference(field: &MetadataProperty) -> bool {
     let Some(raw) = strict_raw(field) else {
         return false;
     };
+    is_empty_design_reference(raw)
+}
+
+pub(super) fn is_empty_design_reference(raw: &str) -> bool {
     let mut tokens = raw.split('.');
     let (Some(tag), Some(name), Some("EmptyRef"), None) =
         (tokens.next(), tokens.next(), tokens.next(), tokens.next())
@@ -102,7 +111,11 @@ fn predefined_kind(tag: &str) -> Option<K> {
 /// Recognize observed named literals independently of the field's current type.
 #[must_use]
 pub fn is_predefined_fill_candidate(field: &MetadataProperty) -> bool {
-    typed_raw(field).is_some_and(|raw| {
+    field.key.name == "FillValue" && is_predefined_design_candidate(field)
+}
+
+pub(super) fn is_predefined_design_candidate(field: &MetadataProperty) -> bool {
+    typed_design_raw(field).is_some_and(|raw| {
         let mut tokens = raw.trim().split('.');
         let (Some(tag), Some(_), Some(item), None) =
             (tokens.next(), tokens.next(), tokens.next(), tokens.next())
@@ -129,6 +142,10 @@ pub(super) fn selection(field: &MetadataProperty) -> Option<Selection<'_>> {
         return matches!(parts.as_slice(), [(K::Enum, _), (K::EnumValue, _)])
             .then_some(Selection::Enum(parts));
     }
+    predefined_selection(raw)
+}
+
+pub(super) fn predefined_selection(raw: &str) -> Option<Selection<'_>> {
     let mut tokens = raw.split('.');
     let (Some(tag), Some(name), Some(value), None) =
         (tokens.next(), tokens.next(), tokens.next(), tokens.next())
@@ -166,82 +183,72 @@ impl ProjectSession {
         value: &str,
         mut emit: impl FnMut(ListMember<'_>),
     ) {
-        let mut failure = |issue| {
-            emit(ListMember {
-                index: None,
-                kind: K::PredefinedItem,
-                name: value,
-                path: Err(issue),
-            });
+        self.resolve_predefined_values(kind, name, std::iter::once(((), value)), |(), member| {
+            emit(member);
+        });
+    }
+
+    /// Read and verify the owning descriptor and its predefined payload only once
+    /// per group in the current request; never retain a proof across requests.
+    pub(super) fn resolve_predefined_values<'a, I: Copy>(
+        &mut self,
+        kind: K,
+        name: &str,
+        values: impl IntoIterator<Item = (I, &'a str)>,
+        mut emit: impl FnMut(I, ListMember<'_>),
+    ) {
+        let mut values = values.into_iter().peekable();
+        let Some((_, probe_name)) = values.peek() else {
+            return;
         };
+        let verified = self.predefined_payload(kind, name, probe_name);
+        for (index, value) in values {
+            match &verified {
+                Ok((descriptor, parsed)) => present_predefined(
+                    kind,
+                    name,
+                    value,
+                    &descriptor.objects[0],
+                    parsed,
+                    |member| emit(index, member),
+                ),
+                Err(issue) => emit(
+                    index,
+                    ListMember {
+                        index: None,
+                        kind: K::PredefinedItem,
+                        name: value,
+                        path: Err(*issue),
+                    },
+                ),
+            }
+        }
+    }
+
+    fn predefined_payload(
+        &mut self,
+        kind: K,
+        name: &str,
+        probe_name: &str,
+    ) -> Result<(Arc<ParsedDescriptor>, Arc<ParsedDescriptor>), MemberIssue> {
         let declarations = self.root_declarations(kind, [name]);
         let declared = declarations
             .get(name)
-            .ok_or(MemberIssue::Missing)
-            .and_then(|id| id.as_ref().ok_or(MemberIssue::Unavailable));
-        let descriptor = match declared.and_then(|id| self.member_descriptor(id)) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                failure(error);
-                return;
-            }
-        };
-        let Some(owner) = descriptor.objects.first() else {
-            failure(MemberIssue::Unavailable);
-            return;
-        };
+            .ok_or(MemberIssue::Missing)?
+            .as_ref()
+            .ok_or(MemberIssue::Unavailable)?;
+        let descriptor = self.member_descriptor(declared)?;
+        let owner = descriptor.objects.first().ok_or(MemberIssue::Unavailable)?;
         let owner_id = owner.metadata.id();
         // A probe ID identifies the physical payload even for a nested item.
-        let probe = ObjectId::from_parts(Some(owner_id), K::PredefinedItem.as_str(), value);
+        let probe = ObjectId::from_parts(Some(owner_id), K::PredefinedItem.as_str(), probe_name);
         let parsed = if let Some(parsed) = self.cached_descriptor_summary(&probe) {
             self.verify_source(&probe).map(|()| parsed)
         } else {
             self.load_predefined(owner_id, PropertiesMode::Summary)
-        };
-        let parsed = match parsed {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                failure(issue(&error));
-                return;
-            }
-        };
-        let mut matching = parsed.objects.iter().filter(|object| {
-            object.metadata.kind() == K::PredefinedItem && same_name(object.metadata.name(), value)
-        });
-        let Some(item) = matching.next() else {
-            failure(MemberIssue::Missing);
-            return;
-        };
-        if matching.next().is_some() {
-            failure(MemberIssue::Unavailable);
-            return;
         }
-        if item.metadata.name() != value {
-            failure(MemberIssue::Missing);
-            return;
-        }
-        let valid = identity_parts(item.metadata.id()).is_ok_and(|identity| {
-            let [first, rest @ ..] = identity.as_slice() else {
-                return false;
-            };
-            first.kind == kind
-                && first.name == name
-                && !rest.is_empty()
-                && rest
-                    .iter()
-                    .all(|part| part.kind == K::PredefinedItem && validate_name(&part.name).is_ok())
-        });
-        if !valid || parsed.noncanonical_ids.contains(item.metadata.id()) {
-            failure(MemberIssue::Unavailable);
-            return;
-        }
-        // The prior presentation names only the owning catalog/plan, even for nested values.
-        emit(ListMember {
-            index: None,
-            kind: K::PredefinedItem,
-            name: value,
-            path: Ok(&[owner, item]),
-        });
+        .map_err(|error| issue(&error))?;
+        Ok((descriptor, parsed))
     }
 
     pub(super) fn resolve_enum_fill(
@@ -273,4 +280,59 @@ impl ProjectSession {
             path: path.as_deref().map_err(|issue| *issue),
         });
     }
+}
+
+fn present_predefined(
+    kind: K,
+    name: &str,
+    value: &str,
+    owner: &ParsedObject,
+    parsed: &ParsedDescriptor,
+    mut emit: impl FnMut(ListMember<'_>),
+) {
+    let mut failure = |issue| {
+        emit(ListMember {
+            index: None,
+            kind: K::PredefinedItem,
+            name: value,
+            path: Err(issue),
+        });
+    };
+    let mut matching = parsed.objects.iter().filter(|object| {
+        object.metadata.kind() == K::PredefinedItem && same_name(object.metadata.name(), value)
+    });
+    let Some(item) = matching.next() else {
+        failure(MemberIssue::Missing);
+        return;
+    };
+    if matching.next().is_some() {
+        failure(MemberIssue::Unavailable);
+        return;
+    }
+    if item.metadata.name() != value {
+        failure(MemberIssue::Missing);
+        return;
+    }
+    let valid = identity_parts(item.metadata.id()).is_ok_and(|identity| {
+        let [first, rest @ ..] = identity.as_slice() else {
+            return false;
+        };
+        first.kind == kind
+            && first.name == name
+            && !rest.is_empty()
+            && rest
+                .iter()
+                .all(|part| part.kind == K::PredefinedItem && validate_name(&part.name).is_ok())
+    });
+    if !valid || parsed.noncanonical_ids.contains(item.metadata.id()) {
+        failure(MemberIssue::Unavailable);
+        return;
+    }
+    // The prior presentation names only the owning catalog/plan, even for nested values.
+    emit(ListMember {
+        index: None,
+        kind: K::PredefinedItem,
+        name: value,
+        path: Ok(&[owner, item]),
+    });
 }

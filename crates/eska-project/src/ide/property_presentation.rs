@@ -15,7 +15,7 @@ use eska_project_core::project::{
     metadata_parser::LocatedProperty,
     metadata_workspace::{
         FieldLinkList, OwnFieldList, ProjectSession, is_characteristic_field,
-        is_choice_array_candidate, is_choice_array_enum_candidate, is_choice_enum_candidate,
+        is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
         is_empty_fill_candidate, is_enum_fill_candidate, is_predefined_fill_candidate,
         root_scalar_target, standard_link_list, supports_characteristic_fields,
         supports_field_links,
@@ -211,7 +211,7 @@ impl<'a> Presenter<'a> {
             return;
         }
         let blocked_choice_array = self.choice_array_block_for(field, path, blocked_choice_array);
-        if blocked_choice_array && path.len() == 3 && is_choice_array_enum_candidate(field) {
+        if blocked_choice_array && path.len() == 3 && is_choice_array_value_candidate(field) {
             return;
         }
         // A typed child must not bypass selector validation, even under a malformed
@@ -227,7 +227,7 @@ impl<'a> Presenter<'a> {
                 && path.len() == 2
                 && path[0].name == "ChoiceParameters"
                 && path[1].name == "item"
-                && is_choice_enum_candidate(field)
+                && is_choice_value_candidate(field)
                 && self.project.project().configuration().project_type()
                     == eska_project_core::project::ProjectType::Configuration)
             || (path.is_empty() && root_scalar_target(self.owner, &field.key.name).is_some())

@@ -8,8 +8,8 @@ use eska_project_core::project::{
     },
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
-        FieldLinkList, FieldLinkMember, FieldPropertyMember, FormSelectors, ListMember,
-        MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, StandardFieldLink,
+        ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, FormSelectors,
+        ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember, StandardFieldLink,
         is_empty_fill_reference, is_enum_fill_candidate, is_predefined_fill_candidate,
         root_scalar_properties, standard_link_list, supports_characteristic_fields,
         supports_field_links,
@@ -248,42 +248,27 @@ impl Presenter<'_> {
                 let (list, member) = match projection {
                     FieldPropertyMember::Link(list, member) => (list, member),
                     FieldPropertyMember::ChoiceValue(location, member) => {
-                        let Some((index, _)) = choice_values else {
-                            return;
-                        };
-                        let Some(row) = values[index]["value"]["fields"].get_mut(location.row)
-                        else {
-                            return;
-                        };
-                        let Some(value) = row["value"]["fields"].get_mut(0) else {
-                            return;
-                        };
-                        let value = if let Some(element) = location.element {
-                            let Some(element) = value["value"]["fields"].get_mut(element) else {
-                                return;
-                            };
-                            element
-                        } else {
-                            value
-                        };
-                        if let Some(result) =
-                            member_reference(&member, labels.caption("platform-kind-enum-value"))
+                        if let Some((index, _)) = choice_values
+                            && let Some(value) = choice_value_at(&mut values[index], location)
+                            && let Some(result) = saved_reference(labels, &member)
                         {
                             value["presentation"] = result;
                         }
                         return;
                     }
+                    FieldPropertyMember::ChoiceEmpty(location) => {
+                        if let Some((index, _)) = choice_values
+                            && let Some(value) = choice_value_at(&mut values[index], location)
+                        {
+                            value["presentation"] = json!({"kind":"empty", "caption":labels.caption("platform-presentation-empty-reference")});
+                        }
+                        return;
+                    }
                     FieldPropertyMember::SavedFill(member) => {
-                        if let Some((index, _)) = fill {
-                            let key = match member.kind {
-                                MetadataKind::EnumValue => "platform-kind-enum-value",
-                                MetadataKind::PredefinedItem => "platform-kind-predefined-item",
-                                _ => return,
-                            };
-                            let category = labels.caption(key);
-                            if let Some(result) = member_reference(&member, category) {
-                                values[index]["presentation"] = result;
-                            }
+                        if let Some((index, _)) = fill
+                            && let Some(result) = saved_reference(labels, &member)
+                        {
+                            values[index]["presentation"] = result;
                         }
                         return;
                     }
@@ -669,4 +654,23 @@ fn apply_field_link(
         );
     }
     data["presentation"] = result;
+}
+
+fn choice_value_at(property: &mut Value, location: ChoiceValueLocation) -> Option<&mut Value> {
+    let row = property["value"]["fields"].get_mut(location.row)?;
+    let value = row["value"]["fields"].get_mut(0)?;
+    if let Some(element) = location.element {
+        value["value"]["fields"].get_mut(element)
+    } else {
+        Some(value)
+    }
+}
+
+fn saved_reference(labels: &super::Labels, member: &ListMember<'_>) -> Option<Value> {
+    let key = match member.kind {
+        MetadataKind::EnumValue => "platform-kind-enum-value",
+        MetadataKind::PredefinedItem => "platform-kind-predefined-item",
+        _ => return None,
+    };
+    member_reference(member, labels.caption(key))
 }

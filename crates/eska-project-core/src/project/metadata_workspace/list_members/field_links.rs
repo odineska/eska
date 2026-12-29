@@ -2,8 +2,8 @@
 mod choice_values;
 mod design_fill;
 pub use choice_values::{
-    ChoiceValueLocation, is_choice_array_candidate, is_choice_array_enum_candidate,
-    is_choice_enum_candidate,
+    ChoiceValueLocation, is_choice_array_candidate, is_choice_array_value_candidate,
+    is_choice_value_candidate,
 };
 mod standard_links;
 pub use design_fill::{
@@ -56,6 +56,7 @@ pub enum FieldPropertyMember<'a> {
     Link(FieldLinkList, FieldLinkMember<'a>),
     SavedFill(ListMember<'a>),
     ChoiceValue(ChoiceValueLocation, ListMember<'a>),
+    ChoiceEmpty(ChoiceValueLocation),
 }
 
 fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
@@ -304,21 +305,51 @@ impl ProjectSession {
         if !values.is_empty()
             && let Some(saved) = matched_record(object, "ChoiceParameters", choice_values)
         {
-            values.retain(|row| {
-                row.index
-                    .map(ChoiceValueLocation::decode)
-                    .is_some_and(|loc| {
-                        loc.element.is_none()
-                            || parsed
-                                .choice_fixed_arrays
-                                .contains(&(saved.range.start, loc.row))
-                    })
+            values.retain(|loc| {
+                loc.element.is_none()
+                    || parsed
+                        .choice_fixed_arrays
+                        .contains(&(saved.range.start, loc.row))
             });
-            self.resolve_rows(id, object.metadata.kind(), &values, &mut |member| {
-                if let Some(location) = member.index.map(ChoiceValueLocation::decode) {
-                    emit(FieldPropertyMember::ChoiceValue(location, member));
+            self.resolve_choice_values(id, object.metadata.kind(), values, &mut emit);
+        }
+    }
+
+    fn resolve_choice_values(
+        &mut self,
+        id: &ObjectId,
+        kind: K,
+        mut values: choice_values::Choices<'_>,
+        emit: &mut impl FnMut(FieldPropertyMember<'_>),
+    ) {
+        self.resolve_rows(id, kind, &values.enums, &mut |member| {
+            if let Some(location) = member.index.map(ChoiceValueLocation::decode) {
+                emit(FieldPropertyMember::ChoiceValue(location, member));
+            }
+        });
+        // Group by exact owner so a multi-value array needs one fresh payload read.
+        values
+            .others
+            .sort_unstable_by_key(|(_, other)| other.owner());
+        for group in values
+            .others
+            .chunk_by(|(_, a), (_, b)| a.owner() == b.owner())
+        {
+            if let Some((kind, name)) = group[0].1.owner() {
+                self.resolve_predefined_values(
+                    kind,
+                    name,
+                    group.iter().filter_map(|(location, other)| match other {
+                        choice_values::Other::Predefined { value, .. } => Some((*location, *value)),
+                        choice_values::Other::Empty => None,
+                    }),
+                    |location, member| emit(FieldPropertyMember::ChoiceValue(location, member)),
+                );
+            } else {
+                for &(location, _) in group {
+                    emit(FieldPropertyMember::ChoiceEmpty(location));
                 }
-            });
+            }
         }
     }
 
