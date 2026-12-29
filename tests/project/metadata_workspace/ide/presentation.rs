@@ -8,6 +8,7 @@ use std::{
 };
 
 mod common_command_group;
+mod filter_criterion_content;
 mod functional_option_location;
 mod functional_option_parameter_use;
 mod register_records;

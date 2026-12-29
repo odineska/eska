@@ -86,7 +86,7 @@ impl Presenter<'_> {
         values: &mut [Value],
     ) {
         let name = match self.owner {
-            MetadataKind::FunctionalOption => Some("Content"),
+            MetadataKind::FunctionalOption | MetadataKind::FilterCriterion => Some("Content"),
             MetadataKind::FunctionalOptionsParameter => Some("Use"),
             MetadataKind::Document => Some("RegisterRecords"),
             MetadataKind::DocumentJournal => Some("RegisteredDocuments"),

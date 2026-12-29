@@ -149,7 +149,11 @@ impl<'a> Presenter<'a> {
             && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))
             || (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)
             || matches!(field.key.name.as_str(), "RegisteredDocuments" | "Documents")
-            || (field.key.name == "Content" && self.owner == MetadataKind::FunctionalOption)
+            || (field.key.name == "Content"
+                && matches!(
+                    self.owner,
+                    MetadataKind::FunctionalOption | MetadataKind::FilterCriterion
+                ))
             || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
             || (field.key.name == "Group" && self.owner == MetadataKind::CommonCommand)
         {

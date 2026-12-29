@@ -145,7 +145,11 @@ fn member_text(owner: K, field: &MetadataProperty) -> Option<&str> {
     ) {
         (K::FunctionalOption, "Object", MetadataValue::Text(raw), []) => Some(raw),
         (
-            K::Document | K::DocumentJournal | K::Sequence | K::FunctionalOptionsParameter,
+            K::Document
+            | K::DocumentJournal
+            | K::Sequence
+            | K::FunctionalOptionsParameter
+            | K::FilterCriterion,
             "Item",
             MetadataValue::TypedText { text, key },
             [(attr, value)],
@@ -187,6 +191,15 @@ fn rows<'a>(owner: K, fields: &'a [MetadataProperty], scalar: Option<&'a str>) -
             K::Document => references::accepts("BasicRegister", &parts),
             K::DocumentJournal | K::Sequence => references::accepts("Document", &parts),
             K::FunctionalOption => option_member(&parts),
+            K::FilterCriterion => match parts.as_slice() {
+                [(root, _), (K::Attribute, _)] => {
+                    ConfiguratorSchema::collections(*root).contains(&K::Attribute)
+                }
+                [(root, _), (K::TabularSection, _), (K::Attribute, _)] => {
+                    ConfiguratorSchema::collections(*root).contains(&K::TabularSection)
+                }
+                _ => false,
+            },
             K::FunctionalOptionsParameter => {
                 references::accepts("FunctionalOptionParameterUse", &parts)
             }
