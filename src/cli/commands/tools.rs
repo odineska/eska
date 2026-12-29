@@ -222,12 +222,18 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.inspect",
-        description: "Read properties, per-field change discovery and requestSchemas of an object. Use the exact objectId returned by metadata.list. Stop if editing.fields[].discovery is unavailable; do not infer change kinds from editor kinds.",
+        description: "Read properties, per-field change discovery and requestSchemas of an object. Set omitChildren:true to omit the children member without enumerating it; page child objects separately with metadata.list. Use the exact objectId returned by metadata.list. Stop if editing.fields[].discovery is unavailable; do not infer change kinds from editor kinds.",
         effect: "read",
         argv: &["metadata", "inspect"],
         fields: &[
             text("project", "project", false),
             text("objectId", "object", true),
+            Field {
+                key: "omitChildren",
+                flag: Some("omit-children"),
+                input: Input::Flag,
+                required: false,
+            },
         ],
         input_schema_from: None,
         discovery_from: Some(PROPERTY_DISCOVERY),

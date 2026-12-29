@@ -67,7 +67,7 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CreateSchema(CreationSchemaArgs),
     #[command(disable_help_flag = true)]
-    Inspect(InspectArgs),
+    Inspect(PropertyInspectArgs),
     #[command(disable_help_flag = true)]
     XdtoTypes(InspectArgs),
     #[command(disable_help_flag = true)]
@@ -358,6 +358,15 @@ pub enum MetadataCommand {
     PredefinedMoveApply(InputArgs),
 }
 
+/// The general property sheet can omit child enumeration independently of editing discovery.
+#[derive(Debug, Args)]
+pub struct PropertyInspectArgs {
+    #[command(flatten)]
+    pub base: InspectArgs,
+    #[arg(long)]
+    pub omit_children: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct InspectArgs {
     #[arg(long)]
@@ -535,6 +544,7 @@ fn argument_help(locale: &Localizer, name: &str, arg: &clap::Arg) -> String {
         }
         "object" if name.starts_with("role-") => "metadata-role-object-help",
         "object" if name == "inspect" => "metadata-inspect-object-help",
+        "omit_children" if name == "inspect" => "metadata-inspect-omit-children-help",
         "object" => "metadata-object-help",
         "role" if name.starts_with("role-") => "metadata-role-help",
         "restrictions" => "metadata-role-restrictions-help",

@@ -1059,6 +1059,7 @@ metadata-apply-about = Apply the original request from metadata check with the s
 metadata-object-help = Exact object ID from metadata list
 metadata-input-help = JSON request file or - for stdin
 metadata-inspect-object-help = Object ID from metadata list. Defaults to the root object
+metadata-inspect-omit-children-help = Do not enumerate child objects; use metadata list to page through them
 metadata-types-input-help = JSON file or - for stdin. Use schemaVersion, objectId and the path from inspect
 metadata-choices-input-help = JSON file or - for stdin. Supply schemaVersion, objectId and path, plus key for a typed value
 metadata-change-input-help = JSON file or - for stdin. See inspect → result.editing.requestSchemas.change

@@ -1059,6 +1059,7 @@ metadata-apply-about = Применить исходный запрос из met
 metadata-object-help = Точный ID объекта из metadata list
 metadata-input-help = Файл запроса JSON или - для stdin
 metadata-inspect-object-help = ID из metadata list. По умолчанию выбран корневой объект
+metadata-inspect-omit-children-help = Не перечислять дочерние объекты; используйте постраничный metadata list
 metadata-types-input-help = Файл JSON или - для stdin. Укажите schemaVersion, objectId и путь path из inspect
 metadata-choices-input-help = Файл JSON или - для stdin. К полям schemaVersion, objectId и path добавьте key для типизированного значения
 metadata-change-input-help = Файл JSON или - для stdin. Схема запроса в inspect → result.editing.requestSchemas.change

@@ -156,6 +156,8 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     assert_eq!(invalid_limit["error"]["kind"], "invalid_field");
 }
 
+#[path = "tools_cli/inspect_projection.rs"]
+mod inspect_projection;
 #[path = "tools_cli/property_diagnostics.rs"]
 mod property_diagnostics;
 #[path = "fixtures/property-discovery/mod.rs"]

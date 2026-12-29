@@ -128,14 +128,14 @@ impl MetadataHandler<'_> {
         let labels = dto::Labels::new().map_err(|_| failure("localization_failed"))?;
         match &self.args.command {
             MetadataCommand::Inspect(args) => {
-                let id = args.object.as_ref().map_or_else(
+                let id = args.base.object.as_ref().map_or_else(
                     || match project.root() {
                         NodeId::Object(id) => Ok(id.clone()),
                         _ => Err(failure("unknown_object")),
                     },
                     |id| serde_json::from_value(json!(id)).map_err(|_| failure("invalid_request")),
                 )?;
-                inspect(&labels, project, &id)
+                inspect(&labels, project, &id, args.omit_children)
             }
             MetadataCommand::Types(args) | MetadataCommand::Choices(args) => {
                 let input = read_input(
@@ -1743,6 +1743,7 @@ fn inspect(
     labels: &dto::Labels,
     project: &mut ProjectSession,
     id: &ObjectId,
+    omit_children: bool,
 ) -> Result<Value, Value> {
     reveal(project, id)?;
     let summary = project
@@ -1752,20 +1753,25 @@ fn inspect(
     let properties = project
         .properties(id)
         .map_err(|error| editing::failure(error.into()))?;
-    let mut children = Vec::new();
-    let mut collections = vec![NodeId::Object(id.clone())];
-    while let Some(collection) = collections.pop() {
-        let nodes = project
-            .children(&collection, TreeOptions::default())
-            .map_err(|error| editing::failure(error.into()))?;
-        for node in nodes {
-            if matches!(node.id, NodeId::Collection { .. }) {
-                collections.push(node.id.clone());
-            } else {
-                children.push(labels.node(node));
+    let children = if omit_children {
+        None
+    } else {
+        let mut children = Vec::new();
+        let mut collections = vec![NodeId::Object(id.clone())];
+        while let Some(collection) = collections.pop() {
+            let nodes = project
+                .children(&collection, TreeOptions::default())
+                .map_err(|error| editing::failure(error.into()))?;
+            for node in nodes {
+                if matches!(node.id, NodeId::Collection { .. }) {
+                    collections.push(node.id.clone());
+                } else {
+                    children.push(labels.node(node));
+                }
             }
         }
-    }
+        Some(children)
+    };
     // Move the sheet and editor into the response without copying every list row.
     let mut result = json!({});
     result["object"] = dto::object(&summary);
@@ -1778,7 +1784,9 @@ fn inspect(
         dto::PropertyView::Inspect,
     ));
     result["editing"] = editing::describe(labels, project, id, true)?;
-    result["children"] = Value::Array(children);
+    if let Some(children) = children {
+        result["children"] = Value::Array(children);
+    }
     Ok(result)
 }
 

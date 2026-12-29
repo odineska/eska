@@ -65,7 +65,10 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 1. Выберите корень через `--project-dir`, участника workspace для метаданных — полем `project`.
    В `metadata.list` берите `result.objects[].id.objectId`. Если `result.nextAfter`
    задан, передайте его в `after` для следующей страницы. Для вложенных объектов задайте `parent`.
-2. Для `metadata.inspect` передайте `objectId`. Соберите запрос по
+2. Для `metadata.inspect` передайте `objectId`. При `omitChildren:true` ответ не
+   содержит `children`; свойства и схема редактирования остаются полными.
+   Это полезно для больших конфигураций; дочерние объекты просматривайте через
+   постраничный `metadata.list`. Соберите запрос по
    [описанию поля](metadata-editing.md#как-собрать-запрос-из-discovery) в
    `result.editing.fields[].discovery` и `result.editing.requestSchemas`.
    Для создания проверьте `allowedKinds` в `metadata.object_schema`. Используйте

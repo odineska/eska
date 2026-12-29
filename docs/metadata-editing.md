@@ -19,6 +19,7 @@
 
 ```bash
 eska metadata inspect --format json
+eska metadata inspect --omit-children --format json
 eska metadata inspect --object 'catalog:Товары/attribute:Артикул'
 eska metadata types types.json
 eska metadata choices reference.json
@@ -36,6 +37,15 @@ eska metadata apply change.json
 В новом процессе CLI история пуста; последовательная история принадлежит IDE session.
 `fields` — закрытый список разрешённых операций. Отсутствующее поле нельзя
 изменить, даже если его значение выглядит как строка или число.
+
+Для больших объектов, особенно корня конфигурации, используйте
+`eska metadata inspect --omit-children` или передайте
+`{"objectId":"configuration:Demo","omitChildren":true}` в `eska tools call metadata.inspect`.
+Ответ сохраняет `object`, `properties`, весь `editing` и точные снимки для preview/apply,
+но ключ `children` отсутствует (это не пустой список). Дочерние объекты
+не перечисляются; для них используйте `metadata.list` с `parent`, `limit` и `after`.
+Без параметра или при `omitChildren:false` полный ответ остаётся прежним.
+Лимит вывода Tools не увеличивается.
 
 ### Движения документа
 
