@@ -8,8 +8,7 @@ use eska_project_core::project::{
     },
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
-        FormSelectors, InputByStringMember, ListMember, MemberIssue, ObjectSummary,
-        supports_input_by_string,
+        FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList, OwnFieldMember,
     },
 };
 use serde_json::{Value, json};
@@ -88,9 +87,7 @@ impl Presenter<'_> {
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
-        if supports_input_by_string(self.owner) {
-            self.annotate_input_by_string(id, fields, values);
-        }
+        self.annotate_own_fields(id, fields, values);
         if self.owner == MetadataKind::EventSubscription {
             self.annotate_event_sources(id, fields, values);
             return;
@@ -104,23 +101,46 @@ impl Presenter<'_> {
         self.annotate_members_for(id, fields, values, false);
     }
 
-    fn annotate_input_by_string(
+    fn annotate_own_fields(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
-        let Some(index) = unique_index(fields, "InputByString") else {
-            return;
+        let locate = |list: OwnFieldList| {
+            if !list.supports(self.owner) {
+                return None;
+            }
+            let index = unique_index(fields, list.property())?;
+            let rows = plain_record(&fields[index].property)?;
+            (!rows.is_empty()).then_some((index, rows))
         };
-        let Some(rows) = plain_record(&fields[index].property) else {
+        let input = locate(OwnFieldList::InputByString);
+        let lock = locate(OwnFieldList::DataLockFields);
+        if input.is_none() && lock.is_none() {
             return;
-        };
+        }
+        let lists = [
+            (
+                OwnFieldList::InputByString,
+                input.map_or(&[][..], |(_, rows)| rows),
+            ),
+            (
+                OwnFieldList::DataLockFields,
+                lock.map_or(&[][..], |(_, rows)| rows),
+            ),
+        ];
         let labels = self.labels;
-        self.project.input_by_string_members(id, rows, |item| {
+        self.project.own_field_members(id, &lists, |list, item| {
+            let Some((index, _)) = (match list {
+                OwnFieldList::InputByString => input,
+                OwnFieldList::DataLockFields => lock,
+            }) else {
+                return;
+            };
             let (member, standard) = match item {
-                InputByStringMember::Attribute(member) => (member, None),
-                InputByStringMember::Standard { name, owner } => (owner, Some(name)),
+                OwnFieldMember::Attribute(member) => (member, None),
+                OwnFieldMember::Standard { name, owner } => (owner, Some(name)),
             };
             let Some(row) = member
                 .index

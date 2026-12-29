@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::fs;
 const OWNER: &str = "catalog:Companies";
 const FILE: &str = "src/Catalogs/Companies.xml";
-const ATTRIBUTE: &str = "<Attribute uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>TaxId</Name><Synonym><v:item><v:lang>ru</v:lang><v:content>ИНН</v:content></v:item><v:item><v:lang>en</v:lang><v:content>Tax ID</v:content></v:item></Synonym></Properties></Attribute>";
+pub(super) const ATTRIBUTE: &str = "<Attribute uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>TaxId</Name><Synonym><v:item><v:lang>ru</v:lang><v:content>ИНН</v:content></v:item><v:item><v:lang>en</v:lang><v:content>Tax ID</v:content></v:item></Synonym></Properties></Attribute>";
 fn field(raw: &str) -> String {
     format!("<r:Field>{raw}</r:Field>")
 }
@@ -16,7 +16,7 @@ fn list(rows: &[&str]) -> String {
         rows.iter().map(|r| field(r)).collect::<String>()
     )
 }
-fn fixture(properties: &str, children: &str, declarations: &str) -> TestDir {
+pub(super) fn fixture(properties: &str, children: &str, declarations: &str) -> TestDir {
     let dir = TestDir::new();
     fs::write(
         dir.0.join("eska.toml"),
@@ -44,7 +44,14 @@ fn fixture(properties: &str, children: &str, declarations: &str) -> TestDir {
     );
     dir
 }
-fn write(dir: &TestDir, file: &str, kind: &str, name: &str, properties: &str, children: &str) {
+pub(super) fn write(
+    dir: &TestDir,
+    file: &str,
+    kind: &str,
+    name: &str,
+    properties: &str,
+    children: &str,
+) {
     let path = dir.0.join(file);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(

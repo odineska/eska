@@ -10,6 +10,7 @@ use std::{
 mod based_on;
 mod common_attribute_content;
 mod common_command_group;
+mod data_lock_fields;
 mod event_subscription_source;
 mod filter_criterion_content;
 mod functional_option_location;

@@ -1,7 +1,7 @@
 //! Read Designer list members without expanding the referenced branches.
 
-mod input_by_string;
-pub use input_by_string::{InputByStringMember, supports_input_by_string};
+mod own_fields;
+pub use own_fields::{OwnFieldList, OwnFieldMember};
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
