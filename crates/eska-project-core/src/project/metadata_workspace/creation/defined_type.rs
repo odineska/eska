@@ -17,7 +17,7 @@ use crate::project::{
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
         CreationReference, CreationTypeChoice, DateFractions, MD, MixedReferenceCombination,
-        NumberQualifiers, SameFamilyReferenceCombination, XS,
+        NumberQualifiers, ReferenceStringCombination, SameFamilyReferenceCombination, XS,
     },
     metadata_edit::{snapshot, snapshot_digest, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -496,6 +496,21 @@ impl DefinedTypeProfile {
         }
     }
 
+    const fn reference_string_combination(self) -> Option<ReferenceStringCombination> {
+        let (max_length, default_length) = match self {
+            Self::IndependentRegisterDirectField222(CreationKind::Dimension) => (255, 50),
+            Self::IndependentRegisterDirectField222(CreationKind::Attribute)
+            | Self::IndependentRegisterResource222(true) => (1024, 100),
+            _ => return None,
+        };
+        Some(ReferenceStringCombination {
+            kinds: [MetadataKind::Catalog, MetadataKind::Enum],
+            min_length: 1,
+            max_length,
+            default_length,
+        })
+    }
+
     fn supports_reference_combination(
         self,
         mut kinds: impl Iterator<Item = Option<MetadataKind>>,
@@ -588,6 +603,7 @@ impl DefinedTypeProfile {
                 })
             })
             .collect();
+        capabilities.reference_string_combination = self.reference_string_combination();
         if let Some(max_members) = self.mixed_reference_limit() {
             capabilities
                 .mixed_reference_combinations
@@ -959,6 +975,38 @@ impl ProjectSession {
         Ok(choice)
     }
 
+    fn supports_reference_string(
+        &self,
+        request: &CreateRequest,
+        profile: DefinedTypeProfile,
+    ) -> bool {
+        let Some(combination) = profile.reference_string_combination() else {
+            return false;
+        };
+        let ([
+            CreateType::Reference { object },
+            CreateType::String {
+                length,
+                fixed: false,
+            },
+        ]
+        | [
+            CreateType::String {
+                length,
+                fixed: false,
+            },
+            CreateType::Reference { object },
+        ]) = request.types.as_slice()
+        else {
+            return false;
+        };
+        (combination.min_length..=combination.max_length).contains(length)
+            && self
+                .objects
+                .get(object)
+                .is_some_and(|item| item.parent.is_none() && combination.kinds.contains(&item.kind))
+    }
+
     fn validate_direct_register_creation(
         &self,
         request: &CreateRequest,
@@ -983,7 +1031,9 @@ impl ProjectSession {
             request.types.as_slice(),
             [value] if profile.is_some_and(|profile| profile.supports_register_primitive(value))
         );
-        if !direct_reference && !direct_primitive {
+        let reference_string =
+            profile.is_some_and(|profile| self.supports_reference_string(request, profile));
+        if !direct_reference && !direct_primitive && !reference_string {
             let reason = match (profile, request.types.as_slice()) {
                 (Some(profile), [CreateType::Number { .. }])
                     if !profile.number_choices().is_empty()

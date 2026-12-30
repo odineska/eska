@@ -115,6 +115,9 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
                 json!({"ru-RU":"Справочники и документы","en-US":"Catalogs and documents"});
         }
     }
+    if let Some(pair) = result.get_mut("referenceStringCombination") {
+        pair["caption"] = json!({"ru-RU":"Ссылка и строка","en-US":"Reference and string"});
+    }
     result["dateFractions"] = json!(
         value
             .date_fractions
@@ -214,6 +217,9 @@ fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &Crea
 }
 
 fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) {
+    if minor < super::REFERENCE_STRING_MINOR {
+        caps.reference_string_combination = None;
+    }
     if minor < super::MIXED_REFERENCE_MINOR {
         caps.mixed_reference_combinations.clear();
     }
@@ -236,7 +242,18 @@ fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
         && request.owner.as_str().starts_with("information-register:")
         && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("catalog:")))
         && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("document:")));
+    let reference_string = minor < super::REFERENCE_STRING_MINOR
+        && request.owner.as_str().starts_with("information-register:")
+        && request.types.iter().any(|value| {
+            matches!(value, CreateType::Reference { object }
+            if object.as_str().starts_with("catalog:") || object.as_str().starts_with("enum:"))
+        })
+        && request
+            .types
+            .iter()
+            .any(|value| matches!(value, CreateType::String { .. }));
     if !mixed
+        && !reference_string
         && request
             .types
             .iter()

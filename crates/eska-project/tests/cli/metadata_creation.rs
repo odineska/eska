@@ -9821,6 +9821,193 @@ fn assert_independent_reference_limits(caps: &Value) {
 }
 
 #[test]
+fn xml_222_independent_nonperiodical_reference_with_bounded_string() {
+    let (root, owner) = independent_composite_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    for kind in ["dimension", "attribute", "resource"] {
+        let max = if kind == "dimension" { 255 } else { 1024 };
+        let schema = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let caps = &schema["result"]["capabilities"];
+        let pair = &caps["referenceStringCombination"];
+        assert_eq!(pair["kinds"], json!(["Catalog", "Enum"]));
+        assert_eq!(pair["minLength"], 1);
+        assert_eq!(pair["maxLength"], max);
+        assert_independent_reference_limits(caps);
+        for (id, middle) in [
+            ("catalog:Goods", if kind == "attribute" { 100 } else { 36 }),
+            ("enum:Status", if kind == "attribute" { 10 } else { 100 }),
+        ] {
+            check_reference_string_types(
+                &root,
+                &owner,
+                &before,
+                &schema,
+                kind,
+                id,
+                [1, middle, max],
+            );
+        }
+        reject_reference_string_shapes(&root, &owner, &before, &schema, kind, max);
+    }
+}
+
+fn check_reference_string_types(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    schema: &Value,
+    kind: &str,
+    id: &str,
+    lengths: [u32; 3],
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let reference = json!({"kind":"reference","object":id});
+    for length in lengths {
+        let string = json!({"kind":"string","length":length,"fixed":false});
+        let types = if length == 1 {
+            json!([string, reference])
+        } else {
+            json!([reference, string])
+        };
+        let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"PairString","types":types}});
+        let plan = json_output(root, "en", &preview, Some(&request), true);
+        assert_eq!(plan["result"]["prepared"]["request"]["types"], types);
+        let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap();
+        assert_eq!(snapshots.len(), 1);
+        assert!(snapshots.contains_key(id));
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        let marker = if id.starts_with("catalog:") {
+            "cfg:CatalogRef.Goods"
+        } else {
+            "cfg:EnumRef.Status"
+        };
+        let reference_pos = fragment.find(marker).unwrap();
+        let string_pos = fragment.find("xs:string").unwrap();
+        assert_eq!(string_pos < reference_pos, length == 1);
+        assert!(fragment.contains(&format!("<v8:Length>{length}</v8:Length>")));
+        assert!(fragment.contains("<v8:AllowedLength>Variable</v8:AllowedLength>"));
+        assert!(
+            fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                && fragment.contains("<Indexing>DontIndex</Indexing>")
+                && !fragment.contains("TypeSet")
+        );
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+        if length == 1 {
+            let target = root.0.join(if id.starts_with("catalog:") {
+                "src/Catalogs/Goods.xml"
+            } else {
+                "src/Enums/Status.xml"
+            });
+            let original = fs::read_to_string(&target).unwrap();
+            fs::write(&target, format!("{original}<!-- stale -->")).unwrap();
+            json_output(root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(owner).unwrap(), before);
+            fs::write(target, original).unwrap();
+        }
+        json_output(root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(owner).unwrap().contains(fragment));
+        fs::write(owner, before).unwrap();
+    }
+}
+
+fn reject_reference_string_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    schema: &Value,
+    kind: &str,
+    max: u32,
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    let string = |length, fixed| json!({"kind":"string","length":length,"fixed":fixed});
+    let mut request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"PairString","types":[]}});
+    for invalid in [
+        json!([reference("catalog:Goods"), string(0, false)]),
+        json!([reference("enum:Status"), string(max + 1, false)]),
+        json!([reference("catalog:Goods"), string(1, true)]),
+        json!([reference("document:Sale"), string(1, false)]),
+        json!([
+            reference("catalog:Goods"),
+            reference("catalog:Member00"),
+            string(1, false)
+        ]),
+        json!([
+            reference("catalog:Goods"),
+            string(1, false),
+            json!({"kind":"boolean"})
+        ]),
+    ] {
+        request["request"]["types"] = invalid;
+        json_output(root, "en", &preview, Some(&request), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    request["request"]["types"] = json!([reference("catalog:Goods"), string(1, false)]);
+    for changed in [
+        before.replace(">Nonperiodical<", ">Month<"),
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(">Independent<", ">RecorderSubordinate<"),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["capabilities"]
+                .get("referenceStringCombination")
+                .is_none()
+        );
+        request["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&request), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
+}
+
+#[test]
 fn xml_222_independent_nonperiodical_mixed_catalog_document_two_to_five() {
     let (root, owner) = independent_composite_fixture_222();
     let before = fs::read_to_string(&owner).unwrap();

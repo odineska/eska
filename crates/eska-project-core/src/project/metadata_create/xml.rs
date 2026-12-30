@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use super::{
     CreateRequest, CreateType, CreationError, CreationKind, CreationReference, PreparedCreate,
-    schema::MD,
+    schema::{MD, XS},
 };
 use crate::project::{
     metadata_edit::{
@@ -155,6 +155,15 @@ fn render_defaults(
                     .keys
                     .iter()
                     .any(|key| key.name.starts_with("DocumentRef."))
+            || types.keys.len() == 2
+                && types
+                    .keys
+                    .iter()
+                    .any(|key| key.namespace.as_deref() == Some(XS) && key.name == "string")
+                && types.keys.iter().any(|key| {
+                    key.namespace.as_deref() == Some(CFG)
+                        && (key.name.starts_with("CatalogRef.") || key.name.starts_with("EnumRef."))
+                })
             || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
             && (key.name.starts_with("ChartOfAccountsRef.") || key.name.starts_with("ChartOfCharacteristicTypesRef."))))
         && native_register_defaults_profile(node, |profile| {

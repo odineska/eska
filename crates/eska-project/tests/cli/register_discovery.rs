@@ -36,6 +36,7 @@ fn discover(root: &TestDir) -> Value {
             "limits",
             "sameFamilyReferenceCombinations",
             "mixedReferenceCombinations",
+            "referenceStringCombination",
             "numberQualifiers",
             "dateFractions",
             "allowedSign",

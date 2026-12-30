@@ -297,6 +297,16 @@ pub struct MixedReferenceCombination {
     pub max_members: usize,
 }
 
+/// Verified pair of a direct own reference and a bounded variable-length string.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceStringCombination {
+    pub kinds: [MetadataKind; 2],
+    pub min_length: u32,
+    pub max_length: u32,
+    pub default_length: u32,
+}
+
 /// Static capability discovery does not open a project or generate IDs.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +326,8 @@ pub struct CreationCapabilities {
     pub same_family_reference_combinations: Vec<SameFamilyReferenceCombination>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mixed_reference_combinations: Vec<MixedReferenceCombination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_string_combination: Option<ReferenceStringCombination>,
     pub limits: CreationLimits,
 }
 
