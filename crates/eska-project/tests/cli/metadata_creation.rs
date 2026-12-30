@@ -10885,3 +10885,21 @@ fn xml_222_direct_year_independent_rejects_other_profiles_and_targets() {
 fn xml_222_year_independent_resources_offer_only_exact_native_primitives() {
     native_register_resources_offer_only_exact_primitives("Independent", "Year", true, 50);
 }
+
+#[test]
+fn xml_222_direct_recorder_second_references_exact_native_shapes() {
+    native_register_references_exact_shapes("RecorderSubordinate", "Second", false);
+}
+#[test]
+fn xml_222_direct_recorder_second_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("RecorderSubordinate", "Second", false);
+}
+#[test]
+fn xml_222_recorder_second_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives(
+        "RecorderSubordinate",
+        "Second",
+        false,
+        50,
+    );
+}

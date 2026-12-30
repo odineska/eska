@@ -119,7 +119,7 @@ fn native_calendar_attribute_profile(
         | ("Independent", "Second" | "Year", [true, false, false])
         | (
             "RecorderSubordinate",
-            "RecorderPosition" | "Nonperiodical" | "Day",
+            "RecorderPosition" | "Nonperiodical" | "Day" | "Second",
             [false, false, false],
         ) => 50,
         ("Independent", "Month", [true, false, false]) => 20,
@@ -408,7 +408,10 @@ fn register_222_direct_reference_profile_is_exact() {
                             && ((period == "Day" && matches!(flags, 0 | 4))
                                 || (matches!(period, "Month" | "Second" | "Year") && flags == 4)))
                             || (mode == "RecorderSubordinate"
-                                && matches!(period, "RecorderPosition" | "Nonperiodical" | "Day")
+                                && matches!(
+                                    period,
+                                    "RecorderPosition" | "Nonperiodical" | "Day" | "Second"
+                                )
                                 && flags == 0));
                     assert_eq!(
                         profile
