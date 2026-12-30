@@ -10470,7 +10470,9 @@ fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_p
                 .len(),
             if kind == "resource" {
                 4
-            } else if mode == "RecorderSubordinate" && period == "Nonperiodical" {
+            } else if mode == "RecorderSubordinate"
+                && matches!(period, "Nonperiodical" | "RecorderPosition")
+            {
                 2
             } else {
                 0
@@ -10560,7 +10562,8 @@ fn native_register_rejects_other_profiles_and_targets(
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"BadField","types":types}});
             if input["request"]["types"] != json!([{"kind":"boolean"}])
                 || (kind != "resource"
-                    && !(mode == "RecorderSubordinate" && period == "Nonperiodical"))
+                    && !(mode == "RecorderSubordinate"
+                        && matches!(period, "Nonperiodical" | "RecorderPosition")))
             {
                 json_output(&root, "en", &preview, Some(&input), false);
             }
@@ -10894,8 +10897,16 @@ fn xml_222_recorder_nonperiodical_resources_offer_only_exact_native_primitives()
 
 #[test]
 fn xml_222_recorder_nonperiodical_boolean_date_keys_and_attributes() {
-    let (root, owner, _) =
-        native_register_fixture_222("RecorderSubordinate", "Nonperiodical", false);
+    native_register_boolean_date_keys_and_attributes("Nonperiodical");
+}
+
+#[test]
+fn xml_222_recorder_position_boolean_date_keys_and_attributes() {
+    native_register_boolean_date_keys_and_attributes("RecorderPosition");
+}
+
+fn native_register_boolean_date_keys_and_attributes(period: &str) {
+    let (root, owner, _) = native_register_fixture_222("RecorderSubordinate", period, false);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let preview = [

@@ -115,12 +115,12 @@ fn native_calendar_attribute_profile(
     values: [bool; 3],
 ) -> Option<DefinedTypeProfile> {
     let types = match (mode, period, values) {
-        ("RecorderSubordinate", "Nonperiodical", [false, false, false]) => {
+        ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition", [false, false, false]) => {
             DirectRegisterTypes222::BooleanDate
         }
         ("Independent", "Day" | "Second", [_, false, false])
         | ("Independent", "Year" | "Month", [true, false, false])
-        | ("RecorderSubordinate", "RecorderPosition" | "Day" | "Second", [false, false, false]) => {
+        | ("RecorderSubordinate", "Day" | "Second", [false, false, false]) => {
             DirectRegisterTypes222::ReferenceOnly
         }
         _ => return None,
@@ -417,7 +417,8 @@ fn register_222_direct_reference_profile_is_exact() {
                                     legacy_day_named: mode == "RecorderSubordinate"
                                         && period == "Day",
                                 },
-                                _ if mode == "RecorderSubordinate" && period == "Nonperiodical" =>
+                                _ if mode == "RecorderSubordinate"
+                                    && matches!(period, "Nonperiodical" | "RecorderPosition") =>
                                     DirectRegisterTypes222::BooleanDate,
                                 _ => DirectRegisterTypes222::ReferenceOnly,
                             })),
@@ -427,7 +428,8 @@ fn register_222_direct_reference_profile_is_exact() {
                         assert_native_calendar_choices(
                             profile.unwrap(),
                             kind,
-                            mode == "RecorderSubordinate" && period == "Nonperiodical",
+                            mode == "RecorderSubordinate"
+                                && matches!(period, "Nonperiodical" | "RecorderPosition"),
                             mode == "RecorderSubordinate"
                                 && period == "Day"
                                 && kind == CreationKind::Resource,

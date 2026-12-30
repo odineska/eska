@@ -149,7 +149,8 @@ impl<'a> RegisterOwner<'a> {
                             && self.period == "Day",
                     },
                     CreationKind::Dimension | CreationKind::Attribute
-                        if self.mode == "RecorderSubordinate" && self.period == "Nonperiodical" =>
+                        if self.mode == "RecorderSubordinate"
+                            && matches!(self.period, "Nonperiodical" | "RecorderPosition") =>
                     {
                         DirectRegisterTypes222::BooleanDate
                     }
