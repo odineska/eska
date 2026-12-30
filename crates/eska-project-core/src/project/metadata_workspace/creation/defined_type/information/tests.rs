@@ -286,8 +286,8 @@ fn independent_222_direct_primitives_match_native_boundaries() {
                 );
             }
         }
-        for digits in 1..=38 {
-            for scale in 0..=digits {
+        for digits in 0..=39 {
+            for scale in 0..=39 {
                 for nonnegative in [false, true] {
                     assert_eq!(
                         profile.supports_register_primitive(&CreateType::from(number(
@@ -295,7 +295,7 @@ fn independent_222_direct_primitives_match_native_boundaries() {
                             scale,
                             nonnegative
                         ))),
-                        digits == 10 && scale == 0 && nonnegative
+                        (1..=38).contains(&digits) && scale <= digits
                     );
                 }
             }

@@ -163,7 +163,6 @@ impl DefinedTypeProfile {
                 const { &[number(15, 2, false)] }
             }
             Self::PeriodicAttribute220(types) => types.numbers,
-            Self::IndependentRegisterDirectField222(_) => const { &[number(10, 0, true)] },
             _ => &[],
         }
     }
@@ -214,10 +213,20 @@ impl DefinedTypeProfile {
                 .any(|&q| CreateType::from(q) == *value);
         }
         // Native 2.22 string boundaries are specific to the field kind.
-        // Date fractions and Number(10,0,Nonnegative) are checked above.
+        // Date fractions are checked above; both numeric signs and the
+        // bounded precision/scale relation are independently native-verified.
         if matches!(self, Self::IndependentRegisterDirectField222(_)) {
             return match value {
                 CreateType::Boolean {} => true,
+                CreateType::Number {
+                    digits,
+                    fraction_digits,
+                    ..
+                } => self
+                    .independent_222_number_range()
+                    .is_some_and(|(min, max)| {
+                        (min..=max).contains(digits) && fraction_digits <= digits
+                    }),
                 CreateType::String { fixed, length } => self
                     .independent_222_string_range(*fixed)
                     .is_some_and(|(min, max)| (min..=max).contains(length)),
@@ -268,6 +277,17 @@ impl DefinedTypeProfile {
                 }
             }
         }
+        if let Some((min, max)) = self.independent_222_number_range() {
+            capabilities.limits.number_digits_min = min;
+            capabilities.limits.number_digits_max = max;
+            for choice in &mut capabilities.primitive_types {
+                if matches!(choice.default, CreateType::Number { .. }) {
+                    // Preserve the previous verified default, but do not emit
+                    // an indivisible numberQualifiers list for a ranged profile.
+                    choice.default = number(10, 0, true).into();
+                }
+            }
+        }
         let required_string = match self {
             Self::PeriodicAttribute220(PeriodicAttributeTypes {
                 variable_string: VariableString::Exact(required),
@@ -313,6 +333,15 @@ impl DefinedTypeProfile {
                     *fractions = *first;
                 }
             }
+        }
+    }
+
+    const fn independent_222_number_range(self) -> Option<(u8, u8)> {
+        match self {
+            Self::IndependentRegisterDirectField222(
+                CreationKind::Dimension | CreationKind::Attribute,
+            ) => Some((1, 38)),
+            _ => None,
         }
     }
 
@@ -777,7 +806,8 @@ impl ProjectSession {
         if !direct_reference && !direct_primitive {
             let reason = match (profile, request.types.as_slice()) {
                 (Some(profile), [CreateType::Number { .. }])
-                    if !profile.number_choices().is_empty() =>
+                    if !profile.number_choices().is_empty()
+                        || profile.independent_222_number_range().is_some() =>
                 {
                     "number_qualifiers"
                 }

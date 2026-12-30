@@ -9917,11 +9917,15 @@ fn native_222_primitive_cases(kind: &str) -> Vec<(Value, &'static str)> {
             json!({"kind":"date","fractions":"dateTime"}),
             "<v8:DateFractions>DateTime</v8:DateFractions>",
         ),
-        (
-            json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":true}),
-            "<v8:AllowedSign>Nonnegative</v8:AllowedSign>",
-        ),
     ];
+    for (digits, scale) in [(1, 0), (1, 1), (38, 0), (38, 38), (15, 2), (10, 0)] {
+        for nonnegative in [false, true] {
+            types.push((
+                json!({"kind":"number","digits":digits,"fractionDigits":scale,"nonNegative":nonnegative}),
+                if nonnegative { "<v8:AllowedSign>Nonnegative</v8:AllowedSign>" } else { "<v8:AllowedSign>Any</v8:AllowedSign>" },
+            ));
+        }
+    }
     types.extend([
         (
             json!({"kind":"string","length":1,"fixed":false}),
@@ -10008,10 +10012,12 @@ fn xml_222_direct_primitive_fields_discover_and_create_exact_native_shapes() {
         assert_eq!(caps["stringFixedSupported"], true);
         assert_eq!(limits["stringFixedLengthMin"], 1);
         assert_eq!(limits["stringFixedLengthMax"], 100);
-        assert_eq!(
-            caps["numberQualifiers"],
-            json!([{"digits":10,"fractionDigits":0,"nonNegative":true}])
-        );
+        assert!(caps.get("numberQualifiers").is_none());
+        assert_eq!(limits["numberDigitsMin"], 1);
+        assert_eq!(limits["numberDigitsMax"], 38);
+        assert!(caps["primitiveTypes"].as_array().unwrap().iter().any(|entry| {
+            entry["default"] == json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":true})
+        }));
         let fractions = caps["dateFractions"]
             .as_array()
             .unwrap()
@@ -10026,7 +10032,23 @@ fn xml_222_direct_primitive_fields_discover_and_create_exact_native_shapes() {
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
             json_output(&root, "en", &apply, Some(&plan), true);
             let after = fs::read_to_string(&owner).unwrap();
-            assert!(after.contains(marker), "{marker}");
+            let field = after.split("<Name>PrimitiveField</Name>").nth(1).unwrap();
+            let field = field
+                .split(if kind == "dimension" {
+                    "</Dimension>"
+                } else {
+                    "</Attribute>"
+                })
+                .next()
+                .unwrap();
+            assert!(field.contains(marker), "{marker}");
+            if ty["kind"] == "number" {
+                assert!(field.contains(&format!("<v8:Digits>{}</v8:Digits>", ty["digits"])));
+                assert!(field.contains(&format!(
+                    "<v8:FractionDigits>{}</v8:FractionDigits>",
+                    ty["fractionDigits"]
+                )));
+            }
             assert!(after.contains(DIRECT_RESOURCE_DIMENSION));
             assert!(
                 after.contains("<FillChecking>DontCheck</FillChecking>")
@@ -10065,8 +10087,9 @@ fn xml_222_direct_primitive_fields_reject_unverified_qualifiers() {
         );
         let mut invalid = vec![
             json!({"kind":"date","fractions":"time"}),
-            json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}),
-            json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}),
+            json!({"kind":"number","digits":0,"fractionDigits":0,"nonNegative":false}),
+            json!({"kind":"number","digits":39,"fractionDigits":0,"nonNegative":true}),
+            json!({"kind":"number","digits":15,"fractionDigits":16,"nonNegative":true}),
             json!({"kind":"uuid"}),
             json!({"kind":"valueStorage"}),
         ];
