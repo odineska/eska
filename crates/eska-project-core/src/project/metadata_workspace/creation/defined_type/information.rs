@@ -144,36 +144,9 @@ impl<'a> RegisterOwner<'a> {
                     )
                     && matches(true) =>
             {
-                let scalar_fields = matches!(
-                    (self.mode, self.period, self.flags),
-                    (
-                        "RecorderSubordinate",
-                        "Nonperiodical" | "RecorderPosition",
-                        [Off, Off, Off]
-                    ) | (
-                        "Independent",
-                        "Day" | "Month" | "Quarter" | "Second" | "Year",
-                        [On | Off, Off, Off]
-                    )
-                );
-                let types = match kind {
-                    CreationKind::Resource => DirectRegisterTypes222::Resource {
-                        default_string_length: if self.period == "Month" { 20 } else { 50 },
-                        legacy_day_named: self.mode == "RecorderSubordinate"
-                            && self.period == "Day",
-                    },
-                    CreationKind::Dimension if scalar_fields => {
-                        DirectRegisterTypes222::ScalarDimension {
-                            chart_of_accounts: self.mode == "RecorderSubordinate"
-                                && self.period == "Nonperiodical",
-                        }
-                    }
-                    CreationKind::Attribute if scalar_fields => {
-                        DirectRegisterTypes222::ScalarAttribute
-                    }
-                    _ => DirectRegisterTypes222::ReferenceOnly,
-                };
-                Some(DefinedTypeProfile::RegisterDirect222(types))
+                Some(DefinedTypeProfile::RegisterDirect222(
+                    self.native_direct_222_types(kind),
+                ))
             }
             "2.22"
                 if kind == CreationKind::Resource
@@ -182,6 +155,39 @@ impl<'a> RegisterOwner<'a> {
                 Some(DefinedTypeProfile::DayRecorderResource222)
             }
             _ => None,
+        }
+    }
+
+    fn native_direct_222_types(&self, kind: CreationKind) -> DirectRegisterTypes222 {
+        let scalar_fields = matches!(
+            (self.mode, self.period, self.flags),
+            (
+                "RecorderSubordinate",
+                "Nonperiodical" | "RecorderPosition",
+                [Off, Off, Off]
+            ) | (
+                "Independent",
+                "Day" | "Month" | "Quarter" | "Second" | "Year",
+                [On | Off, Off, Off]
+            )
+        );
+        match kind {
+            CreationKind::Resource => DirectRegisterTypes222::Resource {
+                default_string_length: if self.period == "Month" { 20 } else { 50 },
+                legacy_day_named: self.mode == "RecorderSubordinate" && self.period == "Day",
+                chart_of_accounts: self.mode == "RecorderSubordinate"
+                    && self.period == "RecorderPosition"
+                    && self.flags == [Off; 3],
+            },
+            CreationKind::Dimension if scalar_fields => DirectRegisterTypes222::ScalarDimension {
+                chart_of_accounts: self.mode == "RecorderSubordinate"
+                    && matches!(self.period, "Nonperiodical" | "RecorderPosition"),
+            },
+            CreationKind::Attribute if scalar_fields => DirectRegisterTypes222::ScalarAttribute {
+                characteristic_types: self.mode == "RecorderSubordinate"
+                    && self.period == "RecorderPosition",
+            },
+            _ => DirectRegisterTypes222::ReferenceOnly,
         }
     }
 

@@ -117,7 +117,9 @@ fn native_calendar_attribute_profile(
     let types = match (mode, period, values) {
         ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition", [false, false, false])
         | ("Independent", "Day" | "Month" | "Quarter" | "Second" | "Year", [_, false, false]) => {
-            DirectRegisterTypes222::ScalarAttribute
+            DirectRegisterTypes222::ScalarAttribute {
+                characteristic_types: mode == "RecorderSubordinate" && period == "RecorderPosition",
+            }
         }
         ("RecorderSubordinate", "Day" | "Month" | "Second", [false, false, false])
         | ("RecorderSubordinate", "RecorderPosition", [false, false, true]) => {
@@ -480,14 +482,23 @@ fn register_222_direct_reference_profile_is_exact() {
                                     default_string_length: if period == "Month" { 20 } else { 50 },
                                     legacy_day_named: mode == "RecorderSubordinate"
                                         && period == "Day",
+                                    chart_of_accounts: mode == "RecorderSubordinate"
+                                        && period == "RecorderPosition"
+                                        && flags == 0,
                                 },
                                 CreationKind::Dimension if scalar_fields =>
                                     DirectRegisterTypes222::ScalarDimension {
                                         chart_of_accounts: mode == "RecorderSubordinate"
-                                            && period == "Nonperiodical"
+                                            && matches!(
+                                                period,
+                                                "Nonperiodical" | "RecorderPosition"
+                                            )
                                     },
                                 CreationKind::Attribute if scalar_fields =>
-                                    DirectRegisterTypes222::ScalarAttribute,
+                                    DirectRegisterTypes222::ScalarAttribute {
+                                        characteristic_types: mode == "RecorderSubordinate"
+                                            && period == "RecorderPosition"
+                                    },
                                 _ => DirectRegisterTypes222::ReferenceOnly,
                             })),
                         supported
@@ -509,29 +520,36 @@ fn register_222_direct_reference_profile_is_exact() {
 }
 
 fn assert_native_calendar_reference_kinds(profile: DefinedTypeProfile) {
-    let chart = matches!(
-        profile,
-        DefinedTypeProfile::RegisterDirect222(DirectRegisterTypes222::ScalarDimension {
-            chart_of_accounts: true
-        })
-    );
-    assert_eq!(
-        profile.direct_reference_kinds(),
-        if chart {
-            &[
-                MetadataKind::Catalog,
-                MetadataKind::Document,
-                MetadataKind::Enum,
-                MetadataKind::ChartOfAccounts,
-            ][..]
-        } else {
-            &[
-                MetadataKind::Catalog,
-                MetadataKind::Document,
-                MetadataKind::Enum,
-            ][..]
-        }
-    );
+    let expected: &[MetadataKind] = match profile {
+        DefinedTypeProfile::RegisterDirect222(
+            DirectRegisterTypes222::ScalarDimension {
+                chart_of_accounts: true,
+            }
+            | DirectRegisterTypes222::Resource {
+                chart_of_accounts: true,
+                ..
+            },
+        ) => &[
+            MetadataKind::Catalog,
+            MetadataKind::Document,
+            MetadataKind::Enum,
+            MetadataKind::ChartOfAccounts,
+        ],
+        DefinedTypeProfile::RegisterDirect222(DirectRegisterTypes222::ScalarAttribute {
+            characteristic_types: true,
+        }) => &[
+            MetadataKind::Catalog,
+            MetadataKind::Document,
+            MetadataKind::Enum,
+            MetadataKind::ChartOfCharacteristicTypes,
+        ],
+        _ => &[
+            MetadataKind::Catalog,
+            MetadataKind::Document,
+            MetadataKind::Enum,
+        ],
+    };
+    assert_eq!(profile.direct_reference_kinds(), expected);
 }
 
 fn assert_native_calendar_choices(

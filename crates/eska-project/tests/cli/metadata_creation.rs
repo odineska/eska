@@ -10319,11 +10319,25 @@ fn reject_native_chart_ref_targets(
     let reference = format!("{}Ref.{}", fixture.tag, fixture.name);
     let wrong = format!("{}Ref.Wrong", fixture.tag);
     let closing = format!("</{}>", fixture.tag);
+    let type_id = chart
+        .split_once("<xr:TypeId>")
+        .unwrap()
+        .1
+        .split_once("</xr:TypeId>")
+        .unwrap()
+        .0;
+    let value_id = chart
+        .split_once("<xr:ValueId>")
+        .unwrap()
+        .1
+        .split_once("</xr:ValueId>")
+        .unwrap()
+        .0;
     for changed in [
         chart.replace("2.22", "2.20"),
         chart.replace(&reference, &wrong),
         chart.replace("<xr:TypeId>", "<xr:TypeId/><xr:TypeId>"),
-        chart.replace("000000000022", "000000000021"),
+        chart.replace(value_id, type_id),
         chart.replace(
             &closing,
             &format!("<ObjectBelonging>Adopted</ObjectBelonging>{closing}"),
@@ -11172,10 +11186,10 @@ fn native_register_references_with_total(
         );
         let targets = result["result"]["references"].as_array().unwrap();
         let recorder_chart = mode == "RecorderSubordinate"
-            && period == "Nonperiodical"
             && !filter_on_period
             && !last_total
-            && kind == "dimension";
+            && ((matches!(period, "Nonperiodical" | "RecorderPosition") && kind == "dimension")
+                || (period == "RecorderPosition" && kind == "resource"));
         assert_eq!(targets.len(), if recorder_chart { 4 } else { 3 });
         assert_eq!(
             targets
@@ -11762,6 +11776,12 @@ fn reject_recorder_chart_owner_profiles(
     args: &[&str],
 ) {
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let (period, other) = if before.contains(">Nonperiodical<") {
+        ("Nonperiodical", "RecorderPosition")
+    } else {
+        ("RecorderPosition", "Nonperiodical")
+    };
+    let other_profile = before.replace(&format!(">{period}<"), &format!(">{other}<"));
     for changed in [
         before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
         before.replace(
@@ -11770,19 +11790,143 @@ fn reject_recorder_chart_owner_profiles(
         ),
         before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
         before.replace("<MainFilterOnPeriod>false</MainFilterOnPeriod>", ""),
-        before.replace(">Nonperiodical<", ">Day<"),
-        before.replace(">Nonperiodical<", ">RecorderPosition<"),
+        before.replace(&format!(">{period}<"), ">Day<"),
+        other_profile.clone(),
         before.replace(
             "</InformationRegister>",
             "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
         ),
     ] {
         fs::write(owner, &changed).unwrap();
-        json_output(root, locale, args, None, false);
+        let other_admitted = changed == other_profile
+            && args.contains(&"dimension")
+            && args.contains(&"chart-of-accounts:Accounts");
+        json_output(root, locale, args, None, other_admitted);
         json_output(root, locale, &apply, Some(plan), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), changed);
     }
     fs::write(owner, before).unwrap();
+}
+
+#[test]
+fn xml_222_recorder_position_chart_fields_exact_and_stale() {
+    let (root, owner, _) =
+        native_register_fixture_222("RecorderSubordinate", "RecorderPosition", false);
+    let accounts = native_chart_ref_fixture(
+        root.0.join("src/ChartsOfAccounts/Accounts.xml"),
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    let target = declare_properties_reference(
+        &root,
+        "ChartOfCharacteristicTypes",
+        "ChartsOfCharacteristicTypes",
+    );
+    let mut characteristics = native_chart_ref_fixture(
+        target,
+        "ChartOfCharacteristicTypes",
+        "Properties",
+        "chart-of-characteristic-types:Properties",
+    );
+    characteristics.xml = characteristics
+        .xml
+        .replace("000000000021", "000000000031")
+        .replace("000000000022", "000000000032");
+    fs::write(&characteristics.target, &characteristics.xml).unwrap();
+    let before = fs::read_to_string(&owner).unwrap();
+    for kind in ["dimension", "resource", "attribute"] {
+        let (fixture, opposite) = if kind == "attribute" {
+            (&characteristics, &accounts)
+        } else {
+            (&accounts, &characteristics)
+        };
+        for locale in ["ru", "en"] {
+            fs::write(&owner, &before).unwrap();
+            check_recorder_position_chart_field(&root, &owner, kind, locale, fixture, opposite);
+        }
+    }
+}
+
+fn check_recorder_position_chart_field(
+    root: &TestDir,
+    owner: &std::path::Path,
+    kind: &str,
+    locale: &str,
+    fixture: &NativeChartRefFixture,
+    opposite: &NativeChartRefFixture,
+) {
+    let before = fs::read_to_string(owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let schema = json_output(
+        root,
+        locale,
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            kind,
+        ],
+        None,
+        true,
+    );
+    let refs = schema["result"]["references"].as_array().unwrap();
+    assert!(refs.iter().any(|r| r["object"] == fixture.id));
+    assert!(!refs.iter().any(|r| r["object"] == opposite.id));
+    assert!(
+        schema["result"]["capabilities"]
+            .get("sameFamilyReferenceCombinations")
+            .is_none()
+    );
+    let bad = direct_register_args(kind, &["--type", "reference", "--reference", opposite.id]);
+    json_output(root, locale, &bad, None, false);
+    let args = direct_register_args(kind, &["--type", "reference", "--reference", fixture.id]);
+    let plan = json_output(root, locale, &args, None, true);
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    let marker = format!("<v8:Type>cfg:{}Ref.{}</v8:Type>", fixture.tag, fixture.name);
+    assert!(fragment.contains(&marker));
+    assert!(
+        fragment.contains("<FillChecking>DontCheck</FillChecking>")
+            && fragment.contains("<Indexing>DontIndex</Indexing>")
+            && !fragment.contains("TypeSet")
+    );
+    assert_eq!(
+        plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(plan["result"]["prepared"]["referenceSnapshots"][fixture.id].is_string());
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    reject_native_chart_ref_targets(root, locale, owner, &before, fixture, &plan, &args);
+    reject_recorder_chart_owner_profiles(root, locale, owner, &before, &plan, &args);
+    for target in ["catalog:Goods", fixture.id, opposite.id] {
+        let mut req =
+            json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"].clone()});
+        req["request"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"reference","object":target}));
+        json_output(root, locale, &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    json_output(root, locale, &apply, Some(&plan), true);
+    assert!(fs::read_to_string(owner).unwrap().contains(fragment));
+    assert_eq!(fs::read_to_string(&fixture.target).unwrap(), fixture.xml);
+    assert_eq!(fs::read_to_string(&opposite.target).unwrap(), opposite.xml);
 }
 
 #[test]

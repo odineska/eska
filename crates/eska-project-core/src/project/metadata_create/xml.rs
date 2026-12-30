@@ -151,18 +151,28 @@ fn render_defaults(
         });
     let native_recorder_chart = own_configuration
         && version == Some("2.22")
-        && request.kind == CreationKind::Dimension
         && matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
-            && key.name.starts_with("ChartOfAccountsRef."))
+            && ((matches!(request.kind, CreationKind::Dimension | CreationKind::Resource)
+                && key.name.starts_with("ChartOfAccountsRef."))
+                || (request.kind == CreationKind::Attribute
+                    && key.name.starts_with("ChartOfCharacteristicTypesRef."))))
         && native_register_defaults_profile(node, |profile| {
             matches!(
                 profile,
                 (
                     Some("RecorderSubordinate"),
-                    Some("Nonperiodical"),
+                    Some("RecorderPosition"),
                     Some("false")
                 )
-            )
+            ) || (request.kind == CreationKind::Dimension
+                && matches!(
+                    profile,
+                    (
+                        Some("RecorderSubordinate"),
+                        Some("Nonperiodical"),
+                        Some("false")
+                    )
+                ))
         });
     let native_reference_defaults = native_nonperiodical_reference || native_recorder_chart;
     render::Defaults {

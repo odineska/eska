@@ -126,10 +126,13 @@ pub(super) enum DirectRegisterTypes222 {
     ScalarDimension {
         chart_of_accounts: bool,
     },
-    ScalarAttribute,
+    ScalarAttribute {
+        characteristic_types: bool,
+    },
     Resource {
         default_string_length: u32,
         legacy_day_named: bool,
+        chart_of_accounts: bool,
     },
 }
 
@@ -168,7 +171,7 @@ impl DefinedTypeProfile {
             Self::IndependentRegisterDirectField222(_)
             | Self::RegisterDirect222(
                 DirectRegisterTypes222::ScalarDimension { .. }
-                | DirectRegisterTypes222::ScalarAttribute
+                | DirectRegisterTypes222::ScalarAttribute { .. }
                 | DirectRegisterTypes222::Resource { .. },
             ) => &[
                 DateFractions::Date,
@@ -246,7 +249,7 @@ impl DefinedTypeProfile {
             Self::IndependentRegisterDirectField222(_)
                 | Self::RegisterDirect222(
                     DirectRegisterTypes222::ScalarDimension { .. }
-                        | DirectRegisterTypes222::ScalarAttribute
+                        | DirectRegisterTypes222::ScalarAttribute { .. }
                         | DirectRegisterTypes222::Resource { .. }
                 )
         ) {
@@ -387,7 +390,7 @@ impl DefinedTypeProfile {
             )
             | Self::RegisterDirect222(
                 DirectRegisterTypes222::ScalarDimension { .. }
-                | DirectRegisterTypes222::ScalarAttribute
+                | DirectRegisterTypes222::ScalarAttribute { .. }
                 | DirectRegisterTypes222::Resource { .. },
             ) => Some((1, 38)),
             _ => None,
@@ -404,7 +407,7 @@ impl DefinedTypeProfile {
             (
                 Self::IndependentRegisterDirectField222(CreationKind::Attribute)
                 | Self::RegisterDirect222(
-                    DirectRegisterTypes222::ScalarAttribute
+                    DirectRegisterTypes222::ScalarAttribute { .. }
                     | DirectRegisterTypes222::Resource { .. },
                 ),
                 false,
@@ -415,7 +418,7 @@ impl DefinedTypeProfile {
                 )
                 | Self::RegisterDirect222(
                     DirectRegisterTypes222::ScalarDimension { .. }
-                    | DirectRegisterTypes222::ScalarAttribute
+                    | DirectRegisterTypes222::ScalarAttribute { .. }
                     | DirectRegisterTypes222::Resource { .. },
                 ),
                 true,
@@ -584,13 +587,27 @@ impl DefinedTypeProfile {
                 MetadataKind::ChartOfAccounts,
                 MetadataKind::ChartOfCharacteristicTypes,
             ],
-            Self::RegisterDirect222(DirectRegisterTypes222::ScalarDimension {
-                chart_of_accounts: true,
-            }) => &[
+            Self::RegisterDirect222(
+                DirectRegisterTypes222::ScalarDimension {
+                    chart_of_accounts: true,
+                }
+                | DirectRegisterTypes222::Resource {
+                    chart_of_accounts: true,
+                    ..
+                },
+            ) => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
                 MetadataKind::ChartOfAccounts,
+            ],
+            Self::RegisterDirect222(DirectRegisterTypes222::ScalarAttribute {
+                characteristic_types: true,
+            }) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfCharacteristicTypes,
             ],
             Self::RegisterDirect222(_) => &[
                 MetadataKind::Catalog,
@@ -1234,9 +1251,16 @@ fn checked_target(
         profile,
         DefinedTypeProfile::IndependentRegisterDirectField222(_)
             | DefinedTypeProfile::IndependentRegisterResource222(true)
-            | DefinedTypeProfile::RegisterDirect222(DirectRegisterTypes222::ScalarDimension {
-                chart_of_accounts: true
-            })
+            | DefinedTypeProfile::RegisterDirect222(
+                DirectRegisterTypes222::ScalarDimension {
+                    chart_of_accounts: true
+                } | DirectRegisterTypes222::Resource {
+                    chart_of_accounts: true,
+                    ..
+                } | DirectRegisterTypes222::ScalarAttribute {
+                    characteristic_types: true
+                }
+            )
     ) {
         accumulation::chart_reference(item, name, kind)?;
     }
