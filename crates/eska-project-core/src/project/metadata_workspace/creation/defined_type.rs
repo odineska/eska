@@ -571,8 +571,13 @@ impl DefinedTypeProfile {
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterDirectField222(_)
-            | Self::IndependentRegisterResource222(true)
-            | Self::RegisterDirect222(_) => &[
+            | Self::IndependentRegisterResource222(true) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+            ],
+            Self::RegisterDirect222(_) => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
@@ -1206,6 +1211,15 @@ fn checked_target(
         )
     {
         accumulation::enumeration(item, name)?;
+    }
+    if kind == MetadataKind::ChartOfAccounts
+        && matches!(
+            profile,
+            DefinedTypeProfile::IndependentRegisterDirectField222(_)
+                | DefinedTypeProfile::IndependentRegisterResource222(true)
+        )
+    {
+        accumulation::chart_of_accounts(item, name)?;
     }
     if profile.exact_reference() {
         match kind {

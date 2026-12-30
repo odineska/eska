@@ -125,17 +125,18 @@ fn render_defaults(
 ) -> render::Defaults {
     let fill_check_default =
         native_fill_check_default(node, owner, request.kind, version, own_configuration, types);
-    // The native own nonperiodical pair uses undefined FillValue and DontCheck.
-    // Both targets were validated by creation; this guard only affects rendering.
-    let native_catalog_pair = own_configuration
+    // The verified own nonperiodical references use undefined FillValue and DontCheck.
+    // Selected targets were validated by creation; this guard only affects rendering.
+    let native_nonperiodical_reference = own_configuration
         && version == Some("2.22")
         && matches!(
             request.kind,
             CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
         )
-        && matches!(types.keys.as_slice(), [first, second] if [first, second].iter().all(|key| {
+        && (matches!(types.keys.as_slice(), [first, second] if [first, second].iter().all(|key| {
             key.namespace.as_deref() == Some(CFG) && key.name.starts_with("CatalogRef.")
-        }))
+        })) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
+            && key.name.starts_with("ChartOfAccountsRef.")))
         && native_register_defaults_profile(node, |profile| {
             matches!(
                 profile,
@@ -143,9 +144,9 @@ fn render_defaults(
             )
         });
     render::Defaults {
-        fill_check: fill_check_default || native_catalog_pair,
+        fill_check: fill_check_default || native_nonperiodical_reference,
         indexing: indexing_default,
-        nil_fill_value: native_catalog_pair
+        nil_fill_value: native_nonperiodical_reference
             || (fill_check_default
                 && version == Some("2.22")
                 && matches!(

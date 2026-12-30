@@ -238,6 +238,11 @@ pub(super) fn catalog(
     Some(())
 }
 
+pub(super) fn chart_of_accounts(item: Node<'_, '_>, name: &str) -> Option<()> {
+    reference_ids(item, &format!("ChartOfAccountsRef.{name}"))?;
+    Some(())
+}
+
 pub(super) fn enumeration(item: Node<'_, '_>, name: &str) -> Option<()> {
     let ids = reference_ids(item, &format!("EnumRef.{name}"))?;
     let mut ids = BTreeSet::from(ids.map(str::to_ascii_lowercase));

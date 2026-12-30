@@ -9977,6 +9977,167 @@ fn reject_catalog_pair_shapes(
 }
 
 #[test]
+fn xml_222_independent_nonperiodical_chart_of_accounts_ref_exact_and_stale() {
+    let (root, owner, _) = native_enum_fixture_222();
+    let target = root.0.join("src/ChartsOfAccounts/Accounts.xml");
+    let chart = fs::read_to_string(&target).unwrap()
+        .replace("2.20","2.22")
+        .replace("version=\"2.22\"", r#"xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22""#)
+        .replacen("<Properties>",r#"<InternalInfo><xr:GeneratedType name="ChartOfAccountsRef.Accounts" category="Ref"><xr:TypeId>11111111-1111-4111-8111-000000000021</xr:TypeId><xr:ValueId>11111111-1111-4111-8111-000000000022</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"#,1);
+    fs::write(&target, &chart).unwrap();
+    let before = fs::read_to_string(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "attribute", "resource"] {
+        for locale in ["ru", "en"] {
+            fs::write(&owner, &before).unwrap();
+            let schema = json_output(
+                &root,
+                locale,
+                &[
+                    "create-schema",
+                    "--owner",
+                    "information-register:Codes",
+                    "--kind",
+                    kind,
+                ],
+                None,
+                true,
+            );
+            assert_catalog_pair_limits(&schema["result"]["capabilities"]);
+            let id = "chart-of-accounts:Accounts";
+            assert!(
+                schema["result"]["references"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["object"] == id)
+            );
+            let args = direct_register_args(kind, &["--type", "reference", "--reference", id]);
+            let plan = json_output(&root, locale, &args, None, true);
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            for marker in [
+                "<v8:Type>cfg:ChartOfAccountsRef.Accounts</v8:Type>",
+                "<FillChecking>DontCheck</FillChecking>",
+                "<Indexing>DontIndex</Indexing>",
+            ] {
+                assert!(fragment.contains(marker));
+            }
+            assert!(!fragment.contains("TypeSet"));
+            assert_eq!(
+                plan["result"]["prepared"]["referenceSnapshots"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(
+                plan["result"]["prepared"]["referenceSnapshots"]
+                    .get(id)
+                    .is_some()
+            );
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            reject_chart_ref_targets(&root, locale, &owner, &before, &chart, &plan, &args);
+            reject_chart_ref_profiles(&root, locale, kind, &owner, &before, &plan, &args);
+            json_output(&root, locale, &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        }
+    }
+}
+
+fn reject_chart_ref_targets(
+    root: &TestDir,
+    locale: &str,
+    owner: &std::path::Path,
+    before: &str,
+    chart: &str,
+    plan: &Value,
+    args: &[&str],
+) {
+    let target = root.0.join("src/ChartsOfAccounts/Accounts.xml");
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for changed in [
+        chart.replace("2.22", "2.20"),
+        chart.replace("ChartOfAccountsRef.Accounts", "ChartOfAccountsRef.Wrong"),
+        chart.replace("<xr:TypeId>", "<xr:TypeId/><xr:TypeId>"),
+        chart.replace("000000000022", "000000000021"),
+        chart.replace(
+            "</ChartOfAccounts>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></ChartOfAccounts>",
+        ),
+        chart.replace(
+            "</Properties>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+        ),
+        format!("{chart}<!-- stale -->"),
+    ] {
+        fs::write(&target, &changed).unwrap();
+        if !changed.ends_with("<!-- stale -->") {
+            json_output(root, locale, args, None, false);
+        }
+        json_output(root, locale, &apply, Some(plan), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    fs::write(&target, chart).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        original.replace("<ChartOfAccounts>Accounts</ChartOfAccounts>", ""),
+    )
+    .unwrap();
+    json_output(root, locale, args, None, false);
+    json_output(root, locale, &apply, Some(plan), false);
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    fs::write(config, original).unwrap();
+}
+
+fn reject_chart_ref_profiles(
+    root: &TestDir,
+    locale: &str,
+    kind: &str,
+    owner: &std::path::Path,
+    before: &str,
+    plan: &Value,
+    args: &[&str],
+) {
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(">Nonperiodical<", ">Day<"),
+        before.replace(">Independent<", ">RecorderSubordinate<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        json_output(root, locale, args, None, false);
+        json_output(root, locale, &apply, Some(plan), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Mixed","types":[{"kind":"reference","object":"chart-of-accounts:Accounts"},{"kind":"reference","object":"catalog:Goods"}]}});
+    json_output(root, locale, &preview, Some(&input), false);
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
+}
+
+#[test]
 fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
     let (root, owner) = direct_dimension_attribute_fixture_222();
     let before = fs::read_to_string(&owner).unwrap();
@@ -10007,8 +10168,13 @@ fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
         );
         let targets = result["references"].as_array().unwrap();
         // Discovery lists declared targets without reading every descriptor.
-        // The 2.20 enum in this fixture is rejected by preview (tested below).
-        assert_eq!(targets.len(), 3);
+        // The 2.20 enum and chart descriptors in this fixture are rejected by preview.
+        assert_eq!(targets.len(), 4);
+        assert!(
+            targets
+                .iter()
+                .any(|item| item["object"] == "chart-of-accounts:Accounts")
+        );
         assert!(targets.iter().any(|item| item["object"] == "enum:Status"));
         assert!(targets.iter().any(|item| item["object"] == "catalog:Goods"));
         assert!(targets.iter().any(|item| item["object"] == "document:Sale"));
@@ -10169,10 +10335,15 @@ fn xml_222_direct_enum_fields_preserve_target_and_exact_native_shape() {
             true,
         );
         let refs = result["result"]["references"].as_array().unwrap();
-        for expected in ["catalog:Goods", "document:Sale", "enum:Status"] {
+        for expected in [
+            "catalog:Goods",
+            "document:Sale",
+            "enum:Status",
+            "chart-of-accounts:Accounts",
+        ] {
             assert!(refs.iter().any(|entry| entry["object"] == expected));
         }
-        assert_eq!(refs.len(), 3);
+        assert_eq!(refs.len(), 4);
         assert_catalog_pair_limits(&result["result"]["capabilities"]);
         let args =
             direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
