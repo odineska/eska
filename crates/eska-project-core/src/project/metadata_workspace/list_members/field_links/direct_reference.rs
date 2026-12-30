@@ -1,4 +1,4 @@
-//! Exact single named reference declarations in ordinary catalog/document fields.
+//! Exact single named reference declarations in ordinary catalog/document and register fields.
 use super::super::{CFG, CORE, K, MAX_MEMBER_PATH_BYTES, MD};
 use crate::project::{
     designer_source::{LogicalLocation, identity_parts},
@@ -10,6 +10,12 @@ use crate::project::{
 pub(super) fn scope(parts: &[LogicalLocation]) -> bool {
     matches!(parts,
         [owner, attr] if matches!(owner.kind, K::Catalog | K::Document) && attr.kind == K::Attribute
+    ) || matches!(parts,
+        [owner, field] if matches!(
+            (owner.kind, field.kind),
+            (K::InformationRegister, K::Dimension | K::Resource | K::Attribute)
+                | (K::AccumulationRegister | K::AccountingRegister, K::Dimension | K::Attribute)
+        )
     ) || matches!(parts,
         [owner, table, attr] if matches!(owner.kind, K::Catalog | K::Document)
             && table.kind == K::TabularSection && attr.kind == K::Attribute

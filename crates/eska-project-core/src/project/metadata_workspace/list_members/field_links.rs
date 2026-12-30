@@ -305,7 +305,7 @@ impl ProjectSession {
                 index: None,
                 parts: vec![target],
             };
-            self.resolve_rows(id, K::Attribute, &[row], &mut |member| {
+            self.resolve_rows(id, object.metadata.kind(), &[row], &mut |member| {
                 emit(FieldPropertyMember::DeclaredReference(member));
             });
         }

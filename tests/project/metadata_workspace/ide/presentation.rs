@@ -36,6 +36,7 @@ mod nonlocal_form_selectors;
 mod picture_reference;
 mod predefined_fill_navigation;
 mod register_records;
+mod register_reference_types;
 mod registered_documents;
 mod report_main_template;
 mod root_scalar_links;

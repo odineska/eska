@@ -202,7 +202,7 @@ pub fn properties(
         )
     };
     let direct_reference_profile = configuration
-        && owner == MetadataKind::Attribute
+        && eska_project_core::project::metadata_workspace::supports_field_links(owner)
         && declared.map_or_else(
             || fields.iter().any(direct_candidate),
             |index| direct_candidate(&fields[index]),

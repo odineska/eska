@@ -453,9 +453,7 @@ impl Presenter<'_> {
         } else {
             None
         };
-        let declared_reference = (self.owner == MetadataKind::Attribute)
-            .then(|| unique_index(fields, "Type"))
-            .flatten()
+        let declared_reference = unique_index(fields, "Type")
             .filter(|&index| {
                 is_direct_reference_type_candidate(&fields[index].property)
                     && direct_reference_type_profile(id)
