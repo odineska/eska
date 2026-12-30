@@ -301,9 +301,9 @@ impl ProjectSession {
                     .is_some_and(|(_, original)| original.property == *field)
             })
         {
-            self.resolve_rows(
+            self.resolve_rows_with_document_batch(
                 id,
-                object.metadata.kind(),
+                selection.batch_documents(),
                 selection.rows(),
                 &mut |member| {
                     emit(FieldPropertyMember::DeclaredReference(member));

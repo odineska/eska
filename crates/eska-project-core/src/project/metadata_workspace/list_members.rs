@@ -592,8 +592,22 @@ impl ProjectSession {
         rows: &[Row<'_>],
         emit: &mut impl FnMut(ListMember<'_>),
     ) {
-        let mut documents =
-            matches!(kind, K::DocumentJournal | K::Sequence).then(|| self.document_batch(id));
+        self.resolve_rows_with_document_batch(
+            id,
+            matches!(kind, K::DocumentJournal | K::Sequence),
+            rows,
+            emit,
+        );
+    }
+
+    fn resolve_rows_with_document_batch(
+        &mut self,
+        id: &ObjectId,
+        batch_documents: bool,
+        rows: &[Row<'_>],
+        emit: &mut impl FnMut(ListMember<'_>),
+    ) {
+        let mut documents = batch_documents.then(|| self.document_batch(id));
         for group in rows.chunk_by(|a, b| a.parts[0].0 == b.parts[0].0) {
             let kind = group[0].parts[0].0;
             let by_owner = || group.chunk_by(|a, b| a.parts[0] == b.parts[0]);
@@ -605,7 +619,9 @@ impl ProjectSession {
                     .get(name)
                     .ok_or(MemberIssue::Missing)
                     .and_then(|id| id.as_ref().ok_or(MemberIssue::Unavailable));
-                if let (Some(batch), [row]) = (&mut documents, owners)
+                if kind == K::Document
+                    && let (Some(batch), [row]) = (&mut documents, owners)
+                    && row.parts.len() == 1
                     && let Some(index) = row.index
                 {
                     if let Err(issue) = declared.and_then(|id| {

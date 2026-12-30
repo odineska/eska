@@ -83,6 +83,15 @@ pub(super) enum Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
+    /// Reuse the bounded canonical document summaries for multi-document types.
+    pub(super) fn batch_documents(&self) -> bool {
+        self.rows()
+            .iter()
+            .filter(|row| row.parts[0].0 == K::Document)
+            .nth(1)
+            .is_some()
+    }
+
     pub(super) fn rows(&self) -> &[Row<'a>] {
         match self {
             Self::Single(row) => std::slice::from_ref(row),
