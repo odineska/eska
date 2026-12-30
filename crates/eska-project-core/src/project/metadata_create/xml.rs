@@ -217,19 +217,17 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
                 matches!(
                     (
                         property("WriteMode"),
-                        property("InformationRegisterPeriodicity")
+                        property("InformationRegisterPeriodicity"),
+                        property("MainFilterOnPeriod")
                     ),
                     (
                         Some("RecorderSubordinate"),
-                        Some("Nonperiodical" | "RecorderPosition")
-                    ) | (Some("Independent"), Some("Second"))
-                ) && [
-                    "MainFilterOnPeriod",
-                    "EnableTotalsSliceFirst",
-                    "EnableTotalsSliceLast",
-                ]
-                .iter()
-                .all(|name| property(*name) == Some("false"))
+                        Some("Nonperiodical" | "RecorderPosition"),
+                        Some("false")
+                    ) | (Some("Independent"), Some("Second"), Some("true" | "false"))
+                ) && ["EnableTotalsSliceFirst", "EnableTotalsSliceLast"]
+                    .iter()
+                    .all(|name| property(*name) == Some("false"))
             })
 }
 

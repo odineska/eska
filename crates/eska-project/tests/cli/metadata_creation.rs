@@ -10466,13 +10466,11 @@ fn native_scalar_fields_222(
     filter_on_period: bool,
     last_total: bool,
 ) -> bool {
-    !filter_on_period
-        && !last_total
-        && matches!(
-            (mode, period),
-            ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition")
-                | ("Independent", "Second")
-        )
+    !last_total
+        && ((mode == "RecorderSubordinate"
+            && !filter_on_period
+            && matches!(period, "Nonperiodical" | "RecorderPosition"))
+            || (mode, period) == ("Independent", "Second"))
 }
 
 fn native_register_references_with_total(
@@ -11000,17 +10998,22 @@ fn xml_222_recorder_nonperiodical_resources_offer_only_exact_native_primitives()
 
 #[test]
 fn xml_222_recorder_nonperiodical_scalar_keys_and_attributes() {
-    native_register_scalar_keys_and_attributes("RecorderSubordinate", "Nonperiodical");
+    native_register_scalar_keys_and_attributes("RecorderSubordinate", "Nonperiodical", false);
 }
 
 #[test]
 fn xml_222_recorder_position_scalar_keys_and_attributes() {
-    native_register_scalar_keys_and_attributes("RecorderSubordinate", "RecorderPosition");
+    native_register_scalar_keys_and_attributes("RecorderSubordinate", "RecorderPosition", false);
 }
 
 #[test]
 fn xml_222_independent_second_filter_off_scalar_keys_and_attributes() {
-    native_register_scalar_keys_and_attributes("Independent", "Second");
+    native_register_scalar_keys_and_attributes("Independent", "Second", false);
+}
+
+#[test]
+fn xml_222_independent_second_filter_on_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Second", true);
 }
 
 fn assert_register_scalar_ranges(caps: &Value, kind: &str) {
@@ -11032,8 +11035,8 @@ fn assert_register_scalar_ranges(caps: &Value, kind: &str) {
         == json!({"kind":"string","length":if kind=="dimension"{50}else{0},"fixed":false})));
 }
 
-fn native_register_scalar_keys_and_attributes(mode: &str, period: &str) {
-    let (root, owner, _) = native_register_fixture_222(mode, period, false);
+fn native_register_scalar_keys_and_attributes(mode: &str, period: &str, filter_on_period: bool) {
+    let (root, owner, _) = native_register_fixture_222(mode, period, filter_on_period);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let preview = [

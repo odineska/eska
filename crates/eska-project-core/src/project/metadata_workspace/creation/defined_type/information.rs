@@ -143,12 +143,14 @@ impl<'a> RegisterOwner<'a> {
                     )
                     && matches(true) =>
             {
-                let scalar_fields = self.flags == [Off; 3]
-                    && matches!(
-                        (self.mode, self.period),
-                        ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition")
-                            | ("Independent", "Second")
-                    );
+                let scalar_fields = matches!(
+                    (self.mode, self.period, self.flags),
+                    (
+                        "RecorderSubordinate",
+                        "Nonperiodical" | "RecorderPosition",
+                        [Off, Off, Off]
+                    ) | ("Independent", "Second", [On | Off, Off, Off])
+                );
                 let types = match kind {
                     CreationKind::Resource => DirectRegisterTypes222::Resource {
                         default_string_length: if self.period == "Month" { 20 } else { 50 },
