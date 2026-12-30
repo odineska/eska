@@ -488,6 +488,7 @@ impl Presenter<'_> {
                     index,
                     count,
                     items,
+                    field,
                 })
             }),
         };
@@ -838,16 +839,16 @@ fn apply_standard_link(labels: &super::Labels, property: &mut Value, link: &Stan
 }
 
 /// Indices of the unchanged original fields, shared by all semantic projections.
-struct FieldPresentationIndices {
+struct FieldPresentationIndices<'a> {
     link: Option<usize>,
     choice: Option<usize>,
     fill: Option<usize>,
     choice_values: Option<usize>,
     choice_form: Option<usize>,
-    declared_reference: Option<DeclaredReferencePresentation>,
+    declared_reference: Option<DeclaredReferencePresentation<'a>>,
 }
 
-impl FieldPresentationIndices {
+impl FieldPresentationIndices<'_> {
     fn apply(
         &mut self,
         labels: &super::Labels,
@@ -904,13 +905,14 @@ impl FieldPresentationIndices {
 }
 
 /// Complete the presentation only after every original named type row was verified.
-struct DeclaredReferencePresentation {
+struct DeclaredReferencePresentation<'a> {
     index: usize,
     count: usize,
     items: Vec<Value>,
+    field: &'a MetadataProperty,
 }
 
-impl DeclaredReferencePresentation {
+impl DeclaredReferencePresentation<'_> {
     fn apply(&mut self, labels: &super::Labels, member: &ListMember<'_>) {
         let Some(index) = member.index else { return };
         if self.items.is_empty() {
@@ -919,13 +921,20 @@ impl DeclaredReferencePresentation {
         let Some(slot) = self.items.get_mut(index) else {
             return;
         };
-        let family = if member.kind == MetadataKind::DefinedType {
-            member.kind.designer_tag().to_owned()
-        } else {
-            format!("{}Ref", member.kind.designer_tag())
+        // The verified row retains the original family (Characteristic is not
+        // ChartOfCharacteristicTypesRef). No second family inference/allocation.
+        let MetadataValue::Record(rows) = &self.field.value else {
+            return;
+        };
+        let Some(MetadataValue::QualifiedText { key, .. }) = rows.get(index).map(|row| &row.value)
+        else {
+            return;
+        };
+        let Some((family, _)) = key.name.split_once('.') else {
+            return;
         };
         let category = |locale: &eska_presentation::localization::Localizer| {
-            super::types::type_category(locale, &family)
+            super::types::type_category(locale, family)
                 .unwrap_or_else(|| locale.text(&format!("platform-kind-{}", member.kind.as_str())))
         };
         let category = json!({"ru-RU":category(&labels.ru),"en-US":category(&labels.en)});

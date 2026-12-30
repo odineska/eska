@@ -12,6 +12,7 @@ mod attribute_choice_form;
 mod based_on;
 mod catalog_owners;
 mod characteristic_fields;
+mod characteristic_type_reference;
 mod choice_array_enum_values;
 mod choice_field_navigation;
 mod choice_parameter_enum_values;

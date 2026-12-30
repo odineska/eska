@@ -49,9 +49,8 @@ fn named_reference(reference: &MetadataProperty) -> Option<(K, &str)> {
     Some((K::from_xml_tag(tag).ok()?, name))
 }
 
-/// An explicit defined-type declaration is a link to that declaration only,
-/// independent of the types that the definition currently contains.
-fn named_defined_type(field: &MetadataProperty) -> Option<(K, &str)> {
+/// A single explicitly named set links to its declaration, not its expanded types.
+fn named_type_set(field: &MetadataProperty) -> Option<(K, &str)> {
     if field.key.namespace.as_deref() != Some(CORE) || field.key.name != "TypeSet" {
         return None;
     }
@@ -61,7 +60,13 @@ fn named_defined_type(field: &MetadataProperty) -> Option<(K, &str)> {
     if key.namespace.as_deref() != Some(CFG) {
         return None;
     }
-    Some((K::DefinedType, key.name.strip_prefix("DefinedType.")?))
+    let (family, name) = key.name.split_once('.')?;
+    let kind = match family {
+        "DefinedType" => K::DefinedType,
+        "Characteristic" => K::ChartOfCharacteristicTypes,
+        _ => return None,
+    };
+    Some((kind, name))
 }
 
 fn primitive(field: &MetadataProperty) -> bool {
@@ -80,7 +85,7 @@ fn qualifier_shape(field: &MetadataProperty) -> bool {
         )
 }
 
-/// Explicit declarations only; a single named defined type is not a dynamic family.
+/// Explicit declarations only; a single named set is not a dynamic family.
 fn candidate(field: &MetadataProperty) -> Option<(&[MetadataProperty], bool)> {
     if field.key.namespace.as_deref() != Some(MD) || field.key.name != "Type" {
         return None;
@@ -89,7 +94,7 @@ fn candidate(field: &MetadataProperty) -> Option<(&[MetadataProperty], bool)> {
         return None;
     };
     if let [reference] = fields.as_slice()
-        && named_defined_type(reference).is_some()
+        && named_type_set(reference).is_some()
     {
         return Some((fields, false));
     }
@@ -134,7 +139,7 @@ pub fn is_direct_reference_type_candidate(field: &MetadataProperty) -> bool {
 }
 
 fn target(reference: &MetadataProperty) -> Option<(K, &str)> {
-    let (kind, name) = named_reference(reference).or_else(|| named_defined_type(reference))?;
+    let (kind, name) = named_reference(reference).or_else(|| named_type_set(reference))?;
     let MetadataValue::QualifiedText { text, .. } = &reference.value else {
         return None;
     };
