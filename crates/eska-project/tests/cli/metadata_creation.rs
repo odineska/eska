@@ -9807,11 +9807,108 @@ fn independent_composite_fixture_222() -> (TestDir, std::path::PathBuf) {
 
 fn assert_independent_reference_limits(caps: &Value) {
     let groups = caps["sameFamilyReferenceCombinations"].as_array().unwrap();
+    let mixed = caps["mixedReferenceCombinations"].as_array().unwrap();
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0]["kinds"], json!(["Catalog", "Document"]));
+    assert_eq!(mixed[0]["minMembers"], 2);
+    assert_eq!(mixed[0]["maxMembers"], 5);
     assert_eq!(groups.len(), 3);
     for (group, family) in groups.iter().zip(["Catalog", "Document", "Enum"]) {
         assert_eq!(group["kind"], family);
         assert_eq!(group["minMembers"], 2);
         assert_eq!(group["maxMembers"], 4);
+    }
+}
+
+#[test]
+fn xml_222_independent_nonperiodical_mixed_catalog_document_two_to_five() {
+    let (root, owner) = independent_composite_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let catalog = [
+        "catalog:Goods",
+        "catalog:Member00",
+        "catalog:Member02",
+        "catalog:Member04",
+    ];
+    let document = [
+        "document:Sale",
+        "document:Member01",
+        "document:Member03",
+        "document:Member05",
+    ];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "attribute", "resource"] {
+        let schema = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        assert_independent_reference_limits(&schema["result"]["capabilities"]);
+        for width in 2..=5 {
+            for catalogs in 1..width {
+                let documents = width - catalogs;
+                let ids: Vec<_> = document[..documents]
+                    .iter()
+                    .chain(&catalog[..catalogs])
+                    .copied()
+                    .collect();
+                let types: Vec<_> = ids
+                    .iter()
+                    .map(|id| json!({"kind":"reference","object":id}))
+                    .collect();
+                let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"Mixed","types":types}});
+                let plan = json_output(&root, "en", &preview, Some(&request), true);
+                assert_eq!(plan["result"]["prepared"]["request"]["types"], json!(types));
+                assert_eq!(
+                    plan["result"]["prepared"]["referenceSnapshots"]
+                        .as_object()
+                        .unwrap()
+                        .len(),
+                    width
+                );
+                let fragment = plan["result"]["changes"][0]["replacement"]
+                    .as_str()
+                    .unwrap();
+                assert!(
+                    fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                        && !fragment.contains("TypeSet")
+                );
+                let mut position = 0;
+                for id in ids {
+                    let (family, name) = id.split_once(':').unwrap();
+                    let family = if family == "catalog" {
+                        "Catalog"
+                    } else {
+                        "Document"
+                    };
+                    let marker = format!("cfg:{family}Ref.{name}");
+                    let found = fragment.find(&marker).unwrap();
+                    assert!(found >= position);
+                    position = found;
+                }
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+                json_output(&root, "en", &apply, Some(&plan), true);
+                assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+                fs::write(&owner, &before).unwrap();
+            }
+        }
     }
 }
 
@@ -10105,7 +10202,14 @@ fn reject_independent_pair_shapes(
     let ref_type = |id: &str| json!({"kind":"reference","object":id});
     for invalid in [
         json!([ref_type("catalog:Goods"), ref_type("catalog:Goods")]),
-        json!([ref_type("catalog:Goods"), ref_type("document:Sale")]),
+        json!([
+            ref_type("catalog:Goods"),
+            ref_type("catalog:Member00"),
+            ref_type("catalog:Member02"),
+            ref_type("document:Sale"),
+            ref_type("document:Member01"),
+            ref_type("document:Member03")
+        ]),
         json!([ref_type("catalog:Goods"), json!({"kind":"boolean"})]),
         json!([
             ref_type("catalog:Goods"),
@@ -10515,7 +10619,7 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
         );
         let plan = json_output(&root, "en", &args, None, true);
         for types in [
-            json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"document:Sale"}]),
+            json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"boolean"}]),
             json!([{"kind":"reference","object":"enum:Status"}]),
             json!([{"kind":"uuid"},{"kind":"boolean"}]),
         ] {

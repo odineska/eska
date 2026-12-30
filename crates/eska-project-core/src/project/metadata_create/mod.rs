@@ -288,6 +288,15 @@ pub struct SameFamilyReferenceCombination {
     pub max_members: usize,
 }
 
+/// Verified heterogeneous direct references; every listed family must be represented.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixedReferenceCombination {
+    pub kinds: [MetadataKind; 2],
+    pub min_members: usize,
+    pub max_members: usize,
+}
+
 /// Static capability discovery does not open a project or generate IDs.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -305,6 +314,8 @@ pub struct CreationCapabilities {
     pub string_fixed_supported: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_family_reference_combinations: Vec<SameFamilyReferenceCombination>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mixed_reference_combinations: Vec<MixedReferenceCombination>,
     pub limits: CreationLimits,
 }
 

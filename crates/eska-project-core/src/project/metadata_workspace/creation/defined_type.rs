@@ -16,8 +16,8 @@ use crate::project::{
     ProjectType,
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
-        CreationReference, CreationTypeChoice, DateFractions, MD, NumberQualifiers,
-        SameFamilyReferenceCombination, XS,
+        CreationReference, CreationTypeChoice, DateFractions, MD, MixedReferenceCombination,
+        NumberQualifiers, SameFamilyReferenceCombination, XS,
     },
     metadata_edit::{snapshot, snapshot_digest, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -485,6 +485,54 @@ impl DefinedTypeProfile {
         }
     }
 
+    const fn mixed_reference_limit(self) -> Option<usize> {
+        if matches!(
+            self,
+            Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222(true)
+        ) {
+            Some(5)
+        } else {
+            None
+        }
+    }
+
+    fn supports_reference_combination(
+        self,
+        mut kinds: impl Iterator<Item = Option<MetadataKind>>,
+        count: usize,
+    ) -> bool {
+        let Some(Some(first)) = kinds.next() else {
+            return false;
+        };
+        if count == 1 {
+            return true;
+        }
+        let mut homogeneous = true;
+        let mut catalog = first == MetadataKind::Catalog;
+        let mut document = first == MetadataKind::Document;
+        let mut catalog_or_document = catalog || document;
+        for kind in kinds {
+            let Some(kind) = kind else {
+                return false;
+            };
+            homogeneous &= kind == first;
+            catalog |= kind == MetadataKind::Catalog;
+            document |= kind == MetadataKind::Document;
+            catalog_or_document &= matches!(kind, MetadataKind::Catalog | MetadataKind::Document);
+        }
+        if homogeneous {
+            self.same_family_reference_limit(first)
+                .is_some_and(|limit| count <= limit)
+        } else {
+            catalog_or_document
+                && catalog
+                && document
+                && self
+                    .mixed_reference_limit()
+                    .is_some_and(|limit| count <= limit)
+        }
+    }
+
     const fn supports_special_primitive(self, value: &CreateType) -> bool {
         match value {
             CreateType::Uuid {} => matches!(
@@ -540,6 +588,15 @@ impl DefinedTypeProfile {
                 })
             })
             .collect();
+        if let Some(max_members) = self.mixed_reference_limit() {
+            capabilities
+                .mixed_reference_combinations
+                .push(MixedReferenceCombination {
+                    kinds: [MetadataKind::Catalog, MetadataKind::Document],
+                    min_members: 2,
+                    max_members,
+                });
+        }
     }
 
     pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
@@ -909,7 +966,7 @@ impl ProjectSession {
     ) -> Result<(), CreationError> {
         let profile = self.defined_type_profile(&request.owner, input, request.kind);
         let direct_reference = profile.is_some_and(|profile| {
-            let mut kinds = request.types.iter().map(|value| {
+            let kinds = request.types.iter().map(|value| {
                 let CreateType::Reference { object } = value else {
                     return None;
                 };
@@ -920,16 +977,7 @@ impl ProjectSession {
                     })
                     .map(|item| item.kind)
             });
-            let Some(Some(first)) = kinds.next() else {
-                return false;
-            };
-            if request.types.len() == 1 {
-                return true;
-            }
-            profile
-                .same_family_reference_limit(first)
-                .is_some_and(|limit| request.types.len() <= limit)
-                && kinds.all(|kind| kind == Some(first))
+            profile.supports_reference_combination(kinds, request.types.len())
         });
         let direct_primitive = matches!(
             request.types.as_slice(),

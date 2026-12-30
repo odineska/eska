@@ -141,6 +141,20 @@ fn render_defaults(
                         key.namespace.as_deref() == Some(CFG) && key.name.starts_with(family)
                     })
                 })
+            || (2..=5).contains(&types.keys.len())
+                && types.keys.iter().all(|key| {
+                    key.namespace.as_deref() == Some(CFG)
+                        && (key.name.starts_with("CatalogRef.")
+                            || key.name.starts_with("DocumentRef."))
+                })
+                && types
+                    .keys
+                    .iter()
+                    .any(|key| key.name.starts_with("CatalogRef."))
+                && types
+                    .keys
+                    .iter()
+                    .any(|key| key.name.starts_with("DocumentRef."))
             || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
             && (key.name.starts_with("ChartOfAccountsRef.") || key.name.starts_with("ChartOfCharacteristicTypesRef."))))
         && native_register_defaults_profile(node, |profile| {

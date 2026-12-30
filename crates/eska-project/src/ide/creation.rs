@@ -106,6 +106,15 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
             choice["caption"] = kind_caption(labels, native.kind);
         }
     }
+    if let Some(combinations) = result
+        .get_mut("mixedReferenceCombinations")
+        .and_then(Value::as_array_mut)
+    {
+        for choice in combinations {
+            choice["caption"] =
+                json!({"ru-RU":"Справочники и документы","en-US":"Catalogs and documents"});
+        }
+    }
     result["dateFractions"] = json!(
         value
             .date_fractions
@@ -205,6 +214,9 @@ fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &Crea
 }
 
 fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) {
+    if minor < super::MIXED_REFERENCE_MINOR {
+        caps.mixed_reference_combinations.clear();
+    }
     if let Some(kind) = accumulation_field(caps) {
         caps.primitive_types
             .retain(|choice| type_available(minor, owner, kind, &choice.default));
@@ -219,10 +231,16 @@ fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) 
 }
 
 fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
-    if request
-        .types
-        .iter()
-        .all(|value| type_available(minor, &request.owner, request.kind, value))
+    // Older clients cannot discover heterogeneous register combinations.
+    let mixed = minor < super::MIXED_REFERENCE_MINOR
+        && request.owner.as_str().starts_with("information-register:")
+        && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("catalog:")))
+        && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("document:")));
+    if !mixed
+        && request
+            .types
+            .iter()
+            .all(|value| type_available(minor, &request.owner, request.kind, value))
     {
         return Ok(());
     }
