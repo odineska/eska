@@ -100,7 +100,7 @@ pub(super) enum DefinedTypeProfile {
     RegisterAttribute220,
     DirectRegisterAttribute220,
     RegisterDimension220,
-    DirectRegisterDimension220,
+    DirectRegisterDimension220(bool), // native large direct DocumentRef in exact own main profile
     DayIndependentDimension220(bool),
     MonthIndependentDimension220(bool),
     DirectIndependentPeriodicDimension220,
@@ -202,7 +202,7 @@ impl DefinedTypeProfile {
             Self::RegisterResource220
                 | Self::DirectRegisterResource220
                 | Self::IndependentRegisterResource222(_)
-                | Self::DirectRegisterDimension220
+                | Self::DirectRegisterDimension220(_)
                 | Self::DirectRegisterAttribute220
         )
     }
@@ -464,6 +464,11 @@ impl DefinedTypeProfile {
     }
 
     const fn same_family_reference_limit(self, kind: MetadataKind) -> Option<usize> {
+        if matches!(self, Self::DirectRegisterDimension220(true))
+            && matches!(kind, MetadataKind::Document)
+        {
+            return Some(143);
+        }
         if matches!(
             self,
             Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222(true)
@@ -475,7 +480,7 @@ impl DefinedTypeProfile {
         }
         if matches!(
             self,
-            Self::DirectRegisterDimension220
+            Self::DirectRegisterDimension220(_)
                 | Self::DirectRegisterResource220
                 | Self::DirectRegisterAttribute220
         ) && matches!(
@@ -577,7 +582,7 @@ impl DefinedTypeProfile {
             CreateType::Uuid {} => matches!(
                 self,
                 Self::Attribute220
-                    | Self::DirectRegisterDimension220
+                    | Self::DirectRegisterDimension220(_)
                     | Self::DirectRegisterResource220
                     | Self::DirectRegisterAttribute220
                     | Self::IndependentRegisterDirectField222(
@@ -644,7 +649,7 @@ impl DefinedTypeProfile {
         self.configure_special_primitives(capabilities);
         capabilities.limits.number_digits_min = 1;
         self.configure_reference_combinations(capabilities);
-        if self == Self::DirectRegisterDimension220 {
+        if matches!(self, Self::DirectRegisterDimension220(_)) {
             capabilities.limits.string_length_min = DIRECT_DIMENSION_STRING_MIN;
             capabilities.limits.string_length_max = DIRECT_DIMENSION_STRING_MAX;
             for choice in &mut capabilities.primitive_types {
@@ -659,7 +664,7 @@ impl DefinedTypeProfile {
         match self {
             Self::RegisterResource220
             | Self::DirectRegisterResource220
-            | Self::DirectRegisterDimension220
+            | Self::DirectRegisterDimension220(_)
             | Self::DirectRegisterAttribute220 => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
@@ -745,7 +750,7 @@ impl DefinedTypeProfile {
             | Self::RecorderDimension220(..)
             | Self::DirectRecorderDimension220
             | Self::RegisterDimension220
-            | Self::DirectRegisterDimension220
+            | Self::DirectRegisterDimension220(_)
             | Self::DayIndependentDimension220(_)
             | Self::MonthIndependentDimension220(_)
             | Self::DirectIndependentPeriodicDimension220
@@ -936,7 +941,7 @@ impl ProjectSession {
                         // resource profiles retain their previous behavior.
                         (!own
                             || version != "2.20"
-                            || kind != CreationKind::Resource
+                            || !matches!(kind, CreationKind::Resource | CreationKind::Dimension)
                             || self.project().configuration().project_type()
                                 == ProjectType::Configuration)
                             && self.matches_root(version, own)
@@ -1155,8 +1160,10 @@ impl ProjectSession {
                 reason,
             });
         }
-        if profile == Some(DefinedTypeProfile::DirectRegisterDimension220)
-            && let [CreateType::String { length, .. }] = request.types.as_slice()
+        if matches!(
+            profile,
+            Some(DefinedTypeProfile::DirectRegisterDimension220(_))
+        ) && let [CreateType::String { length, .. }] = request.types.as_slice()
             && !(DIRECT_DIMENSION_STRING_MIN..=DIRECT_DIMENSION_STRING_MAX).contains(length)
         {
             return Err(CreationError::Invalid {
@@ -1959,7 +1966,7 @@ fn reference_members<'a>(
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
     match profile {
         DefinedTypeProfile::RegisterDimension220
-        | DefinedTypeProfile::DirectRegisterDimension220 => {
+        | DefinedTypeProfile::DirectRegisterDimension220(_) => {
             dimension_reference_members(description)
         }
         DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
@@ -2385,7 +2392,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
             _,
         ) => false,
         DefinedTypeProfile::RegisterDimension220
-        | DefinedTypeProfile::DirectRegisterDimension220 => {
+        | DefinedTypeProfile::DirectRegisterDimension220(_) => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
         }

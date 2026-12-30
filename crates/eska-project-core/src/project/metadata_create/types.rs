@@ -40,6 +40,7 @@ pub(super) fn validate<'a>(
     owner: MetadataKind,
     request: &CreateRequest,
     references: &'a [CreationReference],
+    max_types: usize,
 ) -> Result<ValidatedTypes<'a>, CreationError> {
     if request.kind == CreationKind::TablePart {
         return if request.types.is_empty() {
@@ -48,7 +49,7 @@ pub(super) fn validate<'a>(
             Err(invalid("not_applicable"))
         };
     }
-    if request.types.is_empty() || request.types.len() > 64 {
+    if request.types.is_empty() || request.types.len() > max_types {
         return Err(invalid("required_or_too_many"));
     }
     let limits = capabilities().limits;
@@ -102,7 +103,10 @@ pub(super) fn validate<'a>(
                     indexing_reference = Some(reference);
                 }
                 keys.push(reference.key.clone());
-                reference_kinds.push(reference.kind);
+                // Fill-check rules apply to at most two direct types.
+                if request.types.len() <= 2 {
+                    reference_kinds.push(reference.kind);
+                }
                 continue;
             }
         };

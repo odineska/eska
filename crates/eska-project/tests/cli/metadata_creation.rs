@@ -4566,6 +4566,158 @@ fn independent_fields_offer_direct_reference_families(kind: &str) {
 }
 
 #[test]
+fn xml_220_large_document_dimension_exact_bounds_and_last_snapshot() {
+    let root = fixture();
+    let members = declare_reference_members(&root, 288);
+    let docs: Vec<_> = members
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .collect();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Nonperiodical",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let query = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "dimension",
+    ];
+    let schema = json_output(&root, "en", &query, None, true);
+    let limits = &schema["result"]["capabilities"]["sameFamilyReferenceCombinations"];
+    for group in limits.as_array().unwrap() {
+        assert_eq!(
+            group["maxMembers"],
+            if group["kind"] == "Document" { 143 } else { 4 }
+        );
+    }
+    let mut request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"LargeKey","types":[]}});
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for count in [5, 64, 143] {
+        request["request"]["types"] = json!(
+            docs[..count]
+                .iter()
+                .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+                .collect::<Vec<_>>()
+        );
+        let plan = json_output(&root, "en", &preview, Some(&request), true);
+        let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap();
+        assert_eq!(snapshots.len(), count);
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert_eq!(fragment.matches("<v8:Type>").count(), count);
+        assert!(
+            fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                && fragment.contains("<Indexing>DontIndex</Indexing>")
+        );
+        let last = &docs[count - 1].2;
+        let src = fs::read_to_string(last).unwrap();
+        fs::write(last, format!("{src}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(last, src).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        fs::write(&owner, &before).unwrap();
+    }
+    reject_large_document_dimension_shapes(&root, &owner, &before, &request, &members);
+}
+
+fn reject_large_document_dimension_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    members: &[(String, String, std::path::PathBuf)],
+) {
+    let mut req = request.clone();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let docs: Vec<_> = members
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let cats: Vec<_> = members
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("catalog:"))
+        .take(5)
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let mut duplicate = docs[..5].to_vec();
+    duplicate[4] = duplicate[0].clone();
+    let mut mixed = docs[..5].to_vec();
+    mixed[4] = cats[0].clone();
+    for types in [docs.clone(), cats, duplicate, mixed] {
+        req["request"]["types"] = json!(types);
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!(docs[..5]);
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace(">Nonperiodical<", ">Day<"),
+        before.replace(">Independent<", ">RecorderSubordinate<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "dimension",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            !schema["result"]["capabilities"]["sameFamilyReferenceCombinations"]
+                .as_array()
+                .is_some_and(|groups| groups.iter().any(|g| g["maxMembers"] == 143))
+        );
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
+}
+
+#[test]
 fn direct_dimension_composites_are_homogeneous_bounded_and_snapshot_each_target() {
     direct_field_composites("dimension");
 }

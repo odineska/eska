@@ -220,6 +220,13 @@ fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &Crea
 }
 
 fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) {
+    if minor < super::LARGE_DOCUMENT_DIMENSION_MINOR {
+        for group in &mut caps.same_family_reference_combinations {
+            if group.kind == MetadataKind::Document {
+                group.max_members = group.max_members.min(4);
+            }
+        }
+    }
     if minor < super::REFERENCE_NUMBER_MINOR {
         caps.reference_number_combination = None;
     }
@@ -269,7 +276,13 @@ fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
             .types
             .iter()
             .any(|value| matches!(value, CreateType::Number { .. }));
-    if !mixed
+    let large_document = minor < super::LARGE_DOCUMENT_DIMENSION_MINOR
+        && request.kind == CreationKind::Dimension
+        && request.owner.as_str().starts_with("information-register:")
+        && request.types.len() > 4
+        && request.types.iter().all(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("document:")));
+    if !large_document
+        && !mixed
         && !reference_string
         && !reference_number
         && request

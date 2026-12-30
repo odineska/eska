@@ -27,6 +27,7 @@ pub fn plan(
     prepared: &PreparedCreate,
     references: &[CreationReference],
     own_configuration: bool,
+    max_types: usize,
     resolve_indexing: impl FnOnce(&CreationReference) -> Result<bool, CreationError>,
 ) -> Result<(ObjectId, EditPlan), CreationError> {
     let request = &prepared.request;
@@ -65,7 +66,7 @@ pub fn plan(
         &object_id,
     )?;
     prepared.identity.validate(request.kind, &document)?;
-    let types = super::types::validate(owner.metadata.kind(), request, references)?;
+    let types = super::types::validate(owner.metadata.kind(), request, references, max_types)?;
     let indexing_default = match types.indexing_reference {
         Some(reference) => resolve_indexing(reference)?,
         None => false,
@@ -202,8 +203,13 @@ fn render_defaults(
     let native_position_number = own_configuration
         && matches!(version, Some("2.20" | "2.22"))
         && native_position_number_profile(node, request, types);
-    let native_reference_defaults =
-        native_nonperiodical_reference || native_profile_chart || native_position_number;
+    let native_large_document_dimension = own_configuration
+        && version == Some("2.20")
+        && native_large_document_dimension_profile(node, request, types);
+    let native_reference_defaults = native_nonperiodical_reference
+        || native_profile_chart
+        || native_position_number
+        || native_large_document_dimension;
     render::Defaults {
         fill_check: fill_check_default || native_reference_defaults,
         indexing: indexing_default,
@@ -313,6 +319,24 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
             )
         )
     })
+}
+
+fn native_large_document_dimension_profile(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    request.kind == CreationKind::Dimension
+        && types.keys.len() > 4
+        && types.keys.iter().all(|key| {
+            key.namespace.as_deref() == Some(CFG) && key.name.starts_with("DocumentRef.")
+        })
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (Some("Independent"), Some("Nonperiodical"), Some("false"))
+            )
+        })
 }
 
 fn native_position_number_profile(
