@@ -99,6 +99,13 @@ CatalogRef или DocumentRef при трёх выключенных флага�
 Для составного выбора используйте sameFamilyReferenceCombinations
 из текущей схемы и снимки всех ссылочных целей.
 
+В [числовых измерениях регистров с регистратором XML 2.20](metadata-coverage.md#числовые-измерения-регистров-с-регистратором-xml-220)
+для Nonperiodical, RecorderPosition и Second с выключенными флагами
+выбирайте один точный кортеж разрядности, масштаба и знака из
+numberQualifiers текущей схемы. CLI использует --type number
+--digits N --fraction-digits M и --nonnegative для
+неотрицательной формы. Произвольное сочетание отклоняется.
+
 В [скалярных измерениях регистров с регистратором XML 2.20](metadata-coverage.md#скалярные-измерения-регистров-с-регистратором-xml-220)
 при трёх выключенных флагах доступна Дата (Date) для
 Nonperiodical, RecorderPosition, Day, Month; Дата и время

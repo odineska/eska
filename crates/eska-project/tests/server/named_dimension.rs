@@ -744,7 +744,7 @@ fn recorder_catalog_dimension_schema_preview_apply_and_other_families() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     let refs = schema["references"].as_array().unwrap();
     assert!(
@@ -1174,7 +1174,7 @@ fn recorder_boolean_resources_are_scoped_and_apply_exact_preview() {
             assert!(choices.iter().any(|c| c["default"]["kind"] == "date"));
             assert_eq!(
                 choices.iter().any(|c| c["default"]["kind"] == "number"),
-                kind == "resource"
+                kind == "resource" || period == "Second"
             );
             let original = args["request"]["types"].clone();
             args["request"]["types"] =

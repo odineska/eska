@@ -312,8 +312,8 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
     })
 }
 
-// The verified own 2.20 recorder date/Boolean keys use an undefined fill value
-// even though existing rows observe a typed date or false default.
+// The verified own 2.20 recorder scalar keys use an undefined fill value
+// even though existing rows observe a typed default.
 fn native_recorder_scalar_dimension_defaults_220(
     node: Node<'_, '_>,
     request: &CreateRequest,
@@ -345,6 +345,13 @@ fn native_recorder_scalar_dimension_defaults_220(
                     Some("false"),
                 ),
                 [CreateType::Boolean {}],
+            ) | (
+                (
+                    Some("RecorderSubordinate"),
+                    Some("Nonperiodical" | "RecorderPosition" | "Second"),
+                    Some("false")
+                ),
+                [CreateType::Number { .. }],
             )
         )
     })

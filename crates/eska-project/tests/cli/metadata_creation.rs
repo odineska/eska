@@ -8753,6 +8753,143 @@ fn reject_month_second_owner(
 }
 
 #[test]
+fn xml_220_recorder_numeric_dimensions_exact_qualifiers() {
+    type NumericProfile = (&'static str, &'static [(u32, u32, bool)]);
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let profiles: &[NumericProfile] = &[
+        (
+            "Nonperiodical",
+            &[
+                (10, 0, true),
+                (3, 0, false),
+                (5, 2, true),
+                (17, 2, true),
+                (3, 2, true),
+                (10, 0, false),
+                (6, 0, true),
+            ],
+        ),
+        (
+            "RecorderPosition",
+            &[
+                (10, 0, false),
+                (10, 0, true),
+                (15, 2, false),
+                (5, 0, true),
+                (1, 0, true),
+                (1, 0, false),
+                (5, 0, false),
+            ],
+        ),
+        ("Second", &[(10, 0, false)]),
+    ];
+    for &(period, tuples) in profiles {
+        let before = periodic_attribute_xml(&original, "RecorderSubordinate", period, [false; 3]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        let caps = &schema["result"]["capabilities"];
+        assert_periodic_number_choices(caps, tuples);
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"NumericKey","types":[]}});
+        for &(digits, scale, non_negative) in tuples {
+            let value = json!({"kind":"number","digits":digits,"fractionDigits":scale,"nonNegative":non_negative});
+            check_numeric_dimension_plan(&root, &owner, &before, &mut req, &value);
+        }
+        for (digits, scale, sign) in [(2, 1, true), (39, 0, false), (3, 4, false), (10, 1, true)] {
+            req["request"]["types"] = json!([{"kind":"number","digits":digits,"fractionDigits":scale,"nonNegative":sign}]);
+            json_output(&root, "en", &preview, Some(&req), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        req["request"]["types"] =
+            json!([{"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}]);
+        for changed in [
+            before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+            before.replace(
+                "EnableTotalsSliceFirst>false",
+                "EnableTotalsSliceFirst>true",
+            ),
+            before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+            before.replace(
+                "</InformationRegister>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+            ),
+            before.replace(&format!(">{period}<"), ">Day<"),
+            before.replace(&format!(">{period}<"), ">Month<"),
+        ] {
+            fs::write(&owner, &changed).unwrap();
+            let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+            req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+            json_output(&root, "en", &preview, Some(&req), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+        }
+    }
+}
+
+fn check_numeric_dimension_plan(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    value: &Value,
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    req["request"]["types"] = json!([value]);
+    let plan = json_output(root, "en", &preview, Some(req), true);
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    let digits = value["digits"].as_u64().unwrap();
+    let scale = value["fractionDigits"].as_u64().unwrap();
+    let sign = if value["nonNegative"] == true {
+        "Nonnegative"
+    } else {
+        "Any"
+    };
+    for marker in [
+        "<v8:Type>xs:decimal</v8:Type>".to_owned(),
+        format!("<v8:Digits>{digits}</v8:Digits>"),
+        format!("<v8:FractionDigits>{scale}</v8:FractionDigits>"),
+        format!("<v8:AllowedSign>{sign}</v8:AllowedSign>"),
+        "<FillValue xsi:nil=\"true\"/>".to_owned(),
+        "<FillChecking>DontCheck</FillChecking>".to_owned(),
+        "<Indexing>DontIndex</Indexing>".to_owned(),
+        "<MainFilter>true</MainFilter>".to_owned(),
+    ] {
+        assert!(fragment.contains(&marker), "{marker}");
+    }
+    assert!(
+        plan["result"]["prepared"]
+            .get("referenceSnapshots")
+            .is_none()
+    );
+    fs::write(owner, format!("{before}<!-- stale -->")).unwrap();
+    json_output(root, "en", &apply, Some(&plan), false);
+    fs::write(owner, before).unwrap();
+    json_output(root, "en", &apply, Some(&plan), true);
+    assert!(fs::read_to_string(owner).unwrap().contains(fragment));
+    fs::write(owner, before).unwrap();
+}
+
+#[test]
 fn xml_220_recorder_scalar_dimensions_exact_profiles() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
@@ -8799,17 +8936,25 @@ fn xml_220_recorder_scalar_dimensions_exact_profiles() {
             .collect();
         assert!(defaults.contains(&date));
         assert_eq!(defaults.contains(&boolean), period != "Day");
-        assert_eq!(defaults.len(), if period == "Day" { 1 } else { 2 });
+        let numeric = matches!(period, "Nonperiodical" | "RecorderPosition" | "Second");
+        assert_eq!(
+            defaults.len(),
+            if period == "Day" {
+                1
+            } else {
+                2 + usize::from(numeric)
+            }
+        );
         assert_eq!(caps["dateFractions"].as_array().unwrap().len(), 1);
         let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"ScalarKey","types":[]}});
-        for value in defaults {
+        for value in defaults.into_iter().filter(|v| v["kind"] != "number") {
             check_scalar_dimension_plan(&root, &owner, &before, &mut req, &value, native_fraction);
         }
         for invalid in [
             json!([{"kind":"date","fractions":"time"}]),
             json!([{"kind":"date","fractions":if period=="Second"{"date"}else{"dateTime"}}]),
             json!([date, boolean]),
-            json!([{"kind":"number","digits":1,"fractionDigits":0,"nonNegative":true}]),
+            json!([{"kind":"number","digits":2,"fractionDigits":1,"nonNegative":true}]),
             json!([{"kind":"string","length":50,"fixed":false}]),
         ] {
             req["request"]["types"] = invalid;
@@ -8947,7 +9092,14 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
                 .as_array()
                 .unwrap()
                 .len(),
-            if period == "Day" { 1 } else { 2 }
+            if period == "Day" {
+                1
+            } else {
+                2 + usize::from(matches!(
+                    period,
+                    "Nonperiodical" | "RecorderPosition" | "Second"
+                ))
+            }
         );
         let plan = json_output(&root, "en", &args, None, true);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);

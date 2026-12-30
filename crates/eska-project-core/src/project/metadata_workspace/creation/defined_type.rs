@@ -210,6 +210,33 @@ impl DefinedTypeProfile {
             Self::AccumulationResource220 | Self::AccumulationPriorDateAttribute220 => {
                 const { &[number(15, 2, false)] }
             }
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true) => {
+                const {
+                    &[
+                        number(10, 0, true),
+                        number(3, 0, false),
+                        number(5, 2, true),
+                        number(17, 2, true),
+                        number(3, 2, true),
+                        number(10, 0, false),
+                        number(6, 0, true),
+                    ]
+                }
+            }
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => {
+                const {
+                    &[
+                        number(10, 0, false),
+                        number(10, 0, true),
+                        number(15, 2, false),
+                        number(5, 0, true),
+                        number(1, 0, true),
+                        number(1, 0, false),
+                        number(5, 0, false),
+                    ]
+                }
+            }
+            Self::DirectRecorderSecondDimension220 => const { &[number(10, 0, false)] },
             Self::PeriodicAttribute220(types) => types.numbers,
             _ => &[],
         }
