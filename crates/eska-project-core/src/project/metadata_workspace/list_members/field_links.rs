@@ -294,20 +294,21 @@ impl ProjectSession {
             return;
         }
         self.resolve_field_lists(&parsed, root, &current, object, lists, &mut emit);
-        if let Some((field, target)) = declared
+        if let Some((field, selection)) = declared
             && direct_reference::scope(&identity)
             && object.properties.as_deref().is_some_and(|saved| {
                 super::root_scalars::unique_field(saved, "Type")
                     .is_some_and(|(_, original)| original.property == *field)
             })
         {
-            let row = super::Row {
-                index: None,
-                parts: vec![target],
-            };
-            self.resolve_rows(id, object.metadata.kind(), &[row], &mut |member| {
-                emit(FieldPropertyMember::DeclaredReference(member));
-            });
+            self.resolve_rows(
+                id,
+                object.metadata.kind(),
+                selection.rows(),
+                &mut |member| {
+                    emit(FieldPropertyMember::DeclaredReference(member));
+                },
+            );
         }
 
         if let Some((field, ty, parts)) = choice_form

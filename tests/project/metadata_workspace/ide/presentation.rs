@@ -18,6 +18,7 @@ mod choice_parameter_enum_values;
 mod choice_predefined_empty;
 mod common_attribute_content;
 mod common_command_group;
+mod composite_reference_types;
 mod configuration_selectors;
 mod data_lock_fields;
 mod direct_attribute_reference_types;

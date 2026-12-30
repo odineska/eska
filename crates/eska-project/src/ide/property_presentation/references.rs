@@ -476,13 +476,22 @@ impl Presenter<'_> {
             ),
         ];
         let labels = self.labels;
-        let indices = FieldPresentationIndices {
+        let mut indices = FieldPresentationIndices {
             link: link.map(|(index, _)| index),
             choice: choice.map(|(index, _)| index),
             fill: fill.map(|(index, _)| index),
             choice_values: choice_values.map(|(index, _)| index),
             choice_form: choice_form.map(|(index, _, _)| index),
-            declared_reference: declared_reference.map(|(index, _)| index),
+            declared_reference: declared_reference.and_then(|(index, field)| {
+                let MetadataValue::Record(rows) = &field.value else {
+                    return None;
+                };
+                Some(DeclaredReferencePresentation {
+                    index,
+                    count: rows.len(),
+                    items: Vec::new(),
+                })
+            }),
         };
         self.project.field_property_members(
             id,
@@ -495,6 +504,9 @@ impl Presenter<'_> {
             },
             |projection| indices.apply(labels, values, projection),
         );
+        if let Some(declared) = indices.declared_reference {
+            declared.finish(values);
+        }
     }
 
     fn annotate_characteristic_fields(
@@ -834,12 +846,12 @@ struct FieldPresentationIndices {
     fill: Option<usize>,
     choice_values: Option<usize>,
     choice_form: Option<usize>,
-    declared_reference: Option<usize>,
+    declared_reference: Option<DeclaredReferencePresentation>,
 }
 
 impl FieldPresentationIndices {
     fn apply(
-        &self,
+        &mut self,
         labels: &super::Labels,
         values: &mut [Value],
         projection: FieldPropertyMember<'_>,
@@ -855,18 +867,8 @@ impl FieldPresentationIndices {
                 }
             }
             FieldPropertyMember::DeclaredReference(member) => {
-                if let Some(index) = self.declared_reference {
-                    let family = format!("{}Ref", member.kind.designer_tag());
-                    let category = |locale: &eska_presentation::localization::Localizer| {
-                        super::types::type_category(locale, &family).unwrap_or_else(|| {
-                            locale.text(&format!("platform-kind-{}", member.kind.as_str()))
-                        })
-                    };
-                    let category =
-                        json!({"ru-RU":category(&labels.ru),"en-US":category(&labels.en)});
-                    if let Some(item) = member_reference(&member, category) {
-                        values[index]["presentation"] = json!({"kind":"types","items":[item]});
-                    }
+                if let Some(declared) = &mut self.declared_reference {
+                    declared.apply(labels, &member);
                 }
             }
             FieldPropertyMember::ChoiceValue(location, member) => {
@@ -899,6 +901,40 @@ impl FieldPresentationIndices {
                     values[index]["presentation"] = result;
                 }
             }
+        }
+    }
+}
+
+/// Complete the presentation only after every original named type row was verified.
+struct DeclaredReferencePresentation {
+    index: usize,
+    count: usize,
+    items: Vec<Value>,
+}
+
+impl DeclaredReferencePresentation {
+    fn apply(&mut self, labels: &super::Labels, member: &ListMember<'_>) {
+        let Some(index) = member.index else { return };
+        if self.items.is_empty() {
+            self.items.resize(self.count, Value::Null);
+        }
+        let Some(slot) = self.items.get_mut(index) else {
+            return;
+        };
+        let family = format!("{}Ref", member.kind.designer_tag());
+        let category = |locale: &eska_presentation::localization::Localizer| {
+            super::types::type_category(locale, &family)
+                .unwrap_or_else(|| locale.text(&format!("platform-kind-{}", member.kind.as_str())))
+        };
+        let category = json!({"ru-RU":category(&labels.ru),"en-US":category(&labels.en)});
+        if let Some(item) = member_reference(member, category) {
+            *slot = item;
+        }
+    }
+
+    fn finish(self, values: &mut [Value]) {
+        if self.items.len() == self.count && self.items.iter().all(|item| !item.is_null()) {
+            values[self.index]["presentation"] = json!({"kind":"types","items":self.items});
         }
     }
 }

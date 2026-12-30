@@ -1,11 +1,12 @@
-//! Exact single named reference declarations in ordinary catalog/document and register fields.
-use super::super::{CFG, CORE, K, MAX_MEMBER_PATH_BYTES, MD};
+//! Exact named reference declarations in ordinary catalog/document and register fields.
+use super::super::{CFG, CORE, K, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, Row, collision_key};
 use crate::project::{
     designer_source::{LogicalLocation, identity_parts},
     metadata_edit::types::REFERENCE_TYPES,
     metadata_model::{MetadataProperty, MetadataValue, ObjectId},
     metadata_rename::validate_name,
 };
+use std::collections::HashSet;
 
 pub(super) fn scope(parts: &[LogicalLocation]) -> bool {
     matches!(parts,
@@ -22,23 +23,14 @@ pub(super) fn scope(parts: &[LogicalLocation]) -> bool {
     )
 }
 
-/// Other declared types, type sets, composites and owners retain their previous presentation.
+/// Mixed type declarations, type sets and other owners retain their previous presentation.
 #[must_use]
 pub fn direct_reference_type_profile(id: &ObjectId) -> bool {
     identity_parts(id).is_ok_and(|parts| scope(&parts))
 }
 
 // Choose the exact observed type vocabulary, not a heuristic based on a suffix.
-fn candidate(field: &MetadataProperty) -> Option<(&MetadataProperty, K, &str)> {
-    if field.key.namespace.as_deref() != Some(MD) || field.key.name != "Type" {
-        return None;
-    }
-    let MetadataValue::Record(fields) = &field.value else {
-        return None;
-    };
-    let [reference] = fields.as_slice() else {
-        return None;
-    };
+fn named_reference(reference: &MetadataProperty) -> Option<(K, &str)> {
     if reference.key.namespace.as_deref() != Some(CORE) || reference.key.name != "Type" {
         return None;
     }
@@ -52,7 +44,18 @@ fn candidate(field: &MetadataProperty) -> Option<(&MetadataProperty, K, &str)> {
     let (_, tag) = REFERENCE_TYPES
         .iter()
         .find(|(prefix, _)| *prefix == family)?;
-    Some((reference, K::from_xml_tag(tag).ok()?, name))
+    Some((K::from_xml_tag(tag).ok()?, name))
+}
+
+fn candidate(field: &MetadataProperty) -> Option<&[MetadataProperty]> {
+    if field.key.namespace.as_deref() != Some(MD) || field.key.name != "Type" {
+        return None;
+    }
+    let MetadataValue::Record(fields) = &field.value else {
+        return None;
+    };
+    (!fields.is_empty() && fields.iter().all(|field| named_reference(field).is_some()))
+        .then_some(fields)
 }
 
 /// The shape alone suppresses generic IDE fallback, including malformed qualifiers.
@@ -61,16 +64,58 @@ pub fn is_direct_reference_type_candidate(field: &MetadataProperty) -> bool {
     candidate(field).is_some()
 }
 
-pub(super) fn selection(field: &MetadataProperty) -> Option<(K, &str)> {
-    let (reference, kind, name) = candidate(field)?;
+fn target(reference: &MetadataProperty) -> Option<(K, &str)> {
+    let (kind, name) = named_reference(reference)?;
     let MetadataValue::QualifiedText { text, .. } = &reference.value else {
         return None;
     };
-    (field.qualifiers.is_empty()
-        && reference.qualifiers.is_empty()
+    (reference.qualifiers.is_empty()
         && text.len() <= MAX_MEMBER_PATH_BYTES
         && text.trim() == text
         && text.contains(':')
         && validate_name(name).is_ok())
     .then_some((kind, name))
+}
+
+pub(super) enum Selection<'a> {
+    Single(Row<'a>),
+    Multiple(Vec<Row<'a>>),
+}
+
+impl<'a> Selection<'a> {
+    pub(super) fn rows(&self) -> &[Row<'a>] {
+        match self {
+            Self::Single(row) => std::slice::from_ref(row),
+            Self::Multiple(rows) => rows,
+        }
+    }
+}
+
+pub(super) fn selection(field: &MetadataProperty) -> Option<Selection<'_>> {
+    let fields = candidate(field)?;
+    if !field.qualifiers.is_empty() || fields.len() > MAX_MEMBERS {
+        return None;
+    }
+    if let [reference] = fields {
+        return Some(Selection::Single(Row {
+            index: Some(0),
+            parts: vec![target(reference)?],
+        }));
+    }
+    let mut rows = Vec::with_capacity(fields.len());
+    let mut seen = HashSet::with_capacity(fields.len());
+    for (index, reference) in fields.iter().enumerate() {
+        let (kind, name) = target(reference)?;
+        if !seen.insert((kind, collision_key(name))) {
+            return None;
+        }
+        rows.push(Row {
+            index: Some(index),
+            parts: vec![(kind, name)],
+        });
+    }
+    // Group by metadata family once for root-declaration validation. Original XML
+    // order remains encoded in the row index, independent of resolution order.
+    rows.sort_unstable_by_key(|row| row.parts[0]);
+    Some(Selection::Multiple(rows))
 }
