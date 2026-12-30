@@ -119,7 +119,7 @@ fn native_calendar_attribute_profile(
             DirectRegisterTypes222::ScalarAttribute
         }
         ("Independent", "Day" | "Second", [_, false, false])
-        | ("Independent", "Year" | "Month", [true, false, false])
+        | ("Independent", "Year" | "Month" | "Quarter", [true, false, false])
         | ("RecorderSubordinate", "Day" | "Month" | "Second", [false, false, false])
         | ("RecorderSubordinate", "RecorderPosition", [false, false, true]) => {
             DirectRegisterTypes222::ReferenceOnly
@@ -404,7 +404,8 @@ fn register_222_direct_reference_profile_is_exact() {
                     let supported = own
                         && ((mode == "Independent"
                             && ((matches!(period, "Day" | "Second") && matches!(flags, 0 | 4))
-                                || (matches!(period, "Month" | "Year") && flags == 4)))
+                                || (matches!(period, "Month" | "Quarter" | "Year")
+                                    && flags == 4)))
                             || (mode == "RecorderSubordinate"
                                 && matches!(
                                     period,

@@ -164,7 +164,7 @@ fn native_fill_check_default(
                     ),
                     (
                         Some("Independent"),
-                        Some("Day" | "Month" | "Second" | "Year")
+                        Some("Day" | "Month" | "Quarter" | "Second" | "Year")
                     ) | (
                         Some("RecorderSubordinate"),
                         Some("RecorderPosition" | "Nonperiodical" | "Day" | "Month" | "Second")

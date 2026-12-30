@@ -10672,8 +10672,20 @@ fn calendar_owner_variants(
     flag: &str,
     last_total: bool,
 ) -> [(String, bool); 6] {
+    let alternate_period = if period == "Quarter" {
+        "RecorderPosition"
+    } else {
+        "Quarter"
+    };
+    let period_switch_admitted = period != "Quarter"
+        && mode == "Independent"
+        && flag == "<MainFilterOnPeriod>true</MainFilterOnPeriod>"
+        && !last_total;
     [
-        (before.replace(&format!(">{period}<"), ">Quarter<"), false),
+        (
+            before.replace(&format!(">{period}<"), &format!(">{alternate_period}<")),
+            period_switch_admitted,
+        ),
         (before.replace(flag, ""), false),
         (before.replace(flag, &format!("{flag}{flag}")), false),
         (
@@ -11121,6 +11133,19 @@ fn xml_222_direct_recorder_day_rejects_other_profiles_and_targets() {
 #[test]
 fn xml_222_recorder_day_resources_offer_only_exact_native_primitives() {
     native_register_resources_offer_only_exact_primitives("RecorderSubordinate", "Day", false, 50);
+}
+
+#[test]
+fn xml_222_direct_quarter_independent_references_exact_native_shapes() {
+    native_register_references_exact_shapes("Independent", "Quarter", true);
+}
+#[test]
+fn xml_222_direct_quarter_independent_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("Independent", "Quarter", true);
+}
+#[test]
+fn xml_222_quarter_independent_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives("Independent", "Quarter", true, 50);
 }
 
 #[test]
