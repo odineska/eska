@@ -84,10 +84,10 @@ impl<'a> RegisterOwner<'a> {
         match version {
             "2.20" if self.nonperiodical_independent() => match kind {
                 CreationKind::Dimension => {
-                    let large_document = self.own_item && self.flags == [Off; 3] && matches(true);
-                    if large_document || matches(false) {
+                    let large_references = self.own_item && self.flags == [Off; 3] && matches(true);
+                    if large_references || matches(false) {
                         Some(DefinedTypeProfile::DirectRegisterDimension220(
-                            large_document,
+                            large_references,
                         ))
                     } else {
                         Some(DefinedTypeProfile::RegisterDimension220)

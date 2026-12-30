@@ -506,10 +506,13 @@ impl DefinedTypeProfile {
         {
             return Some(5);
         }
-        if matches!(self, Self::DirectRegisterDimension220(true))
-            && matches!(kind, MetadataKind::Document)
-        {
-            return Some(143);
+        if matches!(self, Self::DirectRegisterDimension220(true)) {
+            return match kind {
+                MetadataKind::Catalog => Some(6),
+                MetadataKind::Document => Some(143),
+                MetadataKind::Enum => Some(4),
+                _ => None,
+            };
         }
         if matches!(
             self,

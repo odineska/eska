@@ -4566,6 +4566,171 @@ fn independent_fields_offer_direct_reference_families(kind: &str) {
 }
 
 #[test]
+fn xml_220_large_catalog_dimension_exact_bounds_and_last_snapshot() {
+    let root = fixture();
+    let refs = declare_reference_members(&root, 16);
+    let cats: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("catalog:"))
+        .collect();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Nonperiodical",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let query = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "dimension",
+    ];
+    let schema = json_output(&root, "en", &query, None, true);
+    let groups = schema["result"]["capabilities"]["sameFamilyReferenceCombinations"]
+        .as_array()
+        .unwrap();
+    assert!(
+        groups
+            .iter()
+            .any(|g| g["kind"] == "Catalog" && g["maxMembers"] == 6)
+    );
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"CatalogKey","types":[]}});
+    for count in [5, 6] {
+        req["request"]["types"] = json!(
+            cats[..count]
+                .iter()
+                .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+                .collect::<Vec<_>>()
+        );
+        let plan = json_output(&root, "en", &preview, Some(&req), true);
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert_eq!(fragment.matches("<v8:Type>").count(), count);
+        assert!(
+            fragment.contains("<FillValue xsi:nil=\"true\"/>")
+                && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                && fragment.contains("<Indexing>DontIndex</Indexing>")
+                && !fragment.contains("TypeSet")
+        );
+        assert_eq!(
+            plan["result"]["prepared"]["referenceSnapshots"]
+                .as_object()
+                .unwrap()
+                .len(),
+            count
+        );
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        let last = &cats[count - 1].2;
+        let original = fs::read_to_string(last).unwrap();
+        fs::write(last, format!("{original}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        fs::write(
+            last,
+            original.replace(
+                "</Catalog>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Catalog>",
+            ),
+        )
+        .unwrap();
+        json_output(&root, "en", &preview, Some(&req), false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(last, original).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        fs::write(&owner, &before).unwrap();
+    }
+    reject_large_catalog_dimension_shapes(&root, &owner, &before, &req, &cats);
+}
+
+fn reject_large_catalog_dimension_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    cats: &[&(String, String, std::path::PathBuf)],
+) {
+    let types: Vec<_> = cats[..7]
+        .iter()
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let mut req = request.clone();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let mut duplicate = types[..6].to_vec();
+    duplicate[5] = duplicate[0].clone();
+    let mut mixed = types[..6].to_vec();
+    mixed[5] = json!({"kind":"reference","object":"document:Sale"});
+    for invalid in [json!(types), json!(duplicate), json!(mixed)] {
+        req["request"]["types"] = invalid;
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!(types[..6]);
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(">Nonperiodical<", ">Second<"),
+        before.replace(">Independent<", ">RecorderSubordinate<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "dimension",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["capabilities"]
+                .get("sameFamilyReferenceCombinations")
+                .and_then(Value::as_array)
+                .is_none_or(|groups| groups
+                    .iter()
+                    .all(|g| g["kind"] != "Catalog" || g["maxMembers"].as_u64().unwrap() <= 4))
+        );
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+}
+
+#[test]
 fn xml_220_large_document_dimension_exact_bounds_and_last_snapshot() {
     let root = fixture();
     let members = declare_reference_members(&root, 288);
@@ -4593,7 +4758,11 @@ fn xml_220_large_document_dimension_exact_bounds_and_last_snapshot() {
     for group in limits.as_array().unwrap() {
         assert_eq!(
             group["maxMembers"],
-            if group["kind"] == "Document" { 143 } else { 4 }
+            match group["kind"].as_str().unwrap() {
+                "Document" => 143,
+                "Catalog" => 6,
+                _ => 4,
+            }
         );
     }
     let mut request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"LargeKey","types":[]}});
@@ -4675,7 +4844,7 @@ fn reject_large_document_dimension_shapes(
     let cats: Vec<_> = members
         .iter()
         .filter(|(_, id, _)| id.starts_with("catalog:"))
-        .take(5)
+        .take(7)
         .map(|(_, id, _)| json!({"kind":"reference","object":id}))
         .collect();
     let mut duplicate = docs[..5].to_vec();

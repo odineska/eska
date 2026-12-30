@@ -207,7 +207,7 @@ fn render_defaults(
                 && native_recorder_reference_resource_profile_220(node, request, types)));
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
-        && (native_document_dimension_profile_220(node, request, types)
+        && (native_composite_dimension_profile_220(node, request, types)
             || native_large_enum_resource_profile_220(node, request, types));
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
@@ -324,7 +324,7 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
     })
 }
 
-fn native_document_dimension_profile_220(
+fn native_composite_dimension_profile_220(
     node: Node<'_, '_>,
     request: &CreateRequest,
     types: &super::types::ValidatedTypes<'_>,
@@ -341,7 +341,7 @@ fn native_document_dimension_profile_220(
     let document = homogeneous("DocumentRef.");
     let catalog_pair = types.keys.len() > 1 && homogeneous("CatalogRef.");
     native_register_defaults_profile(node, |profile| {
-        (document
+        ((document || catalog_pair)
             && types.keys.len() > 4
             && matches!(
                 profile,
