@@ -304,9 +304,9 @@ impl ProjectSession {
                     .is_some_and(|(_, original)| original.property == *field)
             })
         {
-            self.resolve_rows_with_document_batch(
+            self.resolve_rows_with_root_batch(
                 id,
-                selection.batch_documents(),
+                selection.batch_kinds(),
                 selection.rows(),
                 &mut |member| {
                     emit(FieldPropertyMember::DeclaredReference(member));
@@ -379,12 +379,7 @@ impl ProjectSession {
         {
             return;
         }
-        self.resolve_rows_with_document_batch(
-            id,
-            selection.batch_documents(),
-            selection.rows(),
-            &mut emit,
-        );
+        self.resolve_rows_with_root_batch(id, selection.batch_kinds(), selection.rows(), &mut emit);
     }
 
     fn resolve_field_lists(

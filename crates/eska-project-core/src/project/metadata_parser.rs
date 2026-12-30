@@ -1,7 +1,7 @@
 //! Bounded, per-descriptor Designer parsing into owned summaries and optional properties.
 
-mod document_children;
 mod predefined;
+mod root_children;
 pub(crate) mod values;
 pub(crate) use predefined::parse as parse_predefined;
 
@@ -263,25 +263,30 @@ pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, P
     Ok(metadata.id().clone())
 }
 
-/// A sequence or journal needs only the canonical document root and its localized names.
+/// A verified root list needs only the canonical document/catalog and localized names.
 /// Validate the entire XML, including the tail after Properties. Only a nested
 /// Configuration could give a descendant the same unqualified ID as the root.
-pub(super) fn document_root_summary(
+pub(super) fn reference_root_summary(
     input: &str,
     id: &ObjectId,
+    kind: MetadataKind,
     scratch: &mut String,
 ) -> Result<ParsedObject, ParseError> {
-    let mut children = document_children::Children::default();
+    let mut children = root_children::Children::default();
     scan_envelope(input, |depth, offset, event| {
         children.observe(depth, offset, event);
     })?;
-    if let Some(summary) = children.summary(input, id, scratch) {
+    if let Some(summary) = children.summary(input, id, kind, scratch) {
         return Ok(summary);
     }
-    summarize_document(&parse_bounded_dom(input, MAX_DESCRIPTOR_NODES)?, id)
+    summarize_reference_root(&parse_bounded_dom(input, MAX_DESCRIPTOR_NODES)?, id, kind)
 }
 
-fn summarize_document(document: &Document<'_>, id: &ObjectId) -> Result<ParsedObject, ParseError> {
+fn summarize_reference_root(
+    document: &Document<'_>,
+    id: &ObjectId,
+    kind: MetadataKind,
+) -> Result<ParsedObject, ParseError> {
     let node = root_object(document)?;
     let (metadata, properties, canonical) =
         object_metadata(node, None).map_err(ParseError::Invalid)?;
@@ -290,7 +295,8 @@ fn summarize_document(document: &Document<'_>, id: &ObjectId) -> Result<ParsedOb
         .filter(|n| n.has_tag_name((MD_NAMESPACE, "ChildObjects")));
     let children = groups.next();
     if !canonical
-        || metadata.kind() != MetadataKind::Document
+        || !matches!(kind, MetadataKind::Document | MetadataKind::Catalog)
+        || metadata.kind() != kind
         || metadata.id() != id
         || groups.next().is_some()
     {

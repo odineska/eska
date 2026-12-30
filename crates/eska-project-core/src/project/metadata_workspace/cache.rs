@@ -1,4 +1,4 @@
-mod documents;
+mod root_summaries;
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -44,7 +44,7 @@ struct Entry {
     mode: PropertiesMode,
     bytes: usize,
     touched: u64,
-    documents: documents::Documents,
+    root_summaries: root_summaries::RootSummaries,
 }
 
 #[derive(Debug, Default)]
@@ -353,7 +353,7 @@ impl ProjectSession {
                 mode,
                 bytes: input.len(),
                 touched: self.cache.clock,
-                documents: documents::Documents::new(),
+                root_summaries: root_summaries::RootSummaries::new(),
             },
         );
         self.cache.stats.descriptors += 1;

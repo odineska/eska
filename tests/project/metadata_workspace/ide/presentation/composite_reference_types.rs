@@ -196,3 +196,77 @@ fn large_document_composite_reuses_verified_summaries_and_rechecks_every_target(
         .unwrap();
     assert_eq!(resolve(project), vec![Some(true); 64]);
 }
+
+#[test]
+fn large_catalog_composite_reuses_verified_summaries_and_rechecks_every_target() {
+    use crate::backend::project::{
+        metadata_model::{ObjectId, ProjectScope},
+        metadata_workspace::{FieldPropertyMember, FieldTypeSelections, MetadataWorkspace},
+    };
+    use std::fmt::Write as _;
+    let mut declarations = String::new();
+    let mut ty = String::from("<Type>");
+    for index in 0..64 {
+        write!(declarations, "<Catalog>Cat{index}</Catalog>").unwrap();
+        write!(ty, "<v:Type>c:CatalogRef.Cat{index}</v:Type>").unwrap();
+    }
+    ty.push_str("</Type>");
+    let dir = fixture("", &child("Attribute", &ty), &declarations);
+    for index in 0..64 {
+        let name = format!("Cat{index}");
+        write(
+            &dir,
+            &format!("src/Catalogs/{name}.xml"),
+            "Catalog",
+            &name,
+            "",
+            "",
+        );
+    }
+    let mut workspace = MetadataWorkspace::open(&dir.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let id: ObjectId = serde_json::from_value(json!(ID)).unwrap();
+    let properties = project.properties(&id).unwrap();
+    let ty = &properties
+        .iter()
+        .find(|p| p.property.key.name == "Type")
+        .unwrap()
+        .property;
+    let resolve = |project: &mut crate::backend::project::metadata_workspace::ProjectSession| {
+        let mut rows = vec![None; 64];
+        project.field_property_members(
+            &id,
+            &[],
+            None,
+            &[],
+            FieldTypeSelections {
+                declared_reference: Some(ty),
+                ..FieldTypeSelections::default()
+            },
+            |entry| {
+                if let FieldPropertyMember::DeclaredReference(member) = entry {
+                    rows[member.index.unwrap()] = Some(member.path.is_ok());
+                }
+            },
+        );
+        rows
+    };
+    assert_eq!(resolve(project), vec![Some(true); 64]);
+    let before = project.cache_stats();
+    let io = project.source_io_stats();
+    assert_eq!(resolve(project), vec![Some(true); 64]);
+    assert_eq!(project.cache_stats().parses, before.parses);
+    assert_eq!(project.cache_stats().descriptors, before.descriptors);
+    assert!(project.source_io_stats().xml_reads >= io.xml_reads + 64);
+    // A cached synopsis does not hide an external edit without a watcher event.
+    fs::write(dir.0.join("src/Catalogs/Cat31.xml"), "<broken>").unwrap();
+    let mut expected = vec![Some(true); 64];
+    expected[31] = Some(false);
+    assert_eq!(resolve(project), expected);
+    // After a normal refresh, the restored descriptor becomes navigable again.
+    write(&dir, "src/Catalogs/Cat31.xml", "Catalog", "Cat31", "", "");
+    project
+        .changed_paths(&["Catalogs/Cat31.xml".into()])
+        .unwrap();
+    assert_eq!(resolve(project), vec![Some(true); 64]);
+}

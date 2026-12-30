@@ -473,6 +473,12 @@ fn event_source_rows(fields: &[MetadataProperty]) -> Option<EventSourceRows<'_>>
     })
 }
 
+#[derive(Clone, Copy)]
+struct RootBatchKinds {
+    documents: bool,
+    catalogs: bool,
+}
+
 impl ProjectSession {
     /// Resolve verified root selectors and document journal column references.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
@@ -592,22 +598,26 @@ impl ProjectSession {
         rows: &[Row<'_>],
         emit: &mut impl FnMut(ListMember<'_>),
     ) {
-        self.resolve_rows_with_document_batch(
+        self.resolve_rows_with_root_batch(
             id,
-            matches!(kind, K::DocumentJournal | K::Sequence),
+            RootBatchKinds {
+                documents: matches!(kind, K::DocumentJournal | K::Sequence),
+                catalogs: false,
+            },
             rows,
             emit,
         );
     }
 
-    fn resolve_rows_with_document_batch(
+    fn resolve_rows_with_root_batch(
         &mut self,
         id: &ObjectId,
-        batch_documents: bool,
+        batch: RootBatchKinds,
         rows: &[Row<'_>],
         emit: &mut impl FnMut(ListMember<'_>),
     ) {
-        let mut documents = batch_documents.then(|| self.document_batch(id));
+        let mut summaries =
+            (batch.documents || batch.catalogs).then(|| self.root_summary_batch(id));
         for group in rows.chunk_by(|a, b| a.parts[0].0 == b.parts[0].0) {
             let kind = group[0].parts[0].0;
             let by_owner = || group.chunk_by(|a, b| a.parts[0] == b.parts[0]);
@@ -619,13 +629,14 @@ impl ProjectSession {
                     .get(name)
                     .ok_or(MemberIssue::Missing)
                     .and_then(|id| id.as_ref().ok_or(MemberIssue::Unavailable));
-                if kind == K::Document
-                    && let (Some(batch), [row]) = (&mut documents, owners)
+                if ((kind == K::Document && batch.documents)
+                    || (kind == K::Catalog && batch.catalogs))
+                    && let (Some(batch), [row]) = (&mut summaries, owners)
                     && row.parts.len() == 1
                     && let Some(index) = row.index
                 {
                     if let Err(issue) = declared.and_then(|id| {
-                        self.document_member(batch, index, id, |object| {
+                        self.root_summary_member(batch, index, id, kind, |object| {
                             row.present(Ok(&[object]), emit);
                         })
                     }) {

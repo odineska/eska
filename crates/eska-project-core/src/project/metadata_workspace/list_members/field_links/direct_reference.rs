@@ -1,5 +1,7 @@
 //! Exact named reference declarations in ordinary catalog/document, report/processor and register fields.
-use super::super::{CFG, CORE, K, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, Row, collision_key};
+use super::super::{
+    CFG, CORE, K, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, RootBatchKinds, Row, collision_key,
+};
 use crate::project::{
     designer_source::{LogicalLocation, identity_parts},
     metadata_edit::types::REFERENCE_TYPES,
@@ -164,13 +166,19 @@ pub(super) enum Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
-    /// Reuse the bounded canonical document summaries for multi-document types.
-    pub(super) fn batch_documents(&self) -> bool {
-        self.rows()
-            .iter()
-            .filter(|row| row.parts[0].0 == K::Document)
-            .nth(1)
-            .is_some()
+    /// Reuse the bounded canonical root summaries for multi-target types.
+    pub(super) fn batch_kinds(&self) -> RootBatchKinds {
+        let multiple = |kind| {
+            self.rows()
+                .iter()
+                .filter(|row| row.parts[0].0 == kind)
+                .nth(1)
+                .is_some()
+        };
+        RootBatchKinds {
+            documents: multiple(K::Document),
+            catalogs: multiple(K::Catalog),
+        }
     }
 
     pub(super) fn rows(&self) -> &[Row<'a>] {
