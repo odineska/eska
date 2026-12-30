@@ -22,9 +22,10 @@ mod service_routine;
 mod task_addressing;
 mod web_service_packages;
 pub use field_links::{
-    ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,
-    StandardFieldMember, is_choice_array_candidate, is_choice_array_value_candidate,
-    is_choice_value_candidate, is_empty_fill_candidate, is_empty_fill_reference,
+    ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, FieldTypeSelections,
+    StandardFieldLink, StandardFieldMember, direct_reference_type_profile,
+    is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
+    is_direct_reference_type_candidate, is_empty_fill_candidate, is_empty_fill_reference,
     is_enum_fill_candidate, is_predefined_fill_candidate, is_standard_empty_candidate,
     standard_empty_profile, standard_link_list, supports_field_links,
 };

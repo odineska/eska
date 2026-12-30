@@ -64,11 +64,12 @@ pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
 pub use list_members::{
     CharacteristicField, ChoiceValueLocation, ConfigurationSelector, EventSourceMember,
-    FieldLinkList, FieldLinkMember, FieldPropertyMember, ListMember, MemberIssue,
-    ModuleMethodMember, OwnFieldList, OwnFieldMember, SavedSelector, StandardFieldLink,
-    StandardFieldMember, accounting_flag_properties, configuration_scalar_properties,
-    is_characteristic_field, is_choice_array_candidate, is_choice_array_value_candidate,
-    is_choice_value_candidate, is_empty_fill_candidate, is_empty_fill_reference,
+    FieldLinkList, FieldLinkMember, FieldPropertyMember, FieldTypeSelections, ListMember,
+    MemberIssue, ModuleMethodMember, OwnFieldList, OwnFieldMember, SavedSelector,
+    StandardFieldLink, StandardFieldMember, accounting_flag_properties,
+    configuration_scalar_properties, direct_reference_type_profile, is_characteristic_field,
+    is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
+    is_direct_reference_type_candidate, is_empty_fill_candidate, is_empty_fill_reference,
     is_enum_fill_candidate, is_predefined_fill_candidate, is_standard_empty_candidate,
     root_scalar_properties, root_scalar_target, standard_empty_profile, standard_link_list,
     supports_characteristic_fields, supports_command_group, supports_field_links,

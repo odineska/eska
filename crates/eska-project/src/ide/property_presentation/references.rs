@@ -9,9 +9,10 @@ use eska_project_core::project::{
     metadata_parser::{LocatedProperty, ParsedObject},
     metadata_workspace::{
         ChoiceValueLocation, ConfigurationSelector, FieldLinkList, FieldLinkMember,
-        FieldPropertyMember, FormSelectors, ListMember, MemberIssue, ObjectSummary, OwnFieldList,
-        OwnFieldMember, SavedSelector, StandardFieldLink, StandardFieldMember,
-        accounting_flag_properties, configuration_scalar_properties, is_empty_fill_reference,
+        FieldPropertyMember, FieldTypeSelections, FormSelectors, ListMember, MemberIssue,
+        ObjectSummary, OwnFieldList, OwnFieldMember, SavedSelector, StandardFieldLink,
+        StandardFieldMember, accounting_flag_properties, configuration_scalar_properties,
+        direct_reference_type_profile, is_direct_reference_type_candidate, is_empty_fill_reference,
         is_enum_fill_candidate, is_predefined_fill_candidate, root_scalar_properties,
         standard_empty_profile, standard_link_list, supports_characteristic_fields,
         supports_command_group, supports_field_links, supports_picture_reference,
@@ -452,7 +453,16 @@ impl Presenter<'_> {
         } else {
             None
         };
-        if link.is_none()
+        let declared_reference = (self.owner == MetadataKind::Attribute)
+            .then(|| unique_index(fields, "Type"))
+            .flatten()
+            .filter(|&index| {
+                is_direct_reference_type_candidate(&fields[index].property)
+                    && direct_reference_type_profile(id)
+            })
+            .map(|index| (index, &fields[index].property));
+        if declared_reference.is_none()
+            && link.is_none()
             && choice.is_none()
             && fill.is_none()
             && choice_values.is_none()
@@ -468,55 +478,24 @@ impl Presenter<'_> {
             ),
         ];
         let labels = self.labels;
+        let indices = FieldPresentationIndices {
+            link: link.map(|(index, _)| index),
+            choice: choice.map(|(index, _)| index),
+            fill: fill.map(|(index, _)| index),
+            choice_values: choice_values.map(|(index, _)| index),
+            choice_form: choice_form.map(|(index, _, _)| index),
+            declared_reference: declared_reference.map(|(index, _)| index),
+        };
         self.project.field_property_members(
             id,
             &lists,
             fill.map(|(_, field)| field),
             choice_values.map_or(&[][..], |(_, rows)| rows),
-            choice_form.map(|(_,field,ty)|(field,ty)),
-            |projection| {
-                let (list, member) = match projection {
-                    FieldPropertyMember::Link(list, member) => (list, member),
-                    FieldPropertyMember::ChoiceValue(location, member) => {
-                        if let Some((index, _)) = choice_values
-                            && let Some(value) = choice_value_at(&mut values[index], location)
-                            && let Some(result) = saved_reference(labels, &member)
-                        {
-                            value["presentation"] = result;
-                        }
-                        return;
-                    }
-                    FieldPropertyMember::ChoiceEmpty(location) => {
-                        if let Some((index, _)) = choice_values
-                            && let Some(value) = choice_value_at(&mut values[index], location)
-                        {
-                            value["presentation"] = json!({"kind":"empty", "caption":labels.caption("platform-presentation-empty-reference")});
-                        }
-                        return;
-                    }
-                    FieldPropertyMember::ChoiceForm(member) => {
-                        if let Some((index,_,_))=choice_form && let Some(result)=member_reference(&member,labels.caption("platform-kind-form")) {
-                            values[index]["presentation"]=result;
-                        }
-                        return;
-                    }
-                    FieldPropertyMember::SavedFill(member) => {
-                        if let Some((index, _)) = fill
-                            && let Some(result) = saved_reference(labels, &member)
-                        {
-                            values[index]["presentation"] = result;
-                        }
-                        return;
-                    }
-                };
-                let Some((index, _)) = (match list {
-                    FieldLinkList::Type => link,
-                    FieldLinkList::ChoiceParameters => choice,
-                }) else {
-                    return;
-                };
-                apply_field_link(labels, &mut values[index], list, &member);
+            FieldTypeSelections {
+                choice_form: choice_form.map(|(_, field, ty)| (field, ty)),
+                declared_reference: declared_reference.map(|(_, field)| field),
             },
+            |projection| indices.apply(labels, values, projection),
         );
     }
 
@@ -847,6 +826,82 @@ fn localized_name<'a>(name: &'a str, synonyms: &'a [LocalizedText], language: &s
 fn apply_standard_link(labels: &super::Labels, property: &mut Value, link: &StandardFieldLink<'_>) {
     if link.link.standard.is_some() {
         apply_field_link(labels, property, link.list, &link.link);
+    }
+}
+
+/// Indices of the unchanged original fields, shared by all semantic projections.
+struct FieldPresentationIndices {
+    link: Option<usize>,
+    choice: Option<usize>,
+    fill: Option<usize>,
+    choice_values: Option<usize>,
+    choice_form: Option<usize>,
+    declared_reference: Option<usize>,
+}
+
+impl FieldPresentationIndices {
+    fn apply(
+        &self,
+        labels: &super::Labels,
+        values: &mut [Value],
+        projection: FieldPropertyMember<'_>,
+    ) {
+        match projection {
+            FieldPropertyMember::Link(list, member) => {
+                let index = match list {
+                    FieldLinkList::Type => self.link,
+                    FieldLinkList::ChoiceParameters => self.choice,
+                };
+                if let Some(index) = index {
+                    apply_field_link(labels, &mut values[index], list, &member);
+                }
+            }
+            FieldPropertyMember::DeclaredReference(member) => {
+                if let Some(index) = self.declared_reference {
+                    let family = format!("{}Ref", member.kind.designer_tag());
+                    let category = |locale: &eska_presentation::localization::Localizer| {
+                        super::types::type_category(locale, &family).unwrap_or_else(|| {
+                            locale.text(&format!("platform-kind-{}", member.kind.as_str()))
+                        })
+                    };
+                    let category =
+                        json!({"ru-RU":category(&labels.ru),"en-US":category(&labels.en)});
+                    if let Some(item) = member_reference(&member, category) {
+                        values[index]["presentation"] = json!({"kind":"types","items":[item]});
+                    }
+                }
+            }
+            FieldPropertyMember::ChoiceValue(location, member) => {
+                if let Some(index) = self.choice_values
+                    && let Some(value) = choice_value_at(&mut values[index], location)
+                    && let Some(result) = saved_reference(labels, &member)
+                {
+                    value["presentation"] = result;
+                }
+            }
+            FieldPropertyMember::ChoiceEmpty(location) => {
+                if let Some(index) = self.choice_values
+                    && let Some(value) = choice_value_at(&mut values[index], location)
+                {
+                    value["presentation"] = json!({"kind":"empty","caption":labels.caption("platform-presentation-empty-reference")});
+                }
+            }
+            FieldPropertyMember::ChoiceForm(member) => {
+                if let Some(index) = self.choice_form
+                    && let Some(result) =
+                        member_reference(&member, labels.caption("platform-kind-form"))
+                {
+                    values[index]["presentation"] = result;
+                }
+            }
+            FieldPropertyMember::SavedFill(member) => {
+                if let Some(index) = self.fill
+                    && let Some(result) = saved_reference(labels, &member)
+                {
+                    values[index]["presentation"] = result;
+                }
+            }
+        }
     }
 }
 

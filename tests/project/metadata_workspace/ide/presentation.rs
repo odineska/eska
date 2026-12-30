@@ -20,6 +20,7 @@ mod common_attribute_content;
 mod common_command_group;
 mod configuration_selectors;
 mod data_lock_fields;
+mod direct_attribute_reference_types;
 mod empty_fill_presentation;
 mod enum_fill_navigation;
 mod event_subscription_source;

@@ -2,10 +2,12 @@
 mod choice_form;
 mod choice_values;
 mod design_fill;
+mod direct_reference;
 pub use choice_values::{
     ChoiceValueLocation, is_choice_array_candidate, is_choice_array_value_candidate,
     is_choice_value_candidate,
 };
+pub use direct_reference::{direct_reference_type_profile, is_direct_reference_type_candidate};
 mod standard_links;
 pub use design_fill::{
     is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
@@ -62,6 +64,14 @@ pub enum FieldPropertyMember<'a> {
     ChoiceValue(ChoiceValueLocation, ListMember<'a>),
     ChoiceEmpty(ChoiceValueLocation),
     ChoiceForm(ListMember<'a>),
+    DeclaredReference(ListMember<'a>),
+}
+
+/// Type-related selectors share the same verified field owner as links and fill values.
+#[derive(Clone, Copy, Default)]
+pub struct FieldTypeSelections<'a> {
+    pub choice_form: Option<(&'a MetadataProperty, &'a MetadataProperty)>,
+    pub declared_reference: Option<&'a MetadataProperty>,
 }
 
 fn raw_link(fields: &[MetadataProperty]) -> Option<&str> {
@@ -227,18 +237,22 @@ impl ProjectSession {
         lists: &[(FieldLinkList, &[MetadataProperty])],
         fill: Option<&MetadataProperty>,
         choice_values: &[MetadataProperty],
-        choice_form: Option<(&MetadataProperty, &MetadataProperty)>,
+        type_selections: FieldTypeSelections<'_>,
         mut emit: impl FnMut(FieldPropertyMember<'_>),
     ) {
         let fill = fill
             .and_then(|field| design_fill::selection(field).map(|selection| (field, selection)));
         let mut values = choice_values::rows(choice_values);
-        let choice_form = choice_form.and_then(|(field, ty)| {
+        let choice_form = type_selections.choice_form.and_then(|(field, ty)| {
             choice_form::selection(field, ty).map(|parts| (field, ty, parts))
         });
+        let declared = type_selections
+            .declared_reference
+            .and_then(|field| direct_reference::selection(field).map(|target| (field, target)));
         if self.project().configuration().project_type() != ProjectType::Configuration
             || (fill.is_none()
                 && choice_form.is_none()
+                && declared.is_none()
                 && values.is_empty()
                 && !lists
                     .iter()
@@ -280,6 +294,22 @@ impl ProjectSession {
             return;
         }
         self.resolve_field_lists(&parsed, root, &current, object, lists, &mut emit);
+        if let Some((field, target)) = declared
+            && direct_reference::scope(&identity)
+            && object.properties.as_deref().is_some_and(|saved| {
+                super::root_scalars::unique_field(saved, "Type")
+                    .is_some_and(|(_, original)| original.property == *field)
+            })
+        {
+            let row = super::Row {
+                index: None,
+                parts: vec![target],
+            };
+            self.resolve_rows(id, K::Attribute, &[row], &mut |member| {
+                emit(FieldPropertyMember::DeclaredReference(member));
+            });
+        }
+
         if let Some((field, ty, parts)) = choice_form
             && object.metadata.kind() == K::Attribute
             && choice_form::matches_saved(object, field, ty)
