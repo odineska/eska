@@ -131,7 +131,7 @@ fn native_fill_check_default(
     let direct_special = matches!(types.keys.as_slice(), [key]
         if key.namespace.as_deref() == Some(super::CORE)
             && matches!(key.name.as_str(), "UUID" | "ValueStorage"));
-    // The admitted independent Day/Month/Second resource uses the same native default.
+    // The admitted periodic resource profiles use the same native default.
     // Avoid changing the compact XML of previously supported nonperiodical
     // Catalog/Document resources.
     let periodic_resource = kind == CreationKind::Resource
@@ -147,11 +147,14 @@ fn native_fill_check_default(
                         .find(|child| child.has_tag_name((MD, name)))
                         .and_then(|child| child.text())
                 };
-                property("WriteMode") == Some("Independent")
-                    && matches!(
-                        property("InformationRegisterPeriodicity"),
-                        Some("Day" | "Month" | "Second")
-                    )
+                matches!(
+                    (
+                        property("WriteMode"),
+                        property("InformationRegisterPeriodicity")
+                    ),
+                    (Some("Independent"), Some("Day" | "Month" | "Second"))
+                        | (Some("RecorderSubordinate"), Some("RecorderPosition"))
+                )
             });
     let direct_field_222 = owner == MetadataKind::InformationRegister
         && version == Some("2.22")

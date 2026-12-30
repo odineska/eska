@@ -10390,7 +10390,7 @@ fn xml_222_direct_special_fields_use_exact_single_types_and_own_profile() {
     }
 }
 
-fn calendar_independent_fixture_222(
+fn periodic_register_fixture_222(
     period: &str,
     filter_on_period: bool,
 ) -> (TestDir, std::path::PathBuf, std::path::PathBuf) {
@@ -10398,10 +10398,20 @@ fn calendar_independent_fixture_222(
     let before = fs::read_to_string(&owner).unwrap();
     fs::write(
         &owner,
-        before.replace("Nonperiodical", period).replace(
-            "<MainFilterOnPeriod>false",
-            &format!("<MainFilterOnPeriod>{filter_on_period}"),
-        ),
+        before
+            .replace("Nonperiodical", period)
+            .replace(
+                "<MainFilterOnPeriod>false",
+                &format!("<MainFilterOnPeriod>{filter_on_period}"),
+            )
+            .replace(
+                ">Independent<",
+                if period == "RecorderPosition" {
+                    ">RecorderSubordinate<"
+                } else {
+                    ">Independent<"
+                },
+            ),
     )
     .unwrap();
     (root, owner, enum_target)
@@ -10409,15 +10419,15 @@ fn calendar_independent_fixture_222(
 
 #[test]
 fn xml_222_direct_day_independent_references_exact_native_shapes() {
-    calendar_independent_references_exact_native_shapes("Day", true);
+    periodic_register_references_exact_native_shapes("Day", true);
 }
 #[test]
 fn xml_222_direct_month_independent_references_exact_native_shapes() {
-    calendar_independent_references_exact_native_shapes("Month", true);
+    periodic_register_references_exact_native_shapes("Month", true);
 }
 
-fn calendar_independent_references_exact_native_shapes(period: &str, filter_on_period: bool) {
-    let (root, owner, _) = calendar_independent_fixture_222(period, filter_on_period);
+fn periodic_register_references_exact_native_shapes(period: &str, filter_on_period: bool) {
+    let (root, owner, _) = periodic_register_fixture_222(period, filter_on_period);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     for kind in ["dimension", "attribute", "resource"] {
@@ -10484,15 +10494,15 @@ fn calendar_independent_references_exact_native_shapes(period: &str, filter_on_p
 
 #[test]
 fn xml_222_direct_day_independent_rejects_other_profiles_and_targets() {
-    calendar_independent_rejects_other_profiles_and_targets("Day", true);
+    periodic_register_rejects_other_profiles_and_targets("Day", true);
 }
 #[test]
 fn xml_222_direct_month_independent_rejects_other_profiles_and_targets() {
-    calendar_independent_rejects_other_profiles_and_targets("Month", true);
+    periodic_register_rejects_other_profiles_and_targets("Month", true);
 }
 
-fn calendar_independent_rejects_other_profiles_and_targets(period: &str, filter_on_period: bool) {
-    let (root, owner, target) = calendar_independent_fixture_222(period, filter_on_period);
+fn periodic_register_rejects_other_profiles_and_targets(period: &str, filter_on_period: bool) {
+    let (root, owner, target) = periodic_register_fixture_222(period, filter_on_period);
     let before = fs::read_to_string(&owner).unwrap();
     let target_before = fs::read_to_string(&target).unwrap();
     let config = root.0.join("src/Configuration.xml");
@@ -10578,7 +10588,18 @@ fn calendar_independent_rejects_other_profiles_and_targets(period: &str, filter_
 fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [String; 7] {
     [
         before.replace(&format!(">{period}<"), ">Year<"),
-        before.replace(">Independent<", ">RecorderSubordinate<"),
+        before.replace(
+            if period == "RecorderPosition" {
+                ">RecorderSubordinate<"
+            } else {
+                ">Independent<"
+            },
+            if period == "RecorderPosition" {
+                ">Independent<"
+            } else {
+                ">RecorderSubordinate<"
+            },
+        ),
         before.replace(flag, ""),
         before.replace(flag, &format!("{flag}{flag}")),
         before.replace(
@@ -10598,19 +10619,19 @@ fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [S
 
 #[test]
 fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
-    calendar_independent_resources_offer_only_exact_native_primitives("Day", true, 50);
+    periodic_register_resources_offer_only_exact_native_primitives("Day", true, 50);
 }
 #[test]
 fn xml_222_month_independent_resources_offer_only_exact_native_primitives() {
-    calendar_independent_resources_offer_only_exact_native_primitives("Month", true, 20);
+    periodic_register_resources_offer_only_exact_native_primitives("Month", true, 20);
 }
 
-fn calendar_independent_resources_offer_only_exact_native_primitives(
+fn periodic_register_resources_offer_only_exact_native_primitives(
     period: &str,
     filter_on_period: bool,
     length: u32,
 ) {
-    let (root, owner, _) = calendar_independent_fixture_222(period, filter_on_period);
+    let (root, owner, _) = periodic_register_fixture_222(period, filter_on_period);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let preview = [
@@ -10754,28 +10775,43 @@ fn assert_calendar_resource_caps(caps: &Value, length: u32) {
 
 #[test]
 fn xml_222_direct_day_filter_off_references_exact_native_shapes() {
-    calendar_independent_references_exact_native_shapes("Day", false);
+    periodic_register_references_exact_native_shapes("Day", false);
 }
 #[test]
 fn xml_222_direct_day_filter_off_rejects_other_profiles_and_targets() {
-    calendar_independent_rejects_other_profiles_and_targets("Day", false);
+    periodic_register_rejects_other_profiles_and_targets("Day", false);
 }
 #[test]
 fn xml_222_day_filter_off_resources_offer_only_exact_native_primitives() {
-    calendar_independent_resources_offer_only_exact_native_primitives("Day", false, 50);
+    periodic_register_resources_offer_only_exact_native_primitives("Day", false, 50);
 }
 
 #[test]
 fn xml_222_direct_second_independent_references_exact_native_shapes() {
-    calendar_independent_references_exact_native_shapes("Second", true);
+    periodic_register_references_exact_native_shapes("Second", true);
 }
 
 #[test]
 fn xml_222_direct_second_independent_rejects_other_profiles_and_targets() {
-    calendar_independent_rejects_other_profiles_and_targets("Second", true);
+    periodic_register_rejects_other_profiles_and_targets("Second", true);
 }
 
 #[test]
 fn xml_222_second_independent_resources_offer_only_exact_native_primitives() {
-    calendar_independent_resources_offer_only_exact_native_primitives("Second", true, 50);
+    periodic_register_resources_offer_only_exact_native_primitives("Second", true, 50);
+}
+
+#[test]
+fn xml_222_direct_recorder_position_references_exact_native_shapes() {
+    periodic_register_references_exact_native_shapes("RecorderPosition", false);
+}
+
+#[test]
+fn xml_222_direct_recorder_position_rejects_other_profiles_and_targets() {
+    periodic_register_rejects_other_profiles_and_targets("RecorderPosition", false);
+}
+
+#[test]
+fn xml_222_recorder_position_resources_offer_only_exact_native_primitives() {
+    periodic_register_resources_offer_only_exact_native_primitives("RecorderPosition", false, 50);
 }

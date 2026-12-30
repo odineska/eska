@@ -114,21 +114,17 @@ fn native_calendar_attribute_profile(
     period: &str,
     values: [bool; 3],
 ) -> Option<DefinedTypeProfile> {
-    if mode != "Independent" || values[1] || values[2] {
-        return None;
-    }
-    match period {
-        "Day" => Some(DefinedTypeProfile::DayOrSecondIndependentDirect222(
-            CreationKind::Attribute,
-        )),
-        "Second" if values[0] => Some(DefinedTypeProfile::DayOrSecondIndependentDirect222(
-            CreationKind::Attribute,
-        )),
-        "Month" if values[0] => Some(DefinedTypeProfile::MonthIndependentDirect222(
-            CreationKind::Attribute,
-        )),
-        _ => None,
-    }
+    let length = match (mode, period, values) {
+        ("Independent", "Day", [_, false, false])
+        | ("Independent", "Second", [true, false, false])
+        | ("RecorderSubordinate", "RecorderPosition", [false, false, false]) => 50,
+        ("Independent", "Month", [true, false, false]) => 20,
+        _ => return None,
+    };
+    Some(DefinedTypeProfile::PeriodicRegisterDirect222(
+        CreationKind::Attribute,
+        length,
+    ))
 }
 
 #[test]
@@ -372,7 +368,7 @@ fn independent_222_direct_primitives_match_native_boundaries() {
 }
 
 #[test]
-fn calendar_independent_222_direct_reference_profile_is_exact() {
+fn periodic_register_222_direct_reference_profile_is_exact() {
     use DefinedTypeProfile as Profile;
     for (mode, period) in [
         ("Independent", "Day"),
@@ -381,6 +377,8 @@ fn calendar_independent_222_direct_reference_profile_is_exact() {
         ("Independent", "Year"),
         ("RecorderSubordinate", "Day"),
         ("RecorderSubordinate", "Second"),
+        ("RecorderSubordinate", "RecorderPosition"),
+        ("Independent", "RecorderPosition"),
     ] {
         for flags in 0..8 {
             let xml = descriptor(
@@ -398,16 +396,18 @@ fn calendar_independent_222_direct_reference_profile_is_exact() {
                 ] {
                     let profile = owner.profile("2.22", kind, |required| !required || own);
                     let supported = own
-                        && mode == "Independent"
-                        && ((period == "Day" && matches!(flags, 0 | 4))
-                            || (matches!(period, "Month" | "Second") && flags == 4));
+                        && ((mode == "Independent"
+                            && ((period == "Day" && matches!(flags, 0 | 4))
+                                || (matches!(period, "Month" | "Second") && flags == 4)))
+                            || (mode == "RecorderSubordinate"
+                                && period == "RecorderPosition"
+                                && flags == 0));
                     assert_eq!(
                         profile
-                            == Some(if period == "Month" {
-                                Profile::MonthIndependentDirect222(kind)
-                            } else {
-                                Profile::DayOrSecondIndependentDirect222(kind)
-                            }),
+                            == Some(Profile::PeriodicRegisterDirect222(
+                                kind,
+                                if period == "Month" { 20 } else { 50 }
+                            )),
                         supported
                     );
                     if supported {

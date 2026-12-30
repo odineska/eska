@@ -115,8 +115,7 @@ pub(super) enum DefinedTypeProfile {
     IndependentRegisterDirectField222(CreationKind),
     IndependentRegisterResource222(bool), // true: own profile with all three flags Off
     DayRecorderResource222,
-    DayOrSecondIndependentDirect222(CreationKind),
-    MonthIndependentDirect222(CreationKind),
+    PeriodicRegisterDirect222(CreationKind, u32), // confirmed resource string default
 }
 
 // Exact constrains the declared maximum length. Values remain variable-length.
@@ -152,8 +151,7 @@ impl DefinedTypeProfile {
         match self {
             Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
             Self::IndependentRegisterDirectField222(_)
-            | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
-            | Self::MonthIndependentDirect222(CreationKind::Resource) => &[
+            | Self::PeriodicRegisterDirect222(CreationKind::Resource, _) => &[
                 DateFractions::Date,
                 DateFractions::DateTime,
                 DateFractions::Time,
@@ -227,8 +225,7 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::IndependentRegisterDirectField222(_)
-                | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
-                | Self::MonthIndependentDirect222(CreationKind::Resource)
+                | Self::PeriodicRegisterDirect222(CreationKind::Resource, _)
         ) {
             return match value {
                 CreateType::Boolean {} => true,
@@ -236,13 +233,11 @@ impl DefinedTypeProfile {
                     digits,
                     fraction_digits,
                     ..
-                } => self
-                    .independent_222_number_range()
-                    .is_some_and(|(min, max)| {
-                        (min..=max).contains(digits) && fraction_digits <= digits
-                    }),
+                } => self.direct_222_number_range().is_some_and(|(min, max)| {
+                    (min..=max).contains(digits) && fraction_digits <= digits
+                }),
                 CreateType::String { fixed, length } => self
-                    .independent_222_string_range(*fixed)
+                    .direct_222_string_range(*fixed)
                     .is_some_and(|(min, max)| (min..=max).contains(length)),
                 _ => false,
             };
@@ -294,7 +289,7 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        if let Some((min, max)) = self.independent_222_number_range() {
+        if let Some((min, max)) = self.direct_222_number_range() {
             capabilities.limits.number_digits_min = min;
             capabilities.limits.number_digits_max = max;
             for choice in &mut capabilities.primitive_types {
@@ -321,28 +316,23 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        if let Some((min, max)) = self.independent_222_string_range(false) {
+        if let Some((min, max)) = self.direct_222_string_range(false) {
             capabilities.limits.string_length_min = min;
             capabilities.limits.string_length_max = max;
-            if matches!(
-                self,
-                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
-                    | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
-                    | Self::MonthIndependentDirect222(CreationKind::Resource)
-            ) {
+            let default_length = match self {
+                Self::IndependentRegisterDirectField222(CreationKind::Dimension) => Some(50),
+                Self::PeriodicRegisterDirect222(CreationKind::Resource, length) => Some(length),
+                _ => None,
+            };
+            if let Some(default_length) = default_length {
                 for choice in &mut capabilities.primitive_types {
                     if let CreateType::String { length, .. } = &mut choice.default {
-                        *length = if self == Self::MonthIndependentDirect222(CreationKind::Resource)
-                        {
-                            20
-                        } else {
-                            50
-                        };
+                        *length = default_length;
                     }
                 }
             }
         }
-        if let Some((min, max)) = self.independent_222_string_range(true) {
+        if let Some((min, max)) = self.direct_222_string_range(true) {
             capabilities.limits.string_fixed_length_min = min;
             capabilities.limits.string_fixed_length_max = max;
         }
@@ -360,34 +350,31 @@ impl DefinedTypeProfile {
         }
     }
 
-    const fn independent_222_number_range(self) -> Option<(u8, u8)> {
+    const fn direct_222_number_range(self) -> Option<(u8, u8)> {
         match self {
             Self::IndependentRegisterDirectField222(
                 CreationKind::Dimension | CreationKind::Attribute,
             )
-            | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
-            | Self::MonthIndependentDirect222(CreationKind::Resource) => Some((1, 38)),
+            | Self::PeriodicRegisterDirect222(CreationKind::Resource, _) => Some((1, 38)),
             _ => None,
         }
     }
 
-    const fn independent_222_string_range(self, fixed: bool) -> Option<(u32, u32)> {
+    const fn direct_222_string_range(self, fixed: bool) -> Option<(u32, u32)> {
         match (self, fixed) {
             (Self::IndependentRegisterDirectField222(CreationKind::Dimension), false) => {
                 Some((DIRECT_DIMENSION_STRING_MIN, DIRECT_DIMENSION_STRING_MAX))
             }
             (
                 Self::IndependentRegisterDirectField222(CreationKind::Attribute)
-                | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
-                | Self::MonthIndependentDirect222(CreationKind::Resource),
+                | Self::PeriodicRegisterDirect222(CreationKind::Resource, _),
                 false,
             ) => Some((0, 1024)),
             (
                 Self::IndependentRegisterDirectField222(
                     CreationKind::Dimension | CreationKind::Attribute,
                 )
-                | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
-                | Self::MonthIndependentDirect222(CreationKind::Resource),
+                | Self::PeriodicRegisterDirect222(CreationKind::Resource, _),
                 true,
             ) => Some((1, 100)),
             _ => None,
@@ -395,7 +382,7 @@ impl DefinedTypeProfile {
     }
 
     pub(super) const fn supports_fixed_register_string(self) -> bool {
-        self.independent_222_string_range(true).is_some()
+        self.direct_222_string_range(true).is_some()
     }
 
     const fn has_named_types(self) -> bool {
@@ -412,8 +399,7 @@ impl DefinedTypeProfile {
                 })
                 | Self::DirectIndependentPeriodicResource220
                 | Self::DirectIndependentPeriodicDimension220
-                | Self::DayOrSecondIndependentDirect222(_)
-                | Self::MonthIndependentDirect222(_)
+                | Self::PeriodicRegisterDirect222(_, _)
         )
     }
 
@@ -525,8 +511,7 @@ impl DefinedTypeProfile {
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(true)
-            | Self::DayOrSecondIndependentDirect222(_)
-            | Self::MonthIndependentDirect222(_) => &[
+            | Self::PeriodicRegisterDirect222(_, _) => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
@@ -582,8 +567,7 @@ impl DefinedTypeProfile {
             | Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(_)
             | Self::DayRecorderResource222
-            | Self::DayOrSecondIndependentDirect222(_)
-            | Self::MonthIndependentDirect222(_) => "2.22",
+            | Self::PeriodicRegisterDirect222(_, _) => "2.22",
         }
     }
 }
@@ -857,7 +841,7 @@ impl ProjectSession {
             let reason = match (profile, request.types.as_slice()) {
                 (Some(profile), [CreateType::Number { .. }])
                     if !profile.number_choices().is_empty()
-                        || profile.independent_222_number_range().is_some() =>
+                        || profile.direct_222_number_range().is_some() =>
                 {
                     "number_qualifiers"
                 }
@@ -874,8 +858,7 @@ impl ProjectSession {
                 (
                     Some(
                         DefinedTypeProfile::IndependentRegisterDirectField222(_)
-                        | DefinedTypeProfile::DayOrSecondIndependentDirect222(CreationKind::Resource)
-                        | DefinedTypeProfile::MonthIndependentDirect222(CreationKind::Resource),
+                        | DefinedTypeProfile::PeriodicRegisterDirect222(CreationKind::Resource, _),
                     ),
                     [CreateType::String { .. }],
                 ) => "string_length",
@@ -1140,8 +1123,7 @@ fn checked_target(
         || (matches!(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
-                | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
-                | DefinedTypeProfile::MonthIndependentDirect222(_)
+                | DefinedTypeProfile::PeriodicRegisterDirect222(_, _)
         ) && has_borrowed_identity(item))
     {
         return None;
@@ -1155,8 +1137,7 @@ fn checked_target(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
-                | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
-                | DefinedTypeProfile::MonthIndependentDirect222(_)
+                | DefinedTypeProfile::PeriodicRegisterDirect222(_, _)
         )
     {
         accumulation::enumeration(item, name)?;
@@ -1714,8 +1695,7 @@ fn reference_members<'a>(
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentResource220(..)
-        | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
-        | DefinedTypeProfile::MonthIndependentDirect222(_) => None,
+        | DefinedTypeProfile::PeriodicRegisterDirect222(_, _) => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter, _) => {
             second_dimension_members(description, main_filter)
         }
@@ -2097,8 +2077,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::IndependentRegisterDirectField222(_)
         | DefinedTypeProfile::IndependentRegisterResource222(_)
         | DefinedTypeProfile::DayRecorderResource222
-        | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
-        | DefinedTypeProfile::MonthIndependentDirect222(_)
+        | DefinedTypeProfile::PeriodicRegisterDirect222(_, _)
         | DefinedTypeProfile::MonthIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentDimension220(..)
         | DefinedTypeProfile::SecondIndependentResource220(_)

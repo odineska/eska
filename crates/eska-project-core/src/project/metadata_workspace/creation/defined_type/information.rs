@@ -129,19 +129,20 @@ impl<'a> RegisterOwner<'a> {
                 if matches!(
                     kind,
                     CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
-                ) && self.mode == "Independent"
-                    && self.own_item
+                ) && self.own_item
                     && matches!(
-                        (self.period, self.flags),
-                        ("Day", [On | Off, Off, Off]) | ("Month" | "Second", [On, Off, Off])
+                        (self.mode, self.period, self.flags),
+                        ("Independent", "Day", [On | Off, Off, Off])
+                            | ("Independent", "Month" | "Second", [On, Off, Off])
+                            | ("RecorderSubordinate", "RecorderPosition", [Off, Off, Off])
                     )
                     && matches(true) =>
             {
-                Some(if self.period == "Month" {
-                    DefinedTypeProfile::MonthIndependentDirect222(kind)
-                } else {
-                    DefinedTypeProfile::DayOrSecondIndependentDirect222(kind)
-                })
+                let default_length = if self.period == "Month" { 20 } else { 50 };
+                Some(DefinedTypeProfile::PeriodicRegisterDirect222(
+                    kind,
+                    default_length,
+                ))
             }
             "2.22"
                 if kind == CreationKind::Resource
