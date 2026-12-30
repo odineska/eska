@@ -9480,7 +9480,9 @@ fn reject_second_document_dimension_shapes(
     req["request"]["types"] = json!([types[0]]);
     for changed in [
         before.replace(">Second<", ">Month<"),
-        before.replace(">Second<", ">Quarter<"),
+        before
+            .replace(">Second<", ">Quarter<")
+            .replace("MainFilterOnPeriod>true", "MainFilterOnPeriod>false"),
         before.replace(">Second<", ">Year<"),
         before
             .replace(">Independent<", ">RecorderSubordinate<")
@@ -9648,6 +9650,156 @@ fn reject_independent_day_second_dimension_owners(
     }
 }
 #[test]
+fn xml_220_independent_calendar_reference_dimensions_exact_profiles() {
+    let root = fixture();
+    let refs = declare_reference_members(&root, 14);
+    let (enum_target, _) = declare_position_enum_members(&root);
+    declare_exchange_account_types(&root);
+    let chart = native_chart_ref_fixture(
+        root.0.join("src/ChartsOfAccounts/Accounts.xml"),
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    fs::write(&chart.target, chart.xml.replace("2.22", "2.20")).unwrap();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let cats: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("catalog:"))
+        .collect();
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .collect();
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    let doc_types: Vec<_> = docs.iter().map(|(_, id, _)| reference(id)).collect();
+    for (period, main, doc_max, enum_allowed, cat_max, chart_allowed) in [
+        ("Month", true, 0, true, 2, true),
+        ("Month", false, 0, false, 1, false),
+        ("Quarter", true, 6, false, 1, false),
+        ("Quarter", false, 0, true, 1, false),
+        ("Year", true, 0, true, 1, false),
+        ("Year", false, 0, false, 1, false),
+    ] {
+        let before = periodic_attribute_xml(&original, "Independent", period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        let groups = schema["result"]["capabilities"]["sameFamilyReferenceCombinations"].as_array();
+        let limit = |kind| {
+            groups
+                .and_then(|g| g.iter().find(|v| v["kind"] == kind))
+                .and_then(|v| v["maxMembers"].as_u64())
+        };
+        assert_eq!(limit("Document"), (doc_max > 1).then_some(doc_max as u64));
+        assert_eq!(limit("Catalog"), (cat_max > 1).then_some(2));
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"ReferenceKey","types":[]}});
+        for size in 1..=doc_max {
+            check_direct_recorder_dimension_plan(
+                &root,
+                &owner,
+                &before,
+                &req,
+                json!(doc_types[..size]),
+                &docs[size - 1].2,
+            );
+        }
+        if enum_allowed {
+            check_direct_recorder_dimension_plan(
+                &root,
+                &owner,
+                &before,
+                &req,
+                json!([reference("enum:Status")]),
+                &enum_target,
+            );
+        }
+        if cat_max == 2 {
+            check_direct_recorder_dimension_plan(
+                &root,
+                &owner,
+                &before,
+                &req,
+                json!([reference(&cats[0].1), reference(&cats[1].1)]),
+                &cats[1].2,
+            );
+        }
+        if chart_allowed {
+            check_direct_recorder_dimension_plan(
+                &root,
+                &owner,
+                &before,
+                &req,
+                json!([reference("chart-of-accounts:Accounts")]),
+                &chart.target,
+            );
+        }
+        let invalid = calendar_invalid_cases(
+            &doc_types[..=doc_max],
+            &[
+                reference(&cats[0].1),
+                reference(&cats[1].1),
+                reference(&cats[2].1),
+            ],
+            (enum_allowed, chart_allowed, cat_max == 2),
+        );
+        reject_calendar_dimension_plans(&root, &owner, &before, &mut req, invalid);
+    }
+}
+
+fn calendar_invalid_cases(
+    excess_docs: &[Value],
+    cats: &[Value; 3],
+    (enum_allowed, chart_allowed, catalog_pair): (bool, bool, bool),
+) -> [(bool, Value); 8] {
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    [
+        (false, json!(excess_docs)),
+        (
+            false,
+            json!([reference("enum:Status"), reference("enum:Properties")]),
+        ),
+        (false, json!(cats)),
+        (false, json!([excess_docs[0], cats[0]])),
+        (
+            false,
+            json!([reference("chart-of-accounts:Accounts"), cats[0]]),
+        ),
+        (enum_allowed, json!([reference("enum:Status")])),
+        (
+            chart_allowed,
+            json!([reference("chart-of-accounts:Accounts")]),
+        ),
+        (catalog_pair, json!(cats[..2])),
+    ]
+}
+
+fn reject_calendar_dimension_plans(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    invalid: [(bool, Value); 8],
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for (allowed, types) in invalid {
+        if !allowed {
+            req["request"]["types"] = types;
+            json_output(root, "en", &preview, Some(req), false);
+        }
+    }
+    reject_independent_day_second_dimension_owners(root, owner, before, req, &preview);
+}
+
+#[test]
 fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snapshots() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
@@ -9674,7 +9826,7 @@ fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snap
             let refs = schema["result"]["references"].as_array().unwrap();
             assert_eq!(
                 refs.len(),
-                if matches!(period, "Day" | "Second") {
+                if matches!(period, "Day" | "Second") || (period == "Quarter" && main == "true") {
                     2
                 } else {
                     1
@@ -9711,8 +9863,9 @@ fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snap
             ] {
                 let mut invalid = direct_resource_args(&types);
                 invalid[1] = "dimension";
-                let allowed =
-                    matches!(period, "Day" | "Second") && invalid.contains(&"document:Sale");
+                let allowed = (matches!(period, "Day" | "Second")
+                    || (period == "Quarter" && main == "true"))
+                    && invalid.contains(&"document:Sale");
                 json_output(&root, "en", &invalid, None, allowed);
             }
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);

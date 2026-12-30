@@ -489,6 +489,12 @@ fn native_composite_dimension_profile_220(
         (Some("Independent"), Some("Second"), Some("false")) => {
             (document && count <= 5) || (enumeration && count == 1)
         }
+        (Some("Independent"), Some("Quarter"), Some("true")) => document && count <= 6,
+        (Some("Independent"), Some("Month"), Some("true")) => {
+            (catalog_pair && count == 2) || ((enumeration || account) && count == 1)
+        }
+        (Some("Independent"), Some("Quarter"), Some("false"))
+        | (Some("Independent"), Some("Year"), Some("true")) => enumeration && count == 1,
         (Some("RecorderSubordinate"), Some("Second"), Some("false")) => document && count == 1,
         (Some("RecorderSubordinate"), Some("Nonperiodical"), Some("false")) => {
             document || catalog_pair

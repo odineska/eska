@@ -105,6 +105,7 @@ pub(super) enum DefinedTypeProfile {
     DirectRegisterDimension220(bool), // native large direct DocumentRef in exact own main profile
     DayIndependentDimension220(bool),
     DayIndependentReferenceDimension220(bool), // own exact main filter
+    CalendarIndependentReferenceDimension220(CalendarDimension220),
     MonthIndependentDimension220(bool),
     DirectIndependentPeriodicDimension220,
     MonthIndependentResource220(bool),
@@ -121,6 +122,13 @@ pub(super) enum DefinedTypeProfile {
     IndependentRegisterResource222(bool), // true: own profile with all three flags Off
     DayRecorderResource222,
     RegisterDirect222(DirectRegisterTypes222),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CalendarDimension220 {
+    Month,
+    Quarter(bool),
+    Year,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -390,6 +398,7 @@ impl DefinedTypeProfile {
                 | Self::IndependentPeriodicReferenceResource220(_)
                 | Self::SecondIndependentDimension220(_, true, true)
                 | Self::DayIndependentReferenceDimension220(_)
+                | Self::CalendarIndependentReferenceDimension220(_)
                 | Self::RecorderResource220(
                     RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
                     true,
@@ -563,6 +572,12 @@ impl DefinedTypeProfile {
                 Self::DirectIndependentPeriodicResource220
             }
             Self::DayIndependentReferenceDimension220(_) => Self::DayIndependentDimension220(true),
+            Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Month) => {
+                Self::MonthIndependentDimension220(true)
+            }
+            Self::CalendarIndependentReferenceDimension220(_) => {
+                Self::DirectIndependentPeriodicDimension220
+            }
             _ => self,
         }
     }
@@ -591,7 +606,12 @@ impl DefinedTypeProfile {
         match (self, kind) {
             (Self::DayIndependentReferenceDimension220(false), MetadataKind::Document) => Some(3),
             (
-                Self::DayIndependentReferenceDimension220(true)
+                Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Quarter(true)),
+                MetadataKind::Document,
+            ) => Some(6),
+            (
+                Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Month)
+                | Self::DayIndependentReferenceDimension220(true)
                 | Self::SecondIndependentDimension220(true, true, true),
                 MetadataKind::Catalog,
             ) => Some(2),
@@ -891,7 +911,8 @@ impl DefinedTypeProfile {
             Self::AccumulationDimension220 => accumulation::DIMENSION_TARGETS,
             Self::AccumulationAttribute220 => &[MetadataKind::Enum],
             Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
-            | Self::DirectRecorderSecondDimension220 => {
+            | Self::DirectRecorderSecondDimension220
+            | Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Quarter(true)) => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
             Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true)
@@ -915,6 +936,9 @@ impl DefinedTypeProfile {
                 MetadataKind::Document,
                 MetadataKind::Enum,
             ],
+            Self::CalendarIndependentReferenceDimension220(
+                CalendarDimension220::Quarter(false) | CalendarDimension220::Year,
+            ) => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::RecorderDimension220(_, true, _)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
@@ -922,7 +946,8 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentDimension220(_, true, _)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
 
-            Self::IndependentPeriodicReferenceResource220(
+            Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Month)
+            | Self::IndependentPeriodicReferenceResource220(
                 IndependentResourceReferences220::MonthAccount
                 | IndependentResourceReferences220::QuarterAccount,
             ) => &[
@@ -1004,6 +1029,7 @@ impl DefinedTypeProfile {
             | Self::DirectRegisterDimension220(_)
             | Self::DayIndependentDimension220(_)
             | Self::DayIndependentReferenceDimension220(_)
+            | Self::CalendarIndependentReferenceDimension220(_)
             | Self::MonthIndependentDimension220(_)
             | Self::DirectIndependentPeriodicDimension220
             | Self::MonthIndependentResource220(_)
@@ -1637,6 +1663,7 @@ pub(super) fn direct_field_target_valid(
                 || (matches!(
                     profile,
                     DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+                        | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
                 ) && reference.kind == MetadataKind::Catalog))
         {
             profile.named_profile()
@@ -1672,6 +1699,7 @@ fn checked_special_reference(
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
                 | DefinedTypeProfile::DirectRecorderMonthDimension220
                 | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+                | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
                 | DefinedTypeProfile::SecondIndependentDimension220(_, true, true)
                 | DefinedTypeProfile::IndependentPeriodicReferenceResource220(
                     IndependentResourceReferences220::Second(false)
@@ -1694,6 +1722,9 @@ fn checked_special_reference(
         DefinedTypeProfile::IndependentRegisterDirectField222(_)
             | DefinedTypeProfile::IndependentRegisterResource222(true)
             | DefinedTypeProfile::DirectRecorderMonthDimension220
+            | DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                CalendarDimension220::Month
+            )
             | DefinedTypeProfile::IndependentPeriodicReferenceResource220(
                 IndependentResourceReferences220::MonthAccount
                     | IndependentResourceReferences220::QuarterAccount
@@ -1749,6 +1780,7 @@ fn checked_target(
                 | DefinedTypeProfile::DirectRegisterResource220(true)
                 | DefinedTypeProfile::SecondIndependentDimension220(_, true, true)
                 | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+                | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
                 | DefinedTypeProfile::DirectRecorderMonthDimension220
                 | DefinedTypeProfile::IndependentPeriodicReferenceResource220(_)
                 | DefinedTypeProfile::DirectRecorderSecondDimension220
@@ -2326,6 +2358,7 @@ fn reference_members<'a>(
         | DefinedTypeProfile::IndependentPeriodicReferenceResource220(_)
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+        | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
         | DefinedTypeProfile::DayIndependentResource220(..)
         | DefinedTypeProfile::RegisterDirect222(_) => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter, ..) => {
@@ -2722,6 +2755,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::IndependentPeriodicReferenceResource220(_)
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+        | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
         | DefinedTypeProfile::RecorderDimension220(
             RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
             ..,

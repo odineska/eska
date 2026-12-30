@@ -1,9 +1,9 @@
 //! Information register owner facts shared by single-kind and all-kinds discovery.
 
 use super::{
-    CreationKind, DateFractions, DefinedTypeProfile, DirectRegisterTypes222, MD, MetadataKind,
-    Node, PeriodicAttributeTypes, RecorderPeriod, VariableString, has_borrowed_identity, number,
-    one, ownership_marker, scalar,
+    CalendarDimension220, CreationKind, DateFractions, DefinedTypeProfile, DirectRegisterTypes222,
+    MD, MetadataKind, Node, PeriodicAttributeTypes, RecorderPeriod, VariableString,
+    has_borrowed_identity, number, one, ownership_marker, scalar,
 };
 use Flag::{Off, On};
 
@@ -303,7 +303,7 @@ impl<'a> RegisterOwner<'a> {
                         | RecorderPeriod::Month
                 )
             ) && self.flags == [Off; 3])
-                || (matches!(self.period, "Day" | "Second")
+                || (matches!(self.period, "Day" | "Second" | "Month" | "Quarter" | "Year")
                     && self.independent_filter_without_totals().is_some())
                 || (self.period == "Second"
                     && self.mode == "RecorderSubordinate"
@@ -349,6 +349,21 @@ impl<'a> RegisterOwner<'a> {
             "Second" => Some(DefinedTypeProfile::SecondIndependentDimension220(
                 main, root_220, composite,
             )),
+            "Month" if main && root_220 && composite => Some(
+                DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                    CalendarDimension220::Month,
+                ),
+            ),
+            "Quarter" if root_220 && composite => Some(
+                DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                    CalendarDimension220::Quarter(main),
+                ),
+            ),
+            "Year" if main && root_220 && composite => Some(
+                DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                    CalendarDimension220::Year,
+                ),
+            ),
             "Month" if main => Some(DefinedTypeProfile::MonthIndependentDimension220(root_220)),
             "Month" | "Year" | "Quarter" if root_220 => {
                 Some(DefinedTypeProfile::DirectIndependentPeriodicDimension220)
