@@ -356,6 +356,16 @@ fn native_document_dimension_profile_220(
                         Some("false")
                     )
                 ))
+            || (catalog_pair
+                && types.keys.len() == 2
+                && matches!(
+                    profile,
+                    (
+                        Some("RecorderSubordinate"),
+                        Some("RecorderPosition"),
+                        Some("false")
+                    )
+                ))
     })
 }
 

@@ -7682,13 +7682,162 @@ fn reject_recorder_nonperiodical_composites(
         assert!(
             schema["result"]["capabilities"]
                 .get("sameFamilyReferenceCombinations")
-                .is_none()
+                .and_then(Value::as_array)
+                .is_none_or(|groups| groups.iter().all(|group| group["kind"] != "Document"))
         );
         req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
         json_output(root, "en", &preview, Some(&req), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), changed);
     }
     fs::write(owner, before).unwrap();
+}
+
+#[test]
+fn xml_220_recorder_position_direct_catalog_pair_exact_and_stale() {
+    let root = fixture();
+    let refs = declare_reference_members(&root, 8);
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "RecorderSubordinate",
+        "RecorderPosition",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let query = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "dimension",
+    ];
+    let schema = json_output(&root, "en", &query, None, true);
+    assert_eq!(
+        schema["result"]["capabilities"]["sameFamilyReferenceCombinations"],
+        json!([{"kind":"Catalog","minMembers":2,"maxMembers":2,"caption":{"en-US":"Catalog","ru-RU":"Справочник"}}])
+    );
+    let cats: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("catalog:"))
+        .collect();
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .collect();
+    let pair: Vec<_> = cats[..2]
+        .iter()
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"PositionCatalogPair","types":pair}});
+    let plan = json_output(&root, "en", &preview, Some(&req), true);
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert_eq!(fragment.matches("<v8:Type>").count(), 2);
+    assert!(
+        fragment.contains("<FillValue xsi:nil=\"true\"/>")
+            && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+            && fragment.contains("<MainFilter>true</MainFilter>")
+            && fragment.contains("<Indexing>DontIndex</Indexing>")
+    );
+    assert_eq!(
+        plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    for (_, _, target) in &cats[..2] {
+        let original = fs::read_to_string(target).unwrap();
+        fs::write(target, format!("{original}<!-- stale -->")).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        fs::write(
+            target,
+            original.replace(
+                "</Catalog>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Catalog>",
+            ),
+        )
+        .unwrap();
+        json_output(&root, "en", &preview, Some(&req), false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        fs::write(target, original).unwrap();
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    json_output(&root, "en", &apply, Some(&plan), true);
+    assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+    fs::write(&owner, &before).unwrap();
+    let extra_catalog = json!({"kind":"reference","object":cats[2].1});
+    let first_document = json!({"kind":"reference","object":docs[0].1});
+    let second_document = json!({"kind":"reference","object":docs[1].1});
+    for types in [
+        json!([pair[0], pair[1], extra_catalog]),
+        json!([pair[0], pair[0]]),
+        json!([first_document, second_document]),
+        json!([pair[0], first_document]),
+    ] {
+        req["request"]["types"] = types;
+        json_output(&root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!(pair);
+    reject_position_catalog_pair_owner_profiles(&root, &owner, &before, &req, &query);
+}
+
+fn reject_position_catalog_pair_owner_profiles(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    query: &[&str],
+) {
+    let mut req = request.clone();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(">RecorderPosition<", ">Day<"),
+        before.replace(">RecorderPosition<", ">Month<"),
+        before.replace(">RecorderPosition<", ">Second<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let unavailable = json_output(root, "en", query, None, true);
+        assert!(
+            unavailable["result"]["capabilities"]
+                .get("sameFamilyReferenceCombinations")
+                .is_none()
+        );
+        req["request"]["snapshot"] = unavailable["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
 }
 
 #[test]

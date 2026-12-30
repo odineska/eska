@@ -123,7 +123,10 @@ impl<'a> RegisterOwner<'a> {
                 }
                 CreationKind::Dimension => {
                     let composite = self.own_item
-                        && self.recorder_period() == Some(RecorderPeriod::Nonperiodical)
+                        && matches!(
+                            self.recorder_period(),
+                            Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
+                        )
                         && self.flags == [Off; 3]
                         && matches(true);
                     self.dimension_profile(composite || matches(false), composite)

@@ -305,12 +305,15 @@ impl DefinedTypeProfile {
         }
         if matches!(
             self,
-            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
-                | Self::RecorderResource220(
-                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
-                    true,
-                    true
-                )
+            Self::RecorderDimension220(
+                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                true,
+                true
+            ) | Self::RecorderResource220(
+                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                true,
+                true
+            )
         ) {
             self.configure_reference_combinations(capabilities);
         }
@@ -489,6 +492,13 @@ impl DefinedTypeProfile {
                 MetadataKind::Document => Some(32),
                 _ => None,
             };
+        }
+        if matches!(
+            self,
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true)
+        ) && matches!(kind, MetadataKind::Catalog)
+        {
+            return Some(2);
         }
         if matches!(self, Self::DirectRegisterDimension220(true))
             && matches!(kind, MetadataKind::Document)
@@ -1442,7 +1452,7 @@ fn checked_target(
                 | DefinedTypeProfile::DirectRegisterDimension220(true)
                 | DefinedTypeProfile::DirectRegisterResource220(true)
                 | DefinedTypeProfile::RecorderDimension220(
-                    RecorderPeriod::Nonperiodical,
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
                     true,
                     true
                 )
