@@ -149,20 +149,16 @@ impl<'a> RegisterOwner<'a> {
                             && self.period == "Day",
                     },
                     CreationKind::Dimension
-                        if self.mode == "RecorderSubordinate" && self.period == "Nonperiodical" =>
+                        if self.mode == "RecorderSubordinate"
+                            && matches!(self.period, "Nonperiodical" | "RecorderPosition") =>
                     {
                         DirectRegisterTypes222::ScalarDimension
                     }
                     CreationKind::Attribute
-                        if self.mode == "RecorderSubordinate" && self.period == "Nonperiodical" =>
+                        if self.mode == "RecorderSubordinate"
+                            && matches!(self.period, "Nonperiodical" | "RecorderPosition") =>
                     {
                         DirectRegisterTypes222::ScalarAttribute
-                    }
-                    CreationKind::Dimension | CreationKind::Attribute
-                        if self.mode == "RecorderSubordinate"
-                            && self.period == "RecorderPosition" =>
-                    {
-                        DirectRegisterTypes222::BooleanDate
                     }
                     _ => DirectRegisterTypes222::ReferenceOnly,
                 };

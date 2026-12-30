@@ -10468,10 +10468,11 @@ fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_p
                 .as_array()
                 .unwrap()
                 .len(),
-            if kind == "resource" || (mode == "RecorderSubordinate" && period == "Nonperiodical") {
+            if kind == "resource"
+                || (mode == "RecorderSubordinate"
+                    && matches!(period, "Nonperiodical" | "RecorderPosition"))
+            {
                 4
-            } else if mode == "RecorderSubordinate" && period == "RecorderPosition" {
-                2
             } else {
                 0
             }
@@ -10899,7 +10900,7 @@ fn xml_222_recorder_nonperiodical_scalar_keys_and_attributes() {
 }
 
 #[test]
-fn xml_222_recorder_position_boolean_date_keys_and_attributes() {
+fn xml_222_recorder_position_scalar_keys_and_attributes() {
     native_register_scalar_keys_and_attributes("RecorderPosition");
 }
 
@@ -10951,11 +10952,7 @@ fn native_register_scalar_keys_and_attributes(period: &str) {
             true,
         );
         let caps = &schema["result"]["capabilities"];
-        let ranged = period == "Nonperiodical";
-        assert_eq!(
-            caps["primitiveTypes"].as_array().unwrap().len(),
-            if ranged { 4 } else { 2 }
-        );
+        assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 4);
         let fractions: Vec<_> = caps["dateFractions"]
             .as_array()
             .unwrap()
@@ -10974,19 +10971,15 @@ fn native_register_scalar_keys_and_attributes(period: &str) {
                 "<v8:Length>256</v8:Length>",
             ),
         ]);
-        if ranged {
-            assert_register_scalar_ranges(caps, kind);
-        }
+        assert_register_scalar_ranges(caps, kind);
         for (ty, marker) in cases {
             fs::write(&owner, &before).unwrap();
             let admitted = match ty["kind"].as_str() {
-                Some("boolean" | "date") => true,
-                Some("number") => ranged,
+                Some("boolean" | "date" | "number") => true,
                 Some("string") => {
-                    ranged
-                        && (kind != "dimension"
-                            || ty["fixed"] == true
-                            || (1..=255).contains(&ty["length"].as_u64().unwrap()))
+                    kind != "dimension"
+                        || ty["fixed"] == true
+                        || (1..=255).contains(&ty["length"].as_u64().unwrap())
                 }
                 _ => false,
             };
@@ -11002,7 +10995,7 @@ fn native_register_scalar_keys_and_attributes(period: &str) {
                 assert!(fragment.contains("<Indexing>DontIndex</Indexing>"));
                 assert_eq!(
                     fragment.contains(r#"<FillValue xsi:nil="true"/>"#),
-                    ranged && ty["kind"] == "string"
+                    ty["kind"] == "string"
                 );
                 json_output(&root, "en", &apply, Some(&plan), true);
                 assert!(fs::read_to_string(&owner).unwrap().contains(fragment));

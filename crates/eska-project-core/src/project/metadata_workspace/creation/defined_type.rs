@@ -123,7 +123,6 @@ pub(super) enum DefinedTypeProfile {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DirectRegisterTypes222 {
     ReferenceOnly,
-    BooleanDate,
     ScalarDimension,
     ScalarAttribute,
     Resource {
@@ -166,8 +165,7 @@ impl DefinedTypeProfile {
             Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
             Self::IndependentRegisterDirectField222(_)
             | Self::RegisterDirect222(
-                DirectRegisterTypes222::BooleanDate
-                | DirectRegisterTypes222::ScalarDimension
+                DirectRegisterTypes222::ScalarDimension
                 | DirectRegisterTypes222::ScalarAttribute
                 | DirectRegisterTypes222::Resource { .. },
             ) => &[
@@ -245,8 +243,7 @@ impl DefinedTypeProfile {
             self,
             Self::IndependentRegisterDirectField222(_)
                 | Self::RegisterDirect222(
-                    DirectRegisterTypes222::BooleanDate
-                        | DirectRegisterTypes222::ScalarDimension
+                    DirectRegisterTypes222::ScalarDimension
                         | DirectRegisterTypes222::ScalarAttribute
                         | DirectRegisterTypes222::Resource { .. }
                 )

@@ -97,7 +97,7 @@ pub fn plan(
                     CreationKind::Dimension | CreationKind::Attribute
                 )
                 && matches!(request.types.as_slice(), [CreateType::String { .. }])
-                && native_nonperiodical_recorder(node),
+                && native_scalar_recorder(node),
         },
     )?;
     let insertion = insert(
@@ -198,30 +198,34 @@ fn native_fill_check_default(
                 && types.native_fill_check))
 }
 
-// Native 2.22 string keys/attributes in this own recorder profile use
+// Native 2.22 string keys/attributes in these own recorder profiles use
 // an undefined filling value. Omitting it makes 1C export a typed empty
 // string instead; do not alter previously verified profiles.
-fn native_nonperiodical_recorder(node: Node<'_, '_>) -> bool {
+fn native_scalar_recorder(node: Node<'_, '_>) -> bool {
     node.has_tag_name((MD, "InformationRegister"))
         && node
             .children()
             .find(|child| child.has_tag_name((MD, "Properties")))
             .is_some_and(|properties| {
-                [
-                    ("WriteMode", "RecorderSubordinate"),
-                    ("InformationRegisterPeriodicity", "Nonperiodical"),
-                    ("MainFilterOnPeriod", "false"),
-                    ("EnableTotalsSliceFirst", "false"),
-                    ("EnableTotalsSliceLast", "false"),
-                ]
-                .iter()
-                .all(|(name, value)| {
+                let property = |name| {
                     let mut matches = properties
                         .children()
-                        .filter(|child| child.has_tag_name((MD, *name)));
-                    matches.next().and_then(|child| child.text()) == Some(*value)
-                        && matches.next().is_none()
-                })
+                        .filter(|child| child.has_tag_name((MD, name)));
+                    let value = matches.next()?.text()?;
+                    matches.next().is_none().then_some(value)
+                };
+                property("WriteMode") == Some("RecorderSubordinate")
+                    && matches!(
+                        property("InformationRegisterPeriodicity"),
+                        Some("Nonperiodical" | "RecorderPosition")
+                    )
+                    && [
+                        "MainFilterOnPeriod",
+                        "EnableTotalsSliceFirst",
+                        "EnableTotalsSliceLast",
+                    ]
+                    .iter()
+                    .all(|name| property(*name) == Some("false"))
             })
 }
 
