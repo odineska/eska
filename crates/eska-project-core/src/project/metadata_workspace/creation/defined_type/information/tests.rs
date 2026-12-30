@@ -266,15 +266,18 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
 }
 
 #[test]
-fn independent_222_direct_primitives_match_closed_native_profiles() {
+fn independent_222_direct_primitives_match_native_boundaries() {
     use DefinedTypeProfile as Profile;
     for kind in [CreationKind::Dimension, CreationKind::Attribute] {
         let profile = Profile::IndependentRegisterDirectField222(kind);
-        for length in 0..=1024 {
+        for length in 0..=1025 {
             for fixed in [false, true] {
                 let supported = match kind {
-                    CreationKind::Dimension => !fixed && length == 50,
-                    CreationKind::Attribute => (!fixed && length == 0) || (fixed && length == 64),
+                    CreationKind::Dimension if !fixed => (1..=255).contains(&length),
+                    CreationKind::Attribute if !fixed => length <= 1024,
+                    CreationKind::Dimension | CreationKind::Attribute => {
+                        (1..=100).contains(&length)
+                    }
                     _ => unreachable!(),
                 };
                 assert_eq!(

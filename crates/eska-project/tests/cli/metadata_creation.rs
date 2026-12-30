@@ -9922,20 +9922,46 @@ fn native_222_primitive_cases(kind: &str) -> Vec<(Value, &'static str)> {
             "<v8:AllowedSign>Nonnegative</v8:AllowedSign>",
         ),
     ];
-    if kind == "dimension" {
-        types.push((
-            json!({"kind":"string","length":50,"fixed":false}),
-            "<v8:Length>50</v8:Length>",
-        ));
-    } else {
-        types.push((
-            json!({"kind":"string","length":0,"fixed":false}),
-            "<v8:Length>0</v8:Length>",
-        ));
-        types.push((
-            json!({"kind":"string","length":64,"fixed":true}),
+    types.extend([
+        (
+            json!({"kind":"string","length":1,"fixed":false}),
+            "<v8:Length>1</v8:Length>",
+        ),
+        (
+            json!({"kind":"string","length":1,"fixed":true}),
             "<v8:AllowedLength>Fixed</v8:AllowedLength>",
-        ));
+        ),
+        (
+            json!({"kind":"string","length":100,"fixed":true}),
+            "<v8:Length>100</v8:Length>",
+        ),
+    ]);
+    if kind == "dimension" {
+        types.extend([
+            (
+                json!({"kind":"string","length":50,"fixed":false}),
+                "<v8:Length>50</v8:Length>",
+            ),
+            (
+                json!({"kind":"string","length":255,"fixed":false}),
+                "<v8:Length>255</v8:Length>",
+            ),
+        ]);
+    } else {
+        types.extend([
+            (
+                json!({"kind":"string","length":0,"fixed":false}),
+                "<v8:Length>0</v8:Length>",
+            ),
+            (
+                json!({"kind":"string","length":64,"fixed":true}),
+                "<v8:AllowedLength>Fixed</v8:AllowedLength>",
+            ),
+            (
+                json!({"kind":"string","length":1024,"fixed":false}),
+                "<v8:Length>1024</v8:Length>",
+            ),
+        ]);
     }
     types
 }
@@ -9972,14 +9998,16 @@ fn xml_222_direct_primitive_fields_discover_and_create_exact_native_shapes() {
         let result = &schema["result"];
         let caps = &result["capabilities"];
         let limits = &caps["limits"];
-        let length = if kind == "dimension" { 50 } else { 0 };
-        assert_eq!(limits["stringLengthMin"], length);
-        assert_eq!(limits["stringLengthMax"], length);
-        assert_eq!(caps["stringFixedSupported"], kind == "attribute");
-        if kind == "attribute" {
-            assert_eq!(limits["stringFixedLengthMin"], 64);
-            assert_eq!(limits["stringFixedLengthMax"], 64);
-        }
+        let (min, max) = if kind == "dimension" {
+            (1, 255)
+        } else {
+            (0, 1024)
+        };
+        assert_eq!(limits["stringLengthMin"], min);
+        assert_eq!(limits["stringLengthMax"], max);
+        assert_eq!(caps["stringFixedSupported"], true);
+        assert_eq!(limits["stringFixedLengthMin"], 1);
+        assert_eq!(limits["stringFixedLengthMax"], 100);
         assert_eq!(
             caps["numberQualifiers"],
             json!([{"digits":10,"fractionDigits":0,"nonNegative":true}])
@@ -10044,15 +10072,15 @@ fn xml_222_direct_primitive_fields_reject_unverified_qualifiers() {
         ];
         if kind == "dimension" {
             invalid.extend([
-                json!({"kind":"string","length":49,"fixed":false}),
-                json!({"kind":"string","length":51,"fixed":false}),
-                json!({"kind":"string","length":50,"fixed":true}),
+                json!({"kind":"string","length":0,"fixed":false}),
+                json!({"kind":"string","length":256,"fixed":false}),
+                json!({"kind":"string","length":101,"fixed":true}),
             ]);
         } else {
             invalid.extend([
-                json!({"kind":"string","length":1,"fixed":false}),
-                json!({"kind":"string","length":63,"fixed":true}),
-                json!({"kind":"string","length":65,"fixed":true}),
+                json!({"kind":"string","length":1025,"fixed":false}),
+                json!({"kind":"string","length":0,"fixed":true}),
+                json!({"kind":"string","length":101,"fixed":true}),
             ]);
         }
         for ty in invalid {

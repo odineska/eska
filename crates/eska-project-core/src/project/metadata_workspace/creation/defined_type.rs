@@ -213,18 +213,14 @@ impl DefinedTypeProfile {
                 .iter()
                 .any(|&q| CreateType::from(q) == *value);
         }
-        // Each exact native 2.22 field kind has its own string domain. Date
-        // fractions and Number(10,0,Nonnegative) are checked above.
-        if let Self::IndependentRegisterDirectField222(kind) = self {
+        // Native 2.22 string boundaries are specific to the field kind.
+        // Date fractions and Number(10,0,Nonnegative) are checked above.
+        if matches!(self, Self::IndependentRegisterDirectField222(_)) {
             return match value {
                 CreateType::Boolean {} => true,
-                CreateType::String { fixed, length } => match kind {
-                    CreationKind::Dimension => !fixed && *length == 50,
-                    CreationKind::Attribute => {
-                        (!fixed && *length == 0) || (*fixed && *length == 64)
-                    }
-                    _ => false,
-                },
+                CreateType::String { fixed, length } => self
+                    .independent_222_string_range(*fixed)
+                    .is_some_and(|(min, max)| (min..=max).contains(length)),
                 _ => false,
             };
         }
@@ -277,8 +273,6 @@ impl DefinedTypeProfile {
                 variable_string: VariableString::Exact(required),
                 ..
             }) => Some(required),
-            Self::IndependentRegisterDirectField222(CreationKind::Dimension) => Some(50),
-            Self::IndependentRegisterDirectField222(CreationKind::Attribute) => Some(0),
             _ => None,
         };
         if let Some(required) = required_string {
@@ -290,9 +284,23 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        if self.supports_fixed_register_string() {
-            capabilities.limits.string_fixed_length_min = 64;
-            capabilities.limits.string_fixed_length_max = 64;
+        if let Some((min, max)) = self.independent_222_string_range(false) {
+            capabilities.limits.string_length_min = min;
+            capabilities.limits.string_length_max = max;
+            if matches!(
+                self,
+                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
+            ) {
+                for choice in &mut capabilities.primitive_types {
+                    if let CreateType::String { length, .. } = &mut choice.default {
+                        *length = 50;
+                    }
+                }
+            }
+        }
+        if let Some((min, max)) = self.independent_222_string_range(true) {
+            capabilities.limits.string_fixed_length_min = min;
+            capabilities.limits.string_fixed_length_max = max;
         }
         let dates = self.date_choices();
         if let Some(first) = dates.first() {
@@ -308,11 +316,26 @@ impl DefinedTypeProfile {
         }
     }
 
+    const fn independent_222_string_range(self, fixed: bool) -> Option<(u32, u32)> {
+        match (self, fixed) {
+            (Self::IndependentRegisterDirectField222(CreationKind::Dimension), false) => {
+                Some((DIRECT_DIMENSION_STRING_MIN, DIRECT_DIMENSION_STRING_MAX))
+            }
+            (Self::IndependentRegisterDirectField222(CreationKind::Attribute), false) => {
+                Some((0, 1024))
+            }
+            (
+                Self::IndependentRegisterDirectField222(
+                    CreationKind::Dimension | CreationKind::Attribute,
+                ),
+                true,
+            ) => Some((1, 100)),
+            _ => None,
+        }
+    }
+
     pub(super) const fn supports_fixed_register_string(self) -> bool {
-        matches!(
-            self,
-            Self::IndependentRegisterDirectField222(CreationKind::Attribute)
-        )
+        self.independent_222_string_range(true).is_some()
     }
 
     const fn has_named_types(self) -> bool {
@@ -768,6 +791,10 @@ impl ProjectSession {
                         "string_length"
                     }
                 }
+                (
+                    Some(DefinedTypeProfile::IndependentRegisterDirectField222(_)),
+                    [CreateType::String { .. }],
+                ) => "string_length",
                 (Some(DefinedTypeProfile::AccumulationAttribute220), _) => {
                     "accumulation_attribute_reference"
                 }
