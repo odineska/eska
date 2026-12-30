@@ -118,8 +118,8 @@ fn native_calendar_attribute_profile(
         ("RecorderSubordinate", "Nonperiodical", [false, false, false]) => {
             DirectRegisterTypes222::BooleanDate
         }
-        ("Independent", "Day", [_, false, false])
-        | ("Independent", "Second" | "Year" | "Month", [true, false, false])
+        ("Independent", "Day" | "Second", [_, false, false])
+        | ("Independent", "Year" | "Month", [true, false, false])
         | ("RecorderSubordinate", "RecorderPosition" | "Day" | "Second", [false, false, false]) => {
             DirectRegisterTypes222::ReferenceOnly
         }
@@ -401,8 +401,8 @@ fn register_222_direct_reference_profile_is_exact() {
                     let profile = owner.profile("2.22", kind, |required| !required || own);
                     let supported = own
                         && ((mode == "Independent"
-                            && ((period == "Day" && matches!(flags, 0 | 4))
-                                || (matches!(period, "Month" | "Second" | "Year") && flags == 4)))
+                            && ((matches!(period, "Day" | "Second") && matches!(flags, 0 | 4))
+                                || (matches!(period, "Month" | "Year") && flags == 4)))
                             || (mode == "RecorderSubordinate"
                                 && matches!(
                                     period,

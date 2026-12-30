@@ -9872,8 +9872,13 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
         json_output(&root, "en", &args, None, true);
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed_mode);
+        let changed_period = before.replace("Nonperiodical", "Second");
+        fs::write(&owner, &changed_period).unwrap();
+        json_output(&root, "en", &args, None, true);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed_period);
         for changed in [
-            before.replace("Nonperiodical", "Second"),
+            before.replace("Nonperiodical", "Quarter"),
             before.replace(
                 "<MainFilterOnPeriod>false</MainFilterOnPeriod>",
                 "<MainFilterOnPeriod>true</MainFilterOnPeriod>",
@@ -10010,8 +10015,13 @@ fn xml_222_direct_enum_fields_fail_closed_on_flags_and_target_identity() {
         json_output(&root, "en", &args, None, true);
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed_mode);
+        let changed_period = before.replace("Nonperiodical", "Second");
+        fs::write(&owner, &changed_period).unwrap();
+        json_output(&root, "en", &args, None, true);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed_period);
         for changed in [
-            before.replace("Nonperiodical", "Second"),
+            before.replace("Nonperiodical", "Quarter"),
             before.replace("<EnableTotalsSliceLast>false</EnableTotalsSliceLast>", ""),
             before.replace(
                 "<EnableTotalsSliceFirst>false",
@@ -10534,9 +10544,9 @@ fn native_register_rejects_other_profiles_and_targets(
         "--format",
         "json",
     ];
-    let flag_switch_admitted = mode == "Independent" && period == "Day";
+    let flag_switch_admitted = mode == "Independent" && matches!(period, "Day" | "Second");
     let mode_switch_admitted = (mode == "RecorderSubordinate" && period == "Nonperiodical")
-        || (period == "Day" && !filter_on_period);
+        || (matches!(period, "Day" | "Second") && !filter_on_period);
     for kind in ["dimension", "attribute", "resource"] {
         let args =
             direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
@@ -10821,6 +10831,19 @@ fn xml_222_direct_second_independent_rejects_other_profiles_and_targets() {
 #[test]
 fn xml_222_second_independent_resources_offer_only_exact_native_primitives() {
     native_register_resources_offer_only_exact_primitives("Independent", "Second", true, 50);
+}
+
+#[test]
+fn xml_222_direct_second_filter_off_references_exact_native_shapes() {
+    native_register_references_exact_shapes("Independent", "Second", false);
+}
+#[test]
+fn xml_222_direct_second_filter_off_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("Independent", "Second", false);
+}
+#[test]
+fn xml_222_second_filter_off_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives("Independent", "Second", false, 50);
 }
 
 #[test]
