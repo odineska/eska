@@ -278,7 +278,7 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
                 );
                 assert_eq!(
                     profile.same_family_reference_limit(MetadataKind::Enum),
-                    None
+                    (own_root && flags == 0).then_some(4)
                 );
                 assert_eq!(
                     profile.same_family_reference_limit(MetadataKind::ChartOfAccounts),
@@ -347,7 +347,7 @@ fn independent_222_enum_resource_requires_explicit_own_flags() {
             );
             assert_eq!(
                 profile.same_family_reference_limit(MetadataKind::Enum),
-                None
+                (own && flags == 0).then_some(4)
             );
             assert_eq!(
                 profile.supports_direct_field_reference(MetadataKind::Enum),

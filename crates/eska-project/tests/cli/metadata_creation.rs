@@ -9764,10 +9764,51 @@ fn direct_dimension_attribute_fixture_222() -> (TestDir, std::path::PathBuf) {
     (root, owner)
 }
 
+fn independent_composite_fixture_222() -> (TestDir, std::path::PathBuf) {
+    use std::fmt::Write as _;
+    let (root, owner, enum_file) = native_enum_fixture_222();
+    let members = declare_reference_members(&root, 8);
+    for (_, _, file) in &members {
+        fs::write(
+            file,
+            fs::read_to_string(file).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    let original = fs::read_to_string(&enum_file).unwrap();
+    let mut declarations = String::new();
+    for i in 0..4 {
+        let name = format!("EnumMember{i:02}");
+        let mut xml = original.replace("Status", &name);
+        for id in [7, 10, 11, 12, 13] {
+            let start = format!("11111111-1111-4111-8111-{id:012}");
+            assert_eq!(xml.matches(&start).count(), 1);
+            xml = xml.replace(
+                &start,
+                &format!("11111111-1111-4111-8111-{:012}", 2000 + i * 20 + id),
+            );
+        }
+        fs::write(enum_file.with_file_name(format!("{name}.xml")), xml).unwrap();
+        write!(declarations, "<Enum>{name}</Enum>").unwrap();
+    }
+    let config = root.0.join("src/Configuration.xml");
+    let original = fs::read_to_string(&config).unwrap();
+    assert_eq!(original.matches("<Enum>Status</Enum>").count(), 1);
+    fs::write(
+        &config,
+        original.replace(
+            "<Enum>Status</Enum>",
+            &format!("<Enum>Status</Enum>{declarations}"),
+        ),
+    )
+    .unwrap();
+    (root, owner)
+}
+
 fn assert_independent_reference_limits(caps: &Value) {
     let groups = caps["sameFamilyReferenceCombinations"].as_array().unwrap();
-    assert_eq!(groups.len(), 2);
-    for (group, family) in groups.iter().zip(["Catalog", "Document"]) {
+    assert_eq!(groups.len(), 3);
+    for (group, family) in groups.iter().zip(["Catalog", "Document", "Enum"]) {
         assert_eq!(group["kind"], family);
         assert_eq!(group["minMembers"], 2);
         assert_eq!(group["maxMembers"], 4);
@@ -9784,16 +9825,13 @@ fn xml_222_independent_nonperiodical_document_pair_exact_and_stale_targets() {
     check_independent_pair("Document", ["document:Sale", "document:Member01"]);
 }
 
+#[test]
+fn xml_222_independent_nonperiodical_enum_pair_exact_and_stale_targets() {
+    check_independent_pair("Enum", ["enum:Status", "enum:EnumMember00"]);
+}
+
 fn check_independent_pair(family: &str, pair: [&str; 2]) {
-    let (root, owner, _) = native_enum_fixture_222();
-    let members = declare_reference_members(&root, 8);
-    for (_, _, file) in &members {
-        fs::write(
-            file,
-            fs::read_to_string(file).unwrap().replace("2.20", "2.22"),
-        )
-        .unwrap();
-    }
+    let (root, owner) = independent_composite_fixture_222();
     let before = fs::read_to_string(&owner).unwrap();
     let preview = [
         "add",
@@ -9886,17 +9924,22 @@ fn xml_222_independent_nonperiodical_document_three_four_exact_and_stale_last() 
     );
 }
 
+#[test]
+fn xml_222_independent_nonperiodical_enum_three_four_exact_and_stale_last() {
+    check_independent_wide(
+        "Enum",
+        [
+            "enum:Status",
+            "enum:EnumMember00",
+            "enum:EnumMember01",
+            "enum:EnumMember02",
+        ],
+    );
+}
+
 fn check_independent_wide(family: &str, members: [&str; 4]) {
     let ids = members;
-    let (root, owner, _) = native_enum_fixture_222();
-    let members = declare_reference_members(&root, 8);
-    for (_, _, file) in &members {
-        fs::write(
-            file,
-            fs::read_to_string(file).unwrap().replace("2.20", "2.22"),
-        )
-        .unwrap();
-    }
+    let (root, owner) = independent_composite_fixture_222();
     let before = fs::read_to_string(&owner).unwrap();
     let preview = [
         "add",
@@ -10070,6 +10113,17 @@ fn reject_independent_pair_shapes(
             ref_type("catalog:Member02"),
             ref_type("catalog:Member04"),
             ref_type("catalog:Member06")
+        ]),
+        json!([ref_type("enum:Status"), ref_type("enum:Status")]),
+        json!([ref_type("enum:Status"), ref_type("document:Sale")]),
+        json!([ref_type("enum:Status"), ref_type("catalog:Goods")]),
+        json!([ref_type("enum:Status"), json!({"kind":"boolean"})]),
+        json!([
+            ref_type("enum:Status"),
+            ref_type("enum:EnumMember00"),
+            ref_type("enum:EnumMember01"),
+            ref_type("enum:EnumMember02"),
+            ref_type("enum:EnumMember03")
         ]),
         json!([ref_type("document:Sale"), ref_type("document:Sale")]),
         json!([ref_type("document:Sale"), json!({"kind":"boolean"})]),

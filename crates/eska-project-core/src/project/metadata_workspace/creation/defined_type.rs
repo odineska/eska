@@ -457,8 +457,10 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222(true)
-        ) && matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
-        {
+        ) && matches!(
+            kind,
+            MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
+        ) {
             return Some(4);
         }
         if matches!(
