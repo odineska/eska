@@ -483,13 +483,11 @@ impl Presenter<'_> {
             choice_values: choice_values.map(|(index, _)| index),
             choice_form: choice_form.map(|(index, _, _)| index),
             declared_reference: declared_reference.and_then(|(index, field)| {
-                let MetadataValue::Record(rows) = &field.value else {
-                    return None;
-                };
+                let (count, items) = self.declared_type_items(field)?;
                 Some(DeclaredReferencePresentation {
                     index,
-                    count: rows.len(),
-                    items: Vec::new(),
+                    count,
+                    items,
                 })
             }),
         };

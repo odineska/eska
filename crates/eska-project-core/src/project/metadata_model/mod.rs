@@ -4,6 +4,7 @@ mod identity;
 mod kind;
 mod project;
 mod standard;
+pub mod type_description;
 mod value;
 
 pub use identity::{CollectionKind, ModuleRole, NodeId, ObjectId, ProjectScope, ScopedNodeId};

@@ -32,6 +32,7 @@ mod http_service_method;
 mod inline_command_group;
 mod input_by_string;
 mod journal_column_references;
+mod mixed_reference_primitives;
 mod module_method_selectors;
 mod nonlocal_form_selectors;
 mod picture_reference;
