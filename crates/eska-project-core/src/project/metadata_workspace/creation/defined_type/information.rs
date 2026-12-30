@@ -136,7 +136,7 @@ impl<'a> RegisterOwner<'a> {
                             | ("Independent", "Month" | "Year", [On, Off, Off])
                             | (
                                 "RecorderSubordinate",
-                                "RecorderPosition" | "Nonperiodical" | "Day" | "Second",
+                                "RecorderPosition" | "Nonperiodical" | "Day" | "Month" | "Second",
                                 [Off, Off, Off]
                             )
                             | ("RecorderSubordinate", "RecorderPosition", [Off, Off, On])

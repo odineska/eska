@@ -11093,6 +11093,24 @@ fn native_register_scalar_keys_and_attributes(period: &str) {
 }
 
 #[test]
+fn xml_222_direct_recorder_month_references_exact_native_shapes() {
+    native_register_references_exact_shapes("RecorderSubordinate", "Month", false);
+}
+#[test]
+fn xml_222_direct_recorder_month_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("RecorderSubordinate", "Month", false);
+}
+#[test]
+fn xml_222_recorder_month_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives(
+        "RecorderSubordinate",
+        "Month",
+        false,
+        20,
+    );
+}
+
+#[test]
 fn xml_222_direct_recorder_day_references_exact_native_shapes() {
     native_register_references_exact_shapes("RecorderSubordinate", "Day", false);
 }

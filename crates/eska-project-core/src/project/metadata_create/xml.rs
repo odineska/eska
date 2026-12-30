@@ -167,7 +167,7 @@ fn native_fill_check_default(
                         Some("Day" | "Month" | "Second" | "Year")
                     ) | (
                         Some("RecorderSubordinate"),
-                        Some("RecorderPosition" | "Nonperiodical" | "Day" | "Second")
+                        Some("RecorderPosition" | "Nonperiodical" | "Day" | "Month" | "Second")
                     )
                 )
             });
