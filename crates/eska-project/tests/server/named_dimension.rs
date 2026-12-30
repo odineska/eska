@@ -751,10 +751,10 @@ fn recorder_catalog_dimension_schema_preview_apply_and_other_families() {
         refs.iter()
             .any(|choice| choice["object"] == "catalog:Goods")
     );
-    assert!(
-        refs.iter()
-            .all(|choice| choice["object"].as_str().unwrap().starts_with("catalog:"))
-    );
+    assert!(refs.iter().all(|choice| {
+        let id = choice["object"].as_str().unwrap();
+        id.starts_with("catalog:") || id.starts_with("document:")
+    }));
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"DirectCatalog","types":[{"kind":"reference","object":"catalog:Goods"}]});
     args["request"] = request.clone();
     args["request"]["types"] =

@@ -97,6 +97,8 @@ pub(super) enum DefinedTypeProfile {
     RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, verified own mixed resources
     RecorderDimension220(RecorderPeriod, bool, bool), // direct references, native composite
     DirectRecorderDimension220,
+    DirectRecorderMonthDimension220,
+    DirectRecorderSecondDimension220,
     RegisterAttribute220,
     DirectRegisterAttribute220,
     RegisterDimension220,
@@ -297,21 +299,23 @@ impl DefinedTypeProfile {
         }
     }
 
-    pub(super) fn configure_register_qualifiers(self, capabilities: &mut CreationCapabilities) {
+    fn configure_register_reference_choices(self, capabilities: &mut CreationCapabilities) {
         capabilities.reference_number_combination = self.reference_number_combination();
         if matches!(self, Self::IndependentRegisterDirectField222(_)) {
             self.configure_special_primitives(capabilities);
-            self.configure_reference_combinations(capabilities);
         }
         if matches!(
             self,
-            Self::RecorderDimension220(
-                RecorderPeriod::Nonperiodical
-                    | RecorderPeriod::RecorderPosition
-                    | RecorderPeriod::Day,
-                true,
-                true
-            ) | Self::SecondIndependentDimension220(false, true, true)
+            Self::IndependentRegisterDirectField222(_)
+                | Self::RecorderDimension220(
+                    RecorderPeriod::Nonperiodical
+                        | RecorderPeriod::RecorderPosition
+                        | RecorderPeriod::Day,
+                    true,
+                    true
+                )
+                | Self::DirectRecorderMonthDimension220
+                | Self::SecondIndependentDimension220(false, true, true)
                 | Self::RecorderResource220(
                     RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
                     true,
@@ -320,6 +324,10 @@ impl DefinedTypeProfile {
         ) {
             self.configure_reference_combinations(capabilities);
         }
+    }
+
+    pub(super) fn configure_register_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        self.configure_register_reference_choices(capabilities);
         let numbers = self.number_choices();
         if let Some(&default) = numbers.first() {
             capabilities.number_qualifiers.extend_from_slice(numbers);
@@ -470,6 +478,8 @@ impl DefinedTypeProfile {
                 | Self::AccumulationAttribute220
                 | Self::AccumulationPriorDateAttribute220
                 | Self::DirectRecorderDimension220
+                | Self::DirectRecorderMonthDimension220
+                | Self::DirectRecorderSecondDimension220
                 | Self::PeriodicAttribute220(PeriodicAttributeTypes {
                     named_catalog_pair: false,
                     ..
@@ -514,6 +524,11 @@ impl DefinedTypeProfile {
                 MetadataKind::Catalog | MetadataKind::Document => Some(3),
                 _ => None,
             };
+        }
+        if matches!(self, Self::DirectRecorderMonthDimension220)
+            && matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
+        {
+            return Some(2);
         }
         if matches!(self, Self::SecondIndependentDimension220(false, true, true))
             && matches!(kind, MetadataKind::Document)
@@ -751,10 +766,12 @@ impl DefinedTypeProfile {
             Self::AccumulationDimension220 => accumulation::DIMENSION_TARGETS,
             Self::AccumulationAttribute220 => &[MetadataKind::Enum],
             Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
-            | Self::SecondIndependentDimension220(_, true, true) => {
+            | Self::SecondIndependentDimension220(_, true, true)
+            | Self::DirectRecorderSecondDimension220 => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
-            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => &[
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true)
+            | Self::DirectRecorderMonthDimension220 => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
@@ -844,6 +861,8 @@ impl DefinedTypeProfile {
             | Self::RecorderResource220(..)
             | Self::RecorderDimension220(..)
             | Self::DirectRecorderDimension220
+            | Self::DirectRecorderMonthDimension220
+            | Self::DirectRecorderSecondDimension220
             | Self::RegisterDimension220
             | Self::DirectRegisterDimension220(_)
             | Self::DayIndependentDimension220(_)
@@ -1503,6 +1522,8 @@ fn checked_target(
                 | DefinedTypeProfile::DirectRegisterDimension220(true)
                 | DefinedTypeProfile::DirectRegisterResource220(true)
                 | DefinedTypeProfile::SecondIndependentDimension220(_, true, true)
+                | DefinedTypeProfile::DirectRecorderMonthDimension220
+                | DefinedTypeProfile::DirectRecorderSecondDimension220
                 | DefinedTypeProfile::RecorderDimension220(
                     RecorderPeriod::Nonperiodical
                         | RecorderPeriod::RecorderPosition
@@ -1528,6 +1549,7 @@ fn checked_target(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
+                | DefinedTypeProfile::DirectRecorderMonthDimension220
                 | DefinedTypeProfile::RecorderDimension220(
                     RecorderPeriod::Day | RecorderPeriod::RecorderPosition,
                     true,
@@ -1545,6 +1567,7 @@ fn checked_target(
         profile,
         DefinedTypeProfile::IndependentRegisterDirectField222(_)
             | DefinedTypeProfile::IndependentRegisterResource222(true)
+            | DefinedTypeProfile::DirectRecorderMonthDimension220
             | DefinedTypeProfile::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
             | DefinedTypeProfile::RecorderDimension220(
                 RecorderPeriod::RecorderPosition,
@@ -2111,6 +2134,8 @@ fn reference_members<'a>(
         | DefinedTypeProfile::AccumulationAttribute220
         | DefinedTypeProfile::AccumulationPriorDateAttribute220
         | DefinedTypeProfile::DirectRecorderDimension220
+        | DefinedTypeProfile::DirectRecorderMonthDimension220
+        | DefinedTypeProfile::DirectRecorderSecondDimension220
         | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
             named_catalog_pair: false,
             ..
@@ -2507,6 +2532,8 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::SecondRecorderResource220(_)
         | DefinedTypeProfile::PeriodicAttribute220(_)
         | DefinedTypeProfile::DirectRecorderDimension220
+        | DefinedTypeProfile::DirectRecorderMonthDimension220
+        | DefinedTypeProfile::DirectRecorderSecondDimension220
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::RecorderDimension220(
