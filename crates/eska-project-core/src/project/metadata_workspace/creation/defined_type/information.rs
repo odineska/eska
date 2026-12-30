@@ -121,16 +121,7 @@ impl<'a> RegisterOwner<'a> {
                         && matches(true);
                     self.resource_profile(mixed_own || matches(false), mixed_own)
                 }
-                CreationKind::Dimension => {
-                    let composite = self.own_item
-                        && matches!(
-                            self.recorder_period(),
-                            Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
-                        )
-                        && self.flags == [Off; 3]
-                        && matches(true);
-                    self.dimension_profile(composite || matches(false), composite)
-                }
+                CreationKind::Dimension => self.dimension_profile_220(matches),
                 CreationKind::TablePart => None,
             },
             "2.22" if self.nonperiodical_independent() => match kind {
@@ -281,6 +272,17 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
+    fn dimension_profile_220(&self, matches: impl Fn(bool) -> bool) -> Option<DefinedTypeProfile> {
+        let own_direct = self.own_item
+            && ((matches!(
+                self.recorder_period(),
+                Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
+            ) && self.flags == [Off; 3])
+                || (self.period == "Second" && self.independent_filter_without_totals().is_some()))
+            && matches(true);
+        self.dimension_profile(own_direct || matches(false), own_direct)
+    }
+
     fn dimension_profile(&self, root_220: bool, composite: bool) -> Option<DefinedTypeProfile> {
         if self.mode == "RecorderSubordinate" {
             let disabled = self.flags == [Off; 3];
@@ -306,7 +308,7 @@ impl<'a> RegisterOwner<'a> {
         match self.period {
             "Day" => Some(DefinedTypeProfile::DayIndependentDimension220(root_220)),
             "Second" => Some(DefinedTypeProfile::SecondIndependentDimension220(
-                main, root_220,
+                main, root_220, composite,
             )),
             "Month" if main => Some(DefinedTypeProfile::MonthIndependentDimension220(root_220)),
             "Month" | "Year" | "Quarter" if root_220 => {

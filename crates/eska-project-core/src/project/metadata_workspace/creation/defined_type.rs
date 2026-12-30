@@ -107,7 +107,7 @@ pub(super) enum DefinedTypeProfile {
     MonthIndependentResource220(bool),
     DirectIndependentPeriodicResource220,
     DayIndependentResource220(bool, bool),
-    SecondIndependentDimension220(bool, bool),
+    SecondIndependentDimension220(bool, bool, bool), // period filter, direct Catalog, own Document
     SecondIndependentResource220(bool),
     SecondRecorderResource220(bool),
     PeriodicAttribute220(PeriodicAttributeTypes),
@@ -309,11 +309,12 @@ impl DefinedTypeProfile {
                 RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
                 true,
                 true
-            ) | Self::RecorderResource220(
-                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
-                true,
-                true
-            )
+            ) | Self::SecondIndependentDimension220(false, true, true)
+                | Self::RecorderResource220(
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                    true,
+                    true
+                )
         ) {
             self.configure_reference_combinations(capabilities);
         }
@@ -499,6 +500,11 @@ impl DefinedTypeProfile {
         ) && matches!(kind, MetadataKind::Catalog)
         {
             return Some(2);
+        }
+        if matches!(self, Self::SecondIndependentDimension220(false, true, true))
+            && matches!(kind, MetadataKind::Document)
+        {
+            return Some(5);
         }
         if matches!(self, Self::DirectRegisterDimension220(true))
             && matches!(kind, MetadataKind::Document)
@@ -722,14 +728,15 @@ impl DefinedTypeProfile {
             Self::PeriodicAttribute220(types) => types.direct_references,
             Self::AccumulationDimension220 => accumulation::DIMENSION_TARGETS,
             Self::AccumulationAttribute220 => &[MetadataKind::Enum],
-            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true) => {
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
+            | Self::SecondIndependentDimension220(_, true, true) => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
             Self::RecorderDimension220(_, true, _)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
-            | Self::SecondIndependentDimension220(_, true)
+            | Self::SecondIndependentDimension220(_, true, _)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
             Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => &[
                 MetadataKind::Catalog,
@@ -1462,6 +1469,7 @@ fn checked_target(
                 | DefinedTypeProfile::RegisterDirect222(_)
                 | DefinedTypeProfile::DirectRegisterDimension220(true)
                 | DefinedTypeProfile::DirectRegisterResource220(true)
+                | DefinedTypeProfile::SecondIndependentDimension220(_, true, true)
                 | DefinedTypeProfile::RecorderDimension220(
                     RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
                     true,
@@ -2066,7 +2074,7 @@ fn reference_members<'a>(
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentResource220(..)
         | DefinedTypeProfile::RegisterDirect222(_) => None,
-        DefinedTypeProfile::SecondIndependentDimension220(main_filter, _) => {
+        DefinedTypeProfile::SecondIndependentDimension220(main_filter, ..) => {
             second_dimension_members(description, main_filter)
         }
         DefinedTypeProfile::SecondIndependentResource220(_) => second_resource_members(description),

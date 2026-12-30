@@ -347,6 +347,12 @@ fn native_document_dimension_profile_220(
                 profile,
                 (Some("Independent"), Some("Nonperiodical"), Some("false"))
             ))
+            || (document
+                && match profile {
+                    (Some("Independent"), Some("Second"), Some("false")) => types.keys.len() <= 5,
+                    (Some("Independent"), Some("Second"), Some("true")) => types.keys.len() == 1,
+                    _ => false,
+                })
             || ((document || catalog_pair)
                 && matches!(
                     profile,
