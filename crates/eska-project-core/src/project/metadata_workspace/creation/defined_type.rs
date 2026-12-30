@@ -115,7 +115,7 @@ pub(super) enum DefinedTypeProfile {
     IndependentRegisterDirectField222(CreationKind),
     IndependentRegisterResource222(bool), // true: own profile with all three flags Off
     DayRecorderResource222,
-    DayIndependentDirect222(CreationKind),
+    DayOrSecondIndependentDirect222(CreationKind),
     MonthIndependentDirect222(CreationKind),
 }
 
@@ -152,7 +152,7 @@ impl DefinedTypeProfile {
         match self {
             Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
             Self::IndependentRegisterDirectField222(_)
-            | Self::DayIndependentDirect222(CreationKind::Resource)
+            | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
             | Self::MonthIndependentDirect222(CreationKind::Resource) => &[
                 DateFractions::Date,
                 DateFractions::DateTime,
@@ -227,7 +227,7 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::IndependentRegisterDirectField222(_)
-                | Self::DayIndependentDirect222(CreationKind::Resource)
+                | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
                 | Self::MonthIndependentDirect222(CreationKind::Resource)
         ) {
             return match value {
@@ -327,7 +327,7 @@ impl DefinedTypeProfile {
             if matches!(
                 self,
                 Self::IndependentRegisterDirectField222(CreationKind::Dimension)
-                    | Self::DayIndependentDirect222(CreationKind::Resource)
+                    | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
                     | Self::MonthIndependentDirect222(CreationKind::Resource)
             ) {
                 for choice in &mut capabilities.primitive_types {
@@ -365,7 +365,7 @@ impl DefinedTypeProfile {
             Self::IndependentRegisterDirectField222(
                 CreationKind::Dimension | CreationKind::Attribute,
             )
-            | Self::DayIndependentDirect222(CreationKind::Resource)
+            | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
             | Self::MonthIndependentDirect222(CreationKind::Resource) => Some((1, 38)),
             _ => None,
         }
@@ -378,7 +378,7 @@ impl DefinedTypeProfile {
             }
             (
                 Self::IndependentRegisterDirectField222(CreationKind::Attribute)
-                | Self::DayIndependentDirect222(CreationKind::Resource)
+                | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
                 | Self::MonthIndependentDirect222(CreationKind::Resource),
                 false,
             ) => Some((0, 1024)),
@@ -386,7 +386,7 @@ impl DefinedTypeProfile {
                 Self::IndependentRegisterDirectField222(
                     CreationKind::Dimension | CreationKind::Attribute,
                 )
-                | Self::DayIndependentDirect222(CreationKind::Resource)
+                | Self::DayOrSecondIndependentDirect222(CreationKind::Resource)
                 | Self::MonthIndependentDirect222(CreationKind::Resource),
                 true,
             ) => Some((1, 100)),
@@ -412,7 +412,7 @@ impl DefinedTypeProfile {
                 })
                 | Self::DirectIndependentPeriodicResource220
                 | Self::DirectIndependentPeriodicDimension220
-                | Self::DayIndependentDirect222(_)
+                | Self::DayOrSecondIndependentDirect222(_)
                 | Self::MonthIndependentDirect222(_)
         )
     }
@@ -525,7 +525,7 @@ impl DefinedTypeProfile {
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(true)
-            | Self::DayIndependentDirect222(_)
+            | Self::DayOrSecondIndependentDirect222(_)
             | Self::MonthIndependentDirect222(_) => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
@@ -582,7 +582,7 @@ impl DefinedTypeProfile {
             | Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(_)
             | Self::DayRecorderResource222
-            | Self::DayIndependentDirect222(_)
+            | Self::DayOrSecondIndependentDirect222(_)
             | Self::MonthIndependentDirect222(_) => "2.22",
         }
     }
@@ -874,7 +874,7 @@ impl ProjectSession {
                 (
                     Some(
                         DefinedTypeProfile::IndependentRegisterDirectField222(_)
-                        | DefinedTypeProfile::DayIndependentDirect222(CreationKind::Resource)
+                        | DefinedTypeProfile::DayOrSecondIndependentDirect222(CreationKind::Resource)
                         | DefinedTypeProfile::MonthIndependentDirect222(CreationKind::Resource),
                     ),
                     [CreateType::String { .. }],
@@ -1140,7 +1140,7 @@ fn checked_target(
         || (matches!(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
-                | DefinedTypeProfile::DayIndependentDirect222(_)
+                | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
                 | DefinedTypeProfile::MonthIndependentDirect222(_)
         ) && has_borrowed_identity(item))
     {
@@ -1155,7 +1155,7 @@ fn checked_target(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
-                | DefinedTypeProfile::DayIndependentDirect222(_)
+                | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
                 | DefinedTypeProfile::MonthIndependentDirect222(_)
         )
     {
@@ -1714,7 +1714,7 @@ fn reference_members<'a>(
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentResource220(..)
-        | DefinedTypeProfile::DayIndependentDirect222(_)
+        | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
         | DefinedTypeProfile::MonthIndependentDirect222(_) => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter, _) => {
             second_dimension_members(description, main_filter)
@@ -2097,7 +2097,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::IndependentRegisterDirectField222(_)
         | DefinedTypeProfile::IndependentRegisterResource222(_)
         | DefinedTypeProfile::DayRecorderResource222
-        | DefinedTypeProfile::DayIndependentDirect222(_)
+        | DefinedTypeProfile::DayOrSecondIndependentDirect222(_)
         | DefinedTypeProfile::MonthIndependentDirect222(_)
         | DefinedTypeProfile::MonthIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentDimension220(..)

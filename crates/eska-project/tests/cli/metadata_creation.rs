@@ -10577,7 +10577,7 @@ fn calendar_independent_rejects_other_profiles_and_targets(period: &str, filter_
 
 fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [String; 7] {
     [
-        before.replace(&format!(">{period}<"), ">Second<"),
+        before.replace(&format!(">{period}<"), ">Year<"),
         before.replace(">Independent<", ">RecorderSubordinate<"),
         before.replace(flag, ""),
         before.replace(flag, &format!("{flag}{flag}")),
@@ -10763,4 +10763,19 @@ fn xml_222_direct_day_filter_off_rejects_other_profiles_and_targets() {
 #[test]
 fn xml_222_day_filter_off_resources_offer_only_exact_native_primitives() {
     calendar_independent_resources_offer_only_exact_native_primitives("Day", false, 50);
+}
+
+#[test]
+fn xml_222_direct_second_independent_references_exact_native_shapes() {
+    calendar_independent_references_exact_native_shapes("Second", true);
+}
+
+#[test]
+fn xml_222_direct_second_independent_rejects_other_profiles_and_targets() {
+    calendar_independent_rejects_other_profiles_and_targets("Second", true);
+}
+
+#[test]
+fn xml_222_second_independent_resources_offer_only_exact_native_primitives() {
+    calendar_independent_resources_offer_only_exact_native_primitives("Second", true, 50);
 }

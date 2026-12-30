@@ -133,14 +133,14 @@ impl<'a> RegisterOwner<'a> {
                     && self.own_item
                     && matches!(
                         (self.period, self.flags),
-                        ("Day", [On | Off, Off, Off]) | ("Month", [On, Off, Off])
+                        ("Day", [On | Off, Off, Off]) | ("Month" | "Second", [On, Off, Off])
                     )
                     && matches(true) =>
             {
-                Some(if self.period == "Day" {
-                    DefinedTypeProfile::DayIndependentDirect222(kind)
-                } else {
+                Some(if self.period == "Month" {
                     DefinedTypeProfile::MonthIndependentDirect222(kind)
+                } else {
+                    DefinedTypeProfile::DayOrSecondIndependentDirect222(kind)
                 })
             }
             "2.22"

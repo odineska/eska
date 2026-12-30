@@ -118,7 +118,10 @@ fn native_calendar_attribute_profile(
         return None;
     }
     match period {
-        "Day" => Some(DefinedTypeProfile::DayIndependentDirect222(
+        "Day" => Some(DefinedTypeProfile::DayOrSecondIndependentDirect222(
+            CreationKind::Attribute,
+        )),
+        "Second" if values[0] => Some(DefinedTypeProfile::DayOrSecondIndependentDirect222(
             CreationKind::Attribute,
         )),
         "Month" if values[0] => Some(DefinedTypeProfile::MonthIndependentDirect222(
@@ -369,13 +372,15 @@ fn independent_222_direct_primitives_match_native_boundaries() {
 }
 
 #[test]
-fn day_independent_222_direct_reference_profile_is_exact() {
+fn calendar_independent_222_direct_reference_profile_is_exact() {
     use DefinedTypeProfile as Profile;
     for (mode, period) in [
         ("Independent", "Day"),
         ("Independent", "Month"),
         ("Independent", "Second"),
+        ("Independent", "Year"),
         ("RecorderSubordinate", "Day"),
+        ("RecorderSubordinate", "Second"),
     ] {
         for flags in 0..8 {
             let xml = descriptor(
@@ -395,13 +400,13 @@ fn day_independent_222_direct_reference_profile_is_exact() {
                     let supported = own
                         && mode == "Independent"
                         && ((period == "Day" && matches!(flags, 0 | 4))
-                            || (period == "Month" && flags == 4));
+                            || (matches!(period, "Month" | "Second") && flags == 4));
                     assert_eq!(
                         profile
                             == Some(if period == "Month" {
                                 Profile::MonthIndependentDirect222(kind)
                             } else {
-                                Profile::DayIndependentDirect222(kind)
+                                Profile::DayOrSecondIndependentDirect222(kind)
                             }),
                         supported
                     );
