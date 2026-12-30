@@ -303,9 +303,11 @@ impl<'a> RegisterOwner<'a> {
                         | RecorderPeriod::Month
                 )
             ) && self.flags == [Off; 3])
+                || (matches!(self.period, "Day" | "Second")
+                    && self.independent_filter_without_totals().is_some())
                 || (self.period == "Second"
-                    && (self.independent_filter_without_totals().is_some()
-                        || (self.mode == "RecorderSubordinate" && self.flags == [Off; 3]))))
+                    && self.mode == "RecorderSubordinate"
+                    && self.flags == [Off; 3]))
             && matches(true);
         self.dimension_profile(own_direct || matches(false), own_direct)
     }
@@ -340,6 +342,9 @@ impl<'a> RegisterOwner<'a> {
         }
         let main = self.independent_filter_without_totals()?;
         match self.period {
+            "Day" if root_220 && composite => Some(
+                DefinedTypeProfile::DayIndependentReferenceDimension220(main),
+            ),
             "Day" => Some(DefinedTypeProfile::DayIndependentDimension220(root_220)),
             "Second" => Some(DefinedTypeProfile::SecondIndependentDimension220(
                 main, root_220, composite,

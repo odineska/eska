@@ -803,11 +803,13 @@ fn independent_periodic_catalog_dimension_keeps_named_choices() {
     assert!(
         refs.iter()
             .all(|choice| choice["object"] == "defined-type:SharedReference"
-                || choice["object"].as_str().unwrap().starts_with("catalog:"))
+                || choice["object"].as_str().unwrap().starts_with("catalog:")
+                || choice["object"].as_str().unwrap().starts_with("document:"))
     );
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"DirectCatalog","types":[{"kind":"reference","object":"catalog:Goods"}]});
     args["request"] = request.clone();
     args["request"]["types"] = json!([{"kind":"reference","object":"document:Sale"}]);
+    // A document absent from the registry must still be refused.
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
@@ -1011,7 +1013,7 @@ fn independent_periodic_enum_resources_are_scoped_and_preserve_existing_choices(
     for (kind, mixed, allowed) in [
         ("resource", false, true),
         ("resource", true, false),
-        ("dimension", false, false),
+        ("dimension", false, true),
     ] {
         check_periodic_enum_resources("Second", "Independent", kind, mixed, allowed);
     }
@@ -1083,7 +1085,7 @@ fn check_periodic_enum_resources(
                 .unwrap()
                 .len(),
             if kind == "dimension" {
-                1
+                usize::from(write_mode == "RecorderSubordinate")
             } else if write_mode == "RecorderSubordinate" {
                 4
             } else {
