@@ -204,3 +204,85 @@ fn child_target_with_case_collision_is_not_a_link() {
     assert_ne!(r["presentation"]["status"], "resolved");
     assert!(r["presentation"].get("target").is_none());
 }
+
+#[test]
+fn large_nested_subsystem_reuses_compact_roots_and_rechecks_each_target() {
+    use crate::backend::project::{
+        metadata_model::{MetadataValue, ObjectId, ProjectScope},
+        metadata_workspace::{MetadataWorkspace, ProjectSession},
+    };
+    use std::fmt::Write as _;
+    // Original row indices above MAX_MEMBERS are valid on subsystem lists.
+    let mut content = "<Content>".to_owned();
+    for i in 0..1100 {
+        content.push_str(&row(&format!("unsupported-{i}")));
+    }
+    let mut declarations = "<Subsystem>Root</Subsystem>".to_owned();
+    for i in 0..64 {
+        let (kind, name) = if i % 2 == 0 {
+            ("Document", format!("Target{i}"))
+        } else {
+            ("Catalog", format!("Target{i}"))
+        };
+        write!(declarations, "<{kind}>{name}</{kind}>").unwrap();
+        content.push_str(&row(&format!("{kind}.{name}")));
+    }
+    content.push_str("</Content>");
+    let dir = fixture("", &content, "<Subsystem>Child</Subsystem>");
+    write(
+        &dir,
+        "src/Configuration.xml",
+        &descriptor("Configuration", "Sample", "", &declarations),
+    );
+    for i in 0..64 {
+        let (kind, folder) = if i % 2 == 0 {
+            ("Document", "Documents")
+        } else {
+            ("Catalog", "Catalogs")
+        };
+        let name = format!("Target{i}");
+        write(
+            &dir,
+            &format!("src/{folder}/{name}.xml"),
+            &descriptor(kind, &name, "", ""),
+        );
+    }
+    let mut workspace = MetadataWorkspace::open(&dir.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let id: ObjectId = serde_json::from_value(json!(CHILD)).unwrap();
+    let properties = project.properties(&id).unwrap();
+    let MetadataValue::Record(rows) = &properties
+        .iter()
+        .find(|p| p.property.key.name == "Content")
+        .unwrap()
+        .property
+        .value
+    else {
+        panic!("expected content")
+    };
+    let resolve = |project: &mut ProjectSession| {
+        let mut results = vec![None; 64];
+        project.list_members(&id, rows, None, |member| {
+            results[member.index.unwrap() - 1100] = Some(member.path.is_ok());
+        });
+        results
+    };
+    assert_eq!(resolve(project), vec![Some(true); 64]);
+    let before = project.cache_stats();
+    let io = project.source_io_stats();
+    assert_eq!(resolve(project), vec![Some(true); 64]);
+    assert_eq!(project.cache_stats().parses, before.parses);
+    assert_eq!(project.cache_stats().descriptors, before.descriptors);
+    assert!(project.source_io_stats().xml_reads >= io.xml_reads + 64);
+    let file = dir.0.join("src/Catalogs/Target31.xml");
+    let original = fs::read(&file).unwrap();
+    fs::write(&file, "<broken>").unwrap();
+    let mut expected = vec![Some(true); 64];
+    expected[31] = Some(false);
+    assert_eq!(resolve(project), expected);
+    fs::write(&file, original).unwrap();
+    project
+        .changed_paths(&["Catalogs/Target31.xml".into()])
+        .unwrap();
+    assert_eq!(resolve(project), vec![Some(true); 64]);
+}

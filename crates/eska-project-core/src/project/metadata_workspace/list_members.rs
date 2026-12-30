@@ -55,7 +55,7 @@ const CFG: &str = "http://v8.1c.ru/8.1/data/enterprise/current-config";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const READABLE: &str = "http://v8.1c.ru/8.3/xcf/readable";
 // Limit descriptor fan-out independently of the XML parser's byte and node limits.
-const MAX_MEMBERS: usize = 1024;
+pub(super) const MAX_MEMBERS: usize = 1024;
 // The observed largest subsystem contains 2,407 entries. Keep a separate bound.
 const MAX_SUBSYSTEM_MEMBERS: usize = 4096;
 const MAX_SUBSYSTEM_OWNER_DEPTH: usize = 32;
@@ -599,11 +599,23 @@ impl ProjectSession {
         rows: &[Row<'_>],
         emit: &mut impl FnMut(ListMember<'_>),
     ) {
+        // A subsystem can name many separately stored roots. Use the compact
+        // summary path only for the already verified document/catalog profiles;
+        // nested targets and the other metadata kinds keep ordinary admission.
+        let enough = |target| {
+            kind == K::Subsystem
+                && rows
+                    .iter()
+                    .filter(|row| matches!(row.parts.as_slice(), [(k, _)] if *k == target))
+                    .take(2)
+                    .count()
+                    == 2
+        };
         self.resolve_rows_with_root_batch(
             id,
             RootBatchKinds {
-                documents: matches!(kind, K::DocumentJournal | K::Sequence),
-                catalogs: false,
+                documents: matches!(kind, K::DocumentJournal | K::Sequence) || enough(K::Document),
+                catalogs: enough(K::Catalog),
             },
             rows,
             emit,

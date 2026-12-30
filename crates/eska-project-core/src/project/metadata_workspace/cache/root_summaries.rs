@@ -111,11 +111,15 @@ impl ProjectSession {
         }
         self.fingerprints.insert(path, hash);
         emit(&object);
+        // Subsystem lists permit more rows than other list profiles.
+        // Bound retained summaries by count, not by the original row index.
         if compact(&object)
             && let Some(entry) = batch
                 .owner
                 .as_ref()
                 .and_then(|p| self.cache.entries.get_mut(p))
+            && (entry.root_summaries.len() < super::super::list_members::MAX_MEMBERS
+                || entry.root_summaries.contains_key(&index))
         {
             entry.root_summaries.insert(index, (hash, object));
         }
