@@ -94,7 +94,7 @@ pub(super) enum DefinedTypeProfile {
     AccumulationPriorDateAttribute220,
     RegisterResource220,
     DirectRegisterResource220,
-    RecorderResource220(RecorderPeriod, bool),
+    RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, mixed catalog/number
     RecorderDimension220(RecorderPeriod, bool),
     DirectRecorderDimension220,
     RegisterAttribute220,
@@ -210,7 +210,7 @@ impl DefinedTypeProfile {
     const fn direct_recorder_resource(self) -> bool {
         matches!(
             self,
-            Self::RecorderResource220(_, true) | Self::SecondRecorderResource220(true)
+            Self::RecorderResource220(_, true, _) | Self::SecondRecorderResource220(true)
         )
     }
 
@@ -516,7 +516,8 @@ impl DefinedTypeProfile {
 
     const fn reference_number_combination(self) -> Option<ReferenceNumberCombination> {
         match self {
-            Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
+            | Self::RegisterDirect222(DirectRegisterTypes222::Resource {
                 mixed_catalog_number: true,
                 ..
             }) => Some(ReferenceNumberCombination {
@@ -929,8 +930,17 @@ impl ProjectSession {
             }
             (version, MetadataKind::InformationRegister, None) => {
                 let profile =
-                    information::RegisterOwner::parse(item)?
-                        .profile(version, kind, |own| self.matches_root(version, own))?;
+                    information::RegisterOwner::parse(item)?.profile(version, kind, |own| {
+                        // XML 2.20 mixed resources were verified in a main
+                        // configuration, not an extension. Existing root-only
+                        // resource profiles retain their previous behavior.
+                        (!own
+                            || version != "2.20"
+                            || kind != CreationKind::Resource
+                            || self.project().configuration().project_type()
+                                == ProjectType::Configuration)
+                            && self.matches_root(version, own)
+                    })?;
                 Some((profile, false))
             }
             (version, MetadataKind::Catalog | MetadataKind::Document, column) => {
@@ -1955,7 +1965,7 @@ fn reference_members<'a>(
         DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
             resource_reference_members(description)
         }
-        DefinedTypeProfile::RecorderResource220(period, _) => {
+        DefinedTypeProfile::RecorderResource220(period, ..) => {
             recorder_resource_reference_members(description, period)
         }
         DefinedTypeProfile::RecorderDimension220(period, _) => {
@@ -2408,7 +2418,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                 && one(description, CORE, "NumberQualifiers")
                     .is_some_and(|q| decimal_qualifiers(q, "1", "0", &["Nonnegative"]))
         }
-        DefinedTypeProfile::RecorderResource220(period, _) => {
+        DefinedTypeProfile::RecorderResource220(period, ..) => {
             recorder_resource_primitive(description, period)
         }
         DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {

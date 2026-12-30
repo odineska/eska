@@ -163,7 +163,11 @@ fn periodic_roles_keep_independent_direct_and_named_choices() {
             recorder,
             "Month",
             off,
-            Some(Profile::RecorderResource220(RecorderPeriod::Month, true)),
+            Some(Profile::RecorderResource220(
+                RecorderPeriod::Month,
+                true,
+                false,
+            )),
             Some(Profile::DirectRecorderDimension220),
         ),
         (
@@ -219,6 +223,7 @@ fn malformed_flags_never_grant_direct_access_or_erase_named_recorder_exceptions(
                 profile(CreationKind::Resource),
                 Some(DefinedTypeProfile::RecorderResource220(
                     RecorderPeriod::Day,
+                    false,
                     false
                 ))
             ));
@@ -653,4 +658,59 @@ fn assert_native_calendar_choices(
         profile.same_family_reference_limit(MetadataKind::Catalog),
         None
     );
+}
+
+#[test]
+fn xml_220_mixed_catalog_number_requires_own_exact_resource_profile() {
+    for mode in ["Independent", "RecorderSubordinate"] {
+        for period in [
+            "Nonperiodical",
+            "Day",
+            "Month",
+            "RecorderPosition",
+            "Second",
+        ] {
+            for flags in 0..8 {
+                let xml = descriptor(
+                    mode,
+                    period,
+                    [flags & 4 != 0, flags & 2 != 0, flags & 1 != 0],
+                );
+                for borrowed in [false, true] {
+                    let input = if borrowed {
+                        xml.replace(
+                            "</InformationRegister>",
+                            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+                        )
+                    } else {
+                        xml.clone()
+                    };
+                    let doc = roxmltree::Document::parse(&input).unwrap();
+                    let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+                    for own_root in [false, true] {
+                        for kind in [
+                            CreationKind::Resource,
+                            CreationKind::Attribute,
+                            CreationKind::Dimension,
+                        ] {
+                            let profile = owner.profile("2.20", kind, |own| !own || own_root);
+                            let expected = own_root
+                                && !borrowed
+                                && mode == "RecorderSubordinate"
+                                && period == "RecorderPosition"
+                                && flags == 0
+                                && kind == CreationKind::Resource;
+                            assert_eq!(
+                                profile
+                                    .and_then(DefinedTypeProfile::reference_number_combination)
+                                    .is_some(),
+                                expected,
+                                "{input}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

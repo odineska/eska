@@ -200,7 +200,7 @@ fn render_defaults(
                     && matches!(profile, (Some("Independent"), Some("Month"), Some("true"))))
         });
     let native_position_number = own_configuration
-        && version == Some("2.22")
+        && matches!(version, Some("2.20" | "2.22"))
         && native_position_number_profile(node, request, types);
     let native_reference_defaults =
         native_nonperiodical_reference || native_profile_chart || native_position_number;

@@ -3882,7 +3882,7 @@ Tools только предлагает типы, не открывая запи
 
 ### API 1.141. Составной ресурс «Справочник и число»
 
-В [подтверждённом RecorderPosition-профиле XML 2.22](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-222)
+В [подтверждённых RecorderPosition-профилях XML 2.20](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-220) и [XML 2.22](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-222)
 `capabilities.referenceNumberCombination` — необязательный объект
 с `kinds:["Catalog"]`, `minDigits:1`, `maxDigits:38`,
 `allowedSigns:[false,true]`, `default:{digits:15,fractionDigits:5,nonNegative:false}`

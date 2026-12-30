@@ -99,7 +99,7 @@ XML 2.22 `capabilities.referenceStringCombination` разрешает в пла�
 длина отвергаются. Другие владельцы сохраняют свои правила.
 [Нативная проверка](metadata-coverage.md#прямая-ссылка-и-ограниченная-строка-xml-222).
 
-Для [подтверждённого ресурса RecorderPosition XML 2.22](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-222)
+Для [подтверждённых ресурсов RecorderPosition XML 2.20](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-220) и [XML 2.22](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-222)
 `capabilities.referenceNumberCombination` позволяет сочетать одну
 зарегистрированную собственную ссылку на справочник и число
 разрядностью 1–38, масштабом 0–разрядность, любого или

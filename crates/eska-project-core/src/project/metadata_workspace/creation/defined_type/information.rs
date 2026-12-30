@@ -99,7 +99,18 @@ impl<'a> RegisterOwner<'a> {
             },
             "2.20" => match kind {
                 CreationKind::Attribute => self.attribute_profile(matches(true)),
-                CreationKind::Resource => self.resource_profile(matches(false)),
+                CreationKind::Resource => {
+                    // Only the verified own RecorderPosition profile adds the mixed pair.
+                    // A successful own-root check already implies the ordinary root version.
+                    let mixed_catalog_number = self.own_item
+                        && self.recorder_period() == Some(RecorderPeriod::RecorderPosition)
+                        && self.flags == [Off; 3]
+                        && matches(true);
+                    self.resource_profile(
+                        mixed_catalog_number || matches(false),
+                        mixed_catalog_number,
+                    )
+                }
                 CreationKind::Dimension => self.dimension_profile(matches(false)),
                 CreationKind::TablePart => None,
             },
@@ -221,11 +232,16 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
-    fn resource_profile(&self, root_220: bool) -> Option<DefinedTypeProfile> {
+    fn resource_profile(
+        &self,
+        root_220: bool,
+        mixed_catalog_number: bool,
+    ) -> Option<DefinedTypeProfile> {
         if let Some(period) = self.recorder_period() {
             return Some(DefinedTypeProfile::RecorderResource220(
                 period,
                 root_220 && self.flags == [Off; 3],
+                mixed_catalog_number,
             ));
         }
         match (self.mode, self.period, self.flags) {

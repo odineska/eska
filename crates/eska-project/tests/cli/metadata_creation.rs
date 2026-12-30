@@ -12106,8 +12106,116 @@ fn reject_recorder_chart_owner_profiles(
 
 #[test]
 fn xml_222_recorder_position_catalog_number_resource_exact_bounds() {
-    let (root, owner, _) =
+    recorder_position_catalog_number_resource_exact_bounds("2.22");
+}
+
+#[test]
+fn xml_220_recorder_position_catalog_number_resource_exact_bounds() {
+    recorder_position_catalog_number_resource_exact_bounds("2.20");
+}
+
+#[test]
+fn xml_220_recorder_position_catalog_number_requires_main_configuration() {
+    let (root, owner) = recorder_position_catalog_number_fixture("2.20");
+    let before = fs::read_to_string(&owner).unwrap();
+    let query = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "resource",
+    ];
+    let schema = json_output(&root, "en", &query, None, true);
+    let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"MixedNumber","types":[{"kind":"reference","object":"catalog:Goods"},{"kind":"number","digits":15,"fractionDigits":5,"nonNegative":false}]}});
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let plan = json_output(&root, "en", &preview, Some(&request), true);
+    let manifest = root.0.join("eska.toml");
+    let config = root.0.join("src/Configuration.xml");
+    let original = fs::read_to_string(&config).unwrap();
+    for (file, invalid) in [
+        (&manifest, "[project]\ntype='extension'\n".to_owned()),
+        (
+            &config,
+            original.replace(
+                "</Properties>",
+                "<ExtendedConfigurationObject/></Properties>",
+            ),
+        ),
+        (&config, original.replace("2.20", "2.22")),
+    ] {
+        let old = fs::read_to_string(file).unwrap();
+        fs::write(file, invalid).unwrap();
+        let schema = json_output(&root, "en", &query, None, file != &manifest);
+        if file == &manifest {
+            assert_eq!(schema["error"]["kind"], "source_invalid");
+        } else {
+            assert!(
+                schema["result"]["capabilities"]
+                    .get("referenceNumberCombination")
+                    .is_none()
+            );
+        }
+        json_output(&root, "en", &preview, Some(&request), false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(file, old).unwrap();
+    }
+    let all = json_output(
+        &root,
+        "en",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--all-kinds",
+        ],
+        None,
+        true,
+    );
+    for option in all["result"]["kindOptions"].as_array().unwrap() {
+        let set = &all["result"]["typeSets"]
+            [usize::try_from(option["typeSet"].as_u64().unwrap()).unwrap()];
+        assert_eq!(
+            set["capabilities"]
+                .get("referenceNumberCombination")
+                .is_some(),
+            option["value"] == "resource"
+        );
+    }
+}
+
+fn recorder_position_catalog_number_fixture(version: &str) -> (TestDir, std::path::PathBuf) {
+    let (root, owner, enum_target) =
         native_register_fixture_222("RecorderSubordinate", "RecorderPosition", false);
+    if version == "2.20" {
+        for path in [
+            root.0.join("src/Configuration.xml"),
+            root.0.join("src/Catalogs/Goods.xml"),
+            root.0.join("src/Documents/Sale.xml"),
+            enum_target,
+            owner.clone(),
+        ] {
+            fs::write(
+                &path,
+                fs::read_to_string(&path).unwrap().replace("2.22", "2.20"),
+            )
+            .unwrap();
+        }
+    }
+    (root, owner)
+}
+
+fn recorder_position_catalog_number_resource_exact_bounds(version: &str) {
+    let (root, owner) = recorder_position_catalog_number_fixture(version);
     let before = fs::read_to_string(&owner).unwrap();
     let schema = json_output(
         &root,
