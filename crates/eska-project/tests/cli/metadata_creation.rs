@@ -9877,8 +9877,13 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
         json_output(&root, "en", &args, None, true);
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed_period);
+        let changed_quarter = before.replace("Nonperiodical", "Quarter");
+        fs::write(&owner, &changed_quarter).unwrap();
+        json_output(&root, "en", &args, None, true);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed_quarter);
         for changed in [
-            before.replace("Nonperiodical", "Quarter"),
+            before.replace("Nonperiodical", "RecorderPosition"),
             before.replace(
                 "<MainFilterOnPeriod>false</MainFilterOnPeriod>",
                 "<MainFilterOnPeriod>true</MainFilterOnPeriod>",
@@ -10020,8 +10025,13 @@ fn xml_222_direct_enum_fields_fail_closed_on_flags_and_target_identity() {
         json_output(&root, "en", &args, None, true);
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed_period);
+        let changed_quarter = before.replace("Nonperiodical", "Quarter");
+        fs::write(&owner, &changed_quarter).unwrap();
+        json_output(&root, "en", &args, None, true);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed_quarter);
         for changed in [
-            before.replace("Nonperiodical", "Quarter"),
+            before.replace("Nonperiodical", "RecorderPosition"),
             before.replace("<EnableTotalsSliceLast>false</EnableTotalsSliceLast>", ""),
             before.replace(
                 "<EnableTotalsSliceFirst>false",
@@ -10470,7 +10480,13 @@ fn native_scalar_fields_222(
         && ((mode == "RecorderSubordinate"
             && !filter_on_period
             && matches!(period, "Nonperiodical" | "RecorderPosition"))
-            || matches!((mode, period), ("Independent", "Day" | "Month" | "Second")))
+            || matches!(
+                (mode, period),
+                (
+                    "Independent",
+                    "Day" | "Month" | "Quarter" | "Second" | "Year"
+                )
+            ))
 }
 
 fn native_register_references_with_total(
@@ -10591,7 +10607,7 @@ fn native_register_rejects_with_total(
         "json",
     ];
     let flag_switch_admitted =
-        mode == "Independent" && matches!(period, "Day" | "Month" | "Second");
+        mode == "Independent" && matches!(period, "Day" | "Month" | "Quarter" | "Second" | "Year");
     let mode_switch_admitted = (mode == "RecorderSubordinate" && period == "Nonperiodical")
         || (matches!(period, "Day" | "Month" | "Second") && !filter_on_period);
     for kind in ["dimension", "attribute", "resource"] {
@@ -10682,20 +10698,26 @@ fn calendar_owner_variants(
     period: &str,
     flag: &str,
     last_total: bool,
-) -> [(String, bool); 6] {
+) -> [(String, bool); 7] {
     let alternate_period = if period == "Quarter" {
-        "RecorderPosition"
+        "Year"
     } else {
         "Quarter"
     };
-    let period_switch_admitted = period != "Quarter"
-        && mode == "Independent"
-        && flag == "<MainFilterOnPeriod>true</MainFilterOnPeriod>"
-        && !last_total;
+    let period_switch_admitted = mode == "Independent" && !last_total;
+    let invalid_period = if mode == "Independent" {
+        "RecorderPosition"
+    } else {
+        "Year"
+    };
     [
         (
             before.replace(&format!(">{period}<"), &format!(">{alternate_period}<")),
             period_switch_admitted,
+        ),
+        (
+            before.replace(&format!(">{period}<"), &format!(">{invalid_period}<")),
+            false,
         ),
         (before.replace(flag, ""), false),
         (before.replace(flag, &format!("{flag}{flag}")), false),
@@ -11050,6 +11072,56 @@ fn xml_222_direct_month_filter_off_rejects_other_profiles_and_targets() {
 #[test]
 fn xml_222_month_filter_off_resources_offer_only_exact_native_primitives() {
     native_register_resources_offer_only_exact_primitives("Independent", "Month", false, 20);
+}
+
+#[test]
+fn xml_222_independent_year_filter_off_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Year", false);
+}
+
+#[test]
+fn xml_222_independent_year_filter_on_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Year", true);
+}
+
+#[test]
+fn xml_222_direct_year_filter_off_references_exact_native_shapes() {
+    native_register_references_exact_shapes("Independent", "Year", false);
+}
+
+#[test]
+fn xml_222_direct_year_filter_off_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("Independent", "Year", false);
+}
+
+#[test]
+fn xml_222_year_filter_off_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives("Independent", "Year", false, 50);
+}
+
+#[test]
+fn xml_222_independent_quarter_filter_off_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Quarter", false);
+}
+
+#[test]
+fn xml_222_independent_quarter_filter_on_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Quarter", true);
+}
+
+#[test]
+fn xml_222_direct_quarter_filter_off_references_exact_native_shapes() {
+    native_register_references_exact_shapes("Independent", "Quarter", false);
+}
+
+#[test]
+fn xml_222_direct_quarter_filter_off_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("Independent", "Quarter", false);
+}
+
+#[test]
+fn xml_222_quarter_filter_off_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives("Independent", "Quarter", false, 50);
 }
 
 fn assert_register_scalar_ranges(caps: &Value, kind: &str) {

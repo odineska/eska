@@ -134,15 +134,13 @@ impl<'a> RegisterOwner<'a> {
                         (self.mode, self.period, self.flags),
                         (
                             "Independent",
-                            "Day" | "Month" | "Second",
+                            "Day" | "Month" | "Quarter" | "Second" | "Year",
                             [On | Off, Off, Off]
-                        ) | ("Independent", "Quarter" | "Year", [On, Off, Off])
-                            | (
-                                "RecorderSubordinate",
-                                "RecorderPosition" | "Nonperiodical" | "Day" | "Month" | "Second",
-                                [Off, Off, Off]
-                            )
-                            | ("RecorderSubordinate", "RecorderPosition", [Off, Off, On])
+                        ) | (
+                            "RecorderSubordinate",
+                            "RecorderPosition" | "Nonperiodical" | "Day" | "Month" | "Second",
+                            [Off, Off, Off]
+                        ) | ("RecorderSubordinate", "RecorderPosition", [Off, Off, On])
                     )
                     && matches(true) =>
             {
@@ -154,7 +152,7 @@ impl<'a> RegisterOwner<'a> {
                         [Off, Off, Off]
                     ) | (
                         "Independent",
-                        "Day" | "Month" | "Second",
+                        "Day" | "Month" | "Quarter" | "Second" | "Year",
                         [On | Off, Off, Off]
                     )
                 );
