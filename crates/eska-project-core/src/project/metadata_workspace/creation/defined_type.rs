@@ -115,7 +115,19 @@ pub(super) enum DefinedTypeProfile {
     IndependentRegisterDirectField222(CreationKind),
     IndependentRegisterResource222(bool), // true: own profile with all three flags Off
     DayRecorderResource222,
-    RegisterDirectResourcePrimitive222(CreationKind, u32, bool), // resource string default, legacy Day named pair
+    RegisterDirect222(DirectRegisterTypes222),
+}
+
+// Primitive capabilities are role-specific; only the native Day resource
+// retains the independently verified legacy named reference pair.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectRegisterTypes222 {
+    ReferenceOnly,
+    BooleanDate,
+    Resource {
+        default_string_length: u32,
+        legacy_day_named: bool,
+    },
 }
 
 // Exact constrains the declared maximum length. Values remain variable-length.
@@ -151,7 +163,9 @@ impl DefinedTypeProfile {
         match self {
             Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
             Self::IndependentRegisterDirectField222(_)
-            | Self::RegisterDirectResourcePrimitive222(CreationKind::Resource, _, _) => &[
+            | Self::RegisterDirect222(
+                DirectRegisterTypes222::BooleanDate | DirectRegisterTypes222::Resource { .. },
+            ) => &[
                 DateFractions::Date,
                 DateFractions::DateTime,
                 DateFractions::Time,
@@ -225,7 +239,9 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::IndependentRegisterDirectField222(_)
-                | Self::RegisterDirectResourcePrimitive222(CreationKind::Resource, _, _)
+                | Self::RegisterDirect222(
+                    DirectRegisterTypes222::BooleanDate | DirectRegisterTypes222::Resource { .. }
+                )
         ) {
             return match value {
                 CreateType::Boolean {} => true,
@@ -321,9 +337,10 @@ impl DefinedTypeProfile {
             capabilities.limits.string_length_max = max;
             let default_length = match self {
                 Self::IndependentRegisterDirectField222(CreationKind::Dimension) => Some(50),
-                Self::RegisterDirectResourcePrimitive222(CreationKind::Resource, length, _) => {
-                    Some(length)
-                }
+                Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+                    default_string_length: length,
+                    ..
+                }) => Some(length),
                 _ => None,
             };
             if let Some(default_length) = default_length {
@@ -357,9 +374,7 @@ impl DefinedTypeProfile {
             Self::IndependentRegisterDirectField222(
                 CreationKind::Dimension | CreationKind::Attribute,
             )
-            | Self::RegisterDirectResourcePrimitive222(CreationKind::Resource, _, _) => {
-                Some((1, 38))
-            }
+            | Self::RegisterDirect222(DirectRegisterTypes222::Resource { .. }) => Some((1, 38)),
             _ => None,
         }
     }
@@ -371,14 +386,14 @@ impl DefinedTypeProfile {
             }
             (
                 Self::IndependentRegisterDirectField222(CreationKind::Attribute)
-                | Self::RegisterDirectResourcePrimitive222(CreationKind::Resource, _, _),
+                | Self::RegisterDirect222(DirectRegisterTypes222::Resource { .. }),
                 false,
             ) => Some((0, 1024)),
             (
                 Self::IndependentRegisterDirectField222(
                     CreationKind::Dimension | CreationKind::Attribute,
                 )
-                | Self::RegisterDirectResourcePrimitive222(CreationKind::Resource, _, _),
+                | Self::RegisterDirect222(DirectRegisterTypes222::Resource { .. }),
                 true,
             ) => Some((1, 100)),
             _ => None,
@@ -392,9 +407,10 @@ impl DefinedTypeProfile {
     // The direct Day recorder resource keeps the exact existing named-pair profile.
     const fn named_profile(self) -> Self {
         match self {
-            Self::RegisterDirectResourcePrimitive222(CreationKind::Resource, _, true) => {
-                Self::DayRecorderResource222
-            }
+            Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+                legacy_day_named: true,
+                ..
+            }) => Self::DayRecorderResource222,
             _ => self,
         }
     }
@@ -413,7 +429,7 @@ impl DefinedTypeProfile {
                 })
                 | Self::DirectIndependentPeriodicResource220
                 | Self::DirectIndependentPeriodicDimension220
-                | Self::RegisterDirectResourcePrimitive222(_, _, _)
+                | Self::RegisterDirect222(_)
         )
     }
 
@@ -525,7 +541,7 @@ impl DefinedTypeProfile {
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(true)
-            | Self::RegisterDirectResourcePrimitive222(_, _, _) => &[
+            | Self::RegisterDirect222(_) => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
@@ -581,7 +597,7 @@ impl DefinedTypeProfile {
             | Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(_)
             | Self::DayRecorderResource222
-            | Self::RegisterDirectResourcePrimitive222(_, _, _) => "2.22",
+            | Self::RegisterDirect222(_) => "2.22",
         }
     }
 }
@@ -1140,7 +1156,7 @@ fn checked_target(
         || (matches!(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
-                | DefinedTypeProfile::RegisterDirectResourcePrimitive222(_, _, _)
+                | DefinedTypeProfile::RegisterDirect222(_)
         ) && has_borrowed_identity(item))
     {
         return None;
@@ -1154,7 +1170,7 @@ fn checked_target(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
-                | DefinedTypeProfile::RegisterDirectResourcePrimitive222(_, _, _)
+                | DefinedTypeProfile::RegisterDirect222(_)
         )
     {
         accumulation::enumeration(item, name)?;
@@ -1712,7 +1728,7 @@ fn reference_members<'a>(
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::DayIndependentResource220(..)
-        | DefinedTypeProfile::RegisterDirectResourcePrimitive222(_, _, _) => None,
+        | DefinedTypeProfile::RegisterDirect222(_) => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter, _) => {
             second_dimension_members(description, main_filter)
         }
@@ -2094,7 +2110,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::IndependentRegisterDirectField222(_)
         | DefinedTypeProfile::IndependentRegisterResource222(_)
         | DefinedTypeProfile::DayRecorderResource222
-        | DefinedTypeProfile::RegisterDirectResourcePrimitive222(_, _, _)
+        | DefinedTypeProfile::RegisterDirect222(_)
         | DefinedTypeProfile::MonthIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentDimension220(..)
         | DefinedTypeProfile::SecondIndependentResource220(_)

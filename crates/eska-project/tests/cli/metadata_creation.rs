@@ -10458,7 +10458,13 @@ fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_p
                 .as_array()
                 .unwrap()
                 .len(),
-            if kind == "resource" { 4 } else { 0 }
+            if kind == "resource" {
+                4
+            } else if mode == "RecorderSubordinate" && period == "Nonperiodical" {
+                2
+            } else {
+                0
+            }
         );
         let targets = result["result"]["references"].as_array().unwrap();
         assert_eq!(targets.len(), 3);
@@ -10542,7 +10548,10 @@ fn native_register_rejects_other_profiles_and_targets(
             json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"document:Sale"}]),
         ] {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"BadField","types":types}});
-            if kind != "resource" || input["request"]["types"] != json!([{"kind":"boolean"}]) {
+            if input["request"]["types"] != json!([{"kind":"boolean"}])
+                || (kind != "resource"
+                    && !(mode == "RecorderSubordinate" && period == "Nonperiodical"))
+            {
                 json_output(&root, "en", &preview, Some(&input), false);
             }
         }
@@ -10858,6 +10867,76 @@ fn xml_222_recorder_nonperiodical_resources_offer_only_exact_native_primitives()
         false,
         50,
     );
+}
+
+#[test]
+fn xml_222_recorder_nonperiodical_boolean_date_keys_and_attributes() {
+    let (root, owner, _) =
+        native_register_fixture_222("RecorderSubordinate", "Nonperiodical", false);
+    let before = fs::read_to_string(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for kind in ["dimension", "attribute"] {
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(
+            &root,
+            "ru",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let caps = &schema["result"]["capabilities"];
+        assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 2);
+        let fractions: Vec<_> = caps["dateFractions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| choice["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(fractions, ["date", "dateTime", "time"]);
+        let cases = calendar_resource_cases(50, "<v8:Length>50</v8:Length>");
+        for (ty, marker) in cases {
+            fs::write(&owner, &before).unwrap();
+            let admitted = matches!(ty["kind"].as_str(), Some("boolean" | "date"));
+            let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"NativePrimitive","types":[ty]}});
+            let plan = json_output(&root, "en", &preview, Some(&input), admitted);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            if admitted {
+                let fragment = plan["result"]["changes"][0]["replacement"]
+                    .as_str()
+                    .unwrap();
+                assert!(fragment.contains(marker));
+                assert!(fragment.contains("<FillChecking>DontCheck</FillChecking>"));
+                assert!(fragment.contains("<Indexing>DontIndex</Indexing>"));
+                json_output(&root, "en", &apply, Some(&plan), true);
+                assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+            }
+        }
+        fs::write(&owner, &before).unwrap();
+        for ty in [
+            json!({"kind":"uuid"}),
+            json!({"kind":"valueStorage"}),
+            json!({"kind":"reference","object":"defined-type:Unknown"}),
+        ] {
+            let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"BadPrimitive","types":[ty]}});
+            json_output(&root, "en", &preview, Some(&input), false);
+        }
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
 }
 
 #[test]

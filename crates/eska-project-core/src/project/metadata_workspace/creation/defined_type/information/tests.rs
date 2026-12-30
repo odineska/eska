@@ -114,22 +114,18 @@ fn native_calendar_attribute_profile(
     period: &str,
     values: [bool; 3],
 ) -> Option<DefinedTypeProfile> {
-    let length = match (mode, period, values) {
+    let types = match (mode, period, values) {
+        ("RecorderSubordinate", "Nonperiodical", [false, false, false]) => {
+            DirectRegisterTypes222::BooleanDate
+        }
         ("Independent", "Day", [_, false, false])
-        | ("Independent", "Second" | "Year", [true, false, false])
-        | (
-            "RecorderSubordinate",
-            "RecorderPosition" | "Nonperiodical" | "Day" | "Second",
-            [false, false, false],
-        ) => 50,
-        ("Independent", "Month", [true, false, false]) => 20,
+        | ("Independent", "Second" | "Year" | "Month", [true, false, false])
+        | ("RecorderSubordinate", "RecorderPosition" | "Day" | "Second", [false, false, false]) => {
+            DirectRegisterTypes222::ReferenceOnly
+        }
         _ => return None,
     };
-    Some(DefinedTypeProfile::RegisterDirectResourcePrimitive222(
-        CreationKind::Attribute,
-        length,
-        false,
-    ))
+    Some(DefinedTypeProfile::RegisterDirect222(types))
 }
 
 #[test]
@@ -415,19 +411,23 @@ fn register_222_direct_reference_profile_is_exact() {
                                 && flags == 0));
                     assert_eq!(
                         profile
-                            == Some(Profile::RegisterDirectResourcePrimitive222(
-                                kind,
-                                if period == "Month" { 20 } else { 50 },
-                                mode == "RecorderSubordinate"
-                                    && period == "Day"
-                                    && kind == CreationKind::Resource
-                            )),
+                            == Some(Profile::RegisterDirect222(match kind {
+                                CreationKind::Resource => DirectRegisterTypes222::Resource {
+                                    default_string_length: if period == "Month" { 20 } else { 50 },
+                                    legacy_day_named: mode == "RecorderSubordinate"
+                                        && period == "Day",
+                                },
+                                _ if mode == "RecorderSubordinate" && period == "Nonperiodical" =>
+                                    DirectRegisterTypes222::BooleanDate,
+                                _ => DirectRegisterTypes222::ReferenceOnly,
+                            })),
                         supported
                     );
                     if supported {
                         assert_native_calendar_choices(
                             profile.unwrap(),
                             kind,
+                            mode == "RecorderSubordinate" && period == "Nonperiodical",
                             mode == "RecorderSubordinate"
                                 && period == "Day"
                                 && kind == CreationKind::Resource,
@@ -442,6 +442,7 @@ fn register_222_direct_reference_profile_is_exact() {
 fn assert_native_calendar_choices(
     profile: DefinedTypeProfile,
     kind: CreationKind,
+    bool_date_fields: bool,
     keep_day_named: bool,
 ) {
     assert_eq!(
@@ -459,7 +460,7 @@ fn assert_native_calendar_choices(
     let resource = kind == CreationKind::Resource;
     assert_eq!(
         profile.supports_register_primitive(&CreateType::Boolean {}),
-        resource
+        resource || bool_date_fields
     );
     for fractions in [
         DateFractions::Date,
@@ -468,7 +469,7 @@ fn assert_native_calendar_choices(
     ] {
         assert_eq!(
             profile.supports_register_primitive(&CreateType::Date { fractions }),
-            resource
+            resource || bool_date_fields
         );
     }
     for (length, fixed) in [

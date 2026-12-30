@@ -1,9 +1,9 @@
 //! Information register owner facts shared by single-kind and all-kinds discovery.
 
 use super::{
-    CreationKind, DateFractions, DefinedTypeProfile, MD, MetadataKind, Node,
-    PeriodicAttributeTypes, RecorderPeriod, VariableString, has_borrowed_identity, number, one,
-    ownership_marker, scalar,
+    CreationKind, DateFractions, DefinedTypeProfile, DirectRegisterTypes222, MD, MetadataKind,
+    Node, PeriodicAttributeTypes, RecorderPeriod, VariableString, has_borrowed_identity, number,
+    one, ownership_marker, scalar,
 };
 use Flag::{Off, On};
 
@@ -142,15 +142,20 @@ impl<'a> RegisterOwner<'a> {
                     )
                     && matches(true) =>
             {
-                let default_length = if self.period == "Month" { 20 } else { 50 };
-                let keep_day_named = self.mode == "RecorderSubordinate"
-                    && self.period == "Day"
-                    && kind == CreationKind::Resource;
-                Some(DefinedTypeProfile::RegisterDirectResourcePrimitive222(
-                    kind,
-                    default_length,
-                    keep_day_named,
-                ))
+                let types = match kind {
+                    CreationKind::Resource => DirectRegisterTypes222::Resource {
+                        default_string_length: if self.period == "Month" { 20 } else { 50 },
+                        legacy_day_named: self.mode == "RecorderSubordinate"
+                            && self.period == "Day",
+                    },
+                    CreationKind::Dimension | CreationKind::Attribute
+                        if self.mode == "RecorderSubordinate" && self.period == "Nonperiodical" =>
+                    {
+                        DirectRegisterTypes222::BooleanDate
+                    }
+                    _ => DirectRegisterTypes222::ReferenceOnly,
+                };
+                Some(DefinedTypeProfile::RegisterDirect222(types))
             }
             "2.22"
                 if kind == CreationKind::Resource
