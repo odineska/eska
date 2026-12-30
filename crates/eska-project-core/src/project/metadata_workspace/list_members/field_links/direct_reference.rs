@@ -1,4 +1,4 @@
-//! Exact named reference declarations in ordinary catalog/document and register fields.
+//! Exact named reference declarations in ordinary catalog/document, report/processor and register fields.
 use super::super::{CFG, CORE, K, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, Row, collision_key};
 use crate::project::{
     designer_source::{LogicalLocation, identity_parts},
@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 pub(super) fn scope(parts: &[LogicalLocation]) -> bool {
     matches!(parts,
-        [owner, attr] if matches!(owner.kind, K::Catalog | K::Document) && attr.kind == K::Attribute
+        [owner, attr] if matches!(owner.kind, K::Catalog | K::Document | K::Report | K::DataProcessor) && attr.kind == K::Attribute
     ) || matches!(parts,
         [owner, field] if matches!(
             (owner.kind, field.kind),
@@ -20,7 +20,7 @@ pub(super) fn scope(parts: &[LogicalLocation]) -> bool {
                 | (K::AccumulationRegister | K::AccountingRegister, K::Dimension | K::Attribute)
         )
     ) || matches!(parts,
-        [owner, table, attr] if matches!(owner.kind, K::Catalog | K::Document)
+        [owner, table, attr] if matches!(owner.kind, K::Catalog | K::Document | K::Report | K::DataProcessor)
             && table.kind == K::TabularSection && attr.kind == K::Attribute
     )
 }
