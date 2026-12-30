@@ -480,6 +480,24 @@ struct RootBatchKinds {
     catalogs: bool,
 }
 
+impl RootBatchKinds {
+    /// Batch only previously verified, individually declared root profiles.
+    /// Nested targets and other metadata kinds keep ordinary admission.
+    fn for_explicit_list(rows: &[Row<'_>]) -> Self {
+        let enough = |target| {
+            rows.iter()
+                .filter(|row| matches!(row.parts.as_slice(), [(k, _)] if *k == target))
+                .take(2)
+                .count()
+                == 2
+        };
+        Self {
+            documents: enough(K::Document),
+            catalogs: enough(K::Catalog),
+        }
+    }
+}
+
 impl ProjectSession {
     /// Resolve verified root selectors and document journal column references.
     /// Unsupported and repeated rows remain raw. No search index or module probes.
@@ -539,7 +557,18 @@ impl ProjectSession {
         } else if self.list_owner(id).is_none() {
             return;
         }
-        self.resolve_rows(id, kind, &rows, &mut emit);
+        if based_on || kind == K::FunctionalOption {
+            // Only the actual saved list goes through this path. A scalar
+            // Location in a group with a nested target still uses full admission.
+            self.resolve_rows_with_root_batch(
+                id,
+                RootBatchKinds::for_explicit_list(&rows),
+                &rows,
+                &mut emit,
+            );
+        } else {
+            self.resolve_rows(id, kind, &rows, &mut emit);
+        }
     }
 
     /// Only a canonical, complete event source list is projected. No family expansion.
@@ -599,27 +628,15 @@ impl ProjectSession {
         rows: &[Row<'_>],
         emit: &mut impl FnMut(ListMember<'_>),
     ) {
-        // A subsystem can name many separately stored roots. Use the compact
-        // summary path only for the already verified document/catalog profiles;
-        // nested targets and the other metadata kinds keep ordinary admission.
-        let enough = |target| {
-            kind == K::Subsystem
-                && rows
-                    .iter()
-                    .filter(|row| matches!(row.parts.as_slice(), [(k, _)] if *k == target))
-                    .take(2)
-                    .count()
-                    == 2
-        };
-        self.resolve_rows_with_root_batch(
-            id,
+        let batch = if kind == K::Subsystem {
+            RootBatchKinds::for_explicit_list(rows)
+        } else {
             RootBatchKinds {
-                documents: matches!(kind, K::DocumentJournal | K::Sequence) || enough(K::Document),
-                catalogs: enough(K::Catalog),
-            },
-            rows,
-            emit,
-        );
+                documents: matches!(kind, K::DocumentJournal | K::Sequence),
+                catalogs: false,
+            }
+        };
+        self.resolve_rows_with_root_batch(id, batch, rows, emit);
     }
 
     fn resolve_rows_with_root_batch(

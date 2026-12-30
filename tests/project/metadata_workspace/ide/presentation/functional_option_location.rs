@@ -191,3 +191,125 @@ fn missing_ambiguous_and_stale_fields_have_no_target() {
     assert!(presentation.get("target").is_none());
     client.finish();
 }
+
+fn large_saved_lists_fixture(location: &str) -> TestDir {
+    use std::fmt::Write as _;
+    let mut content = "<Content>".to_owned();
+    let mut based_on = "<BasedOn>".to_owned();
+    let mut declarations = "<Document>Order</Document>".to_owned();
+    for i in 0..64 {
+        let kind = if i % 2 == 0 { "Document" } else { "Catalog" };
+        write!(declarations, "<{kind}>Target{i}</{kind}>").unwrap();
+        write!(content, "<r:Object>{kind}.Target{i}</r:Object>").unwrap();
+        write!(
+            based_on,
+            "<r:Item t:type='r:MDObjectRef'>{kind}.Target{i}</r:Item>"
+        )
+        .unwrap();
+    }
+    write!(
+        content,
+        "<r:Object>{location}</r:Object></Content><Location>{location}</Location>"
+    )
+    .unwrap();
+    based_on.push_str("</BasedOn>");
+    let dir = functional_option_content_fixture(
+        &content,
+        &declarations,
+        &descriptor("Document", "Order", &based_on, ""),
+    );
+    fs::create_dir_all(dir.0.join("src/Catalogs")).unwrap();
+    for i in 0..64 {
+        let (kind, folder) = if i % 2 == 0 {
+            ("Document", "Documents")
+        } else {
+            ("Catalog", "Catalogs")
+        };
+        let child = if i == 31 {
+            "<Attribute uuid='22222222-2222-4222-8222-222222222222'><Properties><Name>Flag</Name></Properties></Attribute>"
+        } else {
+            ""
+        };
+        let name = format!("Target{i}");
+        fs::write(
+            dir.0.join(format!("src/{folder}/{name}.xml")),
+            descriptor(kind, &name, "", child),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn large_saved_lists_batch_direct_roots_but_keep_nested_location() {
+    use crate::backend::project::{
+        metadata_model::{MetadataValue, ObjectId, ProjectScope},
+        metadata_workspace::{MetadataWorkspace, ProjectSession},
+    };
+    let location = "Catalog.Target31.Attribute.Flag";
+    let dir = large_saved_lists_fixture(location);
+    let mut workspace = MetadataWorkspace::open(&dir.0, &[], false).unwrap();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    for (id, key) in [(ID, "Content"), ("document:Order", "BasedOn")] {
+        let id: ObjectId = serde_json::from_value(json!(id)).unwrap();
+        let properties = project.properties(&id).unwrap();
+        let MetadataValue::Record(rows) = &properties
+            .iter()
+            .find(|p| p.property.key.name == key)
+            .unwrap()
+            .property
+            .value
+        else {
+            panic!("expected list")
+        };
+        let option = key == "Content";
+        let resolve = |project: &mut ProjectSession| {
+            let mut result = vec![None; if option { 66 } else { 64 }];
+            let mut emit = |member: crate::backend::project::metadata_workspace::ListMember<'_>| {
+                result[member.index.unwrap_or(65)] = Some(
+                    member
+                        .path
+                        .map(|objects| objects.last().unwrap().metadata.id().as_str().to_owned())
+                        .ok(),
+                );
+            };
+            if option {
+                project.list_members(&id, rows, Some(location), &mut emit);
+            } else {
+                project.based_on_members(&id, rows, &mut emit);
+            }
+            result
+        };
+        let mut expected = (0..64)
+            .map(|i| {
+                Some(Some(format!(
+                    "{}:Target{i}",
+                    if i % 2 == 0 { "document" } else { "catalog" }
+                )))
+            })
+            .collect::<Vec<_>>();
+        if option {
+            expected.extend([
+                Some(Some("catalog:Target31/attribute:Flag".to_owned())),
+                Some(Some("catalog:Target31/attribute:Flag".to_owned())),
+            ]);
+        }
+        assert_eq!(resolve(project), expected);
+        let before = project.cache_stats();
+        let io = project.source_io_stats();
+        assert_eq!(resolve(project), expected);
+        assert_eq!(project.cache_stats().parses, before.parses);
+        assert!(project.source_io_stats().xml_reads >= io.xml_reads + 64);
+        let file = dir.0.join("src/Catalogs/Target33.xml");
+        let original = fs::read(&file).unwrap();
+        fs::write(&file, "<broken>").unwrap();
+        let mut rejected = expected.clone();
+        rejected[33] = Some(None);
+        assert_eq!(resolve(project), rejected);
+        fs::write(&file, original).unwrap();
+        project
+            .changed_paths(&["Catalogs/Target33.xml".into()])
+            .unwrap();
+        assert_eq!(resolve(project), expected);
+    }
+}
