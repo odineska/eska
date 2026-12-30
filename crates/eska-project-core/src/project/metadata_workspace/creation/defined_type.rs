@@ -17,7 +17,8 @@ use crate::project::{
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
         CreationReference, CreationTypeChoice, DateFractions, MD, MixedReferenceCombination,
-        NumberQualifiers, ReferenceStringCombination, SameFamilyReferenceCombination, XS,
+        NumberQualifiers, ReferenceNumberCombination, ReferenceStringCombination,
+        SameFamilyReferenceCombination, XS,
     },
     metadata_edit::{snapshot, snapshot_digest, types::CFG},
     metadata_model::{MetadataKind, ObjectId, PropertyKey},
@@ -133,6 +134,7 @@ pub(super) enum DirectRegisterTypes222 {
         default_string_length: u32,
         legacy_day_named: bool,
         chart_of_accounts: bool,
+        mixed_catalog_number: bool,
     },
 }
 
@@ -296,6 +298,7 @@ impl DefinedTypeProfile {
     }
 
     pub(super) fn configure_register_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        capabilities.reference_number_combination = self.reference_number_combination();
         if matches!(self, Self::IndependentRegisterDirectField222(_)) {
             self.configure_special_primitives(capabilities);
             self.configure_reference_combinations(capabilities);
@@ -511,6 +514,26 @@ impl DefinedTypeProfile {
         })
     }
 
+    const fn reference_number_combination(self) -> Option<ReferenceNumberCombination> {
+        match self {
+            Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+                mixed_catalog_number: true,
+                ..
+            }) => Some(ReferenceNumberCombination {
+                kinds: [MetadataKind::Catalog],
+                min_digits: 1,
+                max_digits: 38,
+                allowed_signs: [false, true],
+                default: NumberQualifiers {
+                    digits: 15,
+                    fraction_digits: 5,
+                    non_negative: false,
+                },
+            }),
+            _ => None,
+        }
+    }
+
     fn supports_reference_combination(
         self,
         mut kinds: impl Iterator<Item = Option<MetadataKind>>,
@@ -604,6 +627,7 @@ impl DefinedTypeProfile {
             })
             .collect();
         capabilities.reference_string_combination = self.reference_string_combination();
+        capabilities.reference_number_combination = self.reference_number_combination();
         if let Some(max_members) = self.mixed_reference_limit() {
             capabilities
                 .mixed_reference_combinations
@@ -1007,6 +1031,42 @@ impl ProjectSession {
                 .is_some_and(|item| item.parent.is_none() && combination.kinds.contains(&item.kind))
     }
 
+    fn supports_reference_number(
+        &self,
+        request: &CreateRequest,
+        profile: DefinedTypeProfile,
+    ) -> bool {
+        let Some(combination) = profile.reference_number_combination() else {
+            return false;
+        };
+        let ([
+            CreateType::Reference { object },
+            CreateType::Number {
+                digits,
+                fraction_digits,
+                non_negative,
+            },
+        ]
+        | [
+            CreateType::Number {
+                digits,
+                fraction_digits,
+                non_negative,
+            },
+            CreateType::Reference { object },
+        ]) = request.types.as_slice()
+        else {
+            return false;
+        };
+        (combination.min_digits..=combination.max_digits).contains(digits)
+            && fraction_digits <= digits
+            && combination.allowed_signs.contains(non_negative)
+            && self
+                .objects
+                .get(object)
+                .is_some_and(|item| item.parent.is_none() && combination.kinds.contains(&item.kind))
+    }
+
     fn validate_direct_register_creation(
         &self,
         request: &CreateRequest,
@@ -1031,9 +1091,13 @@ impl ProjectSession {
             request.types.as_slice(),
             [value] if profile.is_some_and(|profile| profile.supports_register_primitive(value))
         );
-        let reference_string =
-            profile.is_some_and(|profile| self.supports_reference_string(request, profile));
-        if !direct_reference && !direct_primitive && !reference_string {
+        if !direct_reference
+            && !direct_primitive
+            && !profile.is_some_and(|profile| {
+                self.supports_reference_string(request, profile)
+                    || self.supports_reference_number(request, profile)
+            })
+        {
             let reason = match (profile, request.types.as_slice()) {
                 (Some(profile), [CreateType::Number { .. }])
                     if !profile.number_choices().is_empty()

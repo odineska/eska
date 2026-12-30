@@ -512,6 +512,9 @@ fn expected_native_direct_222_profile(
         CreationKind::Resource => DirectRegisterTypes222::Resource {
             default_string_length: if period == "Month" { 20 } else { 50 },
             legacy_day_named: mode == "RecorderSubordinate" && period == "Day",
+            mixed_catalog_number: mode == "RecorderSubordinate"
+                && period == "RecorderPosition"
+                && flags == 0,
             chart_of_accounts: (mode == "RecorderSubordinate"
                 && period == "RecorderPosition"
                 && flags == 0)

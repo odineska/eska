@@ -307,6 +307,17 @@ pub struct ReferenceStringCombination {
     pub default_length: u32,
 }
 
+/// Verified pair of one registered direct reference and one decimal scalar.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceNumberCombination {
+    pub kinds: [MetadataKind; 1],
+    pub min_digits: u8,
+    pub max_digits: u8,
+    pub allowed_signs: [bool; 2],
+    pub default: NumberQualifiers,
+}
+
 /// Static capability discovery does not open a project or generate IDs.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -328,6 +339,8 @@ pub struct CreationCapabilities {
     pub mixed_reference_combinations: Vec<MixedReferenceCombination>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_string_combination: Option<ReferenceStringCombination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_number_combination: Option<ReferenceNumberCombination>,
     pub limits: CreationLimits,
 }
 

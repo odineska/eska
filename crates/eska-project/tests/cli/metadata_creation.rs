@@ -12105,6 +12105,188 @@ fn reject_recorder_chart_owner_profiles(
 }
 
 #[test]
+fn xml_222_recorder_position_catalog_number_resource_exact_bounds() {
+    let (root, owner, _) =
+        native_register_fixture_222("RecorderSubordinate", "RecorderPosition", false);
+    let before = fs::read_to_string(&owner).unwrap();
+    let schema = json_output(
+        &root,
+        "en",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            "resource",
+        ],
+        None,
+        true,
+    );
+    let capability = &schema["result"]["capabilities"]["referenceNumberCombination"];
+    assert_eq!(capability["kinds"], json!(["Catalog"]));
+    assert_eq!(capability["minDigits"], 1);
+    assert_eq!(capability["maxDigits"], 38);
+    assert_eq!(capability["allowedSigns"], json!([false, true]));
+    assert_eq!(
+        capability["default"],
+        json!({"digits":15,"fractionDigits":5,"nonNegative":false})
+    );
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (digits, fraction) in [(15, 5), (1, 0), (38, 0), (38, 38)] {
+        for sign in [false, true] {
+            let reference = json!({"kind":"reference","object":"catalog:Goods"});
+            let number = json!({"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":sign});
+            let types = if sign {
+                json!([number, reference])
+            } else {
+                json!([reference, number])
+            };
+            let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"MixedNumber","types":types}});
+            let plan = json_output(&root, "en", &preview, Some(&request), true);
+            assert_eq!(plan["result"]["prepared"]["request"]["types"], types);
+            let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+                .as_object()
+                .unwrap();
+            assert_eq!(snapshots.len(), 1);
+            assert!(snapshots.contains_key("catalog:Goods"));
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                fragment.find("xs:decimal").unwrap()
+                    < fragment.find("cfg:CatalogRef.Goods").unwrap(),
+                sign
+            );
+            assert!(
+                fragment.contains(&format!("<v8:Digits>{digits}</v8:Digits>"))
+                    && fragment.contains(&format!(
+                        "<v8:FractionDigits>{fraction}</v8:FractionDigits>"
+                    ))
+                    && fragment.contains(if sign {
+                        "<v8:AllowedSign>Nonnegative</v8:AllowedSign>"
+                    } else {
+                        "<v8:AllowedSign>Any</v8:AllowedSign>"
+                    })
+                    && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                    && fragment.contains("<Indexing>DontIndex</Indexing>")
+                    && !fragment.contains("TypeSet")
+            );
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            if digits == 1 {
+                let target = root.0.join("src/Catalogs/Goods.xml");
+                let old = fs::read_to_string(&target).unwrap();
+                fs::write(&target, format!("{old}<!-- stale -->")).unwrap();
+                json_output(&root, "en", &apply, Some(&plan), false);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+                fs::write(target, old).unwrap();
+            }
+            json_output(&root, "en", &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+            fs::write(&owner, &before).unwrap();
+        }
+    }
+    reject_recorder_position_catalog_number_shapes(&root, &owner, &before, &schema);
+}
+
+fn reject_recorder_position_catalog_number_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    schema: &Value,
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    let number = |digits, fraction| json!({"kind":"number","digits":digits,"fractionDigits":fraction,"nonNegative":false});
+    let mut request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"MixedNumber","types":[]}});
+    for invalid in [
+        json!([reference("catalog:Goods"), number(0, 0)]),
+        json!([reference("catalog:Goods"), number(39, 0)]),
+        json!([reference("catalog:Goods"), number(15, 16)]),
+        json!([reference("enum:Status"), number(15, 5)]),
+        json!([reference("document:Sale"), number(15, 5)]),
+        json!([
+            reference("catalog:Goods"),
+            number(15, 5),
+            json!({"kind":"boolean"})
+        ]),
+    ] {
+        request["request"]["types"] = invalid;
+        json_output(root, "en", &preview, Some(&request), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    request["request"]["types"] = json!([reference("catalog:Goods"), number(15, 5)]);
+    for kind in ["attribute", "dimension"] {
+        request["request"]["kind"] = json!(kind);
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["capabilities"]
+                .get("referenceNumberCombination")
+                .is_none()
+        );
+        json_output(root, "en", &preview, Some(&request), false);
+    }
+    request["request"]["kind"] = json!("resource");
+    for changed in [
+        before.replace(">RecorderPosition<", ">Nonperiodical<"),
+        before.replace(">RecorderPosition<", ">Month<"),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "resource",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["capabilities"]
+                .get("referenceNumberCombination")
+                .is_none()
+        );
+        request["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&request), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
+}
+
+#[test]
 fn xml_222_recorder_position_chart_fields_exact_and_stale() {
     let (root, owner, _) =
         native_register_fixture_222("RecorderSubordinate", "RecorderPosition", false);

@@ -25,7 +25,8 @@ mod runtime;
 mod server;
 mod source_labels;
 
-pub(crate) const API_MINOR: u32 = 140;
+pub(crate) const API_MINOR: u32 = 141;
+const REFERENCE_NUMBER_MINOR: u32 = 141;
 const REFERENCE_STRING_MINOR: u32 = 140;
 const MIXED_REFERENCE_MINOR: u32 = 139;
 const ACCUMULATION_NUMBER_MINOR: u32 = 138;

@@ -175,6 +175,10 @@ impl<'a> RegisterOwner<'a> {
             CreationKind::Resource => DirectRegisterTypes222::Resource {
                 default_string_length: if self.period == "Month" { 20 } else { 50 },
                 legacy_day_named: self.mode == "RecorderSubordinate" && self.period == "Day",
+                mixed_catalog_number: matches!(
+                    (self.mode, self.period, self.flags),
+                    ("RecorderSubordinate", "RecorderPosition", [Off, Off, Off])
+                ),
                 chart_of_accounts: matches!(
                     (self.mode, self.period, self.flags),
                     ("RecorderSubordinate", "RecorderPosition", [Off, Off, Off])

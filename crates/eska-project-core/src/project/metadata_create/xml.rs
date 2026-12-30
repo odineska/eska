@@ -199,7 +199,11 @@ fn render_defaults(
                 || (request.kind == CreationKind::Resource
                     && matches!(profile, (Some("Independent"), Some("Month"), Some("true"))))
         });
-    let native_reference_defaults = native_nonperiodical_reference || native_profile_chart;
+    let native_position_number = own_configuration
+        && version == Some("2.22")
+        && native_position_number_profile(node, request, types);
+    let native_reference_defaults =
+        native_nonperiodical_reference || native_profile_chart || native_position_number;
     render::Defaults {
         fill_check: fill_check_default || native_reference_defaults,
         indexing: indexing_default,
@@ -309,6 +313,33 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
             )
         )
     })
+}
+
+fn native_position_number_profile(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    request.kind == CreationKind::Resource
+        && types.keys.len() == 2
+        && types
+            .keys
+            .iter()
+            .any(|key| key.namespace.as_deref() == Some(XS) && key.name == "decimal")
+        && types
+            .keys
+            .iter()
+            .any(|key| key.namespace.as_deref() == Some(CFG) && key.name.starts_with("CatalogRef."))
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (
+                    Some("RecorderSubordinate"),
+                    Some("RecorderPosition"),
+                    Some("false")
+                )
+            )
+        })
 }
 
 fn native_register_defaults_profile(
