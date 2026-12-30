@@ -10604,11 +10604,42 @@ fn calendar_independent_resources_offer_only_exact_native_primitives(period: &st
     let schema = json_output(&root, "ru", &schema_args, None, true);
     assert_calendar_resource_caps(&schema["result"]["capabilities"], period, length);
     let length_marker = format!("<v8:Length>{length}</v8:Length>");
+    for (ty, marker) in calendar_resource_cases(period, length, &length_marker) {
+        fs::write(&owner, &before).unwrap();
+        let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"DailyPrimitive","types":[ty]}});
+        let plan = json_output(&root, "en", &preview, Some(&input), true);
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        for required in [
+            marker,
+            "<FillChecking>DontCheck</FillChecking>",
+            "<Indexing>DontIndex</Indexing>",
+        ] {
+            assert!(fragment.contains(required), "{fragment}");
+        }
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+    }
+    fs::write(&owner, &before).unwrap();
+    for ty in calendar_invalid_resource_types(period, length) {
+        let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"BadDailyPrimitive","types":[ty]}});
+        json_output(&root, "en", &preview, Some(&input), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    }
+}
+
+fn calendar_resource_cases<'a>(
+    period: &str,
+    length: u32,
+    length_marker: &'a str,
+) -> Vec<(Value, &'a str)> {
     let mut cases = vec![
         (json!({"kind":"boolean"}), "<v8:Type>xs:boolean</v8:Type>"),
         (
             json!({"kind":"string","length":length,"fixed":false}),
-            length_marker.as_str(),
+            length_marker,
         ),
         (
             json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}),
@@ -10637,53 +10668,82 @@ fn calendar_independent_resources_offer_only_exact_native_primitives(period: &st
             "<v8:Digits>2</v8:Digits>",
         ));
     }
-    for (ty, marker) in cases {
-        fs::write(&owner, &before).unwrap();
-        let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"DailyPrimitive","types":[ty]}});
-        let plan = json_output(&root, "en", &preview, Some(&input), true);
-        let fragment = plan["result"]["changes"][0]["replacement"]
-            .as_str()
-            .unwrap();
-        for required in [
-            marker,
-            "<FillChecking>DontCheck</FillChecking>",
-            "<Indexing>DontIndex</Indexing>",
-        ] {
-            assert!(fragment.contains(required), "{fragment}");
-        }
-        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
-        json_output(&root, "en", &apply, Some(&plan), true);
-        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+    if period == "Day" {
+        cases.extend([
+            (
+                json!({"kind":"string","length":0,"fixed":false}),
+                "<v8:Length>0</v8:Length>",
+            ),
+            (
+                json!({"kind":"string","length":1024,"fixed":false}),
+                "<v8:Length>1024</v8:Length>",
+            ),
+            (
+                json!({"kind":"string","length":1,"fixed":true}),
+                "<v8:AllowedLength>Fixed</v8:AllowedLength>",
+            ),
+            (
+                json!({"kind":"string","length":100,"fixed":true}),
+                "<v8:Length>100</v8:Length>",
+            ),
+            (
+                json!({"kind":"number","digits":1,"fractionDigits":1,"nonNegative":false}),
+                "<v8:Digits>1</v8:Digits>",
+            ),
+            (
+                json!({"kind":"number","digits":38,"fractionDigits":38,"nonNegative":true}),
+                "<v8:FractionDigits>38</v8:FractionDigits>",
+            ),
+        ]);
     }
-    fs::write(&owner, &before).unwrap();
-    for ty in [
-        json!({"kind":"string","length":length-1,"fixed":false}),
-        json!({"kind":"string","length":length+1,"fixed":false}),
-        json!({"kind":"string","length":length,"fixed":true}),
-        json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}),
-        json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}),
-        json!({"kind":"number","digits":15,"fractionDigits":1,"nonNegative":false}),
-        json!({"kind":"uuid"}),
-        json!({"kind":"valueStorage"}),
-    ] {
-        let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"BadDailyPrimitive","types":[ty]}});
-        json_output(&root, "en", &preview, Some(&input), false);
-        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+    cases
+}
+
+fn calendar_invalid_resource_types(period: &str, length: u32) -> Vec<Value> {
+    let mut invalid = vec![json!({"kind":"uuid"}), json!({"kind":"valueStorage"})];
+    if period == "Month" {
+        invalid.extend([
+            json!({"kind":"string","length":length-1,"fixed":false}),
+            json!({"kind":"string","length":length+1,"fixed":false}),
+            json!({"kind":"string","length":length,"fixed":true}),
+            json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}),
+            json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}),
+            json!({"kind":"number","digits":15,"fractionDigits":1,"nonNegative":false}),
+        ]);
+    } else {
+        invalid.extend([
+            json!({"kind":"string","length":1025,"fixed":false}),
+            json!({"kind":"string","length":0,"fixed":true}),
+            json!({"kind":"string","length":101,"fixed":true}),
+            json!({"kind":"number","digits":0,"fractionDigits":0,"nonNegative":true}),
+            json!({"kind":"number","digits":39,"fractionDigits":0,"nonNegative":false}),
+            json!({"kind":"number","digits":15,"fractionDigits":16,"nonNegative":false}),
+        ]);
     }
+    invalid
 }
 
 fn assert_calendar_resource_caps(caps: &Value, period: &str, length: u32) {
     assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 4);
-    let mut numbers = vec![
-        json!({"digits":10,"fractionDigits":0,"nonNegative":true}),
-        json!({"digits":15,"fractionDigits":2,"nonNegative":false}),
-    ];
     if period == "Month" {
-        numbers.push(json!({"digits":2,"fractionDigits":0,"nonNegative":true}));
+        assert_eq!(
+            caps["numberQualifiers"],
+            json!([
+            {"digits":10,"fractionDigits":0,"nonNegative":true},
+            {"digits":15,"fractionDigits":2,"nonNegative":false},
+            {"digits":2,"fractionDigits":0,"nonNegative":true}])
+        );
+        assert_eq!(caps["limits"]["stringLengthMin"], length);
+        assert_eq!(caps["limits"]["stringLengthMax"], length);
+    } else {
+        assert!(caps.get("numberQualifiers").is_none());
+        assert_eq!(caps["limits"]["numberDigitsMin"], 1);
+        assert_eq!(caps["limits"]["numberDigitsMax"], 38);
+        assert_eq!(caps["limits"]["stringLengthMin"], 0);
+        assert_eq!(caps["limits"]["stringLengthMax"], 1024);
+        assert_eq!(caps["limits"]["stringFixedLengthMin"], 1);
+        assert_eq!(caps["limits"]["stringFixedLengthMax"], 100);
     }
-    assert_eq!(caps["numberQualifiers"], json!(numbers));
-    assert_eq!(caps["limits"]["stringLengthMin"], length);
-    assert_eq!(caps["limits"]["stringLengthMax"], length);
     assert!(
         caps["primitiveTypes"]
             .as_array()

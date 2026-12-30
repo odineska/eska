@@ -168,9 +168,6 @@ impl DefinedTypeProfile {
             Self::AccumulationResource220 | Self::AccumulationPriorDateAttribute220 => {
                 const { &[number(15, 2, false)] }
             }
-            Self::DayIndependentDirect222(CreationKind::Resource) => {
-                const { &[number(10, 0, true), number(15, 2, false)] }
-            }
             Self::MonthIndependentDirect222(CreationKind::Resource) => {
                 const {
                     &[
@@ -236,7 +233,11 @@ impl DefinedTypeProfile {
         // Native 2.22 string boundaries are specific to the field kind.
         // Date fractions are checked above; both numeric signs and the
         // bounded precision/scale relation are independently native-verified.
-        if matches!(self, Self::IndependentRegisterDirectField222(_)) {
+        if matches!(
+            self,
+            Self::IndependentRegisterDirectField222(_)
+                | Self::DayIndependentDirect222(CreationKind::Resource)
+        ) {
             return match value {
                 CreateType::Boolean {} => true,
                 CreateType::Number {
@@ -254,11 +255,7 @@ impl DefinedTypeProfile {
                 _ => false,
             };
         }
-        if matches!(
-            self,
-            Self::DayIndependentDirect222(CreationKind::Resource)
-                | Self::MonthIndependentDirect222(CreationKind::Resource)
-        ) {
+        if self == Self::MonthIndependentDirect222(CreationKind::Resource) {
             return match value {
                 CreateType::Boolean {} => true,
                 CreateType::String {
@@ -382,7 +379,8 @@ impl DefinedTypeProfile {
         match self {
             Self::IndependentRegisterDirectField222(
                 CreationKind::Dimension | CreationKind::Attribute,
-            ) => Some((1, 38)),
+            )
+            | Self::DayIndependentDirect222(CreationKind::Resource) => Some((1, 38)),
             _ => None,
         }
     }
@@ -395,12 +393,13 @@ impl DefinedTypeProfile {
             (Self::IndependentRegisterDirectField222(CreationKind::Attribute), false) => {
                 Some((0, 1024))
             }
-            (Self::DayIndependentDirect222(CreationKind::Resource), false) => Some((50, 50)),
+            (Self::DayIndependentDirect222(CreationKind::Resource), false) => Some((0, 1024)),
             (Self::MonthIndependentDirect222(CreationKind::Resource), false) => Some((20, 20)),
             (
                 Self::IndependentRegisterDirectField222(
                     CreationKind::Dimension | CreationKind::Attribute,
-                ),
+                )
+                | Self::DayIndependentDirect222(CreationKind::Resource),
                 true,
             ) => Some((1, 100)),
             _ => None,

@@ -448,10 +448,25 @@ fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKin
         (50, false),
         (51, false),
         (50, true),
+        (0, false),
+        (1, false),
+        (1024, false),
+        (1025, false),
+        (0, true),
+        (1, true),
+        (100, true),
+        (101, true),
     ] {
         assert_eq!(
             profile.supports_register_primitive(&CreateType::String { length, fixed }),
-            resource && length == (if period == "Month" { 20 } else { 50 }) && !fixed
+            resource
+                && if period == "Month" {
+                    length == 20 && !fixed
+                } else if fixed {
+                    (1..=100).contains(&length)
+                } else {
+                    length <= 1024
+                }
         );
     }
     for (digits, scale, nonnegative) in [
@@ -462,6 +477,14 @@ fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKin
         (15, 1, false),
         (2, 0, true),
         (2, 0, false),
+        (0, 0, true),
+        (1, 0, false),
+        (1, 1, true),
+        (1, 2, false),
+        (38, 0, true),
+        (38, 38, false),
+        (39, 0, true),
+        (38, 39, false),
     ] {
         assert_eq!(
             profile.supports_register_primitive(&CreateType::from(number(
@@ -470,9 +493,14 @@ fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKin
                 nonnegative
             ))),
             resource
-                && ((digits, scale, nonnegative) == (10, 0, true)
-                    || (digits, scale, nonnegative) == (15, 2, false)
-                    || (period == "Month" && (digits, scale, nonnegative) == (2, 0, true)))
+                && if period == "Month" {
+                    matches!(
+                        (digits, scale, nonnegative),
+                        (10 | 2, 0, true) | (15, 2, false)
+                    )
+                } else {
+                    (1..=38).contains(&digits) && scale <= digits
+                }
         );
     }
     assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));
