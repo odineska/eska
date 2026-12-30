@@ -10460,10 +10460,19 @@ fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_p
     native_register_references_with_total(mode, period, filter_on_period, false);
 }
 
-fn recorder_scalar_fields_222(mode: &str, period: &str, last_total: bool) -> bool {
-    mode == "RecorderSubordinate"
+fn native_scalar_fields_222(
+    mode: &str,
+    period: &str,
+    filter_on_period: bool,
+    last_total: bool,
+) -> bool {
+    !filter_on_period
         && !last_total
-        && matches!(period, "Nonperiodical" | "RecorderPosition")
+        && matches!(
+            (mode, period),
+            ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition")
+                | ("Independent", "Second")
+        )
 }
 
 fn native_register_references_with_total(
@@ -10497,7 +10506,9 @@ fn native_register_references_with_total(
                 .as_array()
                 .unwrap()
                 .len(),
-            if kind == "resource" || recorder_scalar_fields_222(mode, period, last_total) {
+            if kind == "resource"
+                || native_scalar_fields_222(mode, period, filter_on_period, last_total)
+            {
                 4
             } else {
                 0
@@ -10596,7 +10607,8 @@ fn native_register_rejects_with_total(
         ] {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"BadField","types":types}});
             if input["request"]["types"] != json!([{"kind":"boolean"}])
-                || (kind != "resource" && !recorder_scalar_fields_222(mode, period, last_total))
+                || (kind != "resource"
+                    && !native_scalar_fields_222(mode, period, filter_on_period, last_total))
             {
                 json_output(&root, "en", &preview, Some(&input), false);
             }
@@ -10988,12 +11000,17 @@ fn xml_222_recorder_nonperiodical_resources_offer_only_exact_native_primitives()
 
 #[test]
 fn xml_222_recorder_nonperiodical_scalar_keys_and_attributes() {
-    native_register_scalar_keys_and_attributes("Nonperiodical");
+    native_register_scalar_keys_and_attributes("RecorderSubordinate", "Nonperiodical");
 }
 
 #[test]
 fn xml_222_recorder_position_scalar_keys_and_attributes() {
-    native_register_scalar_keys_and_attributes("RecorderPosition");
+    native_register_scalar_keys_and_attributes("RecorderSubordinate", "RecorderPosition");
+}
+
+#[test]
+fn xml_222_independent_second_filter_off_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Second");
 }
 
 fn assert_register_scalar_ranges(caps: &Value, kind: &str) {
@@ -11015,8 +11032,8 @@ fn assert_register_scalar_ranges(caps: &Value, kind: &str) {
         == json!({"kind":"string","length":if kind=="dimension"{50}else{0},"fixed":false})));
 }
 
-fn native_register_scalar_keys_and_attributes(period: &str) {
-    let (root, owner, _) = native_register_fixture_222("RecorderSubordinate", period, false);
+fn native_register_scalar_keys_and_attributes(mode: &str, period: &str) {
+    let (root, owner, _) = native_register_fixture_222(mode, period, false);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let preview = [

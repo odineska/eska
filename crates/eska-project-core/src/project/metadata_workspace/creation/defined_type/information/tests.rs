@@ -115,7 +115,8 @@ fn native_calendar_attribute_profile(
     values: [bool; 3],
 ) -> Option<DefinedTypeProfile> {
     let types = match (mode, period, values) {
-        ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition", [false, false, false]) => {
+        ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition", [false, false, false])
+        | ("Independent", "Second", [false, false, false]) => {
             DirectRegisterTypes222::ScalarAttribute
         }
         ("Independent", "Day" | "Second", [_, false, false])
@@ -416,6 +417,12 @@ fn register_222_direct_reference_profile_is_exact() {
                                         | "Second"
                                 )
                                 && (flags == 0 || (period == "RecorderPosition" && flags == 1))));
+                    let scalar_fields = flags == 0
+                        && matches!(
+                            (mode, period),
+                            ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition")
+                                | ("Independent", "Second")
+                        );
                     assert_eq!(
                         profile
                             == Some(Profile::RegisterDirect222(match kind {
@@ -424,21 +431,9 @@ fn register_222_direct_reference_profile_is_exact() {
                                     legacy_day_named: mode == "RecorderSubordinate"
                                         && period == "Day",
                                 },
-                                CreationKind::Dimension
-                                    if mode == "RecorderSubordinate"
-                                        && flags == 0
-                                        && matches!(
-                                            period,
-                                            "Nonperiodical" | "RecorderPosition"
-                                        ) =>
+                                CreationKind::Dimension if scalar_fields =>
                                     DirectRegisterTypes222::ScalarDimension,
-                                CreationKind::Attribute
-                                    if mode == "RecorderSubordinate"
-                                        && flags == 0
-                                        && matches!(
-                                            period,
-                                            "Nonperiodical" | "RecorderPosition"
-                                        ) =>
+                                CreationKind::Attribute if scalar_fields =>
                                     DirectRegisterTypes222::ScalarAttribute,
                                 _ => DirectRegisterTypes222::ReferenceOnly,
                             })),
@@ -448,9 +443,7 @@ fn register_222_direct_reference_profile_is_exact() {
                         assert_native_calendar_choices(
                             profile.unwrap(),
                             kind,
-                            mode == "RecorderSubordinate"
-                                && flags == 0
-                                && matches!(period, "Nonperiodical" | "RecorderPosition"),
+                            scalar_fields,
                             mode == "RecorderSubordinate"
                                 && period == "Day"
                                 && kind == CreationKind::Resource,

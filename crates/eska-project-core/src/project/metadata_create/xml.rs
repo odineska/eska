@@ -97,7 +97,7 @@ pub fn plan(
                     CreationKind::Dimension | CreationKind::Attribute
                 )
                 && matches!(request.types.as_slice(), [CreateType::String { .. }])
-                && native_scalar_recorder(node),
+                && native_scalar_key_profile(node),
         },
     )?;
     let insertion = insert(
@@ -198,10 +198,10 @@ fn native_fill_check_default(
                 && types.native_fill_check))
 }
 
-// Native 2.22 string keys/attributes in these own recorder profiles use
+// Native 2.22 string keys/attributes in these verified own register profiles use
 // an undefined filling value. Omitting it makes 1C export a typed empty
 // string instead; do not alter previously verified profiles.
-fn native_scalar_recorder(node: Node<'_, '_>) -> bool {
+fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
     node.has_tag_name((MD, "InformationRegister"))
         && node
             .children()
@@ -214,18 +214,22 @@ fn native_scalar_recorder(node: Node<'_, '_>) -> bool {
                     let value = matches.next()?.text()?;
                     matches.next().is_none().then_some(value)
                 };
-                property("WriteMode") == Some("RecorderSubordinate")
-                    && matches!(
-                        property("InformationRegisterPeriodicity"),
+                matches!(
+                    (
+                        property("WriteMode"),
+                        property("InformationRegisterPeriodicity")
+                    ),
+                    (
+                        Some("RecorderSubordinate"),
                         Some("Nonperiodical" | "RecorderPosition")
-                    )
-                    && [
-                        "MainFilterOnPeriod",
-                        "EnableTotalsSliceFirst",
-                        "EnableTotalsSliceLast",
-                    ]
-                    .iter()
-                    .all(|name| property(*name) == Some("false"))
+                    ) | (Some("Independent"), Some("Second"))
+                ) && [
+                    "MainFilterOnPeriod",
+                    "EnableTotalsSliceFirst",
+                    "EnableTotalsSliceLast",
+                ]
+                .iter()
+                .all(|name| property(*name) == Some("false"))
             })
 }
 

@@ -143,24 +143,22 @@ impl<'a> RegisterOwner<'a> {
                     )
                     && matches(true) =>
             {
+                let scalar_fields = self.flags == [Off; 3]
+                    && matches!(
+                        (self.mode, self.period),
+                        ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition")
+                            | ("Independent", "Second")
+                    );
                 let types = match kind {
                     CreationKind::Resource => DirectRegisterTypes222::Resource {
                         default_string_length: if self.period == "Month" { 20 } else { 50 },
                         legacy_day_named: self.mode == "RecorderSubordinate"
                             && self.period == "Day",
                     },
-                    CreationKind::Dimension
-                        if self.mode == "RecorderSubordinate"
-                            && matches!(self.period, "Nonperiodical" | "RecorderPosition")
-                            && self.flags == [Off; 3] =>
-                    {
+                    CreationKind::Dimension if scalar_fields => {
                         DirectRegisterTypes222::ScalarDimension
                     }
-                    CreationKind::Attribute
-                        if self.mode == "RecorderSubordinate"
-                            && matches!(self.period, "Nonperiodical" | "RecorderPosition")
-                            && self.flags == [Off; 3] =>
-                    {
+                    CreationKind::Attribute if scalar_fields => {
                         DirectRegisterTypes222::ScalarAttribute
                     }
                     _ => DirectRegisterTypes222::ReferenceOnly,
