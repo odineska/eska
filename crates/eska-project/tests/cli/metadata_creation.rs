@@ -9764,6 +9764,218 @@ fn direct_dimension_attribute_fixture_222() -> (TestDir, std::path::PathBuf) {
     (root, owner)
 }
 
+fn assert_catalog_pair_limits(caps: &Value) {
+    let groups = caps["sameFamilyReferenceCombinations"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["kind"], "Catalog");
+    assert_eq!(groups[0]["minMembers"], 2);
+    assert_eq!(groups[0]["maxMembers"], 2);
+}
+
+#[test]
+fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
+    let (root, owner, _) = native_enum_fixture_222();
+    let members = declare_reference_members(&root, 4);
+    for (_, _, file) in &members {
+        fs::write(
+            file,
+            fs::read_to_string(file).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    let before = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let ref_type = |id: &str| json!({"kind":"reference","object":id});
+    for kind in ["dimension", "attribute", "resource"] {
+        for locale in ["ru", "en"] {
+            fs::write(&owner, &before).unwrap();
+            let schema = json_output(
+                &root,
+                locale,
+                &[
+                    "create-schema",
+                    "--owner",
+                    "information-register:Codes",
+                    "--kind",
+                    kind,
+                ],
+                None,
+                true,
+            );
+            assert_catalog_pair_limits(&schema["result"]["capabilities"]);
+            let ids = if locale == "ru" {
+                ["catalog:Goods", "catalog:Member00"]
+            } else {
+                ["catalog:Member00", "catalog:Goods"]
+            };
+            let types = json!([ref_type(ids[0]), ref_type(ids[1])]);
+            let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"Pair","types":types}});
+            let plan = json_output(&root, locale, &preview, Some(&request), true);
+            assert_eq!(plan["result"]["prepared"]["request"]["types"], types);
+            let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+                .as_object()
+                .unwrap();
+            assert_eq!(snapshots.len(), 2);
+            assert!(ids.iter().all(|id| snapshots.contains_key(*id)));
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            let markers = ids.map(|id| format!("cfg:CatalogRef.{}", id.split(':').nth(1).unwrap()));
+            assert!(fragment.find(&markers[0]).unwrap() < fragment.find(&markers[1]).unwrap());
+            assert!(
+                fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                    && fragment.contains("<Indexing>DontIndex</Indexing>")
+                    && !fragment.contains("TypeSet")
+            );
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            reject_catalog_pair_targets(&root, locale, &owner, &before, &request, &plan);
+            reject_catalog_pair_shapes(&root, locale, kind, &owner, &before, &request, &plan);
+            fs::write(&owner, &before).unwrap();
+            json_output(&root, locale, &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        }
+    }
+}
+
+fn reject_catalog_pair_targets(
+    root: &TestDir,
+    locale: &str,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    plan: &Value,
+) {
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    let config_before = fs::read_to_string(&config).unwrap();
+    let target_a = source.join("Catalogs/Goods.xml");
+    let target_b = source.join("Catalogs/Member00.xml");
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for file in [&target_a, &target_b] {
+        let original = fs::read_to_string(file).unwrap();
+        for changed in [
+            format!("{original}<!-- stale -->"),
+            original.replace("2.22", "2.20"),
+            original.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+            original.replace(
+                "</Catalog>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Catalog>",
+            ),
+        ] {
+            fs::write(file, &changed).unwrap();
+            if !changed.ends_with("<!-- stale -->") {
+                json_output(root, locale, &preview, Some(request), false);
+            }
+            json_output(root, locale, &apply, Some(plan), false);
+            assert_eq!(fs::read_to_string(owner).unwrap(), before);
+        }
+        fs::write(file, original).unwrap();
+    }
+    fs::write(
+        &config,
+        config_before.replace("<Catalog>Member00</Catalog>", ""),
+    )
+    .unwrap();
+    json_output(root, locale, &preview, Some(request), false);
+    json_output(root, locale, &apply, Some(plan), false);
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    fs::write(&config, &config_before).unwrap();
+}
+
+fn reject_catalog_pair_shapes(
+    root: &TestDir,
+    locale: &str,
+    kind: &str,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    plan: &Value,
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let ref_type = |id: &str| json!({"kind":"reference","object":id});
+    for invalid in [
+        json!([ref_type("catalog:Goods"), ref_type("catalog:Goods")]),
+        json!([ref_type("catalog:Goods"), ref_type("document:Sale")]),
+        json!([ref_type("catalog:Goods"), json!({"kind":"boolean"})]),
+        json!([
+            ref_type("catalog:Goods"),
+            ref_type("catalog:Member00"),
+            ref_type("catalog:Member02")
+        ]),
+        json!([ref_type("document:Sale"), ref_type("document:Member01")]),
+    ] {
+        let mut req = request.clone();
+        req["request"]["types"] = invalid;
+        json_output(root, locale, &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(">Nonperiodical<", ">Day<"),
+        before.replace(">Independent<", ">RecorderSubordinate<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let fresh = json_output(
+            root,
+            locale,
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let mut req = request.clone();
+        req["request"]["snapshot"] = fresh["result"]["snapshot"].clone();
+        json_output(root, locale, &preview, Some(&req), false);
+        json_output(root, locale, &apply, Some(plan), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
+}
+
 #[test]
 fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
     let (root, owner) = direct_dimension_attribute_fixture_222();
@@ -9800,11 +10012,7 @@ fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
         assert!(targets.iter().any(|item| item["object"] == "enum:Status"));
         assert!(targets.iter().any(|item| item["object"] == "catalog:Goods"));
         assert!(targets.iter().any(|item| item["object"] == "document:Sale"));
-        assert!(
-            result["capabilities"]
-                .get("sameFamilyReferenceCombinations")
-                .is_none()
-        );
+        assert_catalog_pair_limits(&result["capabilities"]);
         for (id, marker) in [
             ("catalog:Goods", "CatalogRef.Goods"),
             ("document:Sale", "DocumentRef.Sale"),
@@ -9965,11 +10173,7 @@ fn xml_222_direct_enum_fields_preserve_target_and_exact_native_shape() {
             assert!(refs.iter().any(|entry| entry["object"] == expected));
         }
         assert_eq!(refs.len(), 3);
-        assert!(
-            result["result"]["capabilities"]
-                .get("sameFamilyReferenceCombinations")
-                .is_none()
-        );
+        assert_catalog_pair_limits(&result["result"]["capabilities"]);
         let args =
             direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
         let plan = json_output(&root, "en", &args, None, true);

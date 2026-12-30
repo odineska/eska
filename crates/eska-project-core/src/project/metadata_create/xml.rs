@@ -6,11 +6,13 @@ use roxmltree::Node;
 use std::collections::BTreeSet;
 
 use super::{
-    CreateType, CreationError, CreationKind, CreationReference, PreparedCreate, schema::MD,
+    CreateRequest, CreateType, CreationError, CreationKind, CreationReference, PreparedCreate,
+    schema::MD,
 };
 use crate::project::{
     metadata_edit::{
-        EditError, EditPlan, Replacement, escape_xml, snapshot, types::indentation,
+        EditError, EditPlan, Replacement, escape_xml, snapshot,
+        types::{CFG, indentation},
         xml_replacements,
     },
     metadata_model::{MetadataKind, ObjectId},
@@ -72,13 +74,14 @@ pub fn plan(
         .children()
         .find(|child| child.has_tag_name((MD, "ChildObjects")));
     let layout = render::Layout::for_owner(input, child.unwrap_or(node));
-    let fill_check_default = native_fill_check_default(
+    let defaults = render_defaults(
         node,
         owner.metadata.kind(),
-        request.kind,
         document.root_element().attribute("version"),
         own_configuration,
+        request,
         &types,
+        indexing_default,
     );
     let fragment = render::declaration(
         node,
@@ -87,18 +90,7 @@ pub fn plan(
         &types.keys,
         &layout,
         child.is_none(),
-        render::Defaults {
-            fill_check: fill_check_default,
-            indexing: indexing_default,
-            nil_fill_value: fill_check_default
-                && document.root_element().attribute("version") == Some("2.22")
-                && matches!(
-                    request.kind,
-                    CreationKind::Dimension | CreationKind::Attribute
-                )
-                && matches!(request.types.as_slice(), [CreateType::String { .. }])
-                && native_scalar_key_profile(node),
-        },
+        defaults,
     )?;
     let insertion = insert(
         input,
@@ -120,6 +112,49 @@ pub fn plan(
         return Err(EditError::InvalidXml.into());
     }
     Ok((object_id, result))
+}
+
+fn render_defaults(
+    node: Node<'_, '_>,
+    owner: MetadataKind,
+    version: Option<&str>,
+    own_configuration: bool,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+    indexing_default: bool,
+) -> render::Defaults {
+    let fill_check_default =
+        native_fill_check_default(node, owner, request.kind, version, own_configuration, types);
+    // The native own nonperiodical pair uses undefined FillValue and DontCheck.
+    // Both targets were validated by creation; this guard only affects rendering.
+    let native_catalog_pair = own_configuration
+        && version == Some("2.22")
+        && matches!(
+            request.kind,
+            CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
+        )
+        && matches!(types.keys.as_slice(), [first, second] if [first, second].iter().all(|key| {
+            key.namespace.as_deref() == Some(CFG) && key.name.starts_with("CatalogRef.")
+        }))
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (Some("Independent"), Some("Nonperiodical"), Some("false"))
+            )
+        });
+    render::Defaults {
+        fill_check: fill_check_default || native_catalog_pair,
+        indexing: indexing_default,
+        nil_fill_value: native_catalog_pair
+            || (fill_check_default
+                && version == Some("2.22")
+                && matches!(
+                    request.kind,
+                    CreationKind::Dimension | CreationKind::Attribute
+                )
+                && matches!(request.types.as_slice(), [CreateType::String { .. }])
+                && native_scalar_key_profile(node)),
+    }
 }
 
 // Native Designer XML 2.20 exports these attributes with DontCheck.
@@ -202,6 +237,26 @@ fn native_fill_check_default(
 // an undefined filling value. Omitting it makes 1C export a typed empty
 // string instead; do not alter previously verified profiles.
 fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
+    native_register_defaults_profile(node, |profile| {
+        matches!(
+            profile,
+            (
+                Some("RecorderSubordinate"),
+                Some("Nonperiodical" | "RecorderPosition"),
+                Some("false")
+            ) | (
+                Some("Independent"),
+                Some("Day" | "Month" | "Quarter" | "Second" | "Year"),
+                Some("true" | "false")
+            )
+        )
+    })
+}
+
+fn native_register_defaults_profile(
+    node: Node<'_, '_>,
+    admitted: impl FnOnce((Option<&str>, Option<&str>, Option<&str>)) -> bool,
+) -> bool {
     node.has_tag_name((MD, "InformationRegister"))
         && node
             .children()
@@ -214,22 +269,11 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
                     let value = matches.next()?.text()?;
                     matches.next().is_none().then_some(value)
                 };
-                matches!(
-                    (
-                        property("WriteMode"),
-                        property("InformationRegisterPeriodicity"),
-                        property("MainFilterOnPeriod")
-                    ),
-                    (
-                        Some("RecorderSubordinate"),
-                        Some("Nonperiodical" | "RecorderPosition"),
-                        Some("false")
-                    ) | (
-                        Some("Independent"),
-                        Some("Day" | "Month" | "Quarter" | "Second" | "Year"),
-                        Some("true" | "false")
-                    )
-                ) && ["EnableTotalsSliceFirst", "EnableTotalsSliceLast"]
+                admitted((
+                    property("WriteMode"),
+                    property("InformationRegisterPeriodicity"),
+                    property("MainFilterOnPeriod"),
+                )) && ["EnableTotalsSliceFirst", "EnableTotalsSliceLast"]
                     .iter()
                     .all(|name| property(*name) == Some("false"))
             })

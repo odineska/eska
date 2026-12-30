@@ -293,6 +293,7 @@ impl DefinedTypeProfile {
     pub(super) fn configure_register_qualifiers(self, capabilities: &mut CreationCapabilities) {
         if matches!(self, Self::IndependentRegisterDirectField222(_)) {
             self.configure_special_primitives(capabilities);
+            self.configure_reference_combinations(capabilities);
         }
         let numbers = self.number_choices();
         if let Some(&default) = numbers.first() {
@@ -455,6 +456,13 @@ impl DefinedTypeProfile {
     const fn same_family_reference_limit(self, kind: MetadataKind) -> Option<usize> {
         if matches!(
             self,
+            Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222(true)
+        ) && matches!(kind, MetadataKind::Catalog)
+        {
+            return Some(2);
+        }
+        if matches!(
+            self,
             Self::DirectRegisterDimension220
                 | Self::DirectRegisterResource220
                 | Self::DirectRegisterAttribute220
@@ -509,9 +517,7 @@ impl DefinedTypeProfile {
         }
     }
 
-    pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
-        self.configure_special_primitives(capabilities);
-        capabilities.limits.number_digits_min = 1;
+    fn configure_reference_combinations(self, capabilities: &mut CreationCapabilities) {
         capabilities.same_family_reference_combinations = self
             .direct_reference_kinds()
             .iter()
@@ -525,6 +531,12 @@ impl DefinedTypeProfile {
                 })
             })
             .collect();
+    }
+
+    pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
+        self.configure_special_primitives(capabilities);
+        capabilities.limits.number_digits_min = 1;
+        self.configure_reference_combinations(capabilities);
         if self == Self::DirectRegisterDimension220 {
             capabilities.limits.string_length_min = DIRECT_DIMENSION_STRING_MIN;
             capabilities.limits.string_length_max = DIRECT_DIMENSION_STRING_MAX;
@@ -1175,6 +1187,7 @@ fn checked_target(
         || (matches!(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
+                | DefinedTypeProfile::IndependentRegisterResource222(true)
                 | DefinedTypeProfile::RegisterDirect222(_)
         ) && has_borrowed_identity(item))
     {

@@ -268,6 +268,14 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
                 );
                 assert_eq!(
                     profile.same_family_reference_limit(MetadataKind::Catalog),
+                    (own_root && flags == 0).then_some(2)
+                );
+                assert_eq!(
+                    profile.same_family_reference_limit(MetadataKind::Document),
+                    None
+                );
+                assert_eq!(
+                    profile.same_family_reference_limit(MetadataKind::Enum),
                     None
                 );
             }
@@ -303,6 +311,18 @@ fn independent_222_enum_resource_requires_explicit_own_flags() {
                 .unwrap();
             assert!(profile == Profile::IndependentRegisterResource222(own && flags == 0));
             assert!(profile.supports_direct_field_reference(MetadataKind::Catalog));
+            assert_eq!(
+                profile.same_family_reference_limit(MetadataKind::Catalog),
+                (own && flags == 0).then_some(2)
+            );
+            assert_eq!(
+                profile.same_family_reference_limit(MetadataKind::Document),
+                None
+            );
+            assert_eq!(
+                profile.same_family_reference_limit(MetadataKind::Enum),
+                None
+            );
             assert_eq!(
                 profile.supports_direct_field_reference(MetadataKind::Enum),
                 own && flags == 0
