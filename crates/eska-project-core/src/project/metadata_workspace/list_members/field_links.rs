@@ -7,7 +7,10 @@ pub use choice_values::{
     ChoiceValueLocation, is_choice_array_candidate, is_choice_array_value_candidate,
     is_choice_value_candidate,
 };
-pub use direct_reference::{direct_reference_type_profile, is_direct_reference_type_candidate};
+pub use direct_reference::{
+    direct_reference_type_profile, is_defined_type_members_candidate,
+    is_direct_reference_type_candidate,
+};
 mod standard_links;
 pub use design_fill::{
     is_empty_fill_candidate, is_empty_fill_reference, is_enum_fill_candidate,
@@ -341,6 +344,47 @@ impl ProjectSession {
             });
             self.resolve_choice_values(id, object.metadata.kind(), values, &mut emit);
         }
+    }
+
+    /// A root `DefinedType` declaration uses its exact own descriptor, not the
+    /// inline field-owner path. The same row resolver preserves declared order.
+    pub fn defined_type_members(
+        &mut self,
+        id: &ObjectId,
+        field: &MetadataProperty,
+        mut emit: impl FnMut(ListMember<'_>),
+    ) {
+        if self.project().configuration().project_type() != ProjectType::Configuration
+            || !self
+                .object(id)
+                .is_ok_and(|owner| owner.kind == K::DefinedType && owner.parent.is_none())
+            || !is_defined_type_members_candidate(field)
+        {
+            return;
+        }
+        let Some(selection) = direct_reference::selection(field) else {
+            return;
+        };
+        let Some(parsed) = self.list_owner(id) else {
+            return;
+        };
+        if self.verify_source(id).is_err()
+            || !parsed
+                .canonical_root(id)
+                .and_then(|root| root.properties.as_deref())
+                .is_some_and(|saved| {
+                    super::root_scalars::unique_field(saved, "Type")
+                        .is_some_and(|(_, original)| original.property == *field)
+                })
+        {
+            return;
+        }
+        self.resolve_rows_with_document_batch(
+            id,
+            selection.batch_documents(),
+            selection.rows(),
+            &mut emit,
+        );
     }
 
     fn resolve_field_lists(

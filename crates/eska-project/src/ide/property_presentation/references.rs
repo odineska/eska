@@ -12,10 +12,11 @@ use eska_project_core::project::{
         FieldPropertyMember, FieldTypeSelections, FormSelectors, ListMember, MemberIssue,
         ObjectSummary, OwnFieldList, OwnFieldMember, SavedSelector, StandardFieldLink,
         StandardFieldMember, accounting_flag_properties, configuration_scalar_properties,
-        direct_reference_type_profile, is_direct_reference_type_candidate, is_empty_fill_reference,
-        is_enum_fill_candidate, is_predefined_fill_candidate, root_scalar_properties,
-        standard_empty_profile, standard_link_list, supports_characteristic_fields,
-        supports_command_group, supports_field_links, supports_picture_reference,
+        direct_reference_type_profile, is_defined_type_members_candidate,
+        is_direct_reference_type_candidate, is_empty_fill_reference, is_enum_fill_candidate,
+        is_predefined_fill_candidate, root_scalar_properties, standard_empty_profile,
+        standard_link_list, supports_characteristic_fields, supports_command_group,
+        supports_field_links, supports_picture_reference,
     },
 };
 use serde_json::{Value, json};
@@ -115,6 +116,8 @@ impl Presenter<'_> {
         self.annotate_standard_overrides(id, fields, values);
         if supports_field_links(self.owner) {
             self.annotate_field_members(id, fields, values);
+        } else if self.owner == MetadataKind::DefinedType {
+            self.annotate_defined_type_members(id, fields, values);
         }
         if supports_characteristic_fields(self.owner) {
             self.annotate_characteristic_fields(id, fields, values);
@@ -417,6 +420,34 @@ impl Presenter<'_> {
                 };
                 apply_standard_member(labels, property, &member);
             });
+    }
+
+    fn annotate_defined_type_members(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "Type") else {
+            return;
+        };
+        let field = &fields[index].property;
+        if !is_defined_type_members_candidate(field) {
+            return;
+        }
+        let Some((count, items)) = self.declared_type_items(field) else {
+            return;
+        };
+        let labels = self.labels;
+        let mut presentation = DeclaredReferencePresentation {
+            index,
+            count,
+            items,
+            field,
+        };
+        self.project
+            .defined_type_members(id, field, |member| presentation.apply(labels, &member));
+        presentation.finish(values);
     }
 
     fn annotate_field_members(

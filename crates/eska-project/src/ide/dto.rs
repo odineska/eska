@@ -197,17 +197,25 @@ pub fn properties(
     let mut presenter = Presenter::new(labels, project, owner);
     let declared = declared_type_index(owner, fields);
     let direct_candidate = |field: &LocatedProperty| {
-        eska_project_core::project::metadata_workspace::is_direct_reference_type_candidate(
-            &field.property,
-        )
+        if owner == MetadataKind::DefinedType {
+            eska_project_core::project::metadata_workspace::is_defined_type_members_candidate(
+                &field.property,
+            )
+        } else {
+            eska_project_core::project::metadata_workspace::is_direct_reference_type_candidate(
+                &field.property,
+            )
+        }
     };
     let direct_reference_profile = configuration
-        && eska_project_core::project::metadata_workspace::supports_field_links(owner)
+        && (owner == MetadataKind::DefinedType
+            || eska_project_core::project::metadata_workspace::supports_field_links(owner))
         && declared.map_or_else(
             || fields.iter().any(direct_candidate),
             |index| direct_candidate(&fields[index]),
         )
-        && eska_project_core::project::metadata_workspace::direct_reference_type_profile(id);
+        && (owner == MetadataKind::DefinedType
+            || eska_project_core::project::metadata_workspace::direct_reference_type_profile(id));
 
     let mut values: Vec<_> = fields
         .iter()

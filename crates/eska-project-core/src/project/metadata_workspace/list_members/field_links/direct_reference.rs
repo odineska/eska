@@ -138,6 +138,13 @@ pub fn is_direct_reference_type_candidate(field: &MetadataProperty) -> bool {
     candidate(field).is_some()
 }
 
+/// Only directly enumerated named references (and supported primitives) in a
+/// defined type's own declaration. Named `TypeSet` aliases are not opened here.
+#[must_use]
+pub fn is_defined_type_members_candidate(field: &MetadataProperty) -> bool {
+    candidate(field).is_some_and(|(rows, _)| rows.iter().any(|row| named_reference(row).is_some()))
+}
+
 fn target(reference: &MetadataProperty) -> Option<(K, &str)> {
     let (kind, name) = named_reference(reference).or_else(|| named_type_set(reference))?;
     let MetadataValue::QualifiedText { text, .. } = &reference.value else {
