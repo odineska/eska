@@ -134,8 +134,9 @@ fn native_fill_check_default(
     // The admitted independent Day resource uses the same native default.
     // Avoid changing the compact XML of previously supported nonperiodical
     // Catalog/Document resources.
-    let day_reference = kind == CreationKind::Resource
-        && types.indexing_reference.is_some()
+    let day_resource = kind == CreationKind::Resource
+        && (types.indexing_reference.is_some()
+            || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS)))
         && node
             .children()
             .find(|child| child.has_tag_name((MD, "Properties")))
@@ -164,7 +165,7 @@ fn native_fill_check_default(
             }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS))
                 || direct_special))
             || (kind == CreationKind::Resource && (direct_enum || direct_special))
-            || day_reference);
+            || day_resource);
     own_configuration
         && (direct_field_222
             || ((matches!(

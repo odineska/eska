@@ -104,7 +104,10 @@ fn periodic_attribute_profiles_have_only_the_reviewed_targets_and_dates() {
                 let profile_222 = owner.profile("2.22", CreationKind::Attribute, |_| true);
                 assert!(
                     if (mode, period, values) == (independent, "Day", [true, false, false]) {
-                        profile_222 == Some(DefinedTypeProfile::DayIndependentDirect222)
+                        profile_222
+                            == Some(DefinedTypeProfile::DayIndependentDirect222(
+                                CreationKind::Attribute,
+                            ))
                     } else {
                         profile_222.is_none()
                     }
@@ -379,7 +382,10 @@ fn day_independent_222_direct_reference_profile_is_exact() {
                 ] {
                     let profile = owner.profile("2.22", kind, |required| !required || own);
                     let supported = own && mode == "Independent" && period == "Day" && flags == 4;
-                    assert_eq!(profile == Some(Profile::DayIndependentDirect222), supported);
+                    assert_eq!(
+                        profile == Some(Profile::DayIndependentDirect222(kind)),
+                        supported
+                    );
                     if supported {
                         let profile = profile.unwrap();
                         assert_eq!(
@@ -391,7 +397,49 @@ fn day_independent_222_direct_reference_profile_is_exact() {
                             ]
                         );
                         assert!(!profile.has_named_types());
-                        assert!(!profile.supports_register_primitive(&CreateType::Boolean {}));
+                        let resource = kind == CreationKind::Resource;
+                        assert_eq!(
+                            profile.supports_register_primitive(&CreateType::Boolean {}),
+                            resource
+                        );
+                        for fractions in [
+                            DateFractions::Date,
+                            DateFractions::DateTime,
+                            DateFractions::Time,
+                        ] {
+                            assert_eq!(
+                                profile
+                                    .supports_register_primitive(&CreateType::Date { fractions }),
+                                resource
+                            );
+                        }
+                        for (length, fixed) in [(49, false), (50, false), (51, false), (50, true)] {
+                            assert_eq!(
+                                profile.supports_register_primitive(&CreateType::String {
+                                    length,
+                                    fixed
+                                }),
+                                resource && length == 50 && !fixed
+                            );
+                        }
+                        for (digits, scale, nonnegative) in [
+                            (10, 0, true),
+                            (10, 0, false),
+                            (15, 2, false),
+                            (15, 2, true),
+                            (15, 1, false),
+                        ] {
+                            assert_eq!(
+                                profile.supports_register_primitive(&CreateType::from(number(
+                                    digits,
+                                    scale,
+                                    nonnegative
+                                ))),
+                                resource
+                                    && ((digits, scale, nonnegative) == (10, 0, true)
+                                        || (digits, scale, nonnegative) == (15, 2, false))
+                            );
+                        }
                         assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));
                         assert_eq!(
                             profile.same_family_reference_limit(MetadataKind::Catalog),

@@ -135,7 +135,7 @@ impl<'a> RegisterOwner<'a> {
                     && self.flags == [On, Off, Off]
                     && matches(true) =>
             {
-                Some(DefinedTypeProfile::DayIndependentDirect222)
+                Some(DefinedTypeProfile::DayIndependentDirect222(kind))
             }
             "2.22"
                 if kind == CreationKind::Resource

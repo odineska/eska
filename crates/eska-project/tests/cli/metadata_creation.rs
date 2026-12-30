@@ -10425,8 +10425,11 @@ fn xml_222_direct_day_independent_references_exact_native_shapes() {
         );
         assert_eq!(result["result"]["writable"], true);
         assert_eq!(
-            result["result"]["capabilities"]["primitiveTypes"],
-            json!([])
+            result["result"]["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            if kind == "resource" { 4 } else { 0 }
         );
         let targets = result["result"]["references"].as_array().unwrap();
         assert_eq!(targets.len(), 3);
@@ -10493,7 +10496,9 @@ fn xml_222_direct_day_independent_rejects_other_profiles_and_targets() {
             json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"document:Sale"}]),
         ] {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"BadField","types":types}});
-            json_output(&root, "en", &preview, Some(&input), false);
+            if kind != "resource" || input["request"]["types"] != json!([{"kind":"boolean"}]) {
+                json_output(&root, "en", &preview, Some(&input), false);
+            }
         }
         for changed in [
             before.replace(">Day<", ">Month<"),
@@ -10546,5 +10551,107 @@ fn xml_222_direct_day_independent_rejects_other_profiles_and_targets() {
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
         }
         fs::write(&config, &config_before).unwrap();
+    }
+}
+
+#[test]
+fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
+    let (root, owner, _) = day_independent_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let schema_args = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "resource",
+    ];
+    let schema = json_output(&root, "ru", &schema_args, None, true);
+    let caps = &schema["result"]["capabilities"];
+    assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        caps["numberQualifiers"],
+        json!([
+            {"digits":10,"fractionDigits":0,"nonNegative":true},
+            {"digits":15,"fractionDigits":2,"nonNegative":false}
+        ])
+    );
+    assert_eq!(caps["limits"]["stringLengthMin"], 50);
+    assert_eq!(caps["limits"]["stringLengthMax"], 50);
+    assert!(
+        caps["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["default"] == json!({"kind":"string","length":50,"fixed":false}))
+    );
+    let cases = [
+        (json!({"kind":"boolean"}), "<v8:Type>xs:boolean</v8:Type>"),
+        (
+            json!({"kind":"string","length":50,"fixed":false}),
+            "<v8:Length>50</v8:Length>",
+        ),
+        (
+            json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}),
+            "<v8:AllowedSign>Any</v8:AllowedSign>",
+        ),
+        (
+            json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":true}),
+            "<v8:AllowedSign>Nonnegative</v8:AllowedSign>",
+        ),
+        (
+            json!({"kind":"date","fractions":"date"}),
+            "<v8:DateFractions>Date</v8:DateFractions>",
+        ),
+        (
+            json!({"kind":"date","fractions":"dateTime"}),
+            "<v8:DateFractions>DateTime</v8:DateFractions>",
+        ),
+        (
+            json!({"kind":"date","fractions":"time"}),
+            "<v8:DateFractions>Time</v8:DateFractions>",
+        ),
+    ];
+    for (ty, marker) in cases {
+        fs::write(&owner, &before).unwrap();
+        let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"DailyPrimitive","types":[ty]}});
+        let plan = json_output(&root, "en", &preview, Some(&input), true);
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        for required in [
+            marker,
+            "<FillChecking>DontCheck</FillChecking>",
+            "<Indexing>DontIndex</Indexing>",
+        ] {
+            assert!(fragment.contains(required), "{fragment}");
+        }
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+    }
+    fs::write(&owner, &before).unwrap();
+    for ty in [
+        json!({"kind":"string","length":49,"fixed":false}),
+        json!({"kind":"string","length":51,"fixed":false}),
+        json!({"kind":"string","length":50,"fixed":true}),
+        json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}),
+        json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}),
+        json!({"kind":"number","digits":15,"fractionDigits":1,"nonNegative":false}),
+        json!({"kind":"uuid"}),
+        json!({"kind":"valueStorage"}),
+    ] {
+        let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"BadDailyPrimitive","types":[ty]}});
+        json_output(&root, "en", &preview, Some(&input), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
 }
