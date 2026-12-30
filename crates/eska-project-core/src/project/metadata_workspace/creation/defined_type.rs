@@ -124,6 +124,8 @@ pub(super) enum DefinedTypeProfile {
 pub(super) enum DirectRegisterTypes222 {
     ReferenceOnly,
     BooleanDate,
+    ScalarDimension,
+    ScalarAttribute,
     Resource {
         default_string_length: u32,
         legacy_day_named: bool,
@@ -164,7 +166,10 @@ impl DefinedTypeProfile {
             Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
             Self::IndependentRegisterDirectField222(_)
             | Self::RegisterDirect222(
-                DirectRegisterTypes222::BooleanDate | DirectRegisterTypes222::Resource { .. },
+                DirectRegisterTypes222::BooleanDate
+                | DirectRegisterTypes222::ScalarDimension
+                | DirectRegisterTypes222::ScalarAttribute
+                | DirectRegisterTypes222::Resource { .. },
             ) => &[
                 DateFractions::Date,
                 DateFractions::DateTime,
@@ -240,7 +245,10 @@ impl DefinedTypeProfile {
             self,
             Self::IndependentRegisterDirectField222(_)
                 | Self::RegisterDirect222(
-                    DirectRegisterTypes222::BooleanDate | DirectRegisterTypes222::Resource { .. }
+                    DirectRegisterTypes222::BooleanDate
+                        | DirectRegisterTypes222::ScalarDimension
+                        | DirectRegisterTypes222::ScalarAttribute
+                        | DirectRegisterTypes222::Resource { .. }
                 )
         ) {
             return match value {
@@ -336,7 +344,8 @@ impl DefinedTypeProfile {
             capabilities.limits.string_length_min = min;
             capabilities.limits.string_length_max = max;
             let default_length = match self {
-                Self::IndependentRegisterDirectField222(CreationKind::Dimension) => Some(50),
+                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
+                | Self::RegisterDirect222(DirectRegisterTypes222::ScalarDimension) => Some(50),
                 Self::RegisterDirect222(DirectRegisterTypes222::Resource {
                     default_string_length: length,
                     ..
@@ -374,26 +383,39 @@ impl DefinedTypeProfile {
             Self::IndependentRegisterDirectField222(
                 CreationKind::Dimension | CreationKind::Attribute,
             )
-            | Self::RegisterDirect222(DirectRegisterTypes222::Resource { .. }) => Some((1, 38)),
+            | Self::RegisterDirect222(
+                DirectRegisterTypes222::ScalarDimension
+                | DirectRegisterTypes222::ScalarAttribute
+                | DirectRegisterTypes222::Resource { .. },
+            ) => Some((1, 38)),
             _ => None,
         }
     }
 
     const fn direct_222_string_range(self, fixed: bool) -> Option<(u32, u32)> {
         match (self, fixed) {
-            (Self::IndependentRegisterDirectField222(CreationKind::Dimension), false) => {
-                Some((DIRECT_DIMENSION_STRING_MIN, DIRECT_DIMENSION_STRING_MAX))
-            }
+            (
+                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
+                | Self::RegisterDirect222(DirectRegisterTypes222::ScalarDimension),
+                false,
+            ) => Some((DIRECT_DIMENSION_STRING_MIN, DIRECT_DIMENSION_STRING_MAX)),
             (
                 Self::IndependentRegisterDirectField222(CreationKind::Attribute)
-                | Self::RegisterDirect222(DirectRegisterTypes222::Resource { .. }),
+                | Self::RegisterDirect222(
+                    DirectRegisterTypes222::ScalarAttribute
+                    | DirectRegisterTypes222::Resource { .. },
+                ),
                 false,
             ) => Some((0, 1024)),
             (
                 Self::IndependentRegisterDirectField222(
                     CreationKind::Dimension | CreationKind::Attribute,
                 )
-                | Self::RegisterDirect222(DirectRegisterTypes222::Resource { .. }),
+                | Self::RegisterDirect222(
+                    DirectRegisterTypes222::ScalarDimension
+                    | DirectRegisterTypes222::ScalarAttribute
+                    | DirectRegisterTypes222::Resource { .. },
+                ),
                 true,
             ) => Some((1, 100)),
             _ => None,

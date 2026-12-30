@@ -167,6 +167,7 @@ impl Xml<'_, '_> {
 pub(super) struct Defaults {
     pub fill_check: bool,
     pub indexing: bool,
+    pub nil_fill_value: bool,
 }
 
 pub(super) fn declaration(
@@ -180,7 +181,7 @@ pub(super) fn declaration(
 ) -> Result<String, CreationError> {
     let mut names = Names::new(namespace_context, prepared);
     let accumulation = owner.has_tag_name((MD, "AccumulationRegister"));
-    let xsi = accumulation.then(|| {
+    let xsi = (accumulation || defaults.nil_fill_value).then(|| {
         bind(
             namespace_context,
             "http://www.w3.org/2001/XMLSchema-instance",
@@ -217,11 +218,21 @@ pub(super) fn declaration(
     if prepared.request.kind != CreationKind::TablePart {
         value_types(&mut xml, &names, prepared, type_keys)?;
     }
+    if defaults.nil_fill_value
+        && let Some(xsi) = &xsi
+    {
+        xml.line(&format!(r#"<{}FillValue {xsi}nil="true"/>"#, names.md));
+    }
     if defaults.fill_check {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
-    if let Some(xsi) = xsi {
-        accumulation_field(&mut xml, &names.md, &xsi, prepared.request.kind)?;
+    if accumulation {
+        accumulation_field(
+            &mut xml,
+            &names.md,
+            xsi.as_deref().ok_or(EditError::InvalidXml)?,
+            prepared.request.kind,
+        )?;
     } else if prepared.request.kind == CreationKind::Dimension {
         for (name, value) in [
             ("Master", "false"),

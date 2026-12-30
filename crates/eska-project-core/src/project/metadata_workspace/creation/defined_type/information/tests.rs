@@ -115,7 +115,10 @@ fn native_calendar_attribute_profile(
     values: [bool; 3],
 ) -> Option<DefinedTypeProfile> {
     let types = match (mode, period, values) {
-        ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition", [false, false, false]) => {
+        ("RecorderSubordinate", "Nonperiodical", [false, false, false]) => {
+            DirectRegisterTypes222::ScalarAttribute
+        }
+        ("RecorderSubordinate", "RecorderPosition", [false, false, false]) => {
             DirectRegisterTypes222::BooleanDate
         }
         ("Independent", "Day" | "Second", [_, false, false])
@@ -417,8 +420,16 @@ fn register_222_direct_reference_profile_is_exact() {
                                     legacy_day_named: mode == "RecorderSubordinate"
                                         && period == "Day",
                                 },
+                                CreationKind::Dimension
+                                    if mode == "RecorderSubordinate"
+                                        && period == "Nonperiodical" =>
+                                    DirectRegisterTypes222::ScalarDimension,
+                                CreationKind::Attribute
+                                    if mode == "RecorderSubordinate"
+                                        && period == "Nonperiodical" =>
+                                    DirectRegisterTypes222::ScalarAttribute,
                                 _ if mode == "RecorderSubordinate"
-                                    && matches!(period, "Nonperiodical" | "RecorderPosition") =>
+                                    && period == "RecorderPosition" =>
                                     DirectRegisterTypes222::BooleanDate,
                                 _ => DirectRegisterTypes222::ReferenceOnly,
                             })),
@@ -428,8 +439,8 @@ fn register_222_direct_reference_profile_is_exact() {
                         assert_native_calendar_choices(
                             profile.unwrap(),
                             kind,
-                            mode == "RecorderSubordinate"
-                                && matches!(period, "Nonperiodical" | "RecorderPosition"),
+                            mode == "RecorderSubordinate" && period == "RecorderPosition",
+                            mode == "RecorderSubordinate" && period == "Nonperiodical",
                             mode == "RecorderSubordinate"
                                 && period == "Day"
                                 && kind == CreationKind::Resource,
@@ -445,6 +456,7 @@ fn assert_native_calendar_choices(
     profile: DefinedTypeProfile,
     kind: CreationKind,
     bool_date_fields: bool,
+    scalar_fields: bool,
     keep_day_named: bool,
 ) {
     assert_eq!(
@@ -462,7 +474,7 @@ fn assert_native_calendar_choices(
     let resource = kind == CreationKind::Resource;
     assert_eq!(
         profile.supports_register_primitive(&CreateType::Boolean {}),
-        resource || bool_date_fields
+        resource || bool_date_fields || scalar_fields
     );
     for fractions in [
         DateFractions::Date,
@@ -471,7 +483,7 @@ fn assert_native_calendar_choices(
     ] {
         assert_eq!(
             profile.supports_register_primitive(&CreateType::Date { fractions }),
-            resource || bool_date_fields
+            resource || bool_date_fields || scalar_fields
         );
     }
     for (length, fixed) in [
@@ -485,6 +497,8 @@ fn assert_native_calendar_choices(
         (50, true),
         (0, false),
         (1, false),
+        (255, false),
+        (256, false),
         (1024, false),
         (1025, false),
         (0, true),
@@ -494,9 +508,11 @@ fn assert_native_calendar_choices(
     ] {
         assert_eq!(
             profile.supports_register_primitive(&CreateType::String { length, fixed }),
-            resource
+            (resource || scalar_fields)
                 && if fixed {
                     (1..=100).contains(&length)
+                } else if kind == CreationKind::Dimension {
+                    (1..=255).contains(&length)
                 } else {
                     length <= 1024
                 }
@@ -525,7 +541,7 @@ fn assert_native_calendar_choices(
                 scale,
                 nonnegative
             ))),
-            resource && (1..=38).contains(&digits) && scale <= digits
+            (resource || scalar_fields) && (1..=38).contains(&digits) && scale <= digits
         );
     }
     assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));

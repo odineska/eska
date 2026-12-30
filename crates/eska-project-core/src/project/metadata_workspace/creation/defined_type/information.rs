@@ -148,9 +148,19 @@ impl<'a> RegisterOwner<'a> {
                         legacy_day_named: self.mode == "RecorderSubordinate"
                             && self.period == "Day",
                     },
+                    CreationKind::Dimension
+                        if self.mode == "RecorderSubordinate" && self.period == "Nonperiodical" =>
+                    {
+                        DirectRegisterTypes222::ScalarDimension
+                    }
+                    CreationKind::Attribute
+                        if self.mode == "RecorderSubordinate" && self.period == "Nonperiodical" =>
+                    {
+                        DirectRegisterTypes222::ScalarAttribute
+                    }
                     CreationKind::Dimension | CreationKind::Attribute
                         if self.mode == "RecorderSubordinate"
-                            && matches!(self.period, "Nonperiodical" | "RecorderPosition") =>
+                            && self.period == "RecorderPosition" =>
                     {
                         DirectRegisterTypes222::BooleanDate
                     }

@@ -10468,11 +10468,9 @@ fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_p
                 .as_array()
                 .unwrap()
                 .len(),
-            if kind == "resource" {
+            if kind == "resource" || (mode == "RecorderSubordinate" && period == "Nonperiodical") {
                 4
-            } else if mode == "RecorderSubordinate"
-                && matches!(period, "Nonperiodical" | "RecorderPosition")
-            {
+            } else if mode == "RecorderSubordinate" && period == "RecorderPosition" {
                 2
             } else {
                 0
@@ -10896,16 +10894,35 @@ fn xml_222_recorder_nonperiodical_resources_offer_only_exact_native_primitives()
 }
 
 #[test]
-fn xml_222_recorder_nonperiodical_boolean_date_keys_and_attributes() {
-    native_register_boolean_date_keys_and_attributes("Nonperiodical");
+fn xml_222_recorder_nonperiodical_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Nonperiodical");
 }
 
 #[test]
 fn xml_222_recorder_position_boolean_date_keys_and_attributes() {
-    native_register_boolean_date_keys_and_attributes("RecorderPosition");
+    native_register_scalar_keys_and_attributes("RecorderPosition");
 }
 
-fn native_register_boolean_date_keys_and_attributes(period: &str) {
+fn assert_register_scalar_ranges(caps: &Value, kind: &str) {
+    let (min, max) = if kind == "dimension" {
+        (1, 255)
+    } else {
+        (0, 1024)
+    };
+    assert_eq!(caps["limits"]["stringLengthMin"], min);
+    assert_eq!(caps["limits"]["stringLengthMax"], max);
+    assert_eq!(caps["limits"]["stringFixedLengthMin"], 1);
+    assert_eq!(caps["limits"]["stringFixedLengthMax"], 100);
+    assert_eq!(caps["limits"]["numberDigitsMin"], 1);
+    assert_eq!(caps["limits"]["numberDigitsMax"], 38);
+    let defaults = caps["primitiveTypes"].as_array().unwrap();
+    assert!(defaults.iter().any(|choice| choice["default"]
+        == json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":true})));
+    assert!(defaults.iter().any(|choice| choice["default"]
+        == json!({"kind":"string","length":if kind=="dimension"{50}else{0},"fixed":false})));
+}
+
+fn native_register_scalar_keys_and_attributes(period: &str) {
     let (root, owner, _) = native_register_fixture_222("RecorderSubordinate", period, false);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
@@ -10934,7 +10951,11 @@ fn native_register_boolean_date_keys_and_attributes(period: &str) {
             true,
         );
         let caps = &schema["result"]["capabilities"];
-        assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 2);
+        let ranged = period == "Nonperiodical";
+        assert_eq!(
+            caps["primitiveTypes"].as_array().unwrap().len(),
+            if ranged { 4 } else { 2 }
+        );
         let fractions: Vec<_> = caps["dateFractions"]
             .as_array()
             .unwrap()
@@ -10942,10 +10963,33 @@ fn native_register_boolean_date_keys_and_attributes(period: &str) {
             .map(|choice| choice["value"].as_str().unwrap())
             .collect();
         assert_eq!(fractions, ["date", "dateTime", "time"]);
-        let cases = calendar_resource_cases(50, "<v8:Length>50</v8:Length>");
+        let mut cases = calendar_resource_cases(50, "<v8:Length>50</v8:Length>");
+        cases.extend([
+            (
+                json!({"kind":"string","length":255,"fixed":false}),
+                "<v8:Length>255</v8:Length>",
+            ),
+            (
+                json!({"kind":"string","length":256,"fixed":false}),
+                "<v8:Length>256</v8:Length>",
+            ),
+        ]);
+        if ranged {
+            assert_register_scalar_ranges(caps, kind);
+        }
         for (ty, marker) in cases {
             fs::write(&owner, &before).unwrap();
-            let admitted = matches!(ty["kind"].as_str(), Some("boolean" | "date"));
+            let admitted = match ty["kind"].as_str() {
+                Some("boolean" | "date") => true,
+                Some("number") => ranged,
+                Some("string") => {
+                    ranged
+                        && (kind != "dimension"
+                            || ty["fixed"] == true
+                            || (1..=255).contains(&ty["length"].as_u64().unwrap()))
+                }
+                _ => false,
+            };
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"NativePrimitive","types":[ty]}});
             let plan = json_output(&root, "en", &preview, Some(&input), admitted);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -10956,16 +11000,18 @@ fn native_register_boolean_date_keys_and_attributes(period: &str) {
                 assert!(fragment.contains(marker));
                 assert!(fragment.contains("<FillChecking>DontCheck</FillChecking>"));
                 assert!(fragment.contains("<Indexing>DontIndex</Indexing>"));
+                assert_eq!(
+                    fragment.contains(r#"<FillValue xsi:nil="true"/>"#),
+                    ranged && ty["kind"] == "string"
+                );
                 json_output(&root, "en", &apply, Some(&plan), true);
                 assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
             }
         }
         fs::write(&owner, &before).unwrap();
-        for ty in [
-            json!({"kind":"uuid"}),
-            json!({"kind":"valueStorage"}),
-            json!({"kind":"reference","object":"defined-type:Unknown"}),
-        ] {
+        let mut invalid = calendar_invalid_resource_types();
+        invalid.push(json!({"kind":"reference","object":"defined-type:Unknown"}));
+        for ty in invalid {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"BadPrimitive","types":[ty]}});
             json_output(&root, "en", &preview, Some(&input), false);
         }

@@ -5,7 +5,9 @@ mod render;
 use roxmltree::Node;
 use std::collections::BTreeSet;
 
-use super::{CreationError, CreationKind, CreationReference, PreparedCreate, schema::MD};
+use super::{
+    CreateType, CreationError, CreationKind, CreationReference, PreparedCreate, schema::MD,
+};
 use crate::project::{
     metadata_edit::{
         EditError, EditPlan, Replacement, escape_xml, snapshot, types::indentation,
@@ -88,6 +90,14 @@ pub fn plan(
         render::Defaults {
             fill_check: fill_check_default,
             indexing: indexing_default,
+            nil_fill_value: fill_check_default
+                && document.root_element().attribute("version") == Some("2.22")
+                && matches!(
+                    request.kind,
+                    CreationKind::Dimension | CreationKind::Attribute
+                )
+                && matches!(request.types.as_slice(), [CreateType::String { .. }])
+                && native_nonperiodical_recorder(node),
         },
     )?;
     let insertion = insert(
@@ -186,6 +196,33 @@ fn native_fill_check_default(
                 && kind == CreationKind::Attribute
                 && version == Some("2.20")
                 && types.native_fill_check))
+}
+
+// Native 2.22 string keys/attributes in this own recorder profile use
+// an undefined filling value. Omitting it makes 1C export a typed empty
+// string instead; do not alter previously verified profiles.
+fn native_nonperiodical_recorder(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((MD, "InformationRegister"))
+        && node
+            .children()
+            .find(|child| child.has_tag_name((MD, "Properties")))
+            .is_some_and(|properties| {
+                [
+                    ("WriteMode", "RecorderSubordinate"),
+                    ("InformationRegisterPeriodicity", "Nonperiodical"),
+                    ("MainFilterOnPeriod", "false"),
+                    ("EnableTotalsSliceFirst", "false"),
+                    ("EnableTotalsSliceLast", "false"),
+                ]
+                .iter()
+                .all(|(name, value)| {
+                    let mut matches = properties
+                        .children()
+                        .filter(|child| child.has_tag_name((MD, *name)));
+                    matches.next().and_then(|child| child.text()) == Some(*value)
+                        && matches.next().is_none()
+                })
+            })
 }
 
 fn tabular_owner_kind(node: Node<'_, '_>) -> Option<MetadataKind> {
