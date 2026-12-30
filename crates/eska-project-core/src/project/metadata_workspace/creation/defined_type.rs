@@ -115,6 +115,7 @@ pub(super) enum DefinedTypeProfile {
     IndependentRegisterDirectField222(CreationKind),
     IndependentRegisterResource222(bool), // true: own profile with all three flags Off
     DayRecorderResource222,
+    DayIndependentDirect222,
 }
 
 // Exact constrains the declared maximum length. Values remain variable-length.
@@ -389,6 +390,7 @@ impl DefinedTypeProfile {
                 })
                 | Self::DirectIndependentPeriodicResource220
                 | Self::DirectIndependentPeriodicDimension220
+                | Self::DayIndependentDirect222
         )
     }
 
@@ -499,7 +501,8 @@ impl DefinedTypeProfile {
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterDirectField222(_)
-            | Self::IndependentRegisterResource222(true) => &[
+            | Self::IndependentRegisterResource222(true)
+            | Self::DayIndependentDirect222 => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
@@ -554,7 +557,8 @@ impl DefinedTypeProfile {
             | Self::IndependentRegisterReference222
             | Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(_)
-            | Self::DayRecorderResource222 => "2.22",
+            | Self::DayRecorderResource222
+            | Self::DayIndependentDirect222 => "2.22",
         }
     }
 }
@@ -1107,6 +1111,7 @@ fn checked_target(
         || (matches!(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
+                | DefinedTypeProfile::DayIndependentDirect222
         ) && has_borrowed_identity(item))
     {
         return None;
@@ -1120,6 +1125,7 @@ fn checked_target(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
+                | DefinedTypeProfile::DayIndependentDirect222
         )
     {
         accumulation::enumeration(item, name)?;
@@ -1676,7 +1682,8 @@ fn reference_members<'a>(
         })
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
-        | DefinedTypeProfile::DayIndependentResource220(..) => None,
+        | DefinedTypeProfile::DayIndependentResource220(..)
+        | DefinedTypeProfile::DayIndependentDirect222 => None,
         DefinedTypeProfile::SecondIndependentDimension220(main_filter, _) => {
             second_dimension_members(description, main_filter)
         }
@@ -2058,6 +2065,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::IndependentRegisterDirectField222(_)
         | DefinedTypeProfile::IndependentRegisterResource222(_)
         | DefinedTypeProfile::DayRecorderResource222
+        | DefinedTypeProfile::DayIndependentDirect222
         | DefinedTypeProfile::MonthIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentDimension220(..)
         | DefinedTypeProfile::SecondIndependentResource220(_)

@@ -126,6 +126,18 @@ impl<'a> RegisterOwner<'a> {
                 CreationKind::TablePart => None,
             },
             "2.22"
+                if matches!(
+                    kind,
+                    CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
+                ) && self.mode == "Independent"
+                    && self.period == "Day"
+                    && self.own_item
+                    && self.flags == [On, Off, Off]
+                    && matches(true) =>
+            {
+                Some(DefinedTypeProfile::DayIndependentDirect222)
+            }
+            "2.22"
                 if kind == CreationKind::Resource
                     && self.recorder_period() == Some(RecorderPeriod::Day) =>
             {

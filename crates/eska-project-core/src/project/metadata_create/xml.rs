@@ -131,6 +131,28 @@ fn native_fill_check_default(
     let direct_special = matches!(types.keys.as_slice(), [key]
         if key.namespace.as_deref() == Some(super::CORE)
             && matches!(key.name.as_str(), "UUID" | "ValueStorage"));
+    // The admitted independent Day resource uses the same native default.
+    // Avoid changing the compact XML of previously supported nonperiodical
+    // Catalog/Document resources.
+    let day_reference = kind == CreationKind::Resource
+        && types.indexing_reference.is_some()
+        && node
+            .children()
+            .find(|child| child.has_tag_name((MD, "Properties")))
+            .is_some_and(|properties| {
+                [
+                    ("WriteMode", "Independent"),
+                    ("InformationRegisterPeriodicity", "Day"),
+                ]
+                .into_iter()
+                .all(|(name, value)| {
+                    properties
+                        .children()
+                        .find(|child| child.has_tag_name((MD, name)))
+                        .and_then(|child| child.text())
+                        == Some(value)
+                })
+            });
     let direct_field_222 = owner == MetadataKind::InformationRegister
         && version == Some("2.22")
         && ((matches!(kind, CreationKind::Dimension | CreationKind::Attribute)
@@ -141,7 +163,8 @@ fn native_fill_check_default(
                 )
             }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS))
                 || direct_special))
-            || (kind == CreationKind::Resource && (direct_enum || direct_special)));
+            || (kind == CreationKind::Resource && (direct_enum || direct_special))
+            || day_reference);
     own_configuration
         && (direct_field_222
             || ((matches!(

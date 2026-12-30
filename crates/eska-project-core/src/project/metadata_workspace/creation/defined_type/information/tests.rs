@@ -101,10 +101,13 @@ fn periodic_attribute_profiles_have_only_the_reviewed_targets_and_dates() {
                     (mode, period, values) == (independent, "Second", off),
                     "{xml}"
                 );
+                let profile_222 = owner.profile("2.22", CreationKind::Attribute, |_| true);
                 assert!(
-                    owner
-                        .profile("2.22", CreationKind::Attribute, |_| true)
-                        .is_none()
+                    if (mode, period, values) == (independent, "Day", [true, false, false]) {
+                        profile_222 == Some(DefinedTypeProfile::DayIndependentDirect222)
+                    } else {
+                        profile_222.is_none()
+                    }
                 );
             }
         }
@@ -348,5 +351,55 @@ fn independent_222_direct_primitives_match_native_boundaries() {
             profile.supports_register_primitive(&CreateType::ValueStorage {}),
             kind == CreationKind::Attribute
         );
+    }
+}
+
+#[test]
+fn day_independent_222_direct_reference_profile_is_exact() {
+    use DefinedTypeProfile as Profile;
+    for (mode, period) in [
+        ("Independent", "Day"),
+        ("Independent", "Month"),
+        ("Independent", "Second"),
+        ("RecorderSubordinate", "Day"),
+    ] {
+        for flags in 0..8 {
+            let xml = descriptor(
+                mode,
+                period,
+                [flags & 4 != 0, flags & 2 != 0, flags & 1 != 0],
+            );
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+            for own in [false, true] {
+                for kind in [
+                    CreationKind::Dimension,
+                    CreationKind::Attribute,
+                    CreationKind::Resource,
+                ] {
+                    let profile = owner.profile("2.22", kind, |required| !required || own);
+                    let supported = own && mode == "Independent" && period == "Day" && flags == 4;
+                    assert_eq!(profile == Some(Profile::DayIndependentDirect222), supported);
+                    if supported {
+                        let profile = profile.unwrap();
+                        assert_eq!(
+                            profile.direct_reference_kinds(),
+                            &[
+                                MetadataKind::Catalog,
+                                MetadataKind::Document,
+                                MetadataKind::Enum
+                            ]
+                        );
+                        assert!(!profile.has_named_types());
+                        assert!(!profile.supports_register_primitive(&CreateType::Boolean {}));
+                        assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));
+                        assert_eq!(
+                            profile.same_family_reference_limit(MetadataKind::Catalog),
+                            None
+                        );
+                    }
+                }
+            }
+        }
     }
 }
