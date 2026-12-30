@@ -152,3 +152,5 @@ platform-type-set-Recalculation = Any recalculation
 platform-type-set-Constant = Any constant
 platform-type-set-DocumentJournal = Any document journal
 platform-type-set-BusinessProcessRoutePointRef = Business process route point reference
+
+platform-presentation-web-service-procedure = Procedure name · Web service module

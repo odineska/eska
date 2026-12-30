@@ -152,3 +152,5 @@ platform-type-set-Recalculation = Любой перерасчет
 platform-type-set-Constant = Любая константа
 platform-type-set-DocumentJournal = Любой журнал документов
 platform-type-set-BusinessProcessRoutePointRef = Ссылка на точку маршрута бизнес-процесса
+
+platform-presentation-web-service-procedure = Имя процедуры · модуль веб-сервиса

@@ -102,6 +102,9 @@ impl Presenter<'_> {
         if self.owner == MetadataKind::AddressingAttribute {
             self.annotate_addressing_dimension(id, fields, values);
         }
+        if self.owner == MetadataKind::Operation {
+            self.annotate_web_service_operation(id, fields, values);
+        }
         if self.owner == MetadataKind::WebService {
             self.annotate_web_service_packages(id, fields, values);
         }
@@ -132,6 +135,32 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_web_service_operation(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let labels = self.labels;
+        self.project
+            .web_service_operation_module(id, fields, |method, member| {
+                let Some(value) = member.index.and_then(|index| values.get_mut(index)) else {
+                    return;
+                };
+                let Some(mut result) = member_reference(
+                    &member,
+                    labels.caption("platform-presentation-web-service-procedure"),
+                ) else {
+                    return;
+                };
+                result["kind"] = json!("module-reference");
+                result["moduleRole"] = json!("module");
+                result["detail"] = result["caption"].clone();
+                result["caption"] = json!({"ru-RU":method,"en-US":method});
+                value["presentation"] = result;
+            });
     }
 
     fn annotate_web_service_packages(

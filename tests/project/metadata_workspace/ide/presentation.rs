@@ -42,6 +42,7 @@ mod standard_field_links;
 mod subsystem_content;
 mod task_addressing;
 mod type_link_navigation;
+mod web_service_operation;
 mod web_service_packages;
 
 fn inspect(dir: &TestDir, id: &str, locale: &str, tool: bool) -> Value {
