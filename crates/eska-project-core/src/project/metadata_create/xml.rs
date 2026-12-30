@@ -15,7 +15,7 @@ use crate::project::{
         types::{CFG, indentation},
         xml_replacements,
     },
-    metadata_model::{MetadataKind, ObjectId},
+    metadata_model::{MetadataKind, ObjectId, PropertyKey},
     metadata_parser::{self, PropertiesMode},
     metadata_rename::{is_owner_field, same_name, validate_name, validate_standard_child_name},
 };
@@ -204,7 +204,7 @@ fn render_defaults(
         && ((matches!(version, Some("2.20" | "2.22"))
             && native_position_number_profile(node, request, types))
             || (version == Some("2.20")
-                && native_catalog_enum_resource_profile(node, request, types)));
+                && native_recorder_reference_resource_profile_220(node, request, types)));
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
         && (native_document_dimension_profile_220(node, request, types)
@@ -388,6 +388,15 @@ fn native_large_enum_resource_profile_220(
         })
 }
 
+fn native_recorder_reference_resource_profile_220(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    native_catalog_enum_resource_profile(node, request, types)
+        || native_position_account_resource_profile(node, request, types)
+}
+
 fn native_catalog_enum_resource_profile(
     node: Node<'_, '_>,
     request: &CreateRequest,
@@ -418,6 +427,38 @@ fn native_catalog_enum_resource_profile(
                 (
                     Some("RecorderSubordinate"),
                     Some("Nonperiodical" | "RecorderPosition"),
+                    Some("false")
+                )
+            )
+        })
+}
+
+fn native_position_account_resource_profile(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    if request.kind != CreationKind::Resource {
+        return false;
+    }
+    let chart = |key: &PropertyKey| {
+        key.namespace.as_deref() == Some(CFG) && key.name.starts_with("ChartOfAccountsRef.")
+    };
+    let catalog = |key: &PropertyKey| {
+        key.namespace.as_deref() == Some(CFG) && key.name.starts_with("CatalogRef.")
+    };
+    let admitted = match types.keys.as_slice() {
+        [key] => chart(key),
+        [first, second] => (catalog(first) && chart(second)) || (chart(first) && catalog(second)),
+        _ => false,
+    };
+    admitted
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (
+                    Some("RecorderSubordinate"),
+                    Some("RecorderPosition"),
                     Some("false")
                 )
             )

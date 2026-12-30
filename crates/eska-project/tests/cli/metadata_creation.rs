@@ -12771,6 +12771,184 @@ fn reject_recorder_chart_owner_profiles(
 }
 
 #[test]
+fn xml_220_recorder_position_account_resources_exact_shapes() {
+    let root = fixture();
+    declare_reference_members(&root, 4);
+    declare_enum(&root);
+    declare_exchange_account_types(&root);
+    let chart = native_chart_ref_fixture(
+        root.0.join("src/ChartsOfAccounts/Accounts.xml"),
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    let chart_xml = chart.xml.replace("2.22", "2.20");
+    fs::write(&chart.target, &chart_xml).unwrap();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "RecorderSubordinate",
+        "RecorderPosition",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let query = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "resource",
+    ];
+    let schema = json_output(&root, "en", &query, None, true);
+    let groups = schema["result"]["capabilities"]["mixedReferenceCombinations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["kinds"], json!(["Catalog", "Enum"]));
+    assert_eq!(groups[0]["maxMembers"], 3);
+    assert_eq!(
+        groups[1],
+        json!({"kinds":["Catalog","ChartOfAccounts"],"minMembers":2,"maxMembers":2,"caption":{"ru-RU":"Справочники и планы счетов","en-US":"Catalogs and charts of accounts"}})
+    );
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    let chart_type = reference(chart.id);
+    let catalog = reference("catalog:Goods");
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"ChartResource","types":[]}});
+    for types in [
+        json!([chart_type]),
+        json!([catalog, chart_type]),
+        json!([chart_type, catalog]),
+    ] {
+        req["request"]["types"] = types;
+        let plan = json_output(&root, "en", &preview, Some(&req), true);
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert!(
+            fragment.contains("<v8:Type>cfg:ChartOfAccountsRef.Accounts</v8:Type>")
+                && fragment.contains("<FillValue xsi:nil=\"true\"/>")
+                && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                && fragment.contains("<Indexing>DontIndex</Indexing>")
+                && !fragment.contains("TypeSet")
+        );
+        assert_eq!(
+            plan["result"]["prepared"]["referenceSnapshots"]
+                .as_object()
+                .unwrap()
+                .len(),
+            req["request"]["types"].as_array().unwrap().len()
+        );
+        for changed in [
+            format!("{chart_xml}<!-- stale -->"),
+            chart_xml.replace("category=\"Ref\"", "category=\"Object\""),
+            chart_xml.replace(
+                "</ChartOfAccounts>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></ChartOfAccounts>",
+            ),
+        ] {
+            fs::write(&chart.target, &changed).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            if !changed.ends_with("<!-- stale -->") {
+                json_output(&root, "en", &preview, Some(&req), false);
+            }
+        }
+        fs::write(&chart.target, &chart_xml).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        fs::write(&owner, &before).unwrap();
+    }
+    reject_recorder_position_account_resource_shapes(&root, &owner, &before, &req, chart.id);
+}
+
+fn reject_recorder_position_account_resource_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    chart_id: &str,
+) {
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    let chart = reference(chart_id);
+    let catalog = reference("catalog:Goods");
+    let enumeration = reference("enum:Status");
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let mut req = request.clone();
+    for types in [
+        json!([catalog, chart, reference("catalog:Member00")]),
+        json!([chart, enumeration]),
+        json!([catalog, chart, enumeration]),
+        json!([chart, chart]),
+        json!([chart, reference("document:Sale")]),
+        json!([chart,{"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}]),
+    ] {
+        req["request"]["types"] = types;
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!([chart]);
+    for changed in [
+        before.replace(">RecorderPosition<", ">Nonperiodical<"),
+        before.replace(">RecorderPosition<", ">Day<"),
+        before.replace(">RecorderPosition<", ">Month<"),
+        before.replace(">RecorderPosition<", ">Second<"),
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "resource",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["object"] != chart_id)
+        );
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+}
+
+#[test]
 fn xml_220_recorder_catalog_enum_resources_exact_shapes() {
     let root = fixture();
     declare_reference_members(&root, 4);
@@ -12803,7 +12981,10 @@ fn xml_220_recorder_catalog_enum_resources_exact_shapes() {
         let groups = schema["result"]["capabilities"]["mixedReferenceCombinations"]
             .as_array()
             .unwrap();
-        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups.len(),
+            if period == "RecorderPosition" { 2 } else { 1 }
+        );
         assert_eq!(groups[0]["kinds"], json!(["Catalog", "Enum"]));
         assert_eq!(groups[0]["maxMembers"], 3);
         assert_eq!(

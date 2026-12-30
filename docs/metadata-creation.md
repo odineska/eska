@@ -120,6 +120,12 @@ XML 2.22 `capabilities.referenceStringCombination` разрешает в пла�
 длина отвергаются. Другие владельцы сохраняют свои правила.
 [Нативная проверка](metadata-coverage.md#прямая-ссылка-и-ограниченная-строка-xml-222).
 
+Для [ресурса «Справочники и планы счетов» RecorderPosition XML 2.20](metadata-coverage.md#ресурс-справочники-и-планы-счетов-recorderposition-xml-220)
+допустимы одиночный ChartOfAccountsRef или ровно две прямые ссылки:
+CatalogRef и ChartOfAccountsRef. В мастере используйте соответствующую
+группу, не объединяйте её со старой группой Catalog+Enum.
+Все цели и их снимки проверяются при предпросмотре и применении.
+
 Для [составного ресурса «Справочники и перечисления» XML 2.20](metadata-coverage.md#составной-ресурс-справочники-и-перечисления-xml-220)
 в проверенных Nonperiodical/RecorderPosition профилях используйте
 mixedReferenceCombinations из схемы: 2–3 разных прямых ссылочных

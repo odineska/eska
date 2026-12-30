@@ -3862,6 +3862,14 @@ minor до 134 включительно само присутствие `allKind
 фактической схемы владельца. CLI использует текущую схему;
 Tools только предлагает типы, не открывая запись.
 
+В [профиле ресурса RecorderPosition XML 2.20](metadata-coverage.md#ресурс-справочники-и-планы-счетов-recorderposition-xml-220)
+поддержан также отдельный элемент массива mixedReferenceCombinations:
+kinds:[Catalog,ChartOfAccounts], minMembers:2, maxMembers:2.
+Существующий элемент Catalog+Enum сохраняется. Старый API 1.138
+скрывает группы и отклоняет смешанный запрос при preview/apply,
+а однотипный ChartOfAccountsRef доступен согласно схеме.
+Формат протокола не изменяется; проверяются снимки обеих целей.
+
 Для [отдельно проверенного ресурса XML 2.20](metadata-coverage.md#составной-ресурс-справочники-и-перечисления-xml-220)
 в Nonperiodical/RecorderPosition с регистратором используется тот же
 контракт mixedReferenceCombinations, но kinds:[Catalog,Enum],

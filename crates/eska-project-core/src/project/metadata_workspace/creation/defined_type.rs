@@ -529,18 +529,18 @@ impl DefinedTypeProfile {
         }
     }
 
-    const fn mixed_reference_limits(self) -> Option<([MetadataKind; 2], usize)> {
+    const fn mixed_reference_limits(self) -> &'static [([MetadataKind; 2], usize)] {
+        use MetadataKind::{Catalog, ChartOfAccounts, Document, Enum};
         match self {
             Self::IndependentRegisterDirectField222(_)
-            | Self::IndependentRegisterResource222(true) => {
-                Some(([MetadataKind::Catalog, MetadataKind::Document], 5))
+            | Self::IndependentRegisterResource222(true) => &[([Catalog, Document], 5)],
+            Self::RecorderResource220(RecorderPeriod::Nonperiodical, true, true) => {
+                &[([Catalog, Enum], 3)]
             }
-            Self::RecorderResource220(
-                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
-                true,
-                true,
-            ) => Some(([MetadataKind::Catalog, MetadataKind::Enum], 3)),
-            _ => None,
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => {
+                &[([Catalog, Enum], 3), ([Catalog, ChartOfAccounts], 2)]
+            }
+            _ => &[],
         }
     }
 
@@ -591,31 +591,35 @@ impl DefinedTypeProfile {
         if count == 1 {
             return true;
         }
-        let mut homogeneous = true;
-        let mixed = self.mixed_reference_limits();
-        let mut valid_mixed = mixed.is_some();
-        let mut included = [false; 2];
-        for kind in std::iter::once(Some(first)).chain(kinds) {
+        // Track at most two distinct families in one pass. Both homogeneous
+        // and mixed checks are bounded by the same native profile limits.
+        let mut second = None;
+        for kind in kinds {
             let Some(kind) = kind else {
                 return false;
             };
-            homogeneous &= kind == first;
-            if let Some((families, _)) = mixed {
-                if let Some(index) = families.iter().position(|family| *family == kind) {
-                    included[index] = true;
-                } else {
-                    valid_mixed = false;
+            if kind != first {
+                match second {
+                    None => second = Some(kind),
+                    Some(other) if other == kind => (),
+                    Some(_) => return false,
                 }
             }
         }
-        if homogeneous {
-            self.same_family_reference_limit(first)
-                .is_some_and(|limit| count <= limit)
-        } else {
-            valid_mixed
-                && included.into_iter().all(|present| present)
-                && mixed.is_some_and(|(_, limit)| count <= limit)
-        }
+        second.map_or_else(
+            || {
+                self.same_family_reference_limit(first)
+                    .is_some_and(|limit| count <= limit)
+            },
+            |second| {
+                self.mixed_reference_limits()
+                    .iter()
+                    .any(|(families, limit)| {
+                        count <= *limit
+                            && (families == &[first, second] || families == &[second, first])
+                    })
+            },
+        )
     }
 
     const fn supports_special_primitive(self, value: &CreateType) -> bool {
@@ -675,15 +679,17 @@ impl DefinedTypeProfile {
             .collect();
         capabilities.reference_string_combination = self.reference_string_combination();
         capabilities.reference_number_combination = self.reference_number_combination();
-        if let Some((kinds, max_members)) = self.mixed_reference_limits() {
-            capabilities
-                .mixed_reference_combinations
-                .push(MixedReferenceCombination {
-                    kinds,
-                    min_members: 2,
-                    max_members,
-                });
-        }
+        capabilities
+            .mixed_reference_combinations
+            .extend(
+                self.mixed_reference_limits()
+                    .iter()
+                    .map(|&(kinds, max_members)| MixedReferenceCombination {
+                        kinds,
+                        min_members: 2,
+                        max_members,
+                    }),
+            );
     }
 
     pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
@@ -725,6 +731,11 @@ impl DefinedTypeProfile {
             | Self::MonthIndependentDimension220(true)
             | Self::SecondIndependentDimension220(_, true)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+            ],
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(true) => &[
@@ -1486,6 +1497,7 @@ fn checked_target(
         profile,
         DefinedTypeProfile::IndependentRegisterDirectField222(_)
             | DefinedTypeProfile::IndependentRegisterResource222(true)
+            | DefinedTypeProfile::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
             | DefinedTypeProfile::RegisterDirect222(
                 DirectRegisterTypes222::ScalarDimension {
                     chart_of_accounts: true
