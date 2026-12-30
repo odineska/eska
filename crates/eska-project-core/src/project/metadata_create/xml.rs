@@ -224,7 +224,11 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
                         Some("RecorderSubordinate"),
                         Some("Nonperiodical" | "RecorderPosition"),
                         Some("false")
-                    ) | (Some("Independent"), Some("Second"), Some("true" | "false"))
+                    ) | (
+                        Some("Independent"),
+                        Some("Day" | "Second"),
+                        Some("true" | "false")
+                    )
                 ) && ["EnableTotalsSliceFirst", "EnableTotalsSliceLast"]
                     .iter()
                     .all(|name| property(*name) == Some("false"))

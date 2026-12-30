@@ -10470,7 +10470,7 @@ fn native_scalar_fields_222(
         && ((mode == "RecorderSubordinate"
             && !filter_on_period
             && matches!(period, "Nonperiodical" | "RecorderPosition"))
-            || (mode, period) == ("Independent", "Second"))
+            || matches!((mode, period), ("Independent", "Day" | "Second")))
 }
 
 fn native_register_references_with_total(
@@ -11014,6 +11014,16 @@ fn xml_222_independent_second_filter_off_scalar_keys_and_attributes() {
 #[test]
 fn xml_222_independent_second_filter_on_scalar_keys_and_attributes() {
     native_register_scalar_keys_and_attributes("Independent", "Second", true);
+}
+
+#[test]
+fn xml_222_independent_day_filter_off_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Day", false);
+}
+
+#[test]
+fn xml_222_independent_day_filter_on_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Day", true);
 }
 
 fn assert_register_scalar_ranges(caps: &Value, kind: &str) {

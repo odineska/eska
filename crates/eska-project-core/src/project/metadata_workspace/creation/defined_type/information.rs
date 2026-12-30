@@ -149,7 +149,7 @@ impl<'a> RegisterOwner<'a> {
                         "RecorderSubordinate",
                         "Nonperiodical" | "RecorderPosition",
                         [Off, Off, Off]
-                    ) | ("Independent", "Second", [On | Off, Off, Off])
+                    ) | ("Independent", "Day" | "Second", [On | Off, Off, Off])
                 );
                 let types = match kind {
                     CreationKind::Resource => DirectRegisterTypes222::Resource {
