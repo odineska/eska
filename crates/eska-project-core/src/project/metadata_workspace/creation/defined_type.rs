@@ -541,7 +541,9 @@ impl DefinedTypeProfile {
     const fn mixed_reference_limits(self) -> &'static [([MetadataKind; 2], usize)] {
         use MetadataKind::{Catalog, ChartOfAccounts, Document, Enum};
         match self {
-            Self::IndependentRegisterDirectField222(_)
+            Self::DirectRegisterDimension220(true)
+            | Self::DirectRegisterResource220(true)
+            | Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(true) => &[([Catalog, Document], 5)],
             Self::RecorderResource220(RecorderPeriod::Nonperiodical, true, true) => {
                 &[([Catalog, Enum], 3)]

@@ -142,20 +142,7 @@ fn render_defaults(
                         key.namespace.as_deref() == Some(CFG) && key.name.starts_with(family)
                     })
                 })
-            || (2..=5).contains(&types.keys.len())
-                && types.keys.iter().all(|key| {
-                    key.namespace.as_deref() == Some(CFG)
-                        && (key.name.starts_with("CatalogRef.")
-                            || key.name.starts_with("DocumentRef."))
-                })
-                && types
-                    .keys
-                    .iter()
-                    .any(|key| key.name.starts_with("CatalogRef."))
-                && types
-                    .keys
-                    .iter()
-                    .any(|key| key.name.starts_with("DocumentRef."))
+            || native_catalog_document_types(types)
             || types.keys.len() == 2
                 && types
                     .keys
@@ -207,8 +194,7 @@ fn render_defaults(
                 && native_recorder_reference_resource_profile_220(node, request, types)));
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
-        && (native_composite_dimension_profile_220(node, request, types)
-            || native_large_enum_resource_profile_220(node, request, types));
+        && native_independent_reference_defaults_220(node, request, types);
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
         || native_recorder_mixed_resource
@@ -324,6 +310,48 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
     })
 }
 
+// Both native XML versions share this exact bounded composition. A single
+// pass checks the two families and rejects other namespaces without allocation.
+fn native_catalog_document_types(types: &super::types::ValidatedTypes<'_>) -> bool {
+    if !(2..=5).contains(&types.keys.len()) {
+        return false;
+    }
+    let mut catalog = false;
+    let mut document = false;
+    for key in &types.keys {
+        if key.namespace.as_deref() != Some(CFG) {
+            return false;
+        }
+        if key.name.starts_with("CatalogRef.") {
+            catalog = true;
+        } else if key.name.starts_with("DocumentRef.") {
+            document = true;
+        } else {
+            return false;
+        }
+    }
+    catalog && document
+}
+
+fn native_independent_reference_defaults_220(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    (matches!(
+        request.kind,
+        CreationKind::Dimension | CreationKind::Resource
+    ) && native_catalog_document_types(types)
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (Some("Independent"), Some("Nonperiodical"), Some("false"))
+            )
+        }))
+        || native_composite_dimension_profile_220(node, request, types)
+        || native_large_enum_resource_profile_220(node, request, types)
+}
+
 fn native_composite_dimension_profile_220(
     node: Node<'_, '_>,
     request: &CreateRequest,
@@ -340,6 +368,9 @@ fn native_composite_dimension_profile_220(
     };
     let document = homogeneous("DocumentRef.");
     let catalog_pair = types.keys.len() > 1 && homogeneous("CatalogRef.");
+    if !document && !catalog_pair {
+        return false;
+    }
     native_register_defaults_profile(node, |profile| {
         ((document || catalog_pair)
             && types.keys.len() > 4
