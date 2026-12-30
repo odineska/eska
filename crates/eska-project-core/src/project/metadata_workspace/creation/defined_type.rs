@@ -93,7 +93,7 @@ pub(super) enum DefinedTypeProfile {
     AccumulationAttribute220,
     AccumulationPriorDateAttribute220,
     RegisterResource220,
-    DirectRegisterResource220,
+    DirectRegisterResource220(bool), // exact own larger EnumRef group
     RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, verified own mixed resources
     RecorderDimension220(RecorderPeriod, bool, bool), // direct references, native composite
     DirectRecorderDimension220,
@@ -200,7 +200,7 @@ impl DefinedTypeProfile {
         matches!(
             self,
             Self::RegisterResource220
-                | Self::DirectRegisterResource220
+                | Self::DirectRegisterResource220(_)
                 | Self::IndependentRegisterResource222(_)
                 | Self::DirectRegisterDimension220(_)
                 | Self::DirectRegisterAttribute220
@@ -475,6 +475,11 @@ impl DefinedTypeProfile {
     }
 
     const fn same_family_reference_limit(self, kind: MetadataKind) -> Option<usize> {
+        if matches!(self, Self::DirectRegisterResource220(true))
+            && matches!(kind, MetadataKind::Enum)
+        {
+            return Some(21);
+        }
         if matches!(
             self,
             Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
@@ -502,7 +507,7 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::DirectRegisterDimension220(_)
-                | Self::DirectRegisterResource220
+                | Self::DirectRegisterResource220(_)
                 | Self::DirectRegisterAttribute220
         ) && matches!(
             kind,
@@ -609,7 +614,7 @@ impl DefinedTypeProfile {
                 self,
                 Self::Attribute220
                     | Self::DirectRegisterDimension220(_)
-                    | Self::DirectRegisterResource220
+                    | Self::DirectRegisterResource220(_)
                     | Self::DirectRegisterAttribute220
                     | Self::IndependentRegisterDirectField222(
                         CreationKind::Dimension | CreationKind::Attribute
@@ -619,7 +624,7 @@ impl DefinedTypeProfile {
             CreateType::ValueStorage {} => matches!(
                 self,
                 Self::Attribute220
-                    | Self::DirectRegisterResource220
+                    | Self::DirectRegisterResource220(_)
                     | Self::DirectRegisterAttribute220
                     | Self::IndependentRegisterDirectField222(CreationKind::Attribute)
                     | Self::IndependentRegisterResource222(true)
@@ -689,7 +694,7 @@ impl DefinedTypeProfile {
     pub(super) const fn direct_reference_kinds(self) -> &'static [MetadataKind] {
         match self {
             Self::RegisterResource220
-            | Self::DirectRegisterResource220
+            | Self::DirectRegisterResource220(_)
             | Self::DirectRegisterDimension220(_)
             | Self::DirectRegisterAttribute220 => &[
                 MetadataKind::Catalog,
@@ -774,7 +779,7 @@ impl DefinedTypeProfile {
             | Self::AccumulationAttribute220
             | Self::AccumulationPriorDateAttribute220
             | Self::RegisterResource220
-            | Self::DirectRegisterResource220
+            | Self::DirectRegisterResource220(_)
             | Self::RecorderResource220(..)
             | Self::RecorderDimension220(..)
             | Self::DirectRecorderDimension220
@@ -1435,6 +1440,7 @@ fn checked_target(
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
                 | DefinedTypeProfile::RegisterDirect222(_)
                 | DefinedTypeProfile::DirectRegisterDimension220(true)
+                | DefinedTypeProfile::DirectRegisterResource220(true)
                 | DefinedTypeProfile::RecorderDimension220(
                     RecorderPeriod::Nonperiodical,
                     true,
@@ -2009,7 +2015,8 @@ fn reference_members<'a>(
         | DefinedTypeProfile::DirectRegisterDimension220(_) => {
             dimension_reference_members(description)
         }
-        DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
+        DefinedTypeProfile::RegisterResource220
+        | DefinedTypeProfile::DirectRegisterResource220(_) => {
             resource_reference_members(description)
         }
         DefinedTypeProfile::RecorderResource220(period, ..) => {
@@ -2468,7 +2475,8 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         DefinedTypeProfile::RecorderResource220(period, ..) => {
             recorder_resource_primitive(description, period)
         }
-        DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
+        DefinedTypeProfile::RegisterResource220
+        | DefinedTypeProfile::DirectRegisterResource220(_) => {
             variable_string(description).is_some_and(|length| length > 0)
                 || bounded_decimal(description).is_some()
                 || resource_primitive_composite(description)

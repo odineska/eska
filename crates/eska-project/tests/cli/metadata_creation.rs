@@ -4733,6 +4733,186 @@ fn direct_dimension_composites_are_homogeneous_bounded_and_snapshot_each_target(
     direct_field_composites("dimension");
 }
 
+fn declare_large_enum_resource_members(root: &TestDir) -> Vec<(String, std::path::PathBuf)> {
+    use std::fmt::Write as _;
+    let source = root.0.join("src");
+    let config = source.join("Configuration.xml");
+    fs::create_dir_all(source.join("Enums")).unwrap();
+    let mut declarations = String::new();
+    let mut members = Vec::new();
+    for i in 0..22 {
+        let name = format!("LargeEnum{i:02}");
+        write!(declarations, "<Enum>{name}</Enum>").unwrap();
+        let file = source.join(format!("Enums/{name}.xml"));
+        fs::write(
+            &file,
+            descriptor("Enum", &name, 1, "", "").replace(
+                "11111111-1111-4111-8111-000000000001",
+                &format!("11111111-1111-4111-8111-{:012}", 2000 + i),
+            ),
+        )
+        .unwrap();
+        members.push((format!("enum:{name}"), file));
+    }
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(
+        config,
+        original.replace("</ChildObjects>", &format!("{declarations}</ChildObjects>")),
+    )
+    .unwrap();
+    members
+}
+
+#[test]
+fn xml_220_large_enum_resource_exact_bounds_and_last_snapshot() {
+    let root = fixture();
+    let members = declare_large_enum_resource_members(&root);
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "Independent",
+        "Nonperiodical",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let query = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "resource",
+    ];
+    let schema = json_output(&root, "en", &query, None, true);
+    let groups = schema["result"]["capabilities"]["sameFamilyReferenceCombinations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(groups.len(), 3);
+    for group in groups {
+        assert_eq!(
+            group["maxMembers"],
+            if group["kind"] == "Enum" { 21 } else { 4 }
+        );
+    }
+    let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"LargeEnum","types":[]}});
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for count in [5, 12, 21] {
+        req["request"]["types"] = json!(
+            members[..count]
+                .iter()
+                .map(|(id, _)| json!({"kind":"reference","object":id}))
+                .collect::<Vec<_>>()
+        );
+        let plan = json_output(&root, "en", &preview, Some(&req), true);
+        let prepared = &plan["result"]["prepared"];
+        assert_eq!(
+            prepared["referenceSnapshots"].as_object().unwrap().len(),
+            count
+        );
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        assert_eq!(fragment.matches("<v8:Type>").count(), count);
+        assert!(
+            fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                && fragment.contains("<Indexing>DontIndex</Indexing>")
+                && !fragment.contains("TypeSet")
+        );
+        let last = &members[count - 1].1;
+        let old = fs::read_to_string(last).unwrap();
+        fs::write(
+            last,
+            old.replace(
+                "</Enum>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Enum>",
+            ),
+        )
+        .unwrap();
+        json_output(&root, "en", &preview, Some(&req), false);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(last, old).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        fs::write(&owner, &before).unwrap();
+    }
+    reject_large_enum_resource_shapes(&root, &owner, &before, &req, &members);
+}
+
+fn reject_large_enum_resource_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    members: &[(String, std::path::PathBuf)],
+) {
+    let types: Vec<_> = members
+        .iter()
+        .map(|(id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let mut req = request.clone();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let mut mixed = types[..5].to_vec();
+    mixed[0] = json!({"kind":"reference","object":"catalog:Goods"});
+    let mut duplicate = types[..5].to_vec();
+    duplicate[1] = duplicate[0].clone();
+    for value in [types.clone(), mixed, duplicate] {
+        req["request"]["types"] = json!(value);
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!(types[..5]);
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace(">Nonperiodical<", ">Month<"),
+        before.replace(">Independent<", ">RecorderSubordinate<"),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "resource",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            !schema["result"]["capabilities"]["sameFamilyReferenceCombinations"]
+                .as_array()
+                .is_some_and(|groups| groups.iter().any(|g| g["maxMembers"] == 21))
+        );
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
+}
+
 #[test]
 fn direct_resource_composites_are_homogeneous_bounded_and_snapshot_each_target() {
     direct_field_composites("resource");

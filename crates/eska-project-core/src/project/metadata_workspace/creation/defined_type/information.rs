@@ -93,10 +93,14 @@ impl<'a> RegisterOwner<'a> {
                         Some(DefinedTypeProfile::RegisterDimension220)
                     }
                 }
-                CreationKind::Resource if matches(false) => {
-                    Some(DefinedTypeProfile::DirectRegisterResource220)
+                CreationKind::Resource => {
+                    let large_enum = self.own_item && self.flags == [Off; 3] && matches(true);
+                    if large_enum || matches(false) {
+                        Some(DefinedTypeProfile::DirectRegisterResource220(large_enum))
+                    } else {
+                        Some(DefinedTypeProfile::RegisterResource220)
+                    }
                 }
-                CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
                 CreationKind::Attribute if matches(false) => {
                     Some(DefinedTypeProfile::DirectRegisterAttribute220)
                 }

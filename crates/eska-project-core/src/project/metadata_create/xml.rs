@@ -207,7 +207,8 @@ fn render_defaults(
                 && native_catalog_enum_resource_profile(node, request, types)));
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
-        && native_document_dimension_profile_220(node, request, types);
+        && (native_document_dimension_profile_220(node, request, types)
+            || native_large_enum_resource_profile_220(node, request, types));
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
         || native_recorder_mixed_resource
@@ -356,6 +357,25 @@ fn native_document_dimension_profile_220(
                     )
                 ))
     })
+}
+
+fn native_large_enum_resource_profile_220(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    request.kind == CreationKind::Resource
+        && types.keys.len() > 4
+        && types
+            .keys
+            .iter()
+            .all(|key| key.namespace.as_deref() == Some(CFG) && key.name.starts_with("EnumRef."))
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (Some("Independent"), Some("Nonperiodical"), Some("false"))
+            )
+        })
 }
 
 fn native_catalog_enum_resource_profile(
