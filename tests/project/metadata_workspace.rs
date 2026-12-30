@@ -82,6 +82,56 @@ fn object(kind: MetadataKind, name: &str, parent: Option<ObjectId>) -> ObjectId 
         .clone()
 }
 
+/// Moving the validated projection must retain every ordered child vector,
+/// virtual parent, lazy/error state and diagnostic through a subsequent refresh.
+#[test]
+fn tree_publication_preserves_fully_expanded_navigation_after_root_refresh() {
+    use crate::backend::project::metadata_workspace::ProjectSession;
+    fn snapshot(session: &mut ProjectSession) -> BTreeMap<NodeId, TreeNode> {
+        let root = session.root().clone();
+        let mut pending = vec![root];
+        let mut nodes = BTreeMap::new();
+        while let Some(id) = pending.pop() {
+            match session.children(
+                &id,
+                TreeOptions {
+                    hide_empty_root_sections: false,
+                },
+            ) {
+                Ok(children) => pending.extend(children.iter().map(|child| child.id.clone())),
+                Err(WorkspaceError::MissingSource(_)) => (),
+                Err(error) => panic!("{id:?}: {error:?}"),
+            }
+            assert!(
+                nodes
+                    .insert(id.clone(), session.node(&id).unwrap().clone())
+                    .is_none()
+            );
+            let ancestry = session.ancestry(&id).unwrap();
+            assert_eq!(ancestry.last(), Some(&id));
+            for pair in ancestry.windows(2) {
+                assert_eq!(
+                    session.node(&pair[1]).unwrap().parent.as_ref(),
+                    Some(&pair[0])
+                );
+            }
+        }
+        nodes
+    }
+    let directory = TestDir::new();
+    fixture(&directory.0, "configuration");
+    let before = bytes(&directory.0);
+    let mut workspace = MetadataWorkspace::open(&directory.0, &[], false).unwrap();
+    let session = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let root = session.root().clone();
+    let first = snapshot(session);
+    assert!(first.len() > 5);
+    session.refresh(&root).unwrap();
+    assert_eq!(snapshot(session), first);
+    workspace.close();
+    assert_eq!(bytes(&directory.0), before);
+}
+
 /// A library client walks every fixture type, retaining ancestry and every physical source.
 #[test]
 fn workspace_walks_four_project_types_without_writing_files() {

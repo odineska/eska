@@ -215,4 +215,10 @@ impl ConfiguratorTree {
     pub fn nodes(&self) -> impl Iterator<Item = &TreeNode> {
         self.nodes.values()
     }
+
+    /// Transfer the completed tree into the session without copying labels,
+    /// child vectors, diagnostics or the `BTreeMap`'s storage.
+    pub(crate) fn into_nodes(self) -> BTreeMap<NodeId, TreeNode> {
+        self.nodes
+    }
 }
