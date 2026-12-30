@@ -10418,6 +10418,15 @@ fn native_register_fixture_222(
     period: &str,
     filter_on_period: bool,
 ) -> (TestDir, std::path::PathBuf, std::path::PathBuf) {
+    native_register_fixture_with_total_222(mode, period, filter_on_period, false)
+}
+
+fn native_register_fixture_with_total_222(
+    mode: &str,
+    period: &str,
+    filter_on_period: bool,
+    last_total: bool,
+) -> (TestDir, std::path::PathBuf, std::path::PathBuf) {
     let (root, owner, enum_target) = native_enum_fixture_222();
     let before = fs::read_to_string(&owner).unwrap();
     fs::write(
@@ -10428,7 +10437,11 @@ fn native_register_fixture_222(
                 "<MainFilterOnPeriod>false",
                 &format!("<MainFilterOnPeriod>{filter_on_period}"),
             )
-            .replace(">Independent<", &format!(">{mode}<")),
+            .replace(">Independent<", &format!(">{mode}<"))
+            .replace(
+                "<EnableTotalsSliceLast>false",
+                &format!("<EnableTotalsSliceLast>{last_total}"),
+            ),
     )
     .unwrap();
     (root, owner, enum_target)
@@ -10444,7 +10457,23 @@ fn xml_222_direct_month_independent_references_exact_native_shapes() {
 }
 
 fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_period: bool) {
-    let (root, owner, _) = native_register_fixture_222(mode, period, filter_on_period);
+    native_register_references_with_total(mode, period, filter_on_period, false);
+}
+
+fn recorder_scalar_fields_222(mode: &str, period: &str, last_total: bool) -> bool {
+    mode == "RecorderSubordinate"
+        && !last_total
+        && matches!(period, "Nonperiodical" | "RecorderPosition")
+}
+
+fn native_register_references_with_total(
+    mode: &str,
+    period: &str,
+    filter_on_period: bool,
+    last_total: bool,
+) {
+    let (root, owner, _) =
+        native_register_fixture_with_total_222(mode, period, filter_on_period, last_total);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     for kind in ["dimension", "attribute", "resource"] {
@@ -10468,10 +10497,7 @@ fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_p
                 .as_array()
                 .unwrap()
                 .len(),
-            if kind == "resource"
-                || (mode == "RecorderSubordinate"
-                    && matches!(period, "Nonperiodical" | "RecorderPosition"))
-            {
+            if kind == "resource" || recorder_scalar_fields_222(mode, period, last_total) {
                 4
             } else {
                 0
@@ -10530,7 +10556,17 @@ fn native_register_rejects_other_profiles_and_targets(
     period: &str,
     filter_on_period: bool,
 ) {
-    let (root, owner, target) = native_register_fixture_222(mode, period, filter_on_period);
+    native_register_rejects_with_total(mode, period, filter_on_period, false);
+}
+
+fn native_register_rejects_with_total(
+    mode: &str,
+    period: &str,
+    filter_on_period: bool,
+    last_total: bool,
+) {
+    let (root, owner, target) =
+        native_register_fixture_with_total_222(mode, period, filter_on_period, last_total);
     let before = fs::read_to_string(&owner).unwrap();
     let target_before = fs::read_to_string(&target).unwrap();
     let config = root.0.join("src/Configuration.xml");
@@ -10560,9 +10596,7 @@ fn native_register_rejects_other_profiles_and_targets(
         ] {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"BadField","types":types}});
             if input["request"]["types"] != json!([{"kind":"boolean"}])
-                || (kind != "resource"
-                    && !(mode == "RecorderSubordinate"
-                        && matches!(period, "Nonperiodical" | "RecorderPosition")))
+                || (kind != "resource" && !recorder_scalar_fields_222(mode, period, last_total))
             {
                 json_output(&root, "en", &preview, Some(&input), false);
             }
@@ -10589,9 +10623,10 @@ fn native_register_rejects_other_profiles_and_targets(
         json_output(&root, "en", &args, None, mode_switch_admitted);
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed_mode);
-        for changed in calendar_invalid_owner_variants(&before, period, &flag) {
+        for (changed, admitted) in calendar_owner_variants(&before, mode, period, &flag, last_total)
+        {
             fs::write(&owner, &changed).unwrap();
-            json_output(&root, "en", &args, None, false);
+            json_output(&root, "en", &args, None, admitted);
             json_output(&root, "en", &apply, Some(&plan), false);
             assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
         }
@@ -10630,22 +10665,37 @@ fn native_register_rejects_other_profiles_and_targets(
     }
 }
 
-fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [String; 6] {
+fn calendar_owner_variants(
+    before: &str,
+    mode: &str,
+    period: &str,
+    flag: &str,
+    last_total: bool,
+) -> [(String, bool); 6] {
     [
-        before.replace(&format!(">{period}<"), ">Quarter<"),
-        before.replace(flag, ""),
-        before.replace(flag, &format!("{flag}{flag}")),
-        before.replace(
-            "<EnableTotalsSliceFirst>false",
-            "<EnableTotalsSliceFirst>true",
+        (before.replace(&format!(">{period}<"), ">Quarter<"), false),
+        (before.replace(flag, ""), false),
+        (before.replace(flag, &format!("{flag}{flag}")), false),
+        (
+            before.replace(
+                "<EnableTotalsSliceFirst>false",
+                "<EnableTotalsSliceFirst>true",
+            ),
+            false,
         ),
-        before.replace(
-            "<EnableTotalsSliceLast>false",
-            "<EnableTotalsSliceLast>true",
+        (
+            before.replace(
+                &format!("<EnableTotalsSliceLast>{last_total}"),
+                &format!("<EnableTotalsSliceLast>{}", !last_total),
+            ),
+            mode == "RecorderSubordinate" && period == "RecorderPosition",
         ),
-        before.replace(
-            "</InformationRegister>",
-            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        (
+            before.replace(
+                "</InformationRegister>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+            ),
+            false,
         ),
     ]
 }
@@ -10665,7 +10715,18 @@ fn native_register_resources_offer_only_exact_primitives(
     filter_on_period: bool,
     length: u32,
 ) {
-    let (root, owner, _) = native_register_fixture_222(mode, period, filter_on_period);
+    native_register_resources_with_total(mode, period, filter_on_period, length, false);
+}
+
+fn native_register_resources_with_total(
+    mode: &str,
+    period: &str,
+    filter_on_period: bool,
+    length: u32,
+    last_total: bool,
+) {
+    let (root, owner, _) =
+        native_register_fixture_with_total_222(mode, period, filter_on_period, last_total);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let preview = [
@@ -10869,6 +10930,25 @@ fn xml_222_recorder_position_resources_offer_only_exact_native_primitives() {
         "RecorderPosition",
         false,
         50,
+    );
+}
+
+#[test]
+fn xml_222_recorder_position_last_total_references_exact_native_shapes() {
+    native_register_references_with_total("RecorderSubordinate", "RecorderPosition", false, true);
+}
+#[test]
+fn xml_222_recorder_position_last_total_rejects_other_profiles_and_targets() {
+    native_register_rejects_with_total("RecorderSubordinate", "RecorderPosition", false, true);
+}
+#[test]
+fn xml_222_recorder_position_last_total_resources_offer_only_exact_native_primitives() {
+    native_register_resources_with_total(
+        "RecorderSubordinate",
+        "RecorderPosition",
+        false,
+        50,
+        true,
     );
 }
 

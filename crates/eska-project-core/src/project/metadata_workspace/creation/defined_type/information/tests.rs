@@ -120,7 +120,8 @@ fn native_calendar_attribute_profile(
         }
         ("Independent", "Day" | "Second", [_, false, false])
         | ("Independent", "Year" | "Month", [true, false, false])
-        | ("RecorderSubordinate", "Day" | "Second", [false, false, false]) => {
+        | ("RecorderSubordinate", "Day" | "Second", [false, false, false])
+        | ("RecorderSubordinate", "RecorderPosition", [false, false, true]) => {
             DirectRegisterTypes222::ReferenceOnly
         }
         _ => return None,
@@ -408,7 +409,7 @@ fn register_222_direct_reference_profile_is_exact() {
                                     period,
                                     "RecorderPosition" | "Nonperiodical" | "Day" | "Second"
                                 )
-                                && flags == 0));
+                                && (flags == 0 || (period == "RecorderPosition" && flags == 1))));
                     assert_eq!(
                         profile
                             == Some(Profile::RegisterDirect222(match kind {
@@ -419,6 +420,7 @@ fn register_222_direct_reference_profile_is_exact() {
                                 },
                                 CreationKind::Dimension
                                     if mode == "RecorderSubordinate"
+                                        && flags == 0
                                         && matches!(
                                             period,
                                             "Nonperiodical" | "RecorderPosition"
@@ -426,6 +428,7 @@ fn register_222_direct_reference_profile_is_exact() {
                                     DirectRegisterTypes222::ScalarDimension,
                                 CreationKind::Attribute
                                     if mode == "RecorderSubordinate"
+                                        && flags == 0
                                         && matches!(
                                             period,
                                             "Nonperiodical" | "RecorderPosition"
@@ -440,6 +443,7 @@ fn register_222_direct_reference_profile_is_exact() {
                             profile.unwrap(),
                             kind,
                             mode == "RecorderSubordinate"
+                                && flags == 0
                                 && matches!(period, "Nonperiodical" | "RecorderPosition"),
                             mode == "RecorderSubordinate"
                                 && period == "Day"

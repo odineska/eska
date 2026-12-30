@@ -139,6 +139,7 @@ impl<'a> RegisterOwner<'a> {
                                 "RecorderPosition" | "Nonperiodical" | "Day" | "Second",
                                 [Off, Off, Off]
                             )
+                            | ("RecorderSubordinate", "RecorderPosition", [Off, Off, On])
                     )
                     && matches(true) =>
             {
@@ -150,13 +151,15 @@ impl<'a> RegisterOwner<'a> {
                     },
                     CreationKind::Dimension
                         if self.mode == "RecorderSubordinate"
-                            && matches!(self.period, "Nonperiodical" | "RecorderPosition") =>
+                            && matches!(self.period, "Nonperiodical" | "RecorderPosition")
+                            && self.flags == [Off; 3] =>
                     {
                         DirectRegisterTypes222::ScalarDimension
                     }
                     CreationKind::Attribute
                         if self.mode == "RecorderSubordinate"
-                            && matches!(self.period, "Nonperiodical" | "RecorderPosition") =>
+                            && matches!(self.period, "Nonperiodical" | "RecorderPosition")
+                            && self.flags == [Off; 3] =>
                     {
                         DirectRegisterTypes222::ScalarAttribute
                     }
