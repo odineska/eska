@@ -116,7 +116,7 @@ fn native_calendar_attribute_profile(
 ) -> Option<DefinedTypeProfile> {
     let length = match (mode, period, values) {
         ("Independent", "Day", [_, false, false])
-        | ("Independent", "Second", [true, false, false])
+        | ("Independent", "Second" | "Year", [true, false, false])
         | (
             "RecorderSubordinate",
             "RecorderPosition" | "Nonperiodical" | "Day",
@@ -380,6 +380,7 @@ fn register_222_direct_reference_profile_is_exact() {
         ("Independent", "Month"),
         ("Independent", "Second"),
         ("Independent", "Year"),
+        ("Independent", "Quarter"),
         ("RecorderSubordinate", "Day"),
         ("RecorderSubordinate", "Second"),
         ("RecorderSubordinate", "RecorderPosition"),
@@ -405,7 +406,7 @@ fn register_222_direct_reference_profile_is_exact() {
                     let supported = own
                         && ((mode == "Independent"
                             && ((period == "Day" && matches!(flags, 0 | 4))
-                                || (matches!(period, "Month" | "Second") && flags == 4)))
+                                || (matches!(period, "Month" | "Second" | "Year") && flags == 4)))
                             || (mode == "RecorderSubordinate"
                                 && matches!(period, "RecorderPosition" | "Nonperiodical" | "Day")
                                 && flags == 0));

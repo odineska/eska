@@ -10611,7 +10611,7 @@ fn native_register_rejects_other_profiles_and_targets(
 
 fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [String; 6] {
     [
-        before.replace(&format!(">{period}<"), ">Year<"),
+        before.replace(&format!(">{period}<"), ">Quarter<"),
         before.replace(flag, ""),
         before.replace(flag, &format!("{flag}{flag}")),
         before.replace(
@@ -10871,4 +10871,17 @@ fn xml_222_direct_recorder_day_rejects_other_profiles_and_targets() {
 #[test]
 fn xml_222_recorder_day_resources_offer_only_exact_native_primitives() {
     native_register_resources_offer_only_exact_primitives("RecorderSubordinate", "Day", false, 50);
+}
+
+#[test]
+fn xml_222_direct_year_independent_references_exact_native_shapes() {
+    native_register_references_exact_shapes("Independent", "Year", true);
+}
+#[test]
+fn xml_222_direct_year_independent_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("Independent", "Year", true);
+}
+#[test]
+fn xml_222_year_independent_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives("Independent", "Year", true, 50);
 }

@@ -133,7 +133,7 @@ impl<'a> RegisterOwner<'a> {
                     && matches!(
                         (self.mode, self.period, self.flags),
                         ("Independent", "Day", [On | Off, Off, Off])
-                            | ("Independent", "Month" | "Second", [On, Off, Off])
+                            | ("Independent", "Month" | "Second" | "Year", [On, Off, Off])
                             | (
                                 "RecorderSubordinate",
                                 "RecorderPosition" | "Nonperiodical" | "Day",

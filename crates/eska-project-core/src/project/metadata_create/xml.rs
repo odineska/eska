@@ -152,11 +152,13 @@ fn native_fill_check_default(
                         property("WriteMode"),
                         property("InformationRegisterPeriodicity")
                     ),
-                    (Some("Independent"), Some("Day" | "Month" | "Second"))
-                        | (
-                            Some("RecorderSubordinate"),
-                            Some("RecorderPosition" | "Nonperiodical" | "Day")
-                        )
+                    (
+                        Some("Independent"),
+                        Some("Day" | "Month" | "Second" | "Year")
+                    ) | (
+                        Some("RecorderSubordinate"),
+                        Some("RecorderPosition" | "Nonperiodical" | "Day")
+                    )
                 )
             });
     let direct_field_222 = owner == MetadataKind::InformationRegister
