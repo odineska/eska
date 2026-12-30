@@ -418,7 +418,6 @@ fn independent_222_direct_primitives_match_native_boundaries() {
 
 #[test]
 fn register_222_direct_reference_profile_is_exact() {
-    use DefinedTypeProfile as Profile;
     for (mode, period) in [
         ("Independent", "Day"),
         ("Independent", "Month"),
@@ -477,30 +476,13 @@ fn register_222_direct_reference_profile_is_exact() {
                             ));
                     assert_eq!(
                         profile
-                            == Some(Profile::RegisterDirect222(match kind {
-                                CreationKind::Resource => DirectRegisterTypes222::Resource {
-                                    default_string_length: if period == "Month" { 20 } else { 50 },
-                                    legacy_day_named: mode == "RecorderSubordinate"
-                                        && period == "Day",
-                                    chart_of_accounts: mode == "RecorderSubordinate"
-                                        && period == "RecorderPosition"
-                                        && flags == 0,
-                                },
-                                CreationKind::Dimension if scalar_fields =>
-                                    DirectRegisterTypes222::ScalarDimension {
-                                        chart_of_accounts: mode == "RecorderSubordinate"
-                                            && matches!(
-                                                period,
-                                                "Nonperiodical" | "RecorderPosition"
-                                            )
-                                    },
-                                CreationKind::Attribute if scalar_fields =>
-                                    DirectRegisterTypes222::ScalarAttribute {
-                                        characteristic_types: mode == "RecorderSubordinate"
-                                            && period == "RecorderPosition"
-                                    },
-                                _ => DirectRegisterTypes222::ReferenceOnly,
-                            })),
+                            == Some(expected_native_direct_222_profile(
+                                mode,
+                                period,
+                                flags,
+                                kind,
+                                scalar_fields
+                            )),
                         supported
                     );
                     if supported {
@@ -517,6 +499,33 @@ fn register_222_direct_reference_profile_is_exact() {
             }
         }
     }
+}
+
+fn expected_native_direct_222_profile(
+    mode: &str,
+    period: &str,
+    flags: u8,
+    kind: CreationKind,
+    scalar_fields: bool,
+) -> DefinedTypeProfile {
+    DefinedTypeProfile::RegisterDirect222(match kind {
+        CreationKind::Resource => DirectRegisterTypes222::Resource {
+            default_string_length: if period == "Month" { 20 } else { 50 },
+            legacy_day_named: mode == "RecorderSubordinate" && period == "Day",
+            chart_of_accounts: (mode == "RecorderSubordinate"
+                && period == "RecorderPosition"
+                && flags == 0)
+                || (mode == "Independent" && period == "Month" && flags == 4),
+        },
+        CreationKind::Dimension if scalar_fields => DirectRegisterTypes222::ScalarDimension {
+            chart_of_accounts: mode == "RecorderSubordinate"
+                && matches!(period, "Nonperiodical" | "RecorderPosition"),
+        },
+        CreationKind::Attribute if scalar_fields => DirectRegisterTypes222::ScalarAttribute {
+            characteristic_types: mode == "RecorderSubordinate" && period == "RecorderPosition",
+        },
+        _ => DirectRegisterTypes222::ReferenceOnly,
+    })
 }
 
 fn assert_native_calendar_reference_kinds(profile: DefinedTypeProfile) {

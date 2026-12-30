@@ -149,7 +149,7 @@ fn render_defaults(
                 (Some("Independent"), Some("Nonperiodical"), Some("false"))
             )
         });
-    let native_recorder_chart = own_configuration
+    let native_profile_chart = own_configuration
         && version == Some("2.22")
         && matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
             && ((matches!(request.kind, CreationKind::Dimension | CreationKind::Resource)
@@ -173,8 +173,10 @@ fn render_defaults(
                         Some("false")
                     )
                 ))
+                || (request.kind == CreationKind::Resource
+                    && matches!(profile, (Some("Independent"), Some("Month"), Some("true"))))
         });
-    let native_reference_defaults = native_nonperiodical_reference || native_recorder_chart;
+    let native_reference_defaults = native_nonperiodical_reference || native_profile_chart;
     render::Defaults {
         fill_check: fill_check_default || native_reference_defaults,
         indexing: indexing_default,

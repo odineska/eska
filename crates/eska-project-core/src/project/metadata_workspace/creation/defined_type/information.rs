@@ -175,9 +175,11 @@ impl<'a> RegisterOwner<'a> {
             CreationKind::Resource => DirectRegisterTypes222::Resource {
                 default_string_length: if self.period == "Month" { 20 } else { 50 },
                 legacy_day_named: self.mode == "RecorderSubordinate" && self.period == "Day",
-                chart_of_accounts: self.mode == "RecorderSubordinate"
-                    && self.period == "RecorderPosition"
-                    && self.flags == [Off; 3],
+                chart_of_accounts: matches!(
+                    (self.mode, self.period, self.flags),
+                    ("RecorderSubordinate", "RecorderPosition", [Off, Off, Off])
+                        | ("Independent", "Month", [On, Off, Off])
+                ),
             },
             CreationKind::Dimension if scalar_fields => DirectRegisterTypes222::ScalarDimension {
                 chart_of_accounts: self.mode == "RecorderSubordinate"

@@ -11185,17 +11185,22 @@ fn native_register_references_with_total(
             }
         );
         let targets = result["result"]["references"].as_array().unwrap();
-        let recorder_chart = mode == "RecorderSubordinate"
+        let chart = (mode == "RecorderSubordinate"
             && !filter_on_period
             && !last_total
             && ((matches!(period, "Nonperiodical" | "RecorderPosition") && kind == "dimension")
-                || (period == "RecorderPosition" && kind == "resource"));
-        assert_eq!(targets.len(), if recorder_chart { 4 } else { 3 });
+                || (period == "RecorderPosition" && kind == "resource")))
+            || (mode == "Independent"
+                && period == "Month"
+                && filter_on_period
+                && !last_total
+                && kind == "resource");
+        assert_eq!(targets.len(), if chart { 4 } else { 3 });
         assert_eq!(
             targets
                 .iter()
                 .any(|x| x["object"] == "chart-of-accounts:Accounts"),
-            recorder_chart
+            chart
         );
         assert!(
             result["result"]["capabilities"]
@@ -11927,6 +11932,139 @@ fn check_recorder_position_chart_field(
     assert!(fs::read_to_string(owner).unwrap().contains(fragment));
     assert_eq!(fs::read_to_string(&fixture.target).unwrap(), fixture.xml);
     assert_eq!(fs::read_to_string(&opposite.target).unwrap(), opposite.xml);
+}
+
+#[test]
+fn xml_222_independent_month_chart_resource_exact_and_stale() {
+    let (root, owner, _) = native_register_fixture_222("Independent", "Month", true);
+    let fixture = native_chart_ref_fixture(
+        root.0.join("src/ChartsOfAccounts/Accounts.xml"),
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    let before = fs::read_to_string(&owner).unwrap();
+    for locale in ["ru", "en"] {
+        fs::write(&owner, &before).unwrap();
+        for kind in ["dimension", "attribute", "resource"] {
+            let schema = json_output(
+                &root,
+                locale,
+                &[
+                    "create-schema",
+                    "--owner",
+                    "information-register:Codes",
+                    "--kind",
+                    kind,
+                ],
+                None,
+                true,
+            );
+            assert_eq!(
+                schema["result"]["references"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["object"] == fixture.id),
+                kind == "resource"
+            );
+            assert!(
+                schema["result"]["capabilities"]
+                    .get("sameFamilyReferenceCombinations")
+                    .is_none()
+            );
+            if kind != "resource" {
+                let args =
+                    direct_register_args(kind, &["--type", "reference", "--reference", fixture.id]);
+                json_output(&root, locale, &args, None, false);
+            }
+        }
+        check_month_chart_resource(&root, &owner, &fixture, locale);
+    }
+}
+
+fn check_month_chart_resource(
+    root: &TestDir,
+    owner: &std::path::Path,
+    fixture: &NativeChartRefFixture,
+    locale: &str,
+) {
+    let before = fs::read_to_string(owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let args = direct_register_args(
+        "resource",
+        &["--type", "reference", "--reference", fixture.id],
+    );
+    let plan = json_output(root, locale, &args, None, true);
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    for marker in [
+        "<v8:Type>cfg:ChartOfAccountsRef.Accounts</v8:Type>",
+        "<FillChecking>DontCheck</FillChecking>",
+        "<Indexing>DontIndex</Indexing>",
+    ] {
+        assert!(fragment.contains(marker), "{fragment}");
+    }
+    assert!(
+        fragment.contains("FillValue")
+            && fragment.contains("nil=\"true\"")
+            && !fragment.contains("TypeSet")
+    );
+    assert_eq!(
+        plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(plan["result"]["prepared"]["referenceSnapshots"][fixture.id].is_string());
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    reject_native_chart_ref_targets(root, locale, owner, &before, fixture, &plan, &args);
+    for changed in [
+        before.replace("MainFilterOnPeriod>true", "MainFilterOnPeriod>false"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace("<MainFilterOnPeriod>true</MainFilterOnPeriod>", ""),
+        before.replace(">Month<", ">Day<"),
+        before.replace(">Month<", ">Quarter<"),
+        before.replace(">Independent<", ">RecorderSubordinate<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        json_output(root, locale, &args, None, false);
+        json_output(root, locale, &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, &before).unwrap();
+    for target in ["catalog:Goods", fixture.id] {
+        let mut req =
+            json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"].clone()});
+        req["request"]["types"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"reference","object":target}));
+        json_output(root, locale, &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    json_output(root, locale, &apply, Some(&plan), true);
+    assert!(fs::read_to_string(owner).unwrap().contains(fragment));
+    assert_eq!(fs::read_to_string(&fixture.target).unwrap(), fixture.xml);
 }
 
 #[test]
