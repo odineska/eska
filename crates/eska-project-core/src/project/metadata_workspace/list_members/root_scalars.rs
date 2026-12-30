@@ -4,7 +4,7 @@ use crate::project::{
     ProjectType,
     metadata_model::{MetadataValue, ObjectId},
     metadata_parser::LocatedProperty,
-    metadata_workspace::ProjectSession,
+    metadata_workspace::{FormSelectors, ProjectSession},
 };
 
 /// Supported properties and their required metadata target kinds.
@@ -52,6 +52,31 @@ pub(super) fn unique_field<'a>(
     (matching.next().is_none() && field.property.qualifiers.is_empty()).then_some((index, field))
 }
 
+/// Group exact saved non-local form selectors alongside other root properties.
+pub(super) fn append_nonlocal_rows<'a>(
+    kind: K,
+    provided: &[LocatedProperty],
+    forms: &FormSelectors<'a>,
+    rows: &mut Vec<Row<'a>>,
+) {
+    for (name, index, raw) in forms.nonlocal_candidates(kind) {
+        if unique_field(provided, name).is_some_and(|(i, field)| {
+            i == index
+                && matches!(&field.property.value, MetadataValue::Text(value) if value == raw)
+        }) && let Some(parts) = member_parts(raw)
+            && matches!(
+                parts.as_slice(),
+                [(K::CommonForm, _)] | [(K::DocumentJournal, _), (K::Form, _)]
+            )
+        {
+            rows.push(Row {
+                index: Some(index),
+                parts,
+            });
+        }
+    }
+}
+
 impl ProjectSession {
     /// Project only explicitly saved links of canonical root objects; no inverse traversal.
     /// Index identifies each original property, including multiple links to one target.
@@ -59,6 +84,18 @@ impl ProjectSession {
         &mut self,
         id: &ObjectId,
         provided: &[LocatedProperty],
+        emit: impl FnMut(ListMember<'_>),
+    ) {
+        self.root_scalar_and_nonlocal_form_members(id, provided, &FormSelectors::default(), emit);
+    }
+
+    /// Batch scalars and non-local form selectors of one inspected object.
+    /// Keep the same freshness and declaration checks without rereading its configuration.
+    pub fn root_scalar_and_nonlocal_form_members(
+        &mut self,
+        id: &ObjectId,
+        provided: &[LocatedProperty],
+        forms: &FormSelectors<'_>,
         mut emit: impl FnMut(ListMember<'_>),
     ) {
         if self.project().configuration().project_type() != ProjectType::Configuration {
@@ -92,6 +129,7 @@ impl ProjectSession {
                 parts,
             });
         }
+        append_nonlocal_rows(kind, provided, forms, &mut rows);
         if rows.is_empty() {
             return;
         }
@@ -115,6 +153,13 @@ impl ProjectSession {
             if !unique_field(fields, &field.key.name)
                 .is_some_and(|(_, saved)| &saved.property == field)
             {
+                return false;
+            }
+            if matches!(
+                row.parts.as_slice(),
+                [(K::DocumentJournal, _), (K::Form, _)]
+            ) {
+                self.resolve_named_form_member(&row.parts, row.index, &mut emit);
                 return false;
             }
             // The main addressing attribute must be an inline child of this very task.

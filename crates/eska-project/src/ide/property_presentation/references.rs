@@ -70,16 +70,7 @@ impl Presenter<'_> {
         if self.owner == MetadataKind::Configuration {
             self.annotate_configuration_selectors(id, fields, forms, values);
         } else {
-            let labels = self.labels;
-            self.project.nonlocal_form_members(id, forms, |member| {
-                let Some(field) = member.index.and_then(|i| values.get_mut(i)) else {
-                    return;
-                };
-                let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
-                if let Some(result) = member_reference(&member, category) {
-                    field["presentation"] = result;
-                }
-            });
+            self.annotate_root_scalars(id, fields, forms, values);
         }
         let forms = forms.resolve(self.project, id);
         if forms.is_empty() {
@@ -108,7 +99,6 @@ impl Presenter<'_> {
         fields: &[LocatedProperty],
         values: &mut [Value],
     ) {
-        self.annotate_root_scalars(id, fields, values);
         if self.owner == MetadataKind::AddressingAttribute {
             self.annotate_addressing_dimension(id, fields, values);
         }
@@ -220,13 +210,10 @@ impl Presenter<'_> {
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
+        forms: &FormSelectors<'_>,
         values: &mut [Value],
     ) {
-        let supported = root_scalar_properties(self.owner);
-        if supported.is_empty() {
-            return;
-        }
-        for &(name, _) in supported {
+        for &(name, _) in root_scalar_properties(self.owner) {
             if let Some(index) = unique_index(fields, name) {
                 let field = &fields[index].property;
                 if field.qualifiers.is_empty()
@@ -237,15 +224,16 @@ impl Presenter<'_> {
             }
         }
         let labels = self.labels;
-        self.project.root_scalar_members(id, fields, |member| {
-            let Some(field) = member.index.and_then(|index| values.get_mut(index)) else {
-                return;
-            };
-            let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
-            if let Some(result) = member_reference(&member, category) {
-                field["presentation"] = result;
-            }
-        });
+        self.project
+            .root_scalar_and_nonlocal_form_members(id, fields, forms, |member| {
+                let Some(field) = member.index.and_then(|index| values.get_mut(index)) else {
+                    return;
+                };
+                let category = labels.caption(&format!("platform-kind-{}", member.kind.as_str()));
+                if let Some(result) = member_reference(&member, category) {
+                    field["presentation"] = result;
+                }
+            });
     }
 
     fn annotate_accounting_flags(

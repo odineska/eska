@@ -168,3 +168,85 @@ fn main_template_rechecks_type_after_external_descriptor_change() {
             .is_none()
     );
 }
+
+/// One real report often names a DCS descriptor, variants storage and multiple common forms.
+#[test]
+fn combined_report_selectors_keep_exact_targets_and_check_root_changes() {
+    let dir = sample(SELECTOR, TYPED, "<Template>Main</Template>");
+    write(
+        &dir,
+        "src/Configuration.xml",
+        "Configuration",
+        "Sample",
+        "",
+        "<Report>Report</Report><Report>Other</Report><CommonForm>Shared</CommonForm><SettingsStorage>Variants</SettingsStorage>",
+    );
+    write(
+        &dir,
+        "src/CommonForms/Shared.xml",
+        "CommonForm",
+        "Shared",
+        "",
+        "",
+    );
+    write(
+        &dir,
+        "src/SettingsStorages/Variants.xml",
+        "SettingsStorage",
+        "Variants",
+        "",
+        "",
+    );
+    let fields = format!(
+        "{SELECTOR}<VariantsStorage>SettingsStorage.Variants</VariantsStorage><DefaultForm>CommonForm.Shared</DefaultForm><DefaultSettingsForm>CommonForm.Shared</DefaultSettingsForm>"
+    );
+    write(
+        &dir,
+        "src/Reports/Report.xml",
+        "Report",
+        "Report",
+        &fields,
+        "<Template>Main</Template>",
+    );
+    let before = super::super::bytes(&dir.0);
+    let mut client = Client::new("en-US");
+    client.initialize("en-US");
+    let open = client.open(&dir.0);
+    let request = || context(&open, json!({"objectId":REPORT}));
+    let sheet = client.ok("metadata/properties", request());
+    let cli = inspect(&dir, REPORT, "en-US", false);
+    assert_eq!(cli, inspect(&dir, REPORT, "en-US", true));
+    for (name, target) in [
+        ("MainDataCompositionSchema", TARGET),
+        ("VariantsStorage", "settings-storage:Variants"),
+        ("DefaultForm", "common-form:Shared"),
+        ("DefaultSettingsForm", "common-form:Shared"),
+    ] {
+        assert_eq!(property(&sheet, name), property(&cli, name));
+        assert_eq!(property(&sheet, name)["presentation"]["target"], target);
+    }
+    assert_eq!(super::super::bytes(&dir.0), before);
+    // Root declarations cannot become stale even if all the target descriptors still exist.
+    write(
+        &dir,
+        "src/Configuration.xml",
+        "Configuration",
+        "Sample",
+        "",
+        "<Report>Report</Report><Report>Other</Report><SettingsStorage>Variants</SettingsStorage>",
+    );
+    let changed = client.ok("metadata/properties", request());
+    for name in [
+        "MainDataCompositionSchema",
+        "VariantsStorage",
+        "DefaultForm",
+        "DefaultSettingsForm",
+    ] {
+        assert!(
+            property(&changed, name)["presentation"]
+                .get("target")
+                .is_none()
+        );
+    }
+    client.finish();
+}
