@@ -1042,11 +1042,24 @@ fn check_periodic_enum_resources(
         ("Status", "55555555-5555-4555-8555-555555555555"),
         ("Other", "66666666-6666-4666-8666-666666666666"),
     ] {
-        fs::write(
-            stand.0.join(format!("src/Enums/{name}.xml")),
-            descriptor("Enum", uuid, name, "", ""),
-        )
-        .unwrap();
+        let mut source = descriptor("Enum", uuid, name, "", "");
+        if kind == "dimension" && allowed {
+            let prefix = if name == "Status" {
+                "11111111"
+            } else {
+                "22222222"
+            };
+            let generated = format!(
+                "<InternalInfo><xr:GeneratedType name='EnumRef.{name}' category='Ref'><xr:TypeId>{prefix}-1111-4111-8111-000000000012</xr:TypeId><xr:ValueId>{prefix}-1111-4111-8111-000000000013</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"
+            );
+            let values = format!(
+                "<ChildObjects><EnumValue uuid='{prefix}-1111-4111-8111-000000000010'><Properties><Name>First</Name></Properties></EnumValue><EnumValue uuid='{prefix}-1111-4111-8111-000000000011'><Properties><Name>Second</Name></Properties></EnumValue></ChildObjects>"
+            );
+            source = source.replace("version='2.20'", "xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:xr='http://v8.1c.ru/8.3/xcf/readable' version='2.20'")
+                .replacen("<Properties>", &generated, 1)
+                .replace("<ChildObjects></ChildObjects>", &values);
+        }
+        fs::write(stand.0.join(format!("src/Enums/{name}.xml")), source).unwrap();
     }
     let mut client = Client::new(&stand.0, "en");
     client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"register-enum","version":"1"},"allowPropertyEdits":true}));
@@ -1069,7 +1082,9 @@ fn check_periodic_enum_resources(
                 .as_array()
                 .unwrap()
                 .len(),
-            if write_mode == "RecorderSubordinate" {
+            if kind == "dimension" {
+                0
+            } else if write_mode == "RecorderSubordinate" {
                 4
             } else {
                 3
@@ -1113,9 +1128,9 @@ fn recorder_enum_resources_are_scoped_and_preserve_existing_choices() {
         for (kind, mixed, allowed) in [
             ("resource", false, true),
             ("resource", true, false),
-            ("dimension", false, false),
+            ("dimension", false, period == "Day"),
         ] {
-            // Day recorder dimensions have the same allowed catalog profile as Second.
+            // Only Day offers the independently verified direct EnumRef key.
             check_periodic_enum_resources(period, "RecorderSubordinate", kind, mixed, allowed);
         }
     }

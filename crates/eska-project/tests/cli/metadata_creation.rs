@@ -8172,7 +8172,7 @@ fn reject_position_catalog_pair_owner_profiles(
             "EnableTotalsSliceFirst>true",
         ),
         before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
-        before.replace(">RecorderPosition<", ">Day<"),
+        before.replace(">RecorderPosition<", ">Year<"),
         before.replace(">RecorderPosition<", ">Month<"),
         before.replace(">RecorderPosition<", ">Second<"),
         before.replace(
@@ -8188,6 +8188,229 @@ fn reject_position_catalog_pair_owner_profiles(
                 .is_none()
         );
         req["request"]["snapshot"] = unavailable["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+}
+
+#[test]
+fn xml_220_recorder_day_direct_reference_dimensions_exact_and_stale() {
+    let root = fixture();
+    let refs = declare_reference_members(&root, 8);
+    declare_enum(&root);
+    let enum_target = root.0.join("src/Enums/Status.xml");
+    let enum_xml=descriptor("Enum","Status",7,"",r#"<EnumValue uuid="11111111-1111-4111-8111-000000000010"><Properties><Name>First</Name></Properties></EnumValue><EnumValue uuid="11111111-1111-4111-8111-000000000011"><Properties><Name>Second</Name></Properties></EnumValue>"#)
+        .replace("version=\"2.20\"",r#"xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20""#)
+        .replacen("<Properties>",r#"<InternalInfo><xr:GeneratedType name="EnumRef.Status" category="Ref"><xr:TypeId>11111111-1111-4111-8111-000000000012</xr:TypeId><xr:ValueId>11111111-1111-4111-8111-000000000013</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"#,1);
+    fs::write(&enum_target, &enum_xml).unwrap();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "RecorderSubordinate",
+        "Day",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let schema = json_output(
+        &root,
+        "en",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            "dimension",
+        ],
+        None,
+        true,
+    );
+    let groups = schema["result"]["capabilities"]["sameFamilyReferenceCombinations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(groups.len(), 2);
+    assert!(groups.iter().all(
+        |g| g["maxMembers"] == 3 && matches!(g["kind"].as_str(), Some("Catalog" | "Document"))
+    ));
+    assert!(
+        schema["result"]["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["object"] == "enum:Status")
+    );
+    let cats: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("catalog:"))
+        .collect();
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .collect();
+    let req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"DayKey","types":[]}});
+    for (members, count) in [(&cats, 2), (&cats, 3), (&docs, 1), (&docs, 2), (&docs, 3)] {
+        let types = json!(
+            members[..count]
+                .iter()
+                .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+                .collect::<Vec<_>>()
+        );
+        check_day_dimension_plan(&root, &owner, &before, &req, types, &members[count - 1].2);
+    }
+    check_day_dimension_plan(
+        &root,
+        &owner,
+        &before,
+        &req,
+        json!([{"kind":"reference","object":"enum:Status"}]),
+        &enum_target,
+    );
+    reject_day_dimension_shapes(&root, &owner, &before, &req, &refs);
+}
+
+fn check_day_dimension_plan(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    types: Value,
+    target: &std::path::Path,
+) {
+    let mut req = request.clone();
+    req["request"]["types"] = types;
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let plan = json_output(root, "en", &preview, Some(&req), true);
+    let count = req["request"]["types"].as_array().unwrap().len();
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert_eq!(fragment.matches("<v8:Type>").count(), count);
+    assert!(
+        fragment.contains("<FillValue xsi:nil=\"true\"/>")
+            && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+            && fragment.contains("<Indexing>DontIndex</Indexing>")
+            && fragment.contains("<MainFilter>true</MainFilter>")
+    );
+    assert_eq!(
+        plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        count
+    );
+    let xml = fs::read_to_string(target).unwrap();
+    fs::write(target, format!("{xml}<!-- stale -->")).unwrap();
+    json_output(root, "en", &apply, Some(&plan), false);
+    let adopted = xml.replace(
+        "</Properties>",
+        "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+    );
+    fs::write(target, &adopted).unwrap();
+    json_output(root, "en", &preview, Some(&req), false);
+    json_output(root, "en", &apply, Some(&plan), false);
+    if xml.contains("EnumRef.Status") {
+        fs::write(
+            target,
+            xml.replace("category=\"Ref\"", "category=\"Object\""),
+        )
+        .unwrap();
+        json_output(root, "en", &preview, Some(&req), false);
+        json_output(root, "en", &apply, Some(&plan), false);
+    }
+    assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    fs::write(target, xml).unwrap();
+    json_output(root, "en", &apply, Some(&plan), true);
+    assert!(fs::read_to_string(owner).unwrap().contains(fragment));
+    fs::write(owner, before).unwrap();
+}
+
+fn reject_day_dimension_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    refs: &[(String, String, std::path::PathBuf)],
+) {
+    let cats: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("catalog:"))
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let enumeration = json!({"kind":"reference","object":"enum:Status"});
+    let mut req = request.clone();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for invalid in [
+        json!(cats[..4]),
+        json!(docs[..4]),
+        json!([cats[0], docs[0]]),
+        json!([enumeration, cats[0]]),
+        json!([enumeration, enumeration]),
+    ] {
+        req["request"]["types"] = invalid;
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!([enumeration]);
+    for changed in [
+        before.replace(">Day<", ">Nonperiodical<"),
+        before.replace(">Day<", ">RecorderPosition<"),
+        before.replace(">Day<", ">Month<"),
+        before.replace(">Day<", ">Second<"),
+        before.replace(">RecorderSubordinate<", ">Independent<"),
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "dimension",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["object"] != "enum:Status")
+        );
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
         json_output(root, "en", &preview, Some(&req), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), changed);
     }
@@ -8219,11 +8442,18 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
         let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
         assert_eq!(schema["result"]["writable"], true);
         let refs = schema["result"]["references"].as_array().unwrap();
-        assert_eq!(refs.len(), if period == "Nonperiodical" { 2 } else { 1 });
+        assert_eq!(
+            refs.len(),
+            if matches!(period, "Nonperiodical" | "Day") {
+                2
+            } else {
+                1
+            }
+        );
         assert!(refs.iter().any(|r| r["object"] == "catalog:Goods"));
         assert_eq!(
             refs.iter().any(|r| r["object"] == "document:Sale"),
-            period == "Nonperiodical"
+            matches!(period, "Nonperiodical" | "Day")
         );
         assert_eq!(
             schema["result"]["capabilities"]["primitiveTypes"]
@@ -8252,7 +8482,8 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
         ] {
             let mut invalid = direct_resource_args(&types);
             invalid[1] = "dimension";
-            let allowed = period == "Nonperiodical" && types.contains(&"document:Sale");
+            let allowed =
+                matches!(period, "Nonperiodical" | "Day") && types.contains(&"document:Sale");
             json_output(&root, "en", &invalid, None, allowed);
         }
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);

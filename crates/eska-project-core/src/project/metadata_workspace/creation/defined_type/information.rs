@@ -276,7 +276,11 @@ impl<'a> RegisterOwner<'a> {
         let own_direct = self.own_item
             && ((matches!(
                 self.recorder_period(),
-                Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
+                Some(
+                    RecorderPeriod::Nonperiodical
+                        | RecorderPeriod::RecorderPosition
+                        | RecorderPeriod::Day
+                )
             ) && self.flags == [Off; 3])
                 || (self.period == "Second" && self.independent_filter_without_totals().is_some()))
             && matches(true);

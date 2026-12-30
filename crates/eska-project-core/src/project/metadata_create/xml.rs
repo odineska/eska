@@ -368,7 +368,8 @@ fn native_composite_dimension_profile_220(
     };
     let document = homogeneous("DocumentRef.");
     let catalog_pair = types.keys.len() > 1 && homogeneous("CatalogRef.");
-    if !document && !catalog_pair {
+    let enumeration = types.keys.len() == 1 && homogeneous("EnumRef.");
+    if !document && !catalog_pair && !enumeration {
         return false;
     }
     native_register_defaults_profile(node, |profile| {
@@ -392,6 +393,11 @@ fn native_composite_dimension_profile_220(
                         Some("Nonperiodical"),
                         Some("false")
                     )
+                ))
+            || ((((document || catalog_pair) && types.keys.len() <= 3) || enumeration)
+                && matches!(
+                    profile,
+                    (Some("RecorderSubordinate"), Some("Day"), Some("false"))
                 ))
             || (catalog_pair
                 && types.keys.len() == 2

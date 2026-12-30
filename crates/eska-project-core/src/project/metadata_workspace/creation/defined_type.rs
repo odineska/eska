@@ -306,7 +306,9 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::RecorderDimension220(
-                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                RecorderPeriod::Nonperiodical
+                    | RecorderPeriod::RecorderPosition
+                    | RecorderPeriod::Day,
                 true,
                 true
             ) | Self::SecondIndependentDimension220(false, true, true)
@@ -500,6 +502,15 @@ impl DefinedTypeProfile {
         ) && matches!(kind, MetadataKind::Catalog)
         {
             return Some(2);
+        }
+        if matches!(
+            self,
+            Self::RecorderDimension220(RecorderPeriod::Day, true, true)
+        ) {
+            return match kind {
+                MetadataKind::Catalog | MetadataKind::Document => Some(3),
+                _ => None,
+            };
         }
         if matches!(self, Self::SecondIndependentDimension220(false, true, true))
             && matches!(kind, MetadataKind::Document)
@@ -737,6 +748,11 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentDimension220(_, true, true) => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
+            Self::RecorderDimension220(RecorderPeriod::Day, true, true) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+            ],
             Self::RecorderDimension220(_, true, _)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
@@ -1476,7 +1492,9 @@ fn checked_target(
                 | DefinedTypeProfile::DirectRegisterResource220(true)
                 | DefinedTypeProfile::SecondIndependentDimension220(_, true, true)
                 | DefinedTypeProfile::RecorderDimension220(
-                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                    RecorderPeriod::Nonperiodical
+                        | RecorderPeriod::RecorderPosition
+                        | RecorderPeriod::Day,
                     true,
                     true
                 )
@@ -1489,7 +1507,7 @@ fn checked_target(
     {
         return None;
     }
-    // The native XML 2.22 EnumRef control used an own enumeration with
+    // The native EnumRef controls used an own enumeration with
     // canonical Ref identity and valid, distinct declared values. Validate
     // those properties when resolving the selected target, not the entire
     // enumeration catalog during discovery.
@@ -1498,6 +1516,7 @@ fn checked_target(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
+                | DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Day, true, true)
                 | DefinedTypeProfile::RegisterDirect222(_)
         )
     {
