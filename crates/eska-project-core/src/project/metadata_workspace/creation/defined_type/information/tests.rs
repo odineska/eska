@@ -406,7 +406,7 @@ fn day_independent_222_direct_reference_profile_is_exact() {
                         supported
                     );
                     if supported {
-                        assert_native_calendar_choices(profile.unwrap(), kind, period);
+                        assert_native_calendar_choices(profile.unwrap(), kind);
                     }
                 }
             }
@@ -414,7 +414,7 @@ fn day_independent_222_direct_reference_profile_is_exact() {
     }
 }
 
-fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKind, period: &str) {
+fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKind) {
     assert_eq!(
         profile.direct_reference_kinds(),
         &[
@@ -460,9 +460,7 @@ fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKin
         assert_eq!(
             profile.supports_register_primitive(&CreateType::String { length, fixed }),
             resource
-                && if period == "Month" {
-                    length == 20 && !fixed
-                } else if fixed {
+                && if fixed {
                     (1..=100).contains(&length)
                 } else {
                     length <= 1024
@@ -492,15 +490,7 @@ fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKin
                 scale,
                 nonnegative
             ))),
-            resource
-                && if period == "Month" {
-                    matches!(
-                        (digits, scale, nonnegative),
-                        (10 | 2, 0, true) | (15, 2, false)
-                    )
-                } else {
-                    (1..=38).contains(&digits) && scale <= digits
-                }
+            resource && (1..=38).contains(&digits) && scale <= digits
         );
     }
     assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));

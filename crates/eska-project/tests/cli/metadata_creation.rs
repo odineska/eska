@@ -10602,9 +10602,9 @@ fn calendar_independent_resources_offer_only_exact_native_primitives(period: &st
         "resource",
     ];
     let schema = json_output(&root, "ru", &schema_args, None, true);
-    assert_calendar_resource_caps(&schema["result"]["capabilities"], period, length);
+    assert_calendar_resource_caps(&schema["result"]["capabilities"], length);
     let length_marker = format!("<v8:Length>{length}</v8:Length>");
-    for (ty, marker) in calendar_resource_cases(period, length, &length_marker) {
+    for (ty, marker) in calendar_resource_cases(length, &length_marker) {
         fs::write(&owner, &before).unwrap();
         let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"DailyPrimitive","types":[ty]}});
         let plan = json_output(&root, "en", &preview, Some(&input), true);
@@ -10623,18 +10623,14 @@ fn calendar_independent_resources_offer_only_exact_native_primitives(period: &st
         assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
     }
     fs::write(&owner, &before).unwrap();
-    for ty in calendar_invalid_resource_types(period, length) {
+    for ty in calendar_invalid_resource_types() {
         let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"BadDailyPrimitive","types":[ty]}});
         json_output(&root, "en", &preview, Some(&input), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
 }
 
-fn calendar_resource_cases<'a>(
-    period: &str,
-    length: u32,
-    length_marker: &'a str,
-) -> Vec<(Value, &'a str)> {
+fn calendar_resource_cases(length: u32, length_marker: &str) -> Vec<(Value, &str)> {
     let mut cases = vec![
         (json!({"kind":"boolean"}), "<v8:Type>xs:boolean</v8:Type>"),
         (
@@ -10662,88 +10658,62 @@ fn calendar_resource_cases<'a>(
             "<v8:DateFractions>Time</v8:DateFractions>",
         ),
     ];
-    if period == "Month" {
-        cases.push((
-            json!({"kind":"number","digits":2,"fractionDigits":0,"nonNegative":true}),
-            "<v8:Digits>2</v8:Digits>",
-        ));
-    }
-    if period == "Day" {
-        cases.extend([
-            (
-                json!({"kind":"string","length":0,"fixed":false}),
-                "<v8:Length>0</v8:Length>",
-            ),
-            (
-                json!({"kind":"string","length":1024,"fixed":false}),
-                "<v8:Length>1024</v8:Length>",
-            ),
-            (
-                json!({"kind":"string","length":1,"fixed":true}),
-                "<v8:AllowedLength>Fixed</v8:AllowedLength>",
-            ),
-            (
-                json!({"kind":"string","length":100,"fixed":true}),
-                "<v8:Length>100</v8:Length>",
-            ),
-            (
-                json!({"kind":"number","digits":1,"fractionDigits":1,"nonNegative":false}),
-                "<v8:Digits>1</v8:Digits>",
-            ),
-            (
-                json!({"kind":"number","digits":38,"fractionDigits":38,"nonNegative":true}),
-                "<v8:FractionDigits>38</v8:FractionDigits>",
-            ),
-        ]);
-    }
+    cases.push((
+        json!({"kind":"number","digits":2,"fractionDigits":0,"nonNegative":true}),
+        "<v8:Digits>2</v8:Digits>",
+    ));
+    cases.extend([
+        (
+            json!({"kind":"string","length":0,"fixed":false}),
+            "<v8:Length>0</v8:Length>",
+        ),
+        (
+            json!({"kind":"string","length":1024,"fixed":false}),
+            "<v8:Length>1024</v8:Length>",
+        ),
+        (
+            json!({"kind":"string","length":1,"fixed":true}),
+            "<v8:AllowedLength>Fixed</v8:AllowedLength>",
+        ),
+        (
+            json!({"kind":"string","length":100,"fixed":true}),
+            "<v8:Length>100</v8:Length>",
+        ),
+        (
+            json!({"kind":"number","digits":1,"fractionDigits":1,"nonNegative":false}),
+            "<v8:Digits>1</v8:Digits>",
+        ),
+        (
+            json!({"kind":"number","digits":38,"fractionDigits":38,"nonNegative":true}),
+            "<v8:FractionDigits>38</v8:FractionDigits>",
+        ),
+    ]);
     cases
 }
 
-fn calendar_invalid_resource_types(period: &str, length: u32) -> Vec<Value> {
-    let mut invalid = vec![json!({"kind":"uuid"}), json!({"kind":"valueStorage"})];
-    if period == "Month" {
-        invalid.extend([
-            json!({"kind":"string","length":length-1,"fixed":false}),
-            json!({"kind":"string","length":length+1,"fixed":false}),
-            json!({"kind":"string","length":length,"fixed":true}),
-            json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}),
-            json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}),
-            json!({"kind":"number","digits":15,"fractionDigits":1,"nonNegative":false}),
-        ]);
-    } else {
-        invalid.extend([
-            json!({"kind":"string","length":1025,"fixed":false}),
-            json!({"kind":"string","length":0,"fixed":true}),
-            json!({"kind":"string","length":101,"fixed":true}),
-            json!({"kind":"number","digits":0,"fractionDigits":0,"nonNegative":true}),
-            json!({"kind":"number","digits":39,"fractionDigits":0,"nonNegative":false}),
-            json!({"kind":"number","digits":15,"fractionDigits":16,"nonNegative":false}),
-        ]);
-    }
-    invalid
+fn calendar_invalid_resource_types() -> Vec<Value> {
+    vec![
+        json!({"kind":"uuid"}),
+        json!({"kind":"valueStorage"}),
+        json!({"kind":"string","length":1025,"fixed":false}),
+        json!({"kind":"string","length":0,"fixed":true}),
+        json!({"kind":"string","length":101,"fixed":true}),
+        json!({"kind":"number","digits":0,"fractionDigits":0,"nonNegative":true}),
+        json!({"kind":"number","digits":39,"fractionDigits":0,"nonNegative":false}),
+        json!({"kind":"number","digits":15,"fractionDigits":16,"nonNegative":false}),
+    ]
 }
 
-fn assert_calendar_resource_caps(caps: &Value, period: &str, length: u32) {
+fn assert_calendar_resource_caps(caps: &Value, length: u32) {
     assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 4);
-    if period == "Month" {
-        assert_eq!(
-            caps["numberQualifiers"],
-            json!([
-            {"digits":10,"fractionDigits":0,"nonNegative":true},
-            {"digits":15,"fractionDigits":2,"nonNegative":false},
-            {"digits":2,"fractionDigits":0,"nonNegative":true}])
-        );
-        assert_eq!(caps["limits"]["stringLengthMin"], length);
-        assert_eq!(caps["limits"]["stringLengthMax"], length);
-    } else {
-        assert!(caps.get("numberQualifiers").is_none());
-        assert_eq!(caps["limits"]["numberDigitsMin"], 1);
-        assert_eq!(caps["limits"]["numberDigitsMax"], 38);
-        assert_eq!(caps["limits"]["stringLengthMin"], 0);
-        assert_eq!(caps["limits"]["stringLengthMax"], 1024);
-        assert_eq!(caps["limits"]["stringFixedLengthMin"], 1);
-        assert_eq!(caps["limits"]["stringFixedLengthMax"], 100);
-    }
+
+    assert!(caps.get("numberQualifiers").is_none());
+    assert_eq!(caps["limits"]["numberDigitsMin"], 1);
+    assert_eq!(caps["limits"]["numberDigitsMax"], 38);
+    assert_eq!(caps["limits"]["stringLengthMin"], 0);
+    assert_eq!(caps["limits"]["stringLengthMax"], 1024);
+    assert_eq!(caps["limits"]["stringFixedLengthMin"], 1);
+    assert_eq!(caps["limits"]["stringFixedLengthMax"], 100);
     assert!(
         caps["primitiveTypes"]
             .as_array()

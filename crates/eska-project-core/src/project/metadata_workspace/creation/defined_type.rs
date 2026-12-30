@@ -168,15 +168,6 @@ impl DefinedTypeProfile {
             Self::AccumulationResource220 | Self::AccumulationPriorDateAttribute220 => {
                 const { &[number(15, 2, false)] }
             }
-            Self::MonthIndependentDirect222(CreationKind::Resource) => {
-                const {
-                    &[
-                        number(10, 0, true),
-                        number(15, 2, false),
-                        number(2, 0, true),
-                    ]
-                }
-            }
             Self::PeriodicAttribute220(types) => types.numbers,
             _ => &[],
         }
@@ -237,6 +228,7 @@ impl DefinedTypeProfile {
             self,
             Self::IndependentRegisterDirectField222(_)
                 | Self::DayIndependentDirect222(CreationKind::Resource)
+                | Self::MonthIndependentDirect222(CreationKind::Resource)
         ) {
             return match value {
                 CreateType::Boolean {} => true,
@@ -251,18 +243,6 @@ impl DefinedTypeProfile {
                     }),
                 CreateType::String { fixed, length } => self
                     .independent_222_string_range(*fixed)
-                    .is_some_and(|(min, max)| (min..=max).contains(length)),
-                _ => false,
-            };
-        }
-        if self == Self::MonthIndependentDirect222(CreationKind::Resource) {
-            return match value {
-                CreateType::Boolean {} => true,
-                CreateType::String {
-                    fixed: false,
-                    length,
-                } => self
-                    .independent_222_string_range(false)
                     .is_some_and(|(min, max)| (min..=max).contains(length)),
                 _ => false,
             };
@@ -352,7 +332,12 @@ impl DefinedTypeProfile {
             ) {
                 for choice in &mut capabilities.primitive_types {
                     if let CreateType::String { length, .. } = &mut choice.default {
-                        *length = if min == max { min } else { 50 };
+                        *length = if self == Self::MonthIndependentDirect222(CreationKind::Resource)
+                        {
+                            20
+                        } else {
+                            50
+                        };
                     }
                 }
             }
@@ -380,7 +365,8 @@ impl DefinedTypeProfile {
             Self::IndependentRegisterDirectField222(
                 CreationKind::Dimension | CreationKind::Attribute,
             )
-            | Self::DayIndependentDirect222(CreationKind::Resource) => Some((1, 38)),
+            | Self::DayIndependentDirect222(CreationKind::Resource)
+            | Self::MonthIndependentDirect222(CreationKind::Resource) => Some((1, 38)),
             _ => None,
         }
     }
@@ -390,16 +376,18 @@ impl DefinedTypeProfile {
             (Self::IndependentRegisterDirectField222(CreationKind::Dimension), false) => {
                 Some((DIRECT_DIMENSION_STRING_MIN, DIRECT_DIMENSION_STRING_MAX))
             }
-            (Self::IndependentRegisterDirectField222(CreationKind::Attribute), false) => {
-                Some((0, 1024))
-            }
-            (Self::DayIndependentDirect222(CreationKind::Resource), false) => Some((0, 1024)),
-            (Self::MonthIndependentDirect222(CreationKind::Resource), false) => Some((20, 20)),
+            (
+                Self::IndependentRegisterDirectField222(CreationKind::Attribute)
+                | Self::DayIndependentDirect222(CreationKind::Resource)
+                | Self::MonthIndependentDirect222(CreationKind::Resource),
+                false,
+            ) => Some((0, 1024)),
             (
                 Self::IndependentRegisterDirectField222(
                     CreationKind::Dimension | CreationKind::Attribute,
                 )
-                | Self::DayIndependentDirect222(CreationKind::Resource),
+                | Self::DayIndependentDirect222(CreationKind::Resource)
+                | Self::MonthIndependentDirect222(CreationKind::Resource),
                 true,
             ) => Some((1, 100)),
             _ => None,
