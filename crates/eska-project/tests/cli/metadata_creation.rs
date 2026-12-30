@@ -9862,9 +9862,13 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Bad","types":types}});
             json_output(&root, "en", &preview, Some(&input), false);
         }
+        let changed_mode = before.replace(">Independent<", ">RecorderSubordinate<");
+        fs::write(&owner, &changed_mode).unwrap();
+        json_output(&root, "en", &args, None, true);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed_mode);
         for changed in [
             before.replace("Nonperiodical", "Second"),
-            before.replace("Independent", "RecorderSubordinate"),
             before.replace(
                 "<MainFilterOnPeriod>false</MainFilterOnPeriod>",
                 "<MainFilterOnPeriod>true</MainFilterOnPeriod>",
@@ -9996,9 +10000,13 @@ fn xml_222_direct_enum_fields_fail_closed_on_flags_and_target_identity() {
         let plan = json_output(&root, "en", &args, None, true);
         let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Bad","types":[{"kind":"reference","object":"enum:Status"},{"kind":"reference","object":"catalog:Goods"}]}});
         json_output(&root, "en", &preview, Some(&input), false);
+        let changed_mode = before.replace(">Independent<", ">RecorderSubordinate<");
+        fs::write(&owner, &changed_mode).unwrap();
+        json_output(&root, "en", &args, None, true);
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed_mode);
         for changed in [
             before.replace("Nonperiodical", "Second"),
-            before.replace("Independent", "RecorderSubordinate"),
             before.replace("<EnableTotalsSliceLast>false</EnableTotalsSliceLast>", ""),
             before.replace(
                 "<EnableTotalsSliceFirst>false",
@@ -10390,7 +10398,8 @@ fn xml_222_direct_special_fields_use_exact_single_types_and_own_profile() {
     }
 }
 
-fn periodic_register_fixture_222(
+fn native_register_fixture_222(
+    mode: &str,
     period: &str,
     filter_on_period: bool,
 ) -> (TestDir, std::path::PathBuf, std::path::PathBuf) {
@@ -10404,14 +10413,7 @@ fn periodic_register_fixture_222(
                 "<MainFilterOnPeriod>false",
                 &format!("<MainFilterOnPeriod>{filter_on_period}"),
             )
-            .replace(
-                ">Independent<",
-                if period == "RecorderPosition" {
-                    ">RecorderSubordinate<"
-                } else {
-                    ">Independent<"
-                },
-            ),
+            .replace(">Independent<", &format!(">{mode}<")),
     )
     .unwrap();
     (root, owner, enum_target)
@@ -10419,15 +10421,15 @@ fn periodic_register_fixture_222(
 
 #[test]
 fn xml_222_direct_day_independent_references_exact_native_shapes() {
-    periodic_register_references_exact_native_shapes("Day", true);
+    native_register_references_exact_shapes("Independent", "Day", true);
 }
 #[test]
 fn xml_222_direct_month_independent_references_exact_native_shapes() {
-    periodic_register_references_exact_native_shapes("Month", true);
+    native_register_references_exact_shapes("Independent", "Month", true);
 }
 
-fn periodic_register_references_exact_native_shapes(period: &str, filter_on_period: bool) {
-    let (root, owner, _) = periodic_register_fixture_222(period, filter_on_period);
+fn native_register_references_exact_shapes(mode: &str, period: &str, filter_on_period: bool) {
+    let (root, owner, _) = native_register_fixture_222(mode, period, filter_on_period);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     for kind in ["dimension", "attribute", "resource"] {
@@ -10494,15 +10496,19 @@ fn periodic_register_references_exact_native_shapes(period: &str, filter_on_peri
 
 #[test]
 fn xml_222_direct_day_independent_rejects_other_profiles_and_targets() {
-    periodic_register_rejects_other_profiles_and_targets("Day", true);
+    native_register_rejects_other_profiles_and_targets("Independent", "Day", true);
 }
 #[test]
 fn xml_222_direct_month_independent_rejects_other_profiles_and_targets() {
-    periodic_register_rejects_other_profiles_and_targets("Month", true);
+    native_register_rejects_other_profiles_and_targets("Independent", "Month", true);
 }
 
-fn periodic_register_rejects_other_profiles_and_targets(period: &str, filter_on_period: bool) {
-    let (root, owner, target) = periodic_register_fixture_222(period, filter_on_period);
+fn native_register_rejects_other_profiles_and_targets(
+    mode: &str,
+    period: &str,
+    filter_on_period: bool,
+) {
+    let (root, owner, target) = native_register_fixture_222(mode, period, filter_on_period);
     let before = fs::read_to_string(&owner).unwrap();
     let target_before = fs::read_to_string(&target).unwrap();
     let config = root.0.join("src/Configuration.xml");
@@ -10544,6 +10550,22 @@ fn periodic_register_rejects_other_profiles_and_targets(period: &str, filter_on_
         json_output(&root, "en", &args, None, period == "Day");
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+        let other_mode = if mode == "Independent" {
+            "RecorderSubordinate"
+        } else {
+            "Independent"
+        };
+        let changed_mode = before.replace(&format!(">{mode}<"), &format!(">{other_mode}<"));
+        fs::write(&owner, &changed_mode).unwrap();
+        json_output(
+            &root,
+            "en",
+            &args,
+            None,
+            mode == "RecorderSubordinate" && period == "Nonperiodical",
+        );
+        json_output(&root, "en", &apply, Some(&plan), false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), changed_mode);
         for changed in calendar_invalid_owner_variants(&before, period, &flag) {
             fs::write(&owner, &changed).unwrap();
             json_output(&root, "en", &args, None, false);
@@ -10585,21 +10607,9 @@ fn periodic_register_rejects_other_profiles_and_targets(period: &str, filter_on_
     }
 }
 
-fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [String; 7] {
+fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [String; 6] {
     [
         before.replace(&format!(">{period}<"), ">Year<"),
-        before.replace(
-            if period == "RecorderPosition" {
-                ">RecorderSubordinate<"
-            } else {
-                ">Independent<"
-            },
-            if period == "RecorderPosition" {
-                ">Independent<"
-            } else {
-                ">RecorderSubordinate<"
-            },
-        ),
         before.replace(flag, ""),
         before.replace(flag, &format!("{flag}{flag}")),
         before.replace(
@@ -10619,19 +10629,20 @@ fn calendar_invalid_owner_variants(before: &str, period: &str, flag: &str) -> [S
 
 #[test]
 fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
-    periodic_register_resources_offer_only_exact_native_primitives("Day", true, 50);
+    native_register_resources_offer_only_exact_primitives("Independent", "Day", true, 50);
 }
 #[test]
 fn xml_222_month_independent_resources_offer_only_exact_native_primitives() {
-    periodic_register_resources_offer_only_exact_native_primitives("Month", true, 20);
+    native_register_resources_offer_only_exact_primitives("Independent", "Month", true, 20);
 }
 
-fn periodic_register_resources_offer_only_exact_native_primitives(
+fn native_register_resources_offer_only_exact_primitives(
+    mode: &str,
     period: &str,
     filter_on_period: bool,
     length: u32,
 ) {
-    let (root, owner, _) = periodic_register_fixture_222(period, filter_on_period);
+    let (root, owner, _) = native_register_fixture_222(mode, period, filter_on_period);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let preview = [
@@ -10775,43 +10786,74 @@ fn assert_calendar_resource_caps(caps: &Value, length: u32) {
 
 #[test]
 fn xml_222_direct_day_filter_off_references_exact_native_shapes() {
-    periodic_register_references_exact_native_shapes("Day", false);
+    native_register_references_exact_shapes("Independent", "Day", false);
 }
 #[test]
 fn xml_222_direct_day_filter_off_rejects_other_profiles_and_targets() {
-    periodic_register_rejects_other_profiles_and_targets("Day", false);
+    native_register_rejects_other_profiles_and_targets("Independent", "Day", false);
 }
 #[test]
 fn xml_222_day_filter_off_resources_offer_only_exact_native_primitives() {
-    periodic_register_resources_offer_only_exact_native_primitives("Day", false, 50);
+    native_register_resources_offer_only_exact_primitives("Independent", "Day", false, 50);
 }
 
 #[test]
 fn xml_222_direct_second_independent_references_exact_native_shapes() {
-    periodic_register_references_exact_native_shapes("Second", true);
+    native_register_references_exact_shapes("Independent", "Second", true);
 }
 
 #[test]
 fn xml_222_direct_second_independent_rejects_other_profiles_and_targets() {
-    periodic_register_rejects_other_profiles_and_targets("Second", true);
+    native_register_rejects_other_profiles_and_targets("Independent", "Second", true);
 }
 
 #[test]
 fn xml_222_second_independent_resources_offer_only_exact_native_primitives() {
-    periodic_register_resources_offer_only_exact_native_primitives("Second", true, 50);
+    native_register_resources_offer_only_exact_primitives("Independent", "Second", true, 50);
 }
 
 #[test]
 fn xml_222_direct_recorder_position_references_exact_native_shapes() {
-    periodic_register_references_exact_native_shapes("RecorderPosition", false);
+    native_register_references_exact_shapes("RecorderSubordinate", "RecorderPosition", false);
 }
 
 #[test]
 fn xml_222_direct_recorder_position_rejects_other_profiles_and_targets() {
-    periodic_register_rejects_other_profiles_and_targets("RecorderPosition", false);
+    native_register_rejects_other_profiles_and_targets(
+        "RecorderSubordinate",
+        "RecorderPosition",
+        false,
+    );
 }
 
 #[test]
 fn xml_222_recorder_position_resources_offer_only_exact_native_primitives() {
-    periodic_register_resources_offer_only_exact_native_primitives("RecorderPosition", false, 50);
+    native_register_resources_offer_only_exact_primitives(
+        "RecorderSubordinate",
+        "RecorderPosition",
+        false,
+        50,
+    );
+}
+
+#[test]
+fn xml_222_direct_recorder_nonperiodical_references_exact_native_shapes() {
+    native_register_references_exact_shapes("RecorderSubordinate", "Nonperiodical", false);
+}
+#[test]
+fn xml_222_direct_recorder_nonperiodical_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets(
+        "RecorderSubordinate",
+        "Nonperiodical",
+        false,
+    );
+}
+#[test]
+fn xml_222_recorder_nonperiodical_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives(
+        "RecorderSubordinate",
+        "Nonperiodical",
+        false,
+        50,
+    );
 }

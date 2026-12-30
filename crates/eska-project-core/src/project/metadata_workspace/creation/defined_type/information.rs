@@ -134,12 +134,16 @@ impl<'a> RegisterOwner<'a> {
                         (self.mode, self.period, self.flags),
                         ("Independent", "Day", [On | Off, Off, Off])
                             | ("Independent", "Month" | "Second", [On, Off, Off])
-                            | ("RecorderSubordinate", "RecorderPosition", [Off, Off, Off])
+                            | (
+                                "RecorderSubordinate",
+                                "RecorderPosition" | "Nonperiodical",
+                                [Off, Off, Off]
+                            )
                     )
                     && matches(true) =>
             {
                 let default_length = if self.period == "Month" { 20 } else { 50 };
-                Some(DefinedTypeProfile::PeriodicRegisterDirect222(
+                Some(DefinedTypeProfile::RegisterDirectResourcePrimitive222(
                     kind,
                     default_length,
                 ))

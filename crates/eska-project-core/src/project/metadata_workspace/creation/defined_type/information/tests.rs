@@ -117,11 +117,13 @@ fn native_calendar_attribute_profile(
     let length = match (mode, period, values) {
         ("Independent", "Day", [_, false, false])
         | ("Independent", "Second", [true, false, false])
-        | ("RecorderSubordinate", "RecorderPosition", [false, false, false]) => 50,
+        | ("RecorderSubordinate", "RecorderPosition" | "Nonperiodical", [false, false, false]) => {
+            50
+        }
         ("Independent", "Month", [true, false, false]) => 20,
         _ => return None,
     };
-    Some(DefinedTypeProfile::PeriodicRegisterDirect222(
+    Some(DefinedTypeProfile::RegisterDirectResourcePrimitive222(
         CreationKind::Attribute,
         length,
     ))
@@ -368,7 +370,7 @@ fn independent_222_direct_primitives_match_native_boundaries() {
 }
 
 #[test]
-fn periodic_register_222_direct_reference_profile_is_exact() {
+fn register_222_direct_reference_profile_is_exact() {
     use DefinedTypeProfile as Profile;
     for (mode, period) in [
         ("Independent", "Day"),
@@ -378,7 +380,9 @@ fn periodic_register_222_direct_reference_profile_is_exact() {
         ("RecorderSubordinate", "Day"),
         ("RecorderSubordinate", "Second"),
         ("RecorderSubordinate", "RecorderPosition"),
+        ("RecorderSubordinate", "Nonperiodical"),
         ("Independent", "RecorderPosition"),
+        ("Independent", "Nonperiodical"),
     ] {
         for flags in 0..8 {
             let xml = descriptor(
@@ -400,11 +404,11 @@ fn periodic_register_222_direct_reference_profile_is_exact() {
                             && ((period == "Day" && matches!(flags, 0 | 4))
                                 || (matches!(period, "Month" | "Second") && flags == 4)))
                             || (mode == "RecorderSubordinate"
-                                && period == "RecorderPosition"
+                                && matches!(period, "RecorderPosition" | "Nonperiodical")
                                 && flags == 0));
                     assert_eq!(
                         profile
-                            == Some(Profile::PeriodicRegisterDirect222(
+                            == Some(Profile::RegisterDirectResourcePrimitive222(
                                 kind,
                                 if period == "Month" { 20 } else { 50 }
                             )),

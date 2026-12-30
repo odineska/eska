@@ -131,10 +131,10 @@ fn native_fill_check_default(
     let direct_special = matches!(types.keys.as_slice(), [key]
         if key.namespace.as_deref() == Some(super::CORE)
             && matches!(key.name.as_str(), "UUID" | "ValueStorage"));
-    // The admitted periodic resource profiles use the same native default.
+    // The admitted direct periodic and recorder resource profiles use the same native default.
     // Avoid changing the compact XML of previously supported nonperiodical
     // Catalog/Document resources.
-    let periodic_resource = kind == CreationKind::Resource
+    let direct_register_resource = kind == CreationKind::Resource
         && (types.indexing_reference.is_some()
             || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS)))
         && node
@@ -153,7 +153,10 @@ fn native_fill_check_default(
                         property("InformationRegisterPeriodicity")
                     ),
                     (Some("Independent"), Some("Day" | "Month" | "Second"))
-                        | (Some("RecorderSubordinate"), Some("RecorderPosition"))
+                        | (
+                            Some("RecorderSubordinate"),
+                            Some("RecorderPosition" | "Nonperiodical")
+                        )
                 )
             });
     let direct_field_222 = owner == MetadataKind::InformationRegister
@@ -167,7 +170,7 @@ fn native_fill_check_default(
             }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS))
                 || direct_special))
             || (kind == CreationKind::Resource && (direct_enum || direct_special))
-            || periodic_resource);
+            || direct_register_resource);
     own_configuration
         && (direct_field_222
             || ((matches!(
