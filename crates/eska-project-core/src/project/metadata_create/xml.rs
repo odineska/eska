@@ -134,8 +134,10 @@ fn render_defaults(
             CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
         )
         && ((2..=4).contains(&types.keys.len())
-            && types.keys.iter().all(|key| {
-                key.namespace.as_deref() == Some(CFG) && key.name.starts_with("CatalogRef.")
+            && ["CatalogRef.", "DocumentRef."].iter().any(|family| {
+                types.keys.iter().all(|key| {
+                    key.namespace.as_deref() == Some(CFG) && key.name.starts_with(family)
+                })
             })
             || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
             && (key.name.starts_with("ChartOfAccountsRef.") || key.name.starts_with("ChartOfCharacteristicTypesRef."))))

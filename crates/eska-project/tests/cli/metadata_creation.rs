@@ -9764,16 +9764,27 @@ fn direct_dimension_attribute_fixture_222() -> (TestDir, std::path::PathBuf) {
     (root, owner)
 }
 
-fn assert_catalog_reference_limits(caps: &Value) {
+fn assert_independent_reference_limits(caps: &Value) {
     let groups = caps["sameFamilyReferenceCombinations"].as_array().unwrap();
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0]["kind"], "Catalog");
-    assert_eq!(groups[0]["minMembers"], 2);
-    assert_eq!(groups[0]["maxMembers"], 4);
+    assert_eq!(groups.len(), 2);
+    for (group, family) in groups.iter().zip(["Catalog", "Document"]) {
+        assert_eq!(group["kind"], family);
+        assert_eq!(group["minMembers"], 2);
+        assert_eq!(group["maxMembers"], 4);
+    }
 }
 
 #[test]
 fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
+    check_independent_pair("Catalog", ["catalog:Goods", "catalog:Member00"]);
+}
+
+#[test]
+fn xml_222_independent_nonperiodical_document_pair_exact_and_stale_targets() {
+    check_independent_pair("Document", ["document:Sale", "document:Member01"]);
+}
+
+fn check_independent_pair(family: &str, pair: [&str; 2]) {
     let (root, owner, _) = native_enum_fixture_222();
     let members = declare_reference_members(&root, 8);
     for (_, _, file) in &members {
@@ -9811,11 +9822,11 @@ fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
                 None,
                 true,
             );
-            assert_catalog_reference_limits(&schema["result"]["capabilities"]);
+            assert_independent_reference_limits(&schema["result"]["capabilities"]);
             let ids = if locale == "ru" {
-                ["catalog:Goods", "catalog:Member00"]
+                pair
             } else {
-                ["catalog:Member00", "catalog:Goods"]
+                [pair[1], pair[0]]
             };
             let types = json!([ref_type(ids[0]), ref_type(ids[1])]);
             let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"Pair","types":types}});
@@ -9829,7 +9840,8 @@ fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
             let fragment = plan["result"]["changes"][0]["replacement"]
                 .as_str()
                 .unwrap();
-            let markers = ids.map(|id| format!("cfg:CatalogRef.{}", id.split(':').nth(1).unwrap()));
+            let markers =
+                ids.map(|id| format!("cfg:{family}Ref.{}", id.split(':').nth(1).unwrap()));
             assert!(fragment.find(&markers[0]).unwrap() < fragment.find(&markers[1]).unwrap());
             assert!(
                 fragment.contains("<FillChecking>DontCheck</FillChecking>")
@@ -9837,8 +9849,10 @@ fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
                     && !fragment.contains("TypeSet")
             );
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
-            reject_catalog_pair_targets(&root, locale, &owner, &before, &request, &plan);
-            reject_catalog_pair_shapes(&root, locale, kind, &owner, &before, &request, &plan);
+            reject_independent_pair_targets(
+                &root, locale, &owner, &before, &request, &plan, family,
+            );
+            reject_independent_pair_shapes(&root, locale, kind, &owner, &before, &request, &plan);
             fs::write(&owner, &before).unwrap();
             json_output(&root, locale, &apply, Some(&plan), true);
             assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
@@ -9848,6 +9862,32 @@ fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
 
 #[test]
 fn xml_222_independent_nonperiodical_catalog_three_four_exact_and_stale_last() {
+    check_independent_wide(
+        "Catalog",
+        [
+            "catalog:Goods",
+            "catalog:Member00",
+            "catalog:Member02",
+            "catalog:Member04",
+        ],
+    );
+}
+
+#[test]
+fn xml_222_independent_nonperiodical_document_three_four_exact_and_stale_last() {
+    check_independent_wide(
+        "Document",
+        [
+            "document:Sale",
+            "document:Member01",
+            "document:Member03",
+            "document:Member05",
+        ],
+    );
+}
+
+fn check_independent_wide(family: &str, members: [&str; 4]) {
+    let ids = members;
     let (root, owner, _) = native_enum_fixture_222();
     let members = declare_reference_members(&root, 8);
     for (_, _, file) in &members {
@@ -9885,11 +9925,8 @@ fn xml_222_independent_nonperiodical_catalog_three_four_exact_and_stale_last() {
                 None,
                 true,
             );
-            assert_catalog_reference_limits(&schema["result"]["capabilities"]);
-            let mut ids = vec!["catalog:Goods", "catalog:Member00", "catalog:Member02"];
-            if width == 4 {
-                ids.push("catalog:Member04");
-            }
+            assert_independent_reference_limits(&schema["result"]["capabilities"]);
+            let ids = &ids[..width];
             let types = ids
                 .iter()
                 .map(|id| json!({"kind":"reference","object":id}))
@@ -9910,7 +9947,7 @@ fn xml_222_independent_nonperiodical_catalog_three_four_exact_and_stale_last() {
                 .map(|id| {
                     fragment
                         .find(&format!(
-                            "cfg:CatalogRef.{}</v8:Type>",
+                            "cfg:{family}Ref.{}</v8:Type>",
                             id.split(':').nth(1).unwrap()
                         ))
                         .unwrap()
@@ -9924,7 +9961,7 @@ fn xml_222_independent_nonperiodical_catalog_three_four_exact_and_stale_last() {
             );
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
             let last = ids.last().unwrap().split(':').nth(1).unwrap();
-            let target = root.0.join(format!("src/Catalogs/{last}.xml"));
+            let target = root.0.join(format!("src/{family}s/{last}.xml"));
             let target_before = fs::read_to_string(&target).unwrap();
             fs::write(&target, format!("{target_before}<!-- stale last -->")).unwrap();
             json_output(&root, locale, &apply, Some(&plan), false);
@@ -9940,19 +9977,25 @@ fn xml_222_independent_nonperiodical_catalog_three_four_exact_and_stale_last() {
     }
 }
 
-fn reject_catalog_pair_targets(
+fn reject_independent_pair_targets(
     root: &TestDir,
     locale: &str,
     owner: &std::path::Path,
     before: &str,
     request: &Value,
     plan: &Value,
+    family: &str,
 ) {
     let source = root.0.join("src");
     let config = source.join("Configuration.xml");
     let config_before = fs::read_to_string(&config).unwrap();
-    let target_a = source.join("Catalogs/Goods.xml");
-    let target_b = source.join("Catalogs/Member00.xml");
+    let types = request["request"]["types"].as_array().unwrap();
+    let names = types
+        .iter()
+        .map(|ty| ty["object"].as_str().unwrap().split(':').nth(1).unwrap())
+        .collect::<Vec<_>>();
+    let target_a = source.join(format!("{family}s/{}.xml", names[0]));
+    let target_b = source.join(format!("{family}s/{}.xml", names[1]));
     let preview = [
         "add",
         "--input",
@@ -9973,8 +10016,8 @@ fn reject_catalog_pair_targets(
                 "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
             ),
             original.replace(
-                "</Catalog>",
-                "<ObjectBelonging>Adopted</ObjectBelonging></Catalog>",
+                &format!("</{family}>"),
+                &format!("<ObjectBelonging>Adopted</ObjectBelonging></{family}>"),
             ),
         ] {
             fs::write(file, &changed).unwrap();
@@ -9988,7 +10031,7 @@ fn reject_catalog_pair_targets(
     }
     fs::write(
         &config,
-        config_before.replace("<Catalog>Member00</Catalog>", ""),
+        config_before.replace(&format!("<{family}>{}</{family}>", names[1]), ""),
     )
     .unwrap();
     json_output(root, locale, &preview, Some(request), false);
@@ -9997,7 +10040,7 @@ fn reject_catalog_pair_targets(
     fs::write(&config, &config_before).unwrap();
 }
 
-fn reject_catalog_pair_shapes(
+fn reject_independent_pair_shapes(
     root: &TestDir,
     locale: &str,
     kind: &str,
@@ -10028,7 +10071,15 @@ fn reject_catalog_pair_shapes(
             ref_type("catalog:Member04"),
             ref_type("catalog:Member06")
         ]),
-        json!([ref_type("document:Sale"), ref_type("document:Member01")]),
+        json!([ref_type("document:Sale"), ref_type("document:Sale")]),
+        json!([ref_type("document:Sale"), json!({"kind":"boolean"})]),
+        json!([
+            ref_type("document:Sale"),
+            ref_type("document:Member01"),
+            ref_type("document:Member03"),
+            ref_type("document:Member05"),
+            ref_type("document:Member07")
+        ]),
     ] {
         let mut req = request.clone();
         req["request"]["types"] = invalid;
@@ -10157,7 +10208,7 @@ fn check_native_chart_ref(
                 None,
                 true,
             );
-            assert_catalog_reference_limits(&schema["result"]["capabilities"]);
+            assert_independent_reference_limits(&schema["result"]["capabilities"]);
             assert!(
                 schema["result"]["references"]
                     .as_array()
@@ -10337,7 +10388,7 @@ fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
         assert!(targets.iter().any(|item| item["object"] == "enum:Status"));
         assert!(targets.iter().any(|item| item["object"] == "catalog:Goods"));
         assert!(targets.iter().any(|item| item["object"] == "document:Sale"));
-        assert_catalog_reference_limits(&result["capabilities"]);
+        assert_independent_reference_limits(&result["capabilities"]);
         for (id, marker) in [
             ("catalog:Goods", "CatalogRef.Goods"),
             ("document:Sale", "DocumentRef.Sale"),
@@ -10503,7 +10554,7 @@ fn xml_222_direct_enum_fields_preserve_target_and_exact_native_shape() {
             assert!(refs.iter().any(|entry| entry["object"] == expected));
         }
         assert_eq!(refs.len(), 4);
-        assert_catalog_reference_limits(&result["result"]["capabilities"]);
+        assert_independent_reference_limits(&result["result"]["capabilities"]);
         let args =
             direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
         let plan = json_output(&root, "en", &args, None, true);
