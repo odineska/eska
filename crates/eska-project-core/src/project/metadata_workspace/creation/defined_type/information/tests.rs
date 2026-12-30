@@ -482,7 +482,10 @@ fn register_222_direct_reference_profile_is_exact() {
                                         && period == "Day",
                                 },
                                 CreationKind::Dimension if scalar_fields =>
-                                    DirectRegisterTypes222::ScalarDimension,
+                                    DirectRegisterTypes222::ScalarDimension {
+                                        chart_of_accounts: mode == "RecorderSubordinate"
+                                            && period == "Nonperiodical"
+                                    },
                                 CreationKind::Attribute if scalar_fields =>
                                     DirectRegisterTypes222::ScalarAttribute,
                                 _ => DirectRegisterTypes222::ReferenceOnly,
@@ -505,20 +508,39 @@ fn register_222_direct_reference_profile_is_exact() {
     }
 }
 
+fn assert_native_calendar_reference_kinds(profile: DefinedTypeProfile) {
+    let chart = matches!(
+        profile,
+        DefinedTypeProfile::RegisterDirect222(DirectRegisterTypes222::ScalarDimension {
+            chart_of_accounts: true
+        })
+    );
+    assert_eq!(
+        profile.direct_reference_kinds(),
+        if chart {
+            &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+            ][..]
+        } else {
+            &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+            ][..]
+        }
+    );
+}
+
 fn assert_native_calendar_choices(
     profile: DefinedTypeProfile,
     kind: CreationKind,
     scalar_fields: bool,
     keep_day_named: bool,
 ) {
-    assert_eq!(
-        profile.direct_reference_kinds(),
-        &[
-            MetadataKind::Catalog,
-            MetadataKind::Document,
-            MetadataKind::Enum
-        ]
-    );
+    assert_native_calendar_reference_kinds(profile);
     assert_eq!(profile.has_named_types(), keep_day_named);
     if keep_day_named {
         assert!(profile.named_profile() == DefinedTypeProfile::DayRecorderResource222);

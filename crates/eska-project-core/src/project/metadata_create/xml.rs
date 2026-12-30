@@ -149,10 +149,26 @@ fn render_defaults(
                 (Some("Independent"), Some("Nonperiodical"), Some("false"))
             )
         });
+    let native_recorder_chart = own_configuration
+        && version == Some("2.22")
+        && request.kind == CreationKind::Dimension
+        && matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
+            && key.name.starts_with("ChartOfAccountsRef."))
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (
+                    Some("RecorderSubordinate"),
+                    Some("Nonperiodical"),
+                    Some("false")
+                )
+            )
+        });
+    let native_reference_defaults = native_nonperiodical_reference || native_recorder_chart;
     render::Defaults {
-        fill_check: fill_check_default || native_nonperiodical_reference,
+        fill_check: fill_check_default || native_reference_defaults,
         indexing: indexing_default,
-        nil_fill_value: native_nonperiodical_reference
+        nil_fill_value: native_reference_defaults
             || (fill_check_default
                 && version == Some("2.22")
                 && matches!(

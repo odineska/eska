@@ -163,7 +163,10 @@ impl<'a> RegisterOwner<'a> {
                             && self.period == "Day",
                     },
                     CreationKind::Dimension if scalar_fields => {
-                        DirectRegisterTypes222::ScalarDimension
+                        DirectRegisterTypes222::ScalarDimension {
+                            chart_of_accounts: self.mode == "RecorderSubordinate"
+                                && self.period == "Nonperiodical",
+                        }
                     }
                     CreationKind::Attribute if scalar_fields => {
                         DirectRegisterTypes222::ScalarAttribute

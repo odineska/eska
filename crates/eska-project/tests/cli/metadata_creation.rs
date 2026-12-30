@@ -10377,7 +10377,10 @@ fn reject_native_chart_ref_profiles(
         ),
     ] {
         fs::write(owner, &changed).unwrap();
-        json_output(root, locale, args, None, false);
+        let recorder_chart = kind == "dimension"
+            && args.contains(&"chart-of-accounts:Accounts")
+            && changed == before.replace(">Independent<", ">RecorderSubordinate<");
+        json_output(root, locale, args, None, recorder_chart);
         json_output(root, locale, &apply, Some(plan), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), changed);
     }
@@ -11168,7 +11171,18 @@ fn native_register_references_with_total(
             }
         );
         let targets = result["result"]["references"].as_array().unwrap();
-        assert_eq!(targets.len(), 3);
+        let recorder_chart = mode == "RecorderSubordinate"
+            && period == "Nonperiodical"
+            && !filter_on_period
+            && !last_total
+            && kind == "dimension";
+        assert_eq!(targets.len(), if recorder_chart { 4 } else { 3 });
+        assert_eq!(
+            targets
+                .iter()
+                .any(|x| x["object"] == "chart-of-accounts:Accounts"),
+            recorder_chart
+        );
         assert!(
             result["result"]["capabilities"]
                 .get("sameFamilyReferenceCombinations")
@@ -11634,6 +11648,141 @@ fn xml_222_recorder_position_last_total_resources_offer_only_exact_native_primit
         50,
         true,
     );
+}
+
+#[test]
+fn xml_222_recorder_nonperiodical_chart_dimension_exact_and_stale() {
+    let (root, owner, _) =
+        native_register_fixture_222("RecorderSubordinate", "Nonperiodical", false);
+    let fixture = native_chart_ref_fixture(
+        root.0.join("src/ChartsOfAccounts/Accounts.xml"),
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    let before = fs::read_to_string(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for locale in ["ru", "en"] {
+        fs::write(&owner, &before).unwrap();
+        for kind in ["dimension", "attribute", "resource"] {
+            let schema = json_output(
+                &root,
+                locale,
+                &[
+                    "create-schema",
+                    "--owner",
+                    "information-register:Codes",
+                    "--kind",
+                    kind,
+                ],
+                None,
+                true,
+            );
+            assert_eq!(
+                schema["result"]["references"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["object"] == fixture.id),
+                kind == "dimension"
+            );
+            assert!(
+                schema["result"]["capabilities"]
+                    .get("sameFamilyReferenceCombinations")
+                    .is_none()
+            );
+            if kind != "dimension" {
+                let args =
+                    direct_register_args(kind, &["--type", "reference", "--reference", fixture.id]);
+                json_output(&root, locale, &args, None, false);
+            }
+        }
+        let args = direct_register_args(
+            "dimension",
+            &["--type", "reference", "--reference", fixture.id],
+        );
+        let plan = json_output(&root, locale, &args, None, true);
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        for marker in [
+            "<v8:Type>cfg:ChartOfAccountsRef.Accounts</v8:Type>",
+            "<FillChecking>DontCheck</FillChecking>",
+            "<Indexing>DontIndex</Indexing>",
+        ] {
+            assert!(fragment.contains(marker), "{fragment}");
+        }
+        assert!(
+            fragment.contains("FillValue")
+                && fragment.contains("nil=\"true\"")
+                && !fragment.contains("TypeSet")
+        );
+        assert_eq!(
+            plan["result"]["prepared"]["referenceSnapshots"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(plan["result"]["prepared"]["referenceSnapshots"][fixture.id].is_string());
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        reject_native_chart_ref_targets(&root, locale, &owner, &before, &fixture, &plan, &args);
+        reject_recorder_chart_owner_profiles(&root, locale, &owner, &before, &plan, &args);
+        for target in ["catalog:Goods", fixture.id] {
+            let mut req =
+                json!({"schemaVersion":1,"request":plan["result"]["prepared"]["request"].clone()});
+            req["request"]["types"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"kind":"reference","object":target}));
+            json_output(&root, locale, &preview, Some(&req), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        json_output(&root, locale, &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        assert_eq!(fs::read_to_string(&fixture.target).unwrap(), fixture.xml);
+    }
+}
+
+fn reject_recorder_chart_owner_profiles(
+    root: &TestDir,
+    locale: &str,
+    owner: &std::path::Path,
+    before: &str,
+    plan: &Value,
+    args: &[&str],
+) {
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace("<MainFilterOnPeriod>false</MainFilterOnPeriod>", ""),
+        before.replace(">Nonperiodical<", ">Day<"),
+        before.replace(">Nonperiodical<", ">RecorderPosition<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        json_output(root, locale, args, None, false);
+        json_output(root, locale, &apply, Some(plan), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
 }
 
 #[test]
