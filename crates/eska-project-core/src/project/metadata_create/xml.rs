@@ -226,7 +226,7 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
                         Some("false")
                     ) | (
                         Some("Independent"),
-                        Some("Day" | "Second"),
+                        Some("Day" | "Month" | "Second"),
                         Some("true" | "false")
                     )
                 ) && ["EnableTotalsSliceFirst", "EnableTotalsSliceLast"]

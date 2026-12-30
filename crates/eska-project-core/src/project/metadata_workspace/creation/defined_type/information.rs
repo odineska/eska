@@ -132,8 +132,11 @@ impl<'a> RegisterOwner<'a> {
                 ) && self.own_item
                     && matches!(
                         (self.mode, self.period, self.flags),
-                        ("Independent", "Day" | "Second", [On | Off, Off, Off])
-                            | ("Independent", "Month" | "Quarter" | "Year", [On, Off, Off])
+                        (
+                            "Independent",
+                            "Day" | "Month" | "Second",
+                            [On | Off, Off, Off]
+                        ) | ("Independent", "Quarter" | "Year", [On, Off, Off])
                             | (
                                 "RecorderSubordinate",
                                 "RecorderPosition" | "Nonperiodical" | "Day" | "Month" | "Second",
@@ -149,7 +152,11 @@ impl<'a> RegisterOwner<'a> {
                         "RecorderSubordinate",
                         "Nonperiodical" | "RecorderPosition",
                         [Off, Off, Off]
-                    ) | ("Independent", "Day" | "Second", [On | Off, Off, Off])
+                    ) | (
+                        "Independent",
+                        "Day" | "Month" | "Second",
+                        [On | Off, Off, Off]
+                    )
                 );
                 let types = match kind {
                     CreationKind::Resource => DirectRegisterTypes222::Resource {

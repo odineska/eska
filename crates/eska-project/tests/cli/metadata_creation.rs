@@ -10470,7 +10470,7 @@ fn native_scalar_fields_222(
         && ((mode == "RecorderSubordinate"
             && !filter_on_period
             && matches!(period, "Nonperiodical" | "RecorderPosition"))
-            || matches!((mode, period), ("Independent", "Day" | "Second")))
+            || matches!((mode, period), ("Independent", "Day" | "Month" | "Second")))
 }
 
 fn native_register_references_with_total(
@@ -10590,9 +10590,10 @@ fn native_register_rejects_with_total(
         "--format",
         "json",
     ];
-    let flag_switch_admitted = mode == "Independent" && matches!(period, "Day" | "Second");
+    let flag_switch_admitted =
+        mode == "Independent" && matches!(period, "Day" | "Month" | "Second");
     let mode_switch_admitted = (mode == "RecorderSubordinate" && period == "Nonperiodical")
-        || (matches!(period, "Day" | "Second") && !filter_on_period);
+        || (matches!(period, "Day" | "Month" | "Second") && !filter_on_period);
     for kind in ["dimension", "attribute", "resource"] {
         let args =
             direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
@@ -11024,6 +11025,31 @@ fn xml_222_independent_day_filter_off_scalar_keys_and_attributes() {
 #[test]
 fn xml_222_independent_day_filter_on_scalar_keys_and_attributes() {
     native_register_scalar_keys_and_attributes("Independent", "Day", true);
+}
+
+#[test]
+fn xml_222_independent_month_filter_off_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Month", false);
+}
+
+#[test]
+fn xml_222_independent_month_filter_on_scalar_keys_and_attributes() {
+    native_register_scalar_keys_and_attributes("Independent", "Month", true);
+}
+
+#[test]
+fn xml_222_direct_month_filter_off_references_exact_native_shapes() {
+    native_register_references_exact_shapes("Independent", "Month", false);
+}
+
+#[test]
+fn xml_222_direct_month_filter_off_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("Independent", "Month", false);
+}
+
+#[test]
+fn xml_222_month_filter_off_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives("Independent", "Month", false, 20);
 }
 
 fn assert_register_scalar_ranges(caps: &Value, kind: &str) {

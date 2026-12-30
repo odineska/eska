@@ -116,10 +116,10 @@ fn native_calendar_attribute_profile(
 ) -> Option<DefinedTypeProfile> {
     let types = match (mode, period, values) {
         ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition", [false, false, false])
-        | ("Independent", "Day" | "Second", [_, false, false]) => {
+        | ("Independent", "Day" | "Month" | "Second", [_, false, false]) => {
             DirectRegisterTypes222::ScalarAttribute
         }
-        ("Independent", "Year" | "Month" | "Quarter", [true, false, false])
+        ("Independent", "Year" | "Quarter", [true, false, false])
         | ("RecorderSubordinate", "Day" | "Month" | "Second", [false, false, false])
         | ("RecorderSubordinate", "RecorderPosition", [false, false, true]) => {
             DirectRegisterTypes222::ReferenceOnly
@@ -403,9 +403,9 @@ fn register_222_direct_reference_profile_is_exact() {
                     let profile = owner.profile("2.22", kind, |required| !required || own);
                     let supported = own
                         && ((mode == "Independent"
-                            && ((matches!(period, "Day" | "Second") && matches!(flags, 0 | 4))
-                                || (matches!(period, "Month" | "Quarter" | "Year")
-                                    && flags == 4)))
+                            && ((matches!(period, "Day" | "Month" | "Second")
+                                && matches!(flags, 0 | 4))
+                                || (matches!(period, "Quarter" | "Year") && flags == 4)))
                             || (mode == "RecorderSubordinate"
                                 && matches!(
                                     period,
@@ -422,7 +422,10 @@ fn register_222_direct_reference_profile_is_exact() {
                             ("RecorderSubordinate", "Nonperiodical" | "RecorderPosition")
                         ))
                         || (matches!(flags, 0 | 4)
-                            && matches!((mode, period), ("Independent", "Day" | "Second")));
+                            && matches!(
+                                (mode, period),
+                                ("Independent", "Day" | "Month" | "Second")
+                            ));
                     assert_eq!(
                         profile
                             == Some(Profile::RegisterDirect222(match kind {
