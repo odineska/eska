@@ -154,3 +154,4 @@ platform-type-set-DocumentJournal = Любой журнал документов
 platform-type-set-BusinessProcessRoutePointRef = Ссылка на точку маршрута бизнес-процесса
 
 platform-presentation-web-service-procedure = Имя процедуры · модуль веб-сервиса
+platform-presentation-http-service-handler = Имя обработчика · модуль HTTP-сервиса

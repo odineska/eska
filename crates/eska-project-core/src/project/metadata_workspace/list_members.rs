@@ -18,8 +18,8 @@ mod module_methods;
 mod named_members;
 pub use module_methods::ModuleMethodMember;
 mod root_scalars;
+mod service_routine;
 mod task_addressing;
-mod web_service_operation;
 mod web_service_packages;
 pub use field_links::{
     ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,

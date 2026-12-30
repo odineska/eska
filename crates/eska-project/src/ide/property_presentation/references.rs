@@ -102,8 +102,8 @@ impl Presenter<'_> {
         if self.owner == MetadataKind::AddressingAttribute {
             self.annotate_addressing_dimension(id, fields, values);
         }
-        if self.owner == MetadataKind::Operation {
-            self.annotate_web_service_operation(id, fields, values);
+        if matches!(self.owner, MetadataKind::Operation | MetadataKind::Method) {
+            self.annotate_service_routine(id, fields, values);
         }
         if self.owner == MetadataKind::WebService {
             self.annotate_web_service_packages(id, fields, values);
@@ -137,7 +137,7 @@ impl Presenter<'_> {
         self.annotate_members_for(id, fields, values, false);
     }
 
-    fn annotate_web_service_operation(
+    fn annotate_service_routine(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
@@ -145,13 +145,16 @@ impl Presenter<'_> {
     ) {
         let labels = self.labels;
         self.project
-            .web_service_operation_module(id, fields, |method, member| {
+            .service_routine_module(id, fields, |method, member| {
                 let Some(value) = member.index.and_then(|index| values.get_mut(index)) else {
                     return;
                 };
                 let Some(mut result) = member_reference(
                     &member,
-                    labels.caption("platform-presentation-web-service-procedure"),
+                    labels.caption(match member.kind {
+                        MetadataKind::HTTPService => "platform-presentation-http-service-handler",
+                        _ => "platform-presentation-web-service-procedure",
+                    }),
                 ) else {
                     return;
                 };

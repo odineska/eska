@@ -344,6 +344,7 @@ impl<'a> Presenter<'a> {
             || (field.key.name == "References" && self.owner == MetadataKind::Column)
             || (field.key.name == "XDTOPackages" && self.owner == MetadataKind::WebService)
             || (field.key.name == "ProcedureName" && self.owner == MetadataKind::Operation)
+            || (field.key.name == "Handler" && self.owner == MetadataKind::Method)
         {
             return;
         }

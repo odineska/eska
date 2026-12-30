@@ -26,6 +26,7 @@ mod event_subscription_source;
 mod filter_criterion_content;
 mod functional_option_location;
 mod functional_option_parameter_use;
+mod http_service_method;
 mod inline_command_group;
 mod input_by_string;
 mod journal_column_references;

@@ -154,3 +154,4 @@ platform-type-set-DocumentJournal = Any document journal
 platform-type-set-BusinessProcessRoutePointRef = Business process route point reference
 
 platform-presentation-web-service-procedure = Procedure name · Web service module
+platform-presentation-http-service-handler = Handler name · HTTP service module
