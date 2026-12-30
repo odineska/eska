@@ -130,12 +130,16 @@ impl<'a> RegisterOwner<'a> {
                     kind,
                     CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
                 ) && self.mode == "Independent"
-                    && self.period == "Day"
+                    && matches!(self.period, "Day" | "Month")
                     && self.own_item
                     && self.flags == [On, Off, Off]
                     && matches(true) =>
             {
-                Some(DefinedTypeProfile::DayIndependentDirect222(kind))
+                Some(if self.period == "Day" {
+                    DefinedTypeProfile::DayIndependentDirect222(kind)
+                } else {
+                    DefinedTypeProfile::MonthIndependentDirect222(kind)
+                })
             }
             "2.22"
                 if kind == CreationKind::Resource

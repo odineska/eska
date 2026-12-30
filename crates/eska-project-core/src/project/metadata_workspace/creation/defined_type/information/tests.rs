@@ -102,18 +102,29 @@ fn periodic_attribute_profiles_have_only_the_reviewed_targets_and_dates() {
                     "{xml}"
                 );
                 let profile_222 = owner.profile("2.22", CreationKind::Attribute, |_| true);
-                assert!(
-                    if (mode, period, values) == (independent, "Day", [true, false, false]) {
-                        profile_222
-                            == Some(DefinedTypeProfile::DayIndependentDirect222(
-                                CreationKind::Attribute,
-                            ))
-                    } else {
-                        profile_222.is_none()
-                    }
-                );
+                let expected = native_calendar_attribute_profile(mode, period, values);
+                assert!(profile_222 == expected);
             }
         }
+    }
+}
+
+fn native_calendar_attribute_profile(
+    mode: &str,
+    period: &str,
+    values: [bool; 3],
+) -> Option<DefinedTypeProfile> {
+    if mode != "Independent" || values != [true, false, false] {
+        return None;
+    }
+    match period {
+        "Day" => Some(DefinedTypeProfile::DayIndependentDirect222(
+            CreationKind::Attribute,
+        )),
+        "Month" => Some(DefinedTypeProfile::MonthIndependentDirect222(
+            CreationKind::Attribute,
+        )),
+        _ => None,
     }
 }
 
@@ -381,73 +392,92 @@ fn day_independent_222_direct_reference_profile_is_exact() {
                     CreationKind::Resource,
                 ] {
                     let profile = owner.profile("2.22", kind, |required| !required || own);
-                    let supported = own && mode == "Independent" && period == "Day" && flags == 4;
+                    let supported = own
+                        && mode == "Independent"
+                        && matches!(period, "Day" | "Month")
+                        && flags == 4;
                     assert_eq!(
-                        profile == Some(Profile::DayIndependentDirect222(kind)),
+                        profile
+                            == Some(if period == "Month" {
+                                Profile::MonthIndependentDirect222(kind)
+                            } else {
+                                Profile::DayIndependentDirect222(kind)
+                            }),
                         supported
                     );
                     if supported {
-                        let profile = profile.unwrap();
-                        assert_eq!(
-                            profile.direct_reference_kinds(),
-                            &[
-                                MetadataKind::Catalog,
-                                MetadataKind::Document,
-                                MetadataKind::Enum
-                            ]
-                        );
-                        assert!(!profile.has_named_types());
-                        let resource = kind == CreationKind::Resource;
-                        assert_eq!(
-                            profile.supports_register_primitive(&CreateType::Boolean {}),
-                            resource
-                        );
-                        for fractions in [
-                            DateFractions::Date,
-                            DateFractions::DateTime,
-                            DateFractions::Time,
-                        ] {
-                            assert_eq!(
-                                profile
-                                    .supports_register_primitive(&CreateType::Date { fractions }),
-                                resource
-                            );
-                        }
-                        for (length, fixed) in [(49, false), (50, false), (51, false), (50, true)] {
-                            assert_eq!(
-                                profile.supports_register_primitive(&CreateType::String {
-                                    length,
-                                    fixed
-                                }),
-                                resource && length == 50 && !fixed
-                            );
-                        }
-                        for (digits, scale, nonnegative) in [
-                            (10, 0, true),
-                            (10, 0, false),
-                            (15, 2, false),
-                            (15, 2, true),
-                            (15, 1, false),
-                        ] {
-                            assert_eq!(
-                                profile.supports_register_primitive(&CreateType::from(number(
-                                    digits,
-                                    scale,
-                                    nonnegative
-                                ))),
-                                resource
-                                    && ((digits, scale, nonnegative) == (10, 0, true)
-                                        || (digits, scale, nonnegative) == (15, 2, false))
-                            );
-                        }
-                        assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));
-                        assert_eq!(
-                            profile.same_family_reference_limit(MetadataKind::Catalog),
-                            None
-                        );
+                        assert_native_calendar_choices(profile.unwrap(), kind, period);
                     }
                 }
             }
         }
     }
+}
+
+fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKind, period: &str) {
+    assert_eq!(
+        profile.direct_reference_kinds(),
+        &[
+            MetadataKind::Catalog,
+            MetadataKind::Document,
+            MetadataKind::Enum
+        ]
+    );
+    assert!(!profile.has_named_types());
+    let resource = kind == CreationKind::Resource;
+    assert_eq!(
+        profile.supports_register_primitive(&CreateType::Boolean {}),
+        resource
+    );
+    for fractions in [
+        DateFractions::Date,
+        DateFractions::DateTime,
+        DateFractions::Time,
+    ] {
+        assert_eq!(
+            profile.supports_register_primitive(&CreateType::Date { fractions }),
+            resource
+        );
+    }
+    for (length, fixed) in [
+        (19, false),
+        (20, false),
+        (21, false),
+        (20, true),
+        (49, false),
+        (50, false),
+        (51, false),
+        (50, true),
+    ] {
+        assert_eq!(
+            profile.supports_register_primitive(&CreateType::String { length, fixed }),
+            resource && length == (if period == "Month" { 20 } else { 50 }) && !fixed
+        );
+    }
+    for (digits, scale, nonnegative) in [
+        (10, 0, true),
+        (10, 0, false),
+        (15, 2, false),
+        (15, 2, true),
+        (15, 1, false),
+        (2, 0, true),
+        (2, 0, false),
+    ] {
+        assert_eq!(
+            profile.supports_register_primitive(&CreateType::from(number(
+                digits,
+                scale,
+                nonnegative
+            ))),
+            resource
+                && ((digits, scale, nonnegative) == (10, 0, true)
+                    || (digits, scale, nonnegative) == (15, 2, false)
+                    || (period == "Month" && (digits, scale, nonnegative) == (2, 0, true)))
+        );
+    }
+    assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));
+    assert_eq!(
+        profile.same_family_reference_limit(MetadataKind::Catalog),
+        None
+    );
 }

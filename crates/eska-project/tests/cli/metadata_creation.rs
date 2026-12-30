@@ -10390,13 +10390,15 @@ fn xml_222_direct_special_fields_use_exact_single_types_and_own_profile() {
     }
 }
 
-fn day_independent_fixture_222() -> (TestDir, std::path::PathBuf, std::path::PathBuf) {
+fn calendar_independent_fixture_222(
+    period: &str,
+) -> (TestDir, std::path::PathBuf, std::path::PathBuf) {
     let (root, owner, enum_target) = native_enum_fixture_222();
     let before = fs::read_to_string(&owner).unwrap();
     fs::write(
         &owner,
         before
-            .replace("Nonperiodical", "Day")
+            .replace("Nonperiodical", period)
             .replace("<MainFilterOnPeriod>false", "<MainFilterOnPeriod>true"),
     )
     .unwrap();
@@ -10405,7 +10407,15 @@ fn day_independent_fixture_222() -> (TestDir, std::path::PathBuf, std::path::Pat
 
 #[test]
 fn xml_222_direct_day_independent_references_exact_native_shapes() {
-    let (root, owner, _) = day_independent_fixture_222();
+    calendar_independent_references_exact_native_shapes("Day");
+}
+#[test]
+fn xml_222_direct_month_independent_references_exact_native_shapes() {
+    calendar_independent_references_exact_native_shapes("Month");
+}
+
+fn calendar_independent_references_exact_native_shapes(period: &str) {
+    let (root, owner, _) = calendar_independent_fixture_222(period);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     for kind in ["dimension", "attribute", "resource"] {
@@ -10470,7 +10480,15 @@ fn xml_222_direct_day_independent_references_exact_native_shapes() {
 
 #[test]
 fn xml_222_direct_day_independent_rejects_other_profiles_and_targets() {
-    let (root, owner, target) = day_independent_fixture_222();
+    calendar_independent_rejects_other_profiles_and_targets("Day");
+}
+#[test]
+fn xml_222_direct_month_independent_rejects_other_profiles_and_targets() {
+    calendar_independent_rejects_other_profiles_and_targets("Month");
+}
+
+fn calendar_independent_rejects_other_profiles_and_targets(period: &str) {
+    let (root, owner, target) = calendar_independent_fixture_222(period);
     let before = fs::read_to_string(&owner).unwrap();
     let target_before = fs::read_to_string(&target).unwrap();
     let config = root.0.join("src/Configuration.xml");
@@ -10501,7 +10519,7 @@ fn xml_222_direct_day_independent_rejects_other_profiles_and_targets() {
             }
         }
         for changed in [
-            before.replace(">Day<", ">Month<"),
+            before.replace(&format!(">{period}<"), ">Second<"),
             before.replace(">Independent<", ">RecorderSubordinate<"),
             before.replace("<MainFilterOnPeriod>true", "<MainFilterOnPeriod>false"),
             before.replace("<MainFilterOnPeriod>true</MainFilterOnPeriod>", ""),
@@ -10556,7 +10574,15 @@ fn xml_222_direct_day_independent_rejects_other_profiles_and_targets() {
 
 #[test]
 fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
-    let (root, owner, _) = day_independent_fixture_222();
+    calendar_independent_resources_offer_only_exact_native_primitives("Day", 50);
+}
+#[test]
+fn xml_222_month_independent_resources_offer_only_exact_native_primitives() {
+    calendar_independent_resources_offer_only_exact_native_primitives("Month", 20);
+}
+
+fn calendar_independent_resources_offer_only_exact_native_primitives(period: &str, length: u32) {
+    let (root, owner, _) = calendar_independent_fixture_222(period);
     let before = fs::read_to_string(&owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
     let preview = [
@@ -10576,29 +10602,13 @@ fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
         "resource",
     ];
     let schema = json_output(&root, "ru", &schema_args, None, true);
-    let caps = &schema["result"]["capabilities"];
-    assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 4);
-    assert_eq!(
-        caps["numberQualifiers"],
-        json!([
-            {"digits":10,"fractionDigits":0,"nonNegative":true},
-            {"digits":15,"fractionDigits":2,"nonNegative":false}
-        ])
-    );
-    assert_eq!(caps["limits"]["stringLengthMin"], 50);
-    assert_eq!(caps["limits"]["stringLengthMax"], 50);
-    assert!(
-        caps["primitiveTypes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|choice| choice["default"] == json!({"kind":"string","length":50,"fixed":false}))
-    );
-    let cases = [
+    assert_calendar_resource_caps(&schema["result"]["capabilities"], period, length);
+    let length_marker = format!("<v8:Length>{length}</v8:Length>");
+    let mut cases = vec![
         (json!({"kind":"boolean"}), "<v8:Type>xs:boolean</v8:Type>"),
         (
-            json!({"kind":"string","length":50,"fixed":false}),
-            "<v8:Length>50</v8:Length>",
+            json!({"kind":"string","length":length,"fixed":false}),
+            length_marker.as_str(),
         ),
         (
             json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":false}),
@@ -10621,6 +10631,12 @@ fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
             "<v8:DateFractions>Time</v8:DateFractions>",
         ),
     ];
+    if period == "Month" {
+        cases.push((
+            json!({"kind":"number","digits":2,"fractionDigits":0,"nonNegative":true}),
+            "<v8:Digits>2</v8:Digits>",
+        ));
+    }
     for (ty, marker) in cases {
         fs::write(&owner, &before).unwrap();
         let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"DailyPrimitive","types":[ty]}});
@@ -10641,9 +10657,9 @@ fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
     }
     fs::write(&owner, &before).unwrap();
     for ty in [
-        json!({"kind":"string","length":49,"fixed":false}),
-        json!({"kind":"string","length":51,"fixed":false}),
-        json!({"kind":"string","length":50,"fixed":true}),
+        json!({"kind":"string","length":length-1,"fixed":false}),
+        json!({"kind":"string","length":length+1,"fixed":false}),
+        json!({"kind":"string","length":length,"fixed":true}),
         json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}),
         json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}),
         json!({"kind":"number","digits":15,"fractionDigits":1,"nonNegative":false}),
@@ -10654,4 +10670,26 @@ fn xml_222_day_independent_resources_offer_only_exact_native_primitives() {
         json_output(&root, "en", &preview, Some(&input), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
+}
+
+fn assert_calendar_resource_caps(caps: &Value, period: &str, length: u32) {
+    assert_eq!(caps["primitiveTypes"].as_array().unwrap().len(), 4);
+    let mut numbers = vec![
+        json!({"digits":10,"fractionDigits":0,"nonNegative":true}),
+        json!({"digits":15,"fractionDigits":2,"nonNegative":false}),
+    ];
+    if period == "Month" {
+        numbers.push(json!({"digits":2,"fractionDigits":0,"nonNegative":true}));
+    }
+    assert_eq!(caps["numberQualifiers"], json!(numbers));
+    assert_eq!(caps["limits"]["stringLengthMin"], length);
+    assert_eq!(caps["limits"]["stringLengthMax"], length);
+    assert!(
+        caps["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|choice| choice["default"]
+                == json!({"kind":"string","length":length,"fixed":false}))
+    );
 }
