@@ -9976,22 +9976,80 @@ fn reject_catalog_pair_shapes(
     fs::write(owner, before).unwrap();
 }
 
+struct NativeChartRefFixture {
+    target: std::path::PathBuf,
+    tag: &'static str,
+    name: &'static str,
+    id: &'static str,
+    xml: String,
+}
+
+fn native_chart_ref_fixture(
+    target: std::path::PathBuf,
+    tag: &'static str,
+    name: &'static str,
+    id: &'static str,
+) -> NativeChartRefFixture {
+    let generated = format!(
+        r#"<InternalInfo><xr:GeneratedType name="{tag}Ref.{name}" category="Ref"><xr:TypeId>11111111-1111-4111-8111-000000000021</xr:TypeId><xr:ValueId>11111111-1111-4111-8111-000000000022</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"#
+    );
+    let xml=fs::read_to_string(&target).unwrap()
+        .replace("2.20","2.22")
+        .replace(r#"version="2.22""#,r#"xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22""#)
+        .replacen("<Properties>",&generated,1);
+    fs::write(&target, &xml).unwrap();
+    NativeChartRefFixture {
+        target,
+        tag,
+        name,
+        id,
+        xml,
+    }
+}
+
 #[test]
 fn xml_222_independent_nonperiodical_chart_of_accounts_ref_exact_and_stale() {
     let (root, owner, _) = native_enum_fixture_222();
     let target = root.0.join("src/ChartsOfAccounts/Accounts.xml");
-    let chart = fs::read_to_string(&target).unwrap()
-        .replace("2.20","2.22")
-        .replace("version=\"2.22\"", r#"xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22""#)
-        .replacen("<Properties>",r#"<InternalInfo><xr:GeneratedType name="ChartOfAccountsRef.Accounts" category="Ref"><xr:TypeId>11111111-1111-4111-8111-000000000021</xr:TypeId><xr:ValueId>11111111-1111-4111-8111-000000000022</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"#,1);
-    fs::write(&target, &chart).unwrap();
-    let before = fs::read_to_string(&owner).unwrap();
+    let fixture = native_chart_ref_fixture(
+        target,
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    check_native_chart_ref(&root, &owner, &fixture);
+}
+
+#[test]
+fn xml_222_independent_nonperiodical_characteristic_ref_exact_and_stale() {
+    let (root, owner, _) = native_enum_fixture_222();
+    let target = declare_properties_reference(
+        &root,
+        "ChartOfCharacteristicTypes",
+        "ChartsOfCharacteristicTypes",
+    );
+    let fixture = native_chart_ref_fixture(
+        target,
+        "ChartOfCharacteristicTypes",
+        "Properties",
+        "chart-of-characteristic-types:Properties",
+    );
+    check_native_chart_ref(&root, &owner, &fixture);
+}
+
+fn check_native_chart_ref(
+    root: &TestDir,
+    owner: &std::path::Path,
+    fixture: &NativeChartRefFixture,
+) {
+    let before = fs::read_to_string(owner).unwrap();
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let marker = format!("<v8:Type>cfg:{}Ref.{}</v8:Type>", fixture.tag, fixture.name);
     for kind in ["dimension", "attribute", "resource"] {
         for locale in ["ru", "en"] {
-            fs::write(&owner, &before).unwrap();
+            fs::write(owner, &before).unwrap();
             let schema = json_output(
-                &root,
+                root,
                 locale,
                 &[
                     "create-schema",
@@ -10004,21 +10062,21 @@ fn xml_222_independent_nonperiodical_chart_of_accounts_ref_exact_and_stale() {
                 true,
             );
             assert_catalog_pair_limits(&schema["result"]["capabilities"]);
-            let id = "chart-of-accounts:Accounts";
             assert!(
                 schema["result"]["references"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|r| r["object"] == id)
+                    .any(|r| r["object"] == fixture.id)
             );
-            let args = direct_register_args(kind, &["--type", "reference", "--reference", id]);
-            let plan = json_output(&root, locale, &args, None, true);
+            let args =
+                direct_register_args(kind, &["--type", "reference", "--reference", fixture.id]);
+            let plan = json_output(root, locale, &args, None, true);
             let fragment = plan["result"]["changes"][0]["replacement"]
                 .as_str()
                 .unwrap();
+            assert!(fragment.contains(&marker));
             for marker in [
-                "<v8:Type>cfg:ChartOfAccountsRef.Accounts</v8:Type>",
                 "<FillChecking>DontCheck</FillChecking>",
                 "<Indexing>DontIndex</Indexing>",
             ] {
@@ -10034,37 +10092,40 @@ fn xml_222_independent_nonperiodical_chart_of_accounts_ref_exact_and_stale() {
             );
             assert!(
                 plan["result"]["prepared"]["referenceSnapshots"]
-                    .get(id)
+                    .get(fixture.id)
                     .is_some()
             );
-            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
-            reject_chart_ref_targets(&root, locale, &owner, &before, &chart, &plan, &args);
-            reject_chart_ref_profiles(&root, locale, kind, &owner, &before, &plan, &args);
-            json_output(&root, locale, &apply, Some(&plan), true);
-            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+            assert_eq!(fs::read_to_string(owner).unwrap(), before);
+            reject_native_chart_ref_targets(root, locale, owner, &before, fixture, &plan, &args);
+            reject_native_chart_ref_profiles(root, locale, kind, owner, &before, &plan, &args);
+            json_output(root, locale, &apply, Some(&plan), true);
+            assert!(fs::read_to_string(owner).unwrap().contains(fragment));
         }
     }
 }
 
-fn reject_chart_ref_targets(
+fn reject_native_chart_ref_targets(
     root: &TestDir,
     locale: &str,
     owner: &std::path::Path,
     before: &str,
-    chart: &str,
+    fixture: &NativeChartRefFixture,
     plan: &Value,
     args: &[&str],
 ) {
-    let target = root.0.join("src/ChartsOfAccounts/Accounts.xml");
     let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let chart = &fixture.xml;
+    let reference = format!("{}Ref.{}", fixture.tag, fixture.name);
+    let wrong = format!("{}Ref.Wrong", fixture.tag);
+    let closing = format!("</{}>", fixture.tag);
     for changed in [
         chart.replace("2.22", "2.20"),
-        chart.replace("ChartOfAccountsRef.Accounts", "ChartOfAccountsRef.Wrong"),
+        chart.replace(&reference, &wrong),
         chart.replace("<xr:TypeId>", "<xr:TypeId/><xr:TypeId>"),
         chart.replace("000000000022", "000000000021"),
         chart.replace(
-            "</ChartOfAccounts>",
-            "<ObjectBelonging>Adopted</ObjectBelonging></ChartOfAccounts>",
+            &closing,
+            &format!("<ObjectBelonging>Adopted</ObjectBelonging>{closing}"),
         ),
         chart.replace(
             "</Properties>",
@@ -10072,28 +10133,25 @@ fn reject_chart_ref_targets(
         ),
         format!("{chart}<!-- stale -->"),
     ] {
-        fs::write(&target, &changed).unwrap();
+        fs::write(&fixture.target, &changed).unwrap();
         if !changed.ends_with("<!-- stale -->") {
             json_output(root, locale, args, None, false);
         }
         json_output(root, locale, &apply, Some(plan), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), before);
     }
-    fs::write(&target, chart).unwrap();
+    fs::write(&fixture.target, chart).unwrap();
     let config = root.0.join("src/Configuration.xml");
     let original = fs::read_to_string(&config).unwrap();
-    fs::write(
-        &config,
-        original.replace("<ChartOfAccounts>Accounts</ChartOfAccounts>", ""),
-    )
-    .unwrap();
+    let registration = format!("<{0}>{1}</{0}>", fixture.tag, fixture.name);
+    fs::write(&config, original.replace(&registration, "")).unwrap();
     json_output(root, locale, args, None, false);
     json_output(root, locale, &apply, Some(plan), false);
     assert_eq!(fs::read_to_string(owner).unwrap(), before);
     fs::write(config, original).unwrap();
 }
 
-fn reject_chart_ref_profiles(
+fn reject_native_chart_ref_profiles(
     root: &TestDir,
     locale: &str,
     kind: &str,
@@ -10132,7 +10190,12 @@ fn reject_chart_ref_profiles(
         "--format",
         "json",
     ];
-    let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Mixed","types":[{"kind":"reference","object":"chart-of-accounts:Accounts"},{"kind":"reference","object":"catalog:Goods"}]}});
+    let types = plan["result"]["prepared"]["request"]["types"]
+        .as_array()
+        .unwrap();
+    let mut mixed = types.clone();
+    mixed.push(json!({"kind":"reference","object":"catalog:Goods"}));
+    let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Mixed","types":mixed}});
     json_output(root, locale, &preview, Some(&input), false);
     assert_eq!(fs::read_to_string(owner).unwrap(), before);
 }

@@ -238,8 +238,13 @@ pub(super) fn catalog(
     Some(())
 }
 
-pub(super) fn chart_of_accounts(item: Node<'_, '_>, name: &str) -> Option<()> {
-    reference_ids(item, &format!("ChartOfAccountsRef.{name}"))?;
+pub(super) fn chart_reference(item: Node<'_, '_>, name: &str, kind: MetadataKind) -> Option<()> {
+    let family = match kind {
+        MetadataKind::ChartOfAccounts => "ChartOfAccountsRef",
+        MetadataKind::ChartOfCharacteristicTypes => "ChartOfCharacteristicTypesRef",
+        _ => return None,
+    };
+    reference_ids(item, &format!("{family}.{name}"))?;
     Some(())
 }
 

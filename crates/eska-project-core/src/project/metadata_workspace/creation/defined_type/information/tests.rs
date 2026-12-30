@@ -257,6 +257,7 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
                             MetadataKind::Document,
                             MetadataKind::Enum,
                             MetadataKind::ChartOfAccounts,
+                            MetadataKind::ChartOfCharacteristicTypes,
                         ][..]
                     } else {
                         &[][..]
@@ -281,6 +282,10 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
                 );
                 assert_eq!(
                     profile.same_family_reference_limit(MetadataKind::ChartOfAccounts),
+                    None
+                );
+                assert_eq!(
+                    profile.same_family_reference_limit(MetadataKind::ChartOfCharacteristicTypes),
                     None
                 );
             }
@@ -319,6 +324,14 @@ fn independent_222_enum_resource_requires_explicit_own_flags() {
             assert_eq!(
                 profile.supports_direct_field_reference(MetadataKind::ChartOfAccounts),
                 own && flags == 0
+            );
+            assert_eq!(
+                profile.supports_direct_field_reference(MetadataKind::ChartOfCharacteristicTypes),
+                own && flags == 0
+            );
+            assert_eq!(
+                profile.same_family_reference_limit(MetadataKind::ChartOfCharacteristicTypes),
+                None
             );
             assert_eq!(
                 profile.same_family_reference_limit(MetadataKind::ChartOfAccounts),

@@ -136,7 +136,7 @@ fn render_defaults(
         && (matches!(types.keys.as_slice(), [first, second] if [first, second].iter().all(|key| {
             key.namespace.as_deref() == Some(CFG) && key.name.starts_with("CatalogRef.")
         })) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(CFG)
-            && key.name.starts_with("ChartOfAccountsRef.")))
+            && (key.name.starts_with("ChartOfAccountsRef.") || key.name.starts_with("ChartOfCharacteristicTypesRef."))))
         && native_register_defaults_profile(node, |profile| {
             matches!(
                 profile,

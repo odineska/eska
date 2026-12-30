@@ -576,6 +576,7 @@ impl DefinedTypeProfile {
                 MetadataKind::Document,
                 MetadataKind::Enum,
                 MetadataKind::ChartOfAccounts,
+                MetadataKind::ChartOfCharacteristicTypes,
             ],
             Self::RegisterDirect222(_) => &[
                 MetadataKind::Catalog,
@@ -1212,14 +1213,15 @@ fn checked_target(
     {
         accumulation::enumeration(item, name)?;
     }
-    if kind == MetadataKind::ChartOfAccounts
-        && matches!(
-            profile,
-            DefinedTypeProfile::IndependentRegisterDirectField222(_)
-                | DefinedTypeProfile::IndependentRegisterResource222(true)
-        )
-    {
-        accumulation::chart_of_accounts(item, name)?;
+    if matches!(
+        kind,
+        MetadataKind::ChartOfAccounts | MetadataKind::ChartOfCharacteristicTypes
+    ) && matches!(
+        profile,
+        DefinedTypeProfile::IndependentRegisterDirectField222(_)
+            | DefinedTypeProfile::IndependentRegisterResource222(true)
+    ) {
+        accumulation::chart_reference(item, name, kind)?;
     }
     if profile.exact_reference() {
         match kind {
