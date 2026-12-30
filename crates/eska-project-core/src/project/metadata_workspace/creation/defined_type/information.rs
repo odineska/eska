@@ -110,16 +110,16 @@ impl<'a> RegisterOwner<'a> {
             "2.20" => match kind {
                 CreationKind::Attribute => self.attribute_profile(matches(true)),
                 CreationKind::Resource => {
-                    // Only the separately verified own recorder profiles add mixed pairs.
+                    // Only separately verified own recorder profiles add reference choices.
                     // A successful own-root check already implies the ordinary root version.
-                    let mixed_own = self.own_item
-                        && matches!(
+                    let verified_own = self.own_item
+                        && (matches!(
                             self.recorder_period(),
                             Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
-                        )
+                        ) || (self.mode == "RecorderSubordinate" && self.period == "Second"))
                         && self.flags == [Off; 3]
                         && matches(true);
-                    self.resource_profile(mixed_own || matches(false), mixed_own)
+                    self.resource_profile(verified_own || matches(false), verified_own)
                 }
                 CreationKind::Dimension => self.dimension_profile_220(matches),
                 CreationKind::TablePart => None,
@@ -242,17 +242,20 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
-    fn resource_profile(&self, root_220: bool, mixed_own: bool) -> Option<DefinedTypeProfile> {
+    fn resource_profile(&self, root_220: bool, verified_own: bool) -> Option<DefinedTypeProfile> {
         if let Some(period) = self.recorder_period() {
             return Some(DefinedTypeProfile::RecorderResource220(
                 period,
                 root_220 && self.flags == [Off; 3],
-                mixed_own,
+                verified_own,
             ));
         }
         match (self.mode, self.period, self.flags) {
             ("RecorderSubordinate", "Second", [Off, Off, Off]) => {
-                return Some(DefinedTypeProfile::SecondRecorderResource220(root_220));
+                return Some(DefinedTypeProfile::SecondRecorderResource220(
+                    root_220,
+                    verified_own,
+                ));
             }
             ("Independent", "Day", [On, Off, On]) => {
                 return Some(DefinedTypeProfile::DayIndependentResource220(true, false));

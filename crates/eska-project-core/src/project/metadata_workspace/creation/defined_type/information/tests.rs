@@ -174,7 +174,7 @@ fn periodic_roles_keep_independent_direct_and_named_choices() {
             recorder,
             "Second",
             off,
-            Some(Profile::SecondRecorderResource220(true)),
+            Some(Profile::SecondRecorderResource220(true, true)),
             Some(Profile::DirectRecorderSecondDimension220),
         ),
         (recorder, "Second", [true, false, false], None, None),

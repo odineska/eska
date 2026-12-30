@@ -8877,8 +8877,9 @@ fn direct_recorder_catalog_resources_require_exact_profile_and_snapshots() {
         let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
         assert_eq!(schema["result"]["writable"], true);
         let refs = schema["result"]["references"].as_array().unwrap();
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0]["object"], "catalog:Goods");
+        let direct_document = matches!(period, "Nonperiodical" | "RecorderPosition" | "Second");
+        assert_eq!(refs.len(), 1 + usize::from(direct_document));
+        assert!(refs.iter().any(|r| r["object"] == "catalog:Goods"));
         assert_eq!(
             schema["result"]["capabilities"]["primitiveTypes"]
                 .as_array()
@@ -8905,7 +8906,8 @@ fn direct_recorder_catalog_resources_require_exact_profile_and_snapshots() {
             vec!["--type", "string", "--length", "10", "--fixed-length"],
         ] {
             let invalid = direct_resource_args(&types);
-            json_output(&root, "en", &invalid, None, false);
+            let allowed = direct_document && types.contains(&"document:Sale");
+            json_output(&root, "en", &invalid, None, allowed);
         }
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
@@ -9635,7 +9637,8 @@ fn direct_recorder_enum_resources_require_exact_profile_and_snapshots() {
         let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
         assert_eq!(schema["result"]["writable"], true);
         let refs = schema["result"]["references"].as_array().unwrap();
-        assert_eq!(refs.len(), 2);
+        let direct_document = matches!(period, "Nonperiodical" | "RecorderPosition" | "Second");
+        assert_eq!(refs.len(), 2 + usize::from(direct_document));
         for object in ["catalog:Goods", "enum:Status"] {
             assert!(refs.iter().any(|r| r["object"] == object));
         }
@@ -9665,7 +9668,8 @@ fn direct_recorder_enum_resources_require_exact_profile_and_snapshots() {
             vec!["--type", "string", "--length", "10", "--fixed-length"],
         ] {
             let invalid = direct_resource_args(&types);
-            json_output(&root, "en", &invalid, None, false);
+            let allowed = direct_document && types.contains(&"document:Sale");
+            json_output(&root, "en", &invalid, None, allowed);
         }
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
@@ -13850,6 +13854,129 @@ fn reject_recorder_chart_owner_profiles(
         assert_eq!(fs::read_to_string(owner).unwrap(), changed);
     }
     fs::write(owner, before).unwrap();
+}
+
+#[test]
+fn xml_220_recorder_document_resources_exact_bounds_and_stale_targets() {
+    let root = fixture();
+    let refs = declare_reference_members(&root, 72);
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .collect();
+    let types: Vec<_> = docs
+        .iter()
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for period in ["RecorderPosition", "Nonperiodical", "Second"] {
+        let before = periodic_attribute_xml(&original, "RecorderSubordinate", period, [false; 3]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        let groups = schema["result"]["capabilities"]["sameFamilyReferenceCombinations"].as_array();
+        if period == "RecorderPosition" {
+            assert_eq!(groups.unwrap().len(), 1);
+            assert_eq!(groups.unwrap()[0]["kind"], "Document");
+            assert_eq!(groups.unwrap()[0]["maxMembers"], 35);
+        } else {
+            assert!(groups.is_none_or(Vec::is_empty));
+        }
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"DocumentResource","types":[]}});
+        let sizes: &[usize] = if period == "RecorderPosition" {
+            &[1, 2, 4, 8, 16, 35]
+        } else {
+            &[1]
+        };
+        for &size in sizes {
+            req["request"]["types"] = json!(types[..size]);
+            let plan = json_output(&root, "en", &preview, Some(&req), true);
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            assert_eq!(fragment.matches("<v8:Type>").count(), size);
+            assert!(
+                fragment.contains("<FillValue xsi:nil=\"true\"/>")
+                    && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                    && fragment.contains("<Indexing>DontIndex</Indexing>")
+                    && !fragment.contains("TypeSet")
+            );
+            assert_eq!(
+                plan["result"]["prepared"]["referenceSnapshots"]
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                size
+            );
+            let last = &docs[size - 1].2;
+            let xml = fs::read_to_string(last).unwrap();
+            fs::write(last, format!("{xml}<!-- stale -->")).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            fs::write(
+                last,
+                xml.replace(
+                    "</Document>",
+                    "<ObjectBelonging>Adopted</ObjectBelonging></Document>",
+                ),
+            )
+            .unwrap();
+            json_output(&root, "en", &preview, Some(&req), false);
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(last, xml).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+            fs::write(&owner, &before).unwrap();
+        }
+        for invalid in [
+            json!(types[..if period == "RecorderPosition" { 36 } else { 2 }]),
+            json!([types[0], types[0]]),
+            json!([types[0],{"kind":"reference","object":"catalog:Goods"}]),
+        ] {
+            req["request"]["types"] = invalid;
+            json_output(&root, "en", &preview, Some(&req), false);
+        }
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        req["request"]["types"] = json!([types[0]]);
+        reject_document_resource_owner_profiles(&root, &owner, &before, &mut req, &preview);
+    }
+}
+
+fn reject_document_resource_owner_profiles(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    preview: &[&str],
+) {
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", preview, Some(req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
 }
 
 #[test]

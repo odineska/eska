@@ -426,6 +426,27 @@ fn native_recorder_reference_resource_profile_220(
 ) -> bool {
     native_catalog_enum_resource_profile(node, request, types)
         || native_position_account_resource_profile(node, request, types)
+        || native_recorder_document_resource_profile(node, request, types)
+}
+
+fn native_recorder_document_resource_profile(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    let count = types.keys.len();
+    request.kind == CreationKind::Resource
+        && (1..=35).contains(&count)
+        && types.keys.iter().all(|key| {
+            key.namespace.as_deref() == Some(CFG) && key.name.starts_with("DocumentRef.")
+        })
+        && native_register_defaults_profile(node, |profile| match profile {
+            (Some("RecorderSubordinate"), Some("RecorderPosition"), Some("false")) => true,
+            (Some("RecorderSubordinate"), Some("Nonperiodical" | "Second"), Some("false")) => {
+                count == 1
+            }
+            _ => false,
+        })
 }
 
 fn native_catalog_enum_resource_profile(

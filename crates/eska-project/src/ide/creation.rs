@@ -287,7 +287,7 @@ fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
             .iter()
             .any(|value| matches!(value, CreateType::Number { .. }));
     let large_document = minor < super::LARGE_DOCUMENT_DIMENSION_MINOR
-        && request.kind == CreationKind::Dimension
+        && matches!(request.kind, CreationKind::Dimension | CreationKind::Resource)
         && request.owner.as_str().starts_with("information-register:")
         && request.types.len() > 4
         && request.types.iter().all(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("document:")));
@@ -339,6 +339,21 @@ fn old_protocol_refuses_catalog_account_pair_but_keeps_single_chart() {
         assert!(check_types(minor, &make_request(vec![catalog, account.clone()])).is_ok());
         assert!(check_types(minor - 1, &make_request(vec![account])).is_ok());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn old_protocol_refuses_large_document_resource_but_keeps_four() {
+    let request = |count| -> CreateRequest {
+        let types: Vec<_> = (0..count)
+            .map(|i| json!({"kind":"reference","object":format!("document:Member{i}")}))
+            .collect();
+        serde_json::from_value(json!({"owner":"information-register:Codes","snapshot":"test","kind":"resource","name":"DocumentResource","types":types})).unwrap()
+    };
+    let minor = super::LARGE_DOCUMENT_DIMENSION_MINOR;
+    assert!(check_types(minor - 1, &request(4)).is_ok());
+    assert!(check_types(minor - 1, &request(5)).is_err());
+    assert!(check_types(minor, &request(35)).is_ok());
 }
 
 // Each accumulation scalar is an exact wire value. Derive the closed alternatives

@@ -94,7 +94,7 @@ pub(super) enum DefinedTypeProfile {
     AccumulationPriorDateAttribute220,
     RegisterResource220,
     DirectRegisterResource220(bool), // exact own larger EnumRef group
-    RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, verified own mixed resources
+    RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, verified own references
     RecorderDimension220(RecorderPeriod, bool, bool), // direct references, native composite
     DirectRecorderDimension220,
     DirectRecorderMonthDimension220,
@@ -111,7 +111,7 @@ pub(super) enum DefinedTypeProfile {
     DayIndependentResource220(bool, bool),
     SecondIndependentDimension220(bool, bool, bool), // period filter, direct Catalog, own Document
     SecondIndependentResource220(bool),
-    SecondRecorderResource220(bool),
+    SecondRecorderResource220(bool, bool), // direct primitives, own DocumentRef
     PeriodicAttribute220(PeriodicAttributeTypes),
     AttributeCatalogReference222,
     IndependentRegisterReference222,
@@ -212,7 +212,7 @@ impl DefinedTypeProfile {
     const fn direct_recorder_resource(self) -> bool {
         matches!(
             self,
-            Self::RecorderResource220(_, true, _) | Self::SecondRecorderResource220(true)
+            Self::RecorderResource220(_, true, _) | Self::SecondRecorderResource220(true, _)
         )
     }
 
@@ -525,6 +525,13 @@ impl DefinedTypeProfile {
                 _ => None,
             };
         }
+        if matches!(
+            self,
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
+        ) && matches!(kind, MetadataKind::Document)
+        {
+            return Some(35);
+        }
         if matches!(self, Self::DirectRecorderMonthDimension220)
             && matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
         {
@@ -771,13 +778,16 @@ impl DefinedTypeProfile {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
             Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true)
+            | Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
             | Self::DirectRecorderMonthDimension220 => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
                 MetadataKind::ChartOfAccounts,
             ],
-            Self::RecorderDimension220(RecorderPeriod::Day, true, true) => &[
+            Self::RecorderDimension220(RecorderPeriod::Day, true, true)
+            | Self::RecorderResource220(RecorderPeriod::Nonperiodical, true, true)
+            | Self::SecondRecorderResource220(true, true) => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
                 MetadataKind::Enum,
@@ -788,11 +798,7 @@ impl DefinedTypeProfile {
             | Self::MonthIndependentDimension220(true)
             | Self::SecondIndependentDimension220(_, true, _)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
-            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => &[
-                MetadataKind::Catalog,
-                MetadataKind::Enum,
-                MetadataKind::ChartOfAccounts,
-            ],
+
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
             Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222(true) => &[
@@ -873,7 +879,7 @@ impl DefinedTypeProfile {
             | Self::DayIndependentResource220(..)
             | Self::SecondIndependentDimension220(..)
             | Self::SecondIndependentResource220(_)
-            | Self::SecondRecorderResource220(_)
+            | Self::SecondRecorderResource220(..)
             | Self::PeriodicAttribute220(_)
             | Self::DirectRegisterAttribute220
             | Self::RegisterAttribute220 => "2.20",
@@ -1514,6 +1520,12 @@ fn checked_target(
     let properties = one(item, MD, "Properties")?;
     if scalar(one(properties, MD, "Name")?)? != name
         || has_borrowed_identity(properties)
+        || (kind == MetadataKind::Document
+            && matches!(
+                profile,
+                DefinedTypeProfile::SecondRecorderResource220(true, true)
+            )
+            && has_borrowed_identity(item))
         || (matches!(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
@@ -2148,7 +2160,7 @@ fn reference_members<'a>(
             second_dimension_members(description, main_filter)
         }
         DefinedTypeProfile::SecondIndependentResource220(_) => second_resource_members(description),
-        DefinedTypeProfile::SecondRecorderResource220(_) => {
+        DefinedTypeProfile::SecondRecorderResource220(..) => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[1])
         }
         DefinedTypeProfile::MonthIndependentDimension220(_)
@@ -2529,7 +2541,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::MonthIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentDimension220(..)
         | DefinedTypeProfile::SecondIndependentResource220(_)
-        | DefinedTypeProfile::SecondRecorderResource220(_)
+        | DefinedTypeProfile::SecondRecorderResource220(..)
         | DefinedTypeProfile::PeriodicAttribute220(_)
         | DefinedTypeProfile::DirectRecorderDimension220
         | DefinedTypeProfile::DirectRecorderMonthDimension220
