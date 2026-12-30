@@ -1,4 +1,4 @@
-//! Exact named reference declarations in ordinary catalog/document, report/processor and register fields.
+//! Exact named reference declarations in verified own metadata fields.
 use super::super::{
     CFG, CORE, K, MAX_MEMBER_PATH_BYTES, MAX_MEMBERS, MD, RootBatchKinds, Row, collision_key,
 };
@@ -12,17 +12,32 @@ use crate::project::{
 };
 use std::collections::HashSet;
 
+const fn tabular_attribute_owner(kind: K) -> bool {
+    matches!(
+        kind,
+        K::Catalog
+            | K::Document
+            | K::Report
+            | K::DataProcessor
+            | K::BusinessProcess
+            | K::ExchangePlan
+            | K::ChartOfAccounts
+            | K::ChartOfCalculationTypes
+            | K::ChartOfCharacteristicTypes
+    )
+}
+
 pub(super) fn scope(parts: &[LogicalLocation]) -> bool {
     matches!(parts,
-        [owner, attr] if matches!(owner.kind, K::Catalog | K::Document | K::Report | K::DataProcessor) && attr.kind == K::Attribute
+        [owner, attr] if (tabular_attribute_owner(owner.kind) || owner.kind == K::Task) && attr.kind == K::Attribute
     ) || matches!(parts,
         [owner, field] if matches!(
             (owner.kind, field.kind),
-            (K::InformationRegister, K::Dimension | K::Resource | K::Attribute)
-                | (K::AccumulationRegister | K::AccountingRegister, K::Dimension | K::Attribute)
+            (K::InformationRegister | K::AccumulationRegister, K::Dimension | K::Resource | K::Attribute)
+                | (K::AccountingRegister, K::Dimension | K::Attribute)
         )
     ) || matches!(parts,
-        [owner, table, attr] if matches!(owner.kind, K::Catalog | K::Document | K::Report | K::DataProcessor)
+        [owner, table, attr] if tabular_attribute_owner(owner.kind)
             && table.kind == K::TabularSection && attr.kind == K::Attribute
     )
 }
