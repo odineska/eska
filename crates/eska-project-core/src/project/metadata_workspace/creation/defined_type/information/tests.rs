@@ -220,3 +220,44 @@ fn malformed_flags_never_grant_direct_access_or_erase_named_recorder_exceptions(
         }
     }
 }
+
+#[test]
+fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
+    use DefinedTypeProfile as Profile;
+    for kind in [CreationKind::Dimension, CreationKind::Attribute] {
+        for flags in 0..8 {
+            let values = [flags & 4 != 0, flags & 2 != 0, flags & 1 != 0];
+            let xml = descriptor("Independent", "Nonperiodical", values);
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+            for own_root in [false, true] {
+                let profile = owner.profile("2.22", kind, |own| !own || own_root).unwrap();
+                assert_eq!(
+                    profile.direct_reference_kinds(),
+                    if own_root && flags == 0 {
+                        &[MetadataKind::Catalog, MetadataKind::Document][..]
+                    } else {
+                        &[][..]
+                    },
+                );
+                assert!(profile.has_named_types());
+                assert!(!profile.supports_register_primitive(&CreateType::Boolean {}));
+                assert_eq!(
+                    profile.same_family_reference_limit(MetadataKind::Catalog),
+                    None
+                );
+            }
+        }
+        let xml = descriptor("Independent", "Nonperiodical", [false; 3]);
+        for invalid in [
+            xml.replace("<MainFilterOnPeriod>false</MainFilterOnPeriod>", ""),
+            xml.replace("<EnableTotalsSliceLast>false</EnableTotalsSliceLast>",
+                "<EnableTotalsSliceLast>false</EnableTotalsSliceLast><EnableTotalsSliceLast>false</EnableTotalsSliceLast>"),
+            xml.replace("</InformationRegister>", "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>"),
+        ] {
+            let doc = roxmltree::Document::parse(&invalid).unwrap();
+            let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+            assert!(owner.profile("2.22", kind, |_| true) == Some(Profile::IndependentRegisterReference222));
+        }
+    }
+}

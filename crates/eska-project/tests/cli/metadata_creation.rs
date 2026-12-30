@@ -9748,3 +9748,154 @@ fn direct_enum_attribute_exposes_indexing_immediately_in_both_locales() {
         );
     }
 }
+
+fn direct_dimension_attribute_fixture_222() -> (TestDir, std::path::PathBuf) {
+    let (root, owner) = direct_resource_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    fs::write(&owner, before.replace(
+        "<WriteMode>Independent</WriteMode>",
+        "<WriteMode>Independent</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>",
+    )).unwrap();
+    (root, owner)
+}
+
+#[test]
+fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
+    let (root, owner) = direct_dimension_attribute_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "attribute"] {
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let result = &schema["result"];
+        assert_eq!(result["writable"], true);
+        assert_eq!(result["capabilities"]["primitiveTypes"], json!([]));
+        let targets = result["references"].as_array().unwrap();
+        assert_eq!(targets.len(), 2);
+        assert!(targets.iter().any(|item| item["object"] == "catalog:Goods"));
+        assert!(targets.iter().any(|item| item["object"] == "document:Sale"));
+        assert!(
+            result["capabilities"]
+                .get("sameFamilyReferenceCombinations")
+                .is_none()
+        );
+        for (id, marker) in [
+            ("catalog:Goods", "CatalogRef.Goods"),
+            ("document:Sale", "DocumentRef.Sale"),
+        ] {
+            fs::write(&owner, &before).unwrap();
+            let args = direct_register_args(kind, &["--type", "reference", "--reference", id]);
+            let plan = json_output(&root, "en", &args, None, true);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            assert!(plan["result"]["prepared"]["referenceSnapshots"][id].is_string());
+            json_output(&root, "en", &apply, Some(&plan), true);
+            let after = fs::read_to_string(&owner).unwrap();
+            assert!(after.contains(&format!("<v8:Type>cfg:{marker}</v8:Type>")));
+            assert!(after.contains(DIRECT_RESOURCE_DIMENSION));
+            assert!(
+                after.contains("<Indexing>DontIndex</Indexing>")
+                    && after.contains("<FillChecking>DontCheck</FillChecking>")
+            );
+            assert!(!after.contains("TypeSet"));
+            if kind == "dimension" {
+                assert!(
+                    after.contains("<Master>false</Master>")
+                        && after.contains("<MainFilter>true</MainFilter>")
+                        && after.contains("<DenyIncompleteValues>false</DenyIncompleteValues>")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
+    let (root, owner) = direct_dimension_attribute_fixture_222();
+    let source = root.0.join("src");
+    let before = fs::read_to_string(&owner).unwrap();
+    let target = source.join("Catalogs/Goods.xml");
+    let target_before = fs::read_to_string(&target).unwrap();
+    let config = source.join("Configuration.xml");
+    let config_before = fs::read_to_string(&config).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for kind in ["dimension", "attribute"] {
+        let args = direct_register_args(
+            kind,
+            &["--type", "reference", "--reference", "catalog:Goods"],
+        );
+        let plan = json_output(&root, "en", &args, None, true);
+        for types in [
+            json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"document:Sale"}]),
+            json!([{"kind":"reference","object":"enum:Status"}]),
+            json!([{"kind":"boolean"}]),
+        ] {
+            let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Bad","types":types}});
+            json_output(&root, "en", &preview, Some(&input), false);
+        }
+        for changed in [
+            before.replace("Nonperiodical", "Day"),
+            before.replace("Independent", "RecorderSubordinate"),
+            before.replace(
+                "<MainFilterOnPeriod>false</MainFilterOnPeriod>",
+                "<MainFilterOnPeriod>true</MainFilterOnPeriod>",
+            ),
+            before.replace("<EnableTotalsSliceLast>false</EnableTotalsSliceLast>", ""),
+        ] {
+            fs::write(&owner, &changed).unwrap();
+            json_output(&root, "en", &args, None, false);
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+        }
+        fs::write(&owner, &before).unwrap();
+        for changed in [
+            target_before.replace("2.22", "2.20"),
+            target_before.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+            format!("{target_before}<!-- changed -->"),
+        ] {
+            fs::write(&target, &changed).unwrap();
+            if !changed.ends_with("<!-- changed -->") {
+                json_output(&root, "en", &args, None, false);
+            }
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        fs::write(&target, &target_before).unwrap();
+        for changed in [
+            config_before.replace("2.22", "2.20"),
+            config_before.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+        ] {
+            fs::write(&config, &changed).unwrap();
+            json_output(&root, "en", &args, None, false);
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        fs::write(&config, &config_before).unwrap();
+    }
+}

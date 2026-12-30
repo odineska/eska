@@ -2,7 +2,8 @@
 
 use super::{
     CreationKind, DateFractions, DefinedTypeProfile, MD, MetadataKind, Node,
-    PeriodicAttributeTypes, RecorderPeriod, VariableString, number, one, ownership_marker, scalar,
+    PeriodicAttributeTypes, RecorderPeriod, VariableString, has_borrowed_identity, number, one,
+    ownership_marker, scalar,
 };
 use Flag::{Off, On};
 
@@ -36,6 +37,7 @@ pub(super) struct RegisterOwner<'a> {
     period: &'a str,
     // Tuple order: MainFilterOnPeriod, EnableTotalsSliceFirst, EnableTotalsSliceLast.
     flags: [Flag; 3],
+    own_item: bool,
 }
 
 impl<'a> RegisterOwner<'a> {
@@ -69,6 +71,7 @@ impl<'a> RegisterOwner<'a> {
             mode: mode?,
             period: period?,
             flags,
+            own_item: !has_borrowed_identity(item),
         })
     }
 
@@ -103,6 +106,14 @@ impl<'a> RegisterOwner<'a> {
             "2.22" if self.nonperiodical_independent() => match kind {
                 CreationKind::Resource if matches(false) => {
                     Some(DefinedTypeProfile::IndependentRegisterResource222)
+                }
+                // Native XML 2.22: single direct Catalog/Document references in
+                // own nonperiodical independent keys/attributes; other flags or
+                // ownership profiles keep the existing named-type rules.
+                CreationKind::Dimension | CreationKind::Attribute
+                    if self.own_item && self.flags == [Off; 3] && matches(true) =>
+                {
+                    Some(DefinedTypeProfile::IndependentRegisterDirectField222)
                 }
                 CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
                     Some(DefinedTypeProfile::IndependentRegisterReference222)

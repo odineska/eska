@@ -112,6 +112,7 @@ pub(super) enum DefinedTypeProfile {
     PeriodicAttribute220(PeriodicAttributeTypes),
     AttributeCatalogReference222,
     IndependentRegisterReference222,
+    IndependentRegisterDirectField222,
     IndependentRegisterResource222,
     DayRecorderResource222,
 }
@@ -394,7 +395,7 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentDimension220(_, true)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
-            Self::IndependentRegisterResource222 => {
+            Self::IndependentRegisterDirectField222 | Self::IndependentRegisterResource222 => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
             _ => &[],
@@ -442,6 +443,7 @@ impl DefinedTypeProfile {
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
+            | Self::IndependentRegisterDirectField222
             | Self::IndependentRegisterResource222
             | Self::DayRecorderResource222 => "2.22",
         }
@@ -985,7 +987,11 @@ fn checked_target(
     }
     let item = one(root, MD, kind.designer_tag())?;
     let properties = one(item, MD, "Properties")?;
-    if scalar(one(properties, MD, "Name")?)? != name || has_borrowed_identity(properties) {
+    if scalar(one(properties, MD, "Name")?)? != name
+        || has_borrowed_identity(properties)
+        || (profile == DefinedTypeProfile::IndependentRegisterDirectField222
+            && has_borrowed_identity(item))
+    {
         return None;
     }
     if profile.exact_reference() {
@@ -1558,6 +1564,7 @@ fn reference_members<'a>(
             register_attribute_reference_members(description)
         }
         DefinedTypeProfile::IndependentRegisterReference222
+        | DefinedTypeProfile::IndependentRegisterDirectField222
         | DefinedTypeProfile::IndependentRegisterResource222 => {
             register_reference_members_222(description, true)
         }
@@ -1918,6 +1925,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::AccumulationPriorDateAttribute220
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
+        | DefinedTypeProfile::IndependentRegisterDirectField222
         | DefinedTypeProfile::IndependentRegisterResource222
         | DefinedTypeProfile::DayRecorderResource222
         | DefinedTypeProfile::MonthIndependentDimension220(_)

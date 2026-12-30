@@ -70,20 +70,14 @@ pub fn plan(
         .children()
         .find(|child| child.has_tag_name((MD, "ChildObjects")));
     let layout = render::Layout::for_owner(input, child.unwrap_or(node));
-    // Native Designer XML 2.20 exports these attributes with DontCheck.
-    // Keep the new field immediately editable without rewriting existing declarations.
-    let fill_check_default = own_configuration
-        && (matches!(
-            owner.metadata.kind(),
-            MetadataKind::Catalog | MetadataKind::Document | MetadataKind::InformationRegister
-        ) || (owner.metadata.kind() == MetadataKind::TabularSection
-            && matches!(
-                tabular_owner_kind(node),
-                Some(MetadataKind::Catalog | MetadataKind::Document)
-            )))
-        && request.kind == CreationKind::Attribute
-        && document.root_element().attribute("version") == Some("2.20")
-        && types.native_fill_check;
+    let fill_check_default = native_fill_check_default(
+        node,
+        owner.metadata.kind(),
+        request.kind,
+        document.root_element().attribute("version"),
+        own_configuration,
+        &types,
+    );
     let fragment = render::declaration(
         node,
         child.unwrap_or(node),
@@ -116,6 +110,42 @@ pub fn plan(
         return Err(EditError::InvalidXml.into());
     }
     Ok((object_id, result))
+}
+
+// Native Designer XML 2.20 exports these attributes with DontCheck.
+// The verified 2.22 information register profile also uses DontCheck for
+// new single direct Catalog/Document keys and attributes. Admission of
+// that profile is handled by creation discovery, not the XML renderer.
+fn native_fill_check_default(
+    node: Node<'_, '_>,
+    owner: MetadataKind,
+    kind: CreationKind,
+    version: Option<&str>,
+    own_configuration: bool,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    let direct_field_222 = owner == MetadataKind::InformationRegister
+        && matches!(kind, CreationKind::Dimension | CreationKind::Attribute)
+        && version == Some("2.22")
+        && types.indexing_reference.is_some_and(|reference| {
+            matches!(
+                reference.kind,
+                MetadataKind::Catalog | MetadataKind::Document
+            )
+        });
+    own_configuration
+        && (direct_field_222
+            || ((matches!(
+                owner,
+                MetadataKind::Catalog | MetadataKind::Document | MetadataKind::InformationRegister
+            ) || (owner == MetadataKind::TabularSection
+                && matches!(
+                    tabular_owner_kind(node),
+                    Some(MetadataKind::Catalog | MetadataKind::Document)
+                )))
+                && kind == CreationKind::Attribute
+                && version == Some("2.20")
+                && types.native_fill_check))
 }
 
 fn tabular_owner_kind(node: Node<'_, '_>) -> Option<MetadataKind> {
