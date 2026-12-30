@@ -21,6 +21,7 @@ mod common_command_group;
 mod composite_reference_types;
 mod configuration_selectors;
 mod data_lock_fields;
+mod defined_type_reference;
 mod direct_attribute_reference_types;
 mod empty_fill_presentation;
 mod enum_fill_navigation;

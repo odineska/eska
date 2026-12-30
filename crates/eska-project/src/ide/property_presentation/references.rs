@@ -919,7 +919,11 @@ impl DeclaredReferencePresentation {
         let Some(slot) = self.items.get_mut(index) else {
             return;
         };
-        let family = format!("{}Ref", member.kind.designer_tag());
+        let family = if member.kind == MetadataKind::DefinedType {
+            member.kind.designer_tag().to_owned()
+        } else {
+            format!("{}Ref", member.kind.designer_tag())
+        };
         let category = |locale: &eska_presentation::localization::Localizer| {
             super::types::type_category(locale, &family)
                 .unwrap_or_else(|| locale.text(&format!("platform-kind-{}", member.kind.as_str())))
