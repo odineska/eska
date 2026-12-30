@@ -8008,7 +8008,7 @@ fn reject_recorder_nonperiodical_composites(
         json_output(root, "en", &preview, Some(&req), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), before);
     }
-    req["request"]["types"] = json!(docs[..2]);
+    req["request"]["types"] = json!(docs[..12]);
     for changed in [
         before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
         before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
@@ -8036,13 +8036,224 @@ fn reject_recorder_nonperiodical_composites(
             schema["result"]["capabilities"]
                 .get("sameFamilyReferenceCombinations")
                 .and_then(Value::as_array)
-                .is_none_or(|groups| groups.iter().all(|group| group["kind"] != "Document"))
+                .is_none_or(
+                    |groups| groups.iter().all(|group| group["kind"] != "Document"
+                        || group["maxMembers"].as_u64().unwrap() < 12)
+                )
         );
         req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
         json_output(root, "en", &preview, Some(&req), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), changed);
     }
     fs::write(owner, before).unwrap();
+}
+
+#[test]
+fn xml_220_recorder_position_reference_dimensions_exact_bounds_and_stale() {
+    let root = fixture();
+    let refs = declare_reference_members(&root, 24);
+    let (enum_target, enum_pair_target) = declare_position_enum_members(&root);
+    declare_exchange_account_types(&root);
+    let account = native_chart_ref_fixture(
+        root.0.join("src/ChartsOfAccounts/Accounts.xml"),
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    fs::write(&account.target, account.xml.replace("2.22", "2.20")).unwrap();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let before = periodic_attribute_xml(
+        &fs::read_to_string(&owner).unwrap(),
+        "RecorderSubordinate",
+        "RecorderPosition",
+        [false; 3],
+    );
+    fs::write(&owner, &before).unwrap();
+    let schema = json_output(
+        &root,
+        "en",
+        &[
+            "create-schema",
+            "--owner",
+            "information-register:Codes",
+            "--kind",
+            "dimension",
+        ],
+        None,
+        true,
+    );
+    let groups = schema["result"]["capabilities"]["sameFamilyReferenceCombinations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(groups.len(), 3);
+    assert!(
+        groups
+            .iter()
+            .all(|g| g["maxMembers"] == if g["kind"] == "Document" { 11 } else { 2 })
+    );
+    assert_eq!(
+        schema["result"]["capabilities"]["mixedReferenceCombinations"],
+        json!([{"kinds":["Catalog","ChartOfAccounts"],"minMembers":2,"maxMembers":2,"caption":{"ru-RU":"Справочники и планы счетов","en-US":"Catalogs and charts of accounts"}}])
+    );
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .collect();
+    let req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"PositionKey","types":[]}});
+    for count in [1, 2, 4, 11] {
+        let types = json!(
+            docs[..count]
+                .iter()
+                .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+                .collect::<Vec<_>>()
+        );
+        check_direct_recorder_dimension_plan(
+            &root,
+            &owner,
+            &before,
+            &req,
+            types,
+            &docs[count - 1].2,
+        );
+    }
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    for (types, target) in [
+        (json!([reference("enum:Status")]), &enum_target),
+        (
+            json!([reference("enum:Status"), reference("enum:Properties")]),
+            &enum_pair_target,
+        ),
+        (json!([reference(account.id)]), &account.target),
+        (
+            json!([reference("catalog:Goods"), reference(account.id)]),
+            &account.target,
+        ),
+        (
+            json!([reference(account.id), reference("catalog:Goods")]),
+            &account.target,
+        ),
+    ] {
+        check_direct_recorder_dimension_plan(&root, &owner, &before, &req, types, target);
+    }
+    reject_position_reference_dimension_shapes(&root, &owner, &before, &req, &refs);
+}
+
+fn declare_position_enum_members(root: &TestDir) -> (std::path::PathBuf, std::path::PathBuf) {
+    declare_enum(root);
+    declare_properties_reference(root, "Enum", "Enums");
+    let config = root.0.join("src/Configuration.xml");
+    let raw = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        raw.replace(
+            "<Enum>Status</Enum>",
+            "<Enum>Status</Enum><Enum>Other</Enum>",
+        ),
+    )
+    .unwrap();
+    let enum_target = root.0.join("src/Enums/Status.xml");
+    let enum_pair_target = root.0.join("src/Enums/Properties.xml");
+    for (index, name) in ["Status", "Properties", "Other"].iter().enumerate() {
+        let prefix = format!("1111111{}", index + 1);
+        let children = format!(
+            r#"<EnumValue uuid="{prefix}-1111-4111-8111-000000000010"><Properties><Name>First</Name></Properties></EnumValue><EnumValue uuid="{prefix}-1111-4111-8111-000000000011"><Properties><Name>Second</Name></Properties></EnumValue>"#
+        );
+        let generated = format!(
+            r#"<InternalInfo><xr:GeneratedType name="EnumRef.{name}" category="Ref"><xr:TypeId>{prefix}-1111-4111-8111-000000000012</xr:TypeId><xr:ValueId>{prefix}-1111-4111-8111-000000000013</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"#
+        );
+        let xml=descriptor("Enum",name,50+u8::try_from(index).unwrap(),"",&children).replace("version=\"2.20\"",r#"xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20""#).replacen("<Properties>",&generated,1);
+        fs::write(root.0.join(format!("src/Enums/{name}.xml")), xml).unwrap();
+    }
+    (enum_target, enum_pair_target)
+}
+
+fn reject_position_reference_dimension_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+    refs: &[(String, String, std::path::PathBuf)],
+) {
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .map(|(_, id, _)| json!({"kind":"reference","object":id}))
+        .collect();
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    let account = reference("chart-of-accounts:Accounts");
+    let catalog = reference("catalog:Goods");
+    let enumeration = reference("enum:Status");
+    let mut req = request.clone();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for invalid in [
+        json!(docs[..12]),
+        json!([
+            enumeration,
+            reference("enum:Properties"),
+            reference("enum:Other")
+        ]),
+        json!([account, reference("catalog:Member00"), catalog]),
+        json!([catalog, docs[0]]),
+        json!([account, docs[0]]),
+        json!([account, enumeration]),
+        json!([account, account]),
+    ] {
+        req["request"]["types"] = invalid;
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!([catalog, account]);
+    for changed in [
+        before.replace(">RecorderPosition<", ">Nonperiodical<"),
+        before.replace(">RecorderPosition<", ">Day<"),
+        before.replace(">RecorderPosition<", ">Month<"),
+        before.replace(">RecorderPosition<", ">Second<"),
+        before.replace(">RecorderSubordinate<", ">Independent<"),
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "dimension",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["capabilities"]
+                .get("mixedReferenceCombinations")
+                .and_then(Value::as_array)
+                .is_none_or(|groups| groups
+                    .iter()
+                    .all(|g| g["kinds"] != json!(["Catalog", "ChartOfAccounts"])))
+        );
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
 }
 
 #[test]
@@ -8065,10 +8276,8 @@ fn xml_220_recorder_position_direct_catalog_pair_exact_and_stale() {
         "dimension",
     ];
     let schema = json_output(&root, "en", &query, None, true);
-    assert_eq!(
-        schema["result"]["capabilities"]["sameFamilyReferenceCombinations"],
-        json!([{"kind":"Catalog","minMembers":2,"maxMembers":2,"caption":{"en-US":"Catalog","ru-RU":"Справочник"}}])
-    );
+    assert!(schema["result"]["capabilities"]["sameFamilyReferenceCombinations"].as_array().unwrap().iter().any(|group|
+        group == &json!({"kind":"Catalog","minMembers":2,"maxMembers":2,"caption":{"en-US":"Catalog","ru-RU":"Справочник"}})));
     let cats: Vec<_> = refs
         .iter()
         .filter(|(_, id, _)| id.starts_with("catalog:"))
@@ -8133,11 +8342,9 @@ fn xml_220_recorder_position_direct_catalog_pair_exact_and_stale() {
     fs::write(&owner, &before).unwrap();
     let extra_catalog = json!({"kind":"reference","object":cats[2].1});
     let first_document = json!({"kind":"reference","object":docs[0].1});
-    let second_document = json!({"kind":"reference","object":docs[1].1});
     for types in [
         json!([pair[0], pair[1], extra_catalog]),
         json!([pair[0], pair[0]]),
-        json!([first_document, second_document]),
         json!([pair[0], first_document]),
     ] {
         req["request"]["types"] = types;
@@ -8254,9 +8461,16 @@ fn xml_220_recorder_day_direct_reference_dimensions_exact_and_stale() {
                 .map(|(_, id, _)| json!({"kind":"reference","object":id}))
                 .collect::<Vec<_>>()
         );
-        check_day_dimension_plan(&root, &owner, &before, &req, types, &members[count - 1].2);
+        check_direct_recorder_dimension_plan(
+            &root,
+            &owner,
+            &before,
+            &req,
+            types,
+            &members[count - 1].2,
+        );
     }
-    check_day_dimension_plan(
+    check_direct_recorder_dimension_plan(
         &root,
         &owner,
         &before,
@@ -8267,7 +8481,7 @@ fn xml_220_recorder_day_direct_reference_dimensions_exact_and_stale() {
     reject_day_dimension_shapes(&root, &owner, &before, &req, &refs);
 }
 
-fn check_day_dimension_plan(
+fn check_direct_recorder_dimension_plan(
     root: &TestDir,
     owner: &std::path::Path,
     before: &str,
@@ -8316,7 +8530,7 @@ fn check_day_dimension_plan(
     fs::write(target, &adopted).unwrap();
     json_output(root, "en", &preview, Some(&req), false);
     json_output(root, "en", &apply, Some(&plan), false);
-    if xml.contains("EnumRef.Status") {
+    if xml.contains("EnumRef.") || xml.contains("ChartOfAccountsRef.") {
         fs::write(
             target,
             xml.replace("category=\"Ref\"", "category=\"Object\""),
@@ -8374,7 +8588,7 @@ fn reject_day_dimension_shapes(
     req["request"]["types"] = json!([enumeration]);
     for changed in [
         before.replace(">Day<", ">Nonperiodical<"),
-        before.replace(">Day<", ">RecorderPosition<"),
+        before.replace(">Day<", ">Year<"),
         before.replace(">Day<", ">Month<"),
         before.replace(">Day<", ">Second<"),
         before.replace(">RecorderSubordinate<", ">Independent<"),
@@ -8444,7 +8658,7 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
         let refs = schema["result"]["references"].as_array().unwrap();
         assert_eq!(
             refs.len(),
-            if matches!(period, "Nonperiodical" | "Day") {
+            if matches!(period, "Nonperiodical" | "Day" | "RecorderPosition") {
                 2
             } else {
                 1
@@ -8453,7 +8667,7 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
         assert!(refs.iter().any(|r| r["object"] == "catalog:Goods"));
         assert_eq!(
             refs.iter().any(|r| r["object"] == "document:Sale"),
-            matches!(period, "Nonperiodical" | "Day")
+            matches!(period, "Nonperiodical" | "Day" | "RecorderPosition")
         );
         assert_eq!(
             schema["result"]["capabilities"]["primitiveTypes"]
@@ -8482,8 +8696,8 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
         ] {
             let mut invalid = direct_resource_args(&types);
             invalid[1] = "dimension";
-            let allowed =
-                matches!(period, "Nonperiodical" | "Day") && types.contains(&"document:Sale");
+            let allowed = matches!(period, "Nonperiodical" | "Day" | "RecorderPosition")
+                && types.contains(&"document:Sale");
             json_output(&root, "en", &invalid, None, allowed);
         }
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);

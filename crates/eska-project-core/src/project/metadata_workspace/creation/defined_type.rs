@@ -499,9 +499,12 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true)
-        ) && matches!(kind, MetadataKind::Catalog)
-        {
-            return Some(2);
+        ) {
+            return match kind {
+                MetadataKind::Catalog | MetadataKind::Enum => Some(2),
+                MetadataKind::Document => Some(11),
+                _ => None,
+            };
         }
         if matches!(
             self,
@@ -561,6 +564,9 @@ impl DefinedTypeProfile {
             }
             Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => {
                 &[([Catalog, Enum], 3), ([Catalog, ChartOfAccounts], 2)]
+            }
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => {
+                &[([Catalog, ChartOfAccounts], 2)]
             }
             _ => &[],
         }
@@ -748,6 +754,12 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentDimension220(_, true, true) => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+            ],
             Self::RecorderDimension220(RecorderPeriod::Day, true, true) => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
@@ -1516,7 +1528,11 @@ fn checked_target(
             profile,
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
-                | DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Day, true, true)
+                | DefinedTypeProfile::RecorderDimension220(
+                    RecorderPeriod::Day | RecorderPeriod::RecorderPosition,
+                    true,
+                    true
+                )
                 | DefinedTypeProfile::RegisterDirect222(_)
         )
     {
@@ -1530,6 +1546,11 @@ fn checked_target(
         DefinedTypeProfile::IndependentRegisterDirectField222(_)
             | DefinedTypeProfile::IndependentRegisterResource222(true)
             | DefinedTypeProfile::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
+            | DefinedTypeProfile::RecorderDimension220(
+                RecorderPeriod::RecorderPosition,
+                true,
+                true
+            )
             | DefinedTypeProfile::RegisterDirect222(
                 DirectRegisterTypes222::ScalarDimension {
                     chart_of_accounts: true

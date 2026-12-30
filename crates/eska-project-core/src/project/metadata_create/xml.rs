@@ -368,47 +368,31 @@ fn native_composite_dimension_profile_220(
     };
     let document = homogeneous("DocumentRef.");
     let catalog_pair = types.keys.len() > 1 && homogeneous("CatalogRef.");
-    let enumeration = types.keys.len() == 1 && homogeneous("EnumRef.");
-    if !document && !catalog_pair && !enumeration {
+    let enumeration = homogeneous("EnumRef.");
+    let account = native_position_account_types(types);
+    if !document && !catalog_pair && !enumeration && !account {
         return false;
     }
-    native_register_defaults_profile(node, |profile| {
-        ((document || catalog_pair)
-            && types.keys.len() > 4
-            && matches!(
-                profile,
-                (Some("Independent"), Some("Nonperiodical"), Some("false"))
-            ))
-            || (document
-                && match profile {
-                    (Some("Independent"), Some("Second"), Some("false")) => types.keys.len() <= 5,
-                    (Some("Independent"), Some("Second"), Some("true")) => types.keys.len() == 1,
-                    _ => false,
-                })
-            || ((document || catalog_pair)
-                && matches!(
-                    profile,
-                    (
-                        Some("RecorderSubordinate"),
-                        Some("Nonperiodical"),
-                        Some("false")
-                    )
-                ))
-            || ((((document || catalog_pair) && types.keys.len() <= 3) || enumeration)
-                && matches!(
-                    profile,
-                    (Some("RecorderSubordinate"), Some("Day"), Some("false"))
-                ))
-            || (catalog_pair
-                && types.keys.len() == 2
-                && matches!(
-                    profile,
-                    (
-                        Some("RecorderSubordinate"),
-                        Some("RecorderPosition"),
-                        Some("false")
-                    )
-                ))
+    let count = types.keys.len();
+    native_register_defaults_profile(node, |profile| match profile {
+        (Some("Independent"), Some("Nonperiodical"), Some("false")) => {
+            (document || catalog_pair) && count > 4
+        }
+        (Some("Independent"), Some("Second"), Some("false")) => document && count <= 5,
+        (Some("Independent"), Some("Second"), Some("true")) => document && count == 1,
+        (Some("RecorderSubordinate"), Some("Nonperiodical"), Some("false")) => {
+            document || catalog_pair
+        }
+        (Some("RecorderSubordinate"), Some("Day"), Some("false")) => {
+            ((document || catalog_pair) && count <= 3) || (enumeration && count == 1)
+        }
+        (Some("RecorderSubordinate"), Some("RecorderPosition"), Some("false")) => {
+            (catalog_pair && count == 2)
+                || (document && count <= 11)
+                || (enumeration && count <= 2)
+                || account
+        }
+        _ => false,
     })
 }
 
@@ -476,26 +460,27 @@ fn native_catalog_enum_resource_profile(
         })
 }
 
-fn native_position_account_resource_profile(
-    node: Node<'_, '_>,
-    request: &CreateRequest,
-    types: &super::types::ValidatedTypes<'_>,
-) -> bool {
-    if request.kind != CreationKind::Resource {
-        return false;
-    }
+fn native_position_account_types(types: &super::types::ValidatedTypes<'_>) -> bool {
     let chart = |key: &PropertyKey| {
         key.namespace.as_deref() == Some(CFG) && key.name.starts_with("ChartOfAccountsRef.")
     };
     let catalog = |key: &PropertyKey| {
         key.namespace.as_deref() == Some(CFG) && key.name.starts_with("CatalogRef.")
     };
-    let admitted = match types.keys.as_slice() {
+    match types.keys.as_slice() {
         [key] => chart(key),
         [first, second] => (catalog(first) && chart(second)) || (chart(first) && catalog(second)),
         _ => false,
-    };
-    admitted
+    }
+}
+
+fn native_position_account_resource_profile(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    request.kind == CreationKind::Resource
+        && native_position_account_types(types)
         && native_register_defaults_profile(node, |profile| {
             matches!(
                 profile,

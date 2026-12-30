@@ -263,8 +263,8 @@ fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
         && request.owner.as_str().starts_with("information-register:")
         && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("catalog:")))
         && request.types.iter().any(|value| matches!(value, CreateType::Reference { object }
-            if object.as_str().starts_with("document:") || request.kind==CreationKind::Resource
-                && (object.as_str().starts_with("enum:") || object.as_str().starts_with("chart-of-accounts:"))));
+            if object.as_str().starts_with("document:") || object.as_str().starts_with("chart-of-accounts:")
+                || request.kind==CreationKind::Resource && object.as_str().starts_with("enum:")));
     let reference_string = minor < super::REFERENCE_STRING_MINOR
         && request.owner.as_str().starts_with("information-register:")
         && request.types.iter().any(|value| {
@@ -311,32 +311,34 @@ fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
 #[cfg(test)]
 #[test]
 fn old_protocol_refuses_catalog_account_pair_but_keeps_single_chart() {
-    let make_request = |types: Vec<Value>| -> CreateRequest {
-        serde_json::from_value(json!({
-            "owner": "information-register:Codes", "snapshot": "test",
-            "kind": "resource", "name": "Account", "types": types,
-        }))
-        .expect("creation request")
-    };
-    let catalog = json!({"kind":"reference","object":"catalog:Goods"});
-    let account = json!({"kind":"reference","object":"chart-of-accounts:Accounts"});
-    let minor = super::MIXED_REFERENCE_MINOR;
-    assert!(
-        check_types(
-            minor - 1,
-            &make_request(vec![catalog.clone(), account.clone()])
-        )
-        .is_err()
-    );
-    assert!(
-        check_types(
-            minor - 1,
-            &make_request(vec![account.clone(), catalog.clone()])
-        )
-        .is_err()
-    );
-    assert!(check_types(minor, &make_request(vec![catalog, account.clone()])).is_ok());
-    assert!(check_types(minor - 1, &make_request(vec![account])).is_ok());
+    for kind in ["resource", "dimension"] {
+        let make_request = |types: Vec<Value>| -> CreateRequest {
+            serde_json::from_value(json!({
+                "owner": "information-register:Codes", "snapshot": "test",
+                "kind": kind, "name": "Account", "types": types,
+            }))
+            .expect("creation request")
+        };
+        let catalog = json!({"kind":"reference","object":"catalog:Goods"});
+        let account = json!({"kind":"reference","object":"chart-of-accounts:Accounts"});
+        let minor = super::MIXED_REFERENCE_MINOR;
+        assert!(
+            check_types(
+                minor - 1,
+                &make_request(vec![catalog.clone(), account.clone()])
+            )
+            .is_err()
+        );
+        assert!(
+            check_types(
+                minor - 1,
+                &make_request(vec![account.clone(), catalog.clone()])
+            )
+            .is_err()
+        );
+        assert!(check_types(minor, &make_request(vec![catalog, account.clone()])).is_ok());
+        assert!(check_types(minor - 1, &make_request(vec![account])).is_ok());
+    }
 }
 
 // Each accumulation scalar is an exact wire value. Derive the closed alternatives

@@ -3868,6 +3868,12 @@ Tools только предлагает типы, не открывая запи
 тремя флагами. Minor до 138 скрывает и отклоняет смешанный запрос;
 пределы однородных групп не меняются. Новых полей ответа нет.
 
+В [профиле измерения RecorderPosition XML 2.20](metadata-coverage.md#дополнительные-прямые-измерения-по-позиции-регистратора-xml-220)
+пара Catalog+ChartOfAccounts с minMembers:2/maxMembers:2 использует
+тот же контракт mixedReferenceCombinations. При API до 138 включительно
+пара недоступна и принудительные preview/apply отклоняются;
+одиночный ChartOfAccountsRef не скрывается, если он разрешён схемой.
+
 В [профиле ресурса RecorderPosition XML 2.20](metadata-coverage.md#ресурс-справочники-и-планы-счетов-recorderposition-xml-220)
 поддержан также отдельный элемент массива mixedReferenceCombinations:
 kinds:[Catalog,ChartOfAccounts], minMembers:2, maxMembers:2.
@@ -3961,6 +3967,12 @@ API 1.141 сохраняет этот предел для Catalog и допус�
 Массив двух различных CatalogRef и снимки обеих целей проходят
 обычный preview/apply. Новых полей протокола нет; определяемые типы
 сохраняют отдельные ранее подтверждённые правила.
+
+В [дополнительных ссылочных измерениях RecorderPosition XML 2.20](metadata-coverage.md#дополнительные-прямые-измерения-по-позиции-регистратора-xml-220)
+группа Document/minMembers:2/maxMembers:11 и Enum/minMembers:2/maxMembers:2
+доступны в проверенном собственном профиле; Catalog=2 сохранён.
+До API 1.142 документная группа проецируется до 4,
+сверх четырёх документных ссылок план отклоняется.
 
 В [секундном независимом измерении DocumentRef XML 2.20](metadata-coverage.md#прямые-документные-измерения-секундного-независимого-регистра-xml-220)
 группа Document/minMembers:2/maxMembers:5 доступна только с выключенным
