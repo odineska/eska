@@ -459,7 +459,7 @@ impl DefinedTypeProfile {
             Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222(true)
         ) && matches!(kind, MetadataKind::Catalog)
         {
-            return Some(2);
+            return Some(4);
         }
         if matches!(
             self,

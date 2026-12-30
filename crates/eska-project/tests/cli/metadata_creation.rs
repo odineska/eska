@@ -9764,18 +9764,18 @@ fn direct_dimension_attribute_fixture_222() -> (TestDir, std::path::PathBuf) {
     (root, owner)
 }
 
-fn assert_catalog_pair_limits(caps: &Value) {
+fn assert_catalog_reference_limits(caps: &Value) {
     let groups = caps["sameFamilyReferenceCombinations"].as_array().unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0]["kind"], "Catalog");
     assert_eq!(groups[0]["minMembers"], 2);
-    assert_eq!(groups[0]["maxMembers"], 2);
+    assert_eq!(groups[0]["maxMembers"], 4);
 }
 
 #[test]
 fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
     let (root, owner, _) = native_enum_fixture_222();
-    let members = declare_reference_members(&root, 4);
+    let members = declare_reference_members(&root, 8);
     for (_, _, file) in &members {
         fs::write(
             file,
@@ -9811,7 +9811,7 @@ fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
                 None,
                 true,
             );
-            assert_catalog_pair_limits(&schema["result"]["capabilities"]);
+            assert_catalog_reference_limits(&schema["result"]["capabilities"]);
             let ids = if locale == "ru" {
                 ["catalog:Goods", "catalog:Member00"]
             } else {
@@ -9840,6 +9840,100 @@ fn xml_222_independent_nonperiodical_catalog_pair_exact_and_stale_targets() {
             reject_catalog_pair_targets(&root, locale, &owner, &before, &request, &plan);
             reject_catalog_pair_shapes(&root, locale, kind, &owner, &before, &request, &plan);
             fs::write(&owner, &before).unwrap();
+            json_output(&root, locale, &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        }
+    }
+}
+
+#[test]
+fn xml_222_independent_nonperiodical_catalog_three_four_exact_and_stale_last() {
+    let (root, owner, _) = native_enum_fixture_222();
+    let members = declare_reference_members(&root, 8);
+    for (_, _, file) in &members {
+        fs::write(
+            file,
+            fs::read_to_string(file).unwrap().replace("2.20", "2.22"),
+        )
+        .unwrap();
+    }
+    let before = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "attribute", "resource"] {
+        for width in [3, 4] {
+            fs::write(&owner, &before).unwrap();
+            let locale = if width == 3 { "ru" } else { "en" };
+            let schema = json_output(
+                &root,
+                locale,
+                &[
+                    "create-schema",
+                    "--owner",
+                    "information-register:Codes",
+                    "--kind",
+                    kind,
+                ],
+                None,
+                true,
+            );
+            assert_catalog_reference_limits(&schema["result"]["capabilities"]);
+            let mut ids = vec!["catalog:Goods", "catalog:Member00", "catalog:Member02"];
+            if width == 4 {
+                ids.push("catalog:Member04");
+            }
+            let types = ids
+                .iter()
+                .map(|id| json!({"kind":"reference","object":id}))
+                .collect::<Vec<_>>();
+            let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"Wide","types":types}});
+            let plan = json_output(&root, locale, &preview, Some(&request), true);
+            assert_eq!(plan["result"]["prepared"]["request"]["types"], json!(types));
+            let snapshots = plan["result"]["prepared"]["referenceSnapshots"]
+                .as_object()
+                .unwrap();
+            assert_eq!(snapshots.len(), width);
+            assert!(ids.iter().all(|id| snapshots.contains_key(*id)));
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            let positions = ids
+                .iter()
+                .map(|id| {
+                    fragment
+                        .find(&format!(
+                            "cfg:CatalogRef.{}</v8:Type>",
+                            id.split(':').nth(1).unwrap()
+                        ))
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(
+                fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                    && fragment.contains("<Indexing>DontIndex</Indexing>")
+                    && !fragment.contains("TypeSet")
+            );
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            let last = ids.last().unwrap().split(':').nth(1).unwrap();
+            let target = root.0.join(format!("src/Catalogs/{last}.xml"));
+            let target_before = fs::read_to_string(&target).unwrap();
+            fs::write(&target, format!("{target_before}<!-- stale last -->")).unwrap();
+            json_output(&root, locale, &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(&target, target_before.replace("2.22", "2.20")).unwrap();
+            json_output(&root, locale, &preview, Some(&request), false);
+            json_output(&root, locale, &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(&target, target_before).unwrap();
             json_output(&root, locale, &apply, Some(&plan), true);
             assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
         }
@@ -9930,7 +10024,9 @@ fn reject_catalog_pair_shapes(
         json!([
             ref_type("catalog:Goods"),
             ref_type("catalog:Member00"),
-            ref_type("catalog:Member02")
+            ref_type("catalog:Member02"),
+            ref_type("catalog:Member04"),
+            ref_type("catalog:Member06")
         ]),
         json!([ref_type("document:Sale"), ref_type("document:Member01")]),
     ] {
@@ -10061,7 +10157,7 @@ fn check_native_chart_ref(
                 None,
                 true,
             );
-            assert_catalog_pair_limits(&schema["result"]["capabilities"]);
+            assert_catalog_reference_limits(&schema["result"]["capabilities"]);
             assert!(
                 schema["result"]["references"]
                     .as_array()
@@ -10241,7 +10337,7 @@ fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
         assert!(targets.iter().any(|item| item["object"] == "enum:Status"));
         assert!(targets.iter().any(|item| item["object"] == "catalog:Goods"));
         assert!(targets.iter().any(|item| item["object"] == "document:Sale"));
-        assert_catalog_pair_limits(&result["capabilities"]);
+        assert_catalog_reference_limits(&result["capabilities"]);
         for (id, marker) in [
             ("catalog:Goods", "CatalogRef.Goods"),
             ("document:Sale", "DocumentRef.Sale"),
@@ -10407,7 +10503,7 @@ fn xml_222_direct_enum_fields_preserve_target_and_exact_native_shape() {
             assert!(refs.iter().any(|entry| entry["object"] == expected));
         }
         assert_eq!(refs.len(), 4);
-        assert_catalog_pair_limits(&result["result"]["capabilities"]);
+        assert_catalog_reference_limits(&result["result"]["capabilities"]);
         let args =
             direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
         let plan = json_output(&root, "en", &args, None, true);

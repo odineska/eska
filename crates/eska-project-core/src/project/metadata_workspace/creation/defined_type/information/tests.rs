@@ -270,7 +270,7 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
                 );
                 assert_eq!(
                     profile.same_family_reference_limit(MetadataKind::Catalog),
-                    (own_root && flags == 0).then_some(2)
+                    (own_root && flags == 0).then_some(4)
                 );
                 assert_eq!(
                     profile.same_family_reference_limit(MetadataKind::Document),
@@ -339,7 +339,7 @@ fn independent_222_enum_resource_requires_explicit_own_flags() {
             );
             assert_eq!(
                 profile.same_family_reference_limit(MetadataKind::Catalog),
-                (own && flags == 0).then_some(2)
+                (own && flags == 0).then_some(4)
             );
             assert_eq!(
                 profile.same_family_reference_limit(MetadataKind::Document),
