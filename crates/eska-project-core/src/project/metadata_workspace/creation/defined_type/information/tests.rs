@@ -149,7 +149,9 @@ fn periodic_roles_keep_independent_direct_and_named_choices() {
             independent,
             "Second",
             [true, false, false],
-            Some(Profile::DirectIndependentPeriodicResource220),
+            Some(Profile::IndependentPeriodicReferenceResource220(
+                super::super::IndependentResourceReferences220::Second(true),
+            )),
             Some(Profile::SecondIndependentDimension220(true, true, true)),
         ),
         (

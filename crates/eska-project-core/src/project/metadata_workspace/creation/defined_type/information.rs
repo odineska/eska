@@ -112,13 +112,14 @@ impl<'a> RegisterOwner<'a> {
                 CreationKind::Resource => {
                     // Only separately verified own recorder profiles add reference choices.
                     // A successful own-root check already implies the ordinary root version.
-                    let verified_own = self.own_item
+                    let recorder_own = self.flags == [Off; 3]
                         && (matches!(
                             self.recorder_period(),
                             Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
-                        ) || (self.mode == "RecorderSubordinate" && self.period == "Second"))
-                        && self.flags == [Off; 3]
-                        && matches(true);
+                        ) || (self.mode == "RecorderSubordinate" && self.period == "Second"));
+                    let independent_own = self.periodic_reference_resource().is_some();
+                    let verified_own =
+                        self.own_item && (recorder_own || independent_own) && matches(true);
                     self.resource_profile(verified_own || matches(false), verified_own)
                 }
                 CreationKind::Dimension => self.dimension_profile_220(matches),
@@ -242,6 +243,17 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
+    fn periodic_reference_resource(&self) -> Option<super::IndependentResourceReferences220> {
+        use super::IndependentResourceReferences220 as Profile;
+        match (self.period, self.independent_filter_without_totals()?) {
+            ("Day", main) => Some(Profile::Day(main)),
+            ("Second", main) => Some(Profile::Second(main)),
+            ("Month", true) => Some(Profile::MonthAccount),
+            ("Quarter", false) => Some(Profile::QuarterAccount),
+            _ => None,
+        }
+    }
+
     fn resource_profile(&self, root_220: bool, verified_own: bool) -> Option<DefinedTypeProfile> {
         if let Some(period) = self.recorder_period() {
             return Some(DefinedTypeProfile::RecorderResource220(
@@ -261,6 +273,11 @@ impl<'a> RegisterOwner<'a> {
                 return Some(DefinedTypeProfile::DayIndependentResource220(true, false));
             }
             _ => (),
+        }
+        if verified_own && let Some(profile) = self.periodic_reference_resource() {
+            return Some(DefinedTypeProfile::IndependentPeriodicReferenceResource220(
+                profile,
+            ));
         }
         match (self.period, self.independent_filter_without_totals()?) {
             ("Second", false) => Some(DefinedTypeProfile::SecondIndependentResource220(root_220)),

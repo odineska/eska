@@ -350,6 +350,38 @@ fn native_independent_reference_defaults_220(
         }))
         || native_composite_dimension_profile_220(node, request, types)
         || native_large_enum_resource_profile_220(node, request, types)
+        || native_independent_periodic_reference_resource_profile_220(node, request, types)
+}
+
+fn native_independent_periodic_reference_resource_profile_220(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    let count = types.keys.len();
+    if request.kind != CreationKind::Resource || count == 0 {
+        return false;
+    }
+    let homogeneous = |family: &str| {
+        types
+            .keys
+            .iter()
+            .all(|key| key.namespace.as_deref() == Some(CFG) && key.name.starts_with(family))
+    };
+    let document = homogeneous("DocumentRef.");
+    let enumeration = count == 2 && homogeneous("EnumRef.");
+    let account = count == 1 && homogeneous("ChartOfAccountsRef.");
+    native_register_defaults_profile(node, |profile| match profile {
+        (Some("Independent"), Some("Day"), Some("false")) => document && count <= 5,
+        (Some("Independent"), Some("Day"), Some("true")) => document && count == 1,
+        (Some("Independent"), Some("Second"), Some("false")) => {
+            (document && count <= 3) || enumeration
+        }
+        (Some("Independent"), Some("Second"), Some("true")) => document && count <= 3,
+        (Some("Independent"), Some("Month"), Some("true"))
+        | (Some("Independent"), Some("Quarter"), Some("false")) => account,
+        _ => false,
+    })
 }
 
 fn native_composite_dimension_profile_220(

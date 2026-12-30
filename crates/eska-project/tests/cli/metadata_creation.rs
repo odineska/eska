@@ -9191,6 +9191,212 @@ fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snap
 }
 
 #[test]
+fn xml_220_independent_periodic_reference_resources_exact_profiles() {
+    let root = fixture();
+    let refs = declare_reference_members(&root, 12);
+    let docs: Vec<_> = refs
+        .iter()
+        .filter(|(_, id, _)| id.starts_with("document:"))
+        .collect();
+    let (_, enum_target) = declare_position_enum_members(&root);
+    declare_exchange_account_types(&root);
+    let chart = native_chart_ref_fixture(
+        root.0.join("src/ChartsOfAccounts/Accounts.xml"),
+        "ChartOfAccounts",
+        "Accounts",
+        "chart-of-accounts:Accounts",
+    );
+    fs::write(&chart.target, chart.xml.replace("2.22", "2.20")).unwrap();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let reference = |id: &str| json!({"kind":"reference","object":id});
+    let types: Vec<_> = docs.iter().map(|(_, id, _)| reference(id)).collect();
+    for (period, main, max) in [
+        ("Day", false, 5),
+        ("Day", true, 1),
+        ("Second", false, 3),
+        ("Second", true, 3),
+        ("Month", true, 0),
+        ("Quarter", false, 0),
+    ] {
+        let before = periodic_attribute_xml(&original, "Independent", period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        let groups = schema["result"]["capabilities"]["sameFamilyReferenceCombinations"].as_array();
+        let doc_max = groups
+            .and_then(|gs| gs.iter().find(|g| g["kind"] == "Document"))
+            .and_then(|g| g["maxMembers"].as_u64());
+        assert_eq!(doc_max, (max > 1).then_some(max as u64));
+        let enum_max = groups
+            .and_then(|gs| gs.iter().find(|g| g["kind"] == "Enum"))
+            .and_then(|g| g["maxMembers"].as_u64());
+        assert_eq!(enum_max, (period == "Second" && !main).then_some(2));
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"NewResource","types":[]}});
+        for size in 1..=max {
+            check_periodic_reference_resource(
+                &root,
+                &owner,
+                &before,
+                &mut req,
+                json!(types[..size]),
+                &docs[size - 1].2,
+            );
+        }
+        if period == "Second" && !main {
+            check_periodic_reference_resource(
+                &root,
+                &owner,
+                &before,
+                &mut req,
+                json!([reference("enum:Status"), reference("enum:Properties")]),
+                &enum_target,
+            );
+        }
+        if max == 0 {
+            check_periodic_reference_resource(
+                &root,
+                &owner,
+                &before,
+                &mut req,
+                json!([reference(chart.id)]),
+                &chart.target,
+            );
+        }
+        reject_periodic_reference_resource_shapes(
+            &root,
+            &owner,
+            &before,
+            &mut req,
+            &types,
+            max,
+            period == "Second" && !main,
+        );
+    }
+}
+
+fn check_periodic_reference_resource(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    types: Value,
+    target: &std::path::Path,
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    req["request"]["types"] = types;
+    let plan = json_output(root, "en", &preview, Some(req), true);
+    let count = req["request"]["types"].as_array().unwrap().len();
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert_eq!(fragment.matches("<v8:Type>").count(), count);
+    assert!(
+        fragment.contains("<FillValue xsi:nil=\"true\"/>")
+            && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+            && fragment.contains("<Indexing>DontIndex</Indexing>")
+    );
+    assert_eq!(
+        plan["result"]["prepared"]["referenceSnapshots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        count
+    );
+    let xml = fs::read_to_string(target).unwrap();
+    for changed in [
+        format!("{xml}<!-- stale -->"),
+        xml.replace(
+            "</Properties>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+        ),
+    ] {
+        fs::write(target, &changed).unwrap();
+        json_output(root, "en", &apply, Some(&plan), false);
+        if !changed.ends_with("<!-- stale -->") {
+            json_output(root, "en", &preview, Some(req), false);
+        }
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    if xml.contains("EnumRef.") || xml.contains("ChartOfAccountsRef.") {
+        fs::write(
+            target,
+            xml.replace("category=\"Ref\"", "category=\"Object\""),
+        )
+        .unwrap();
+        json_output(root, "en", &preview, Some(req), false);
+    }
+    fs::write(target, xml).unwrap();
+    json_output(root, "en", &apply, Some(&plan), true);
+    assert!(fs::read_to_string(owner).unwrap().contains(fragment));
+    fs::write(owner, before).unwrap();
+}
+
+fn reject_periodic_reference_resource_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    types: &[Value],
+    max: usize,
+    enum_pair: bool,
+) {
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for invalid in [
+        json!(types[..=max]),
+        json!([types[0], types[0]]),
+        json!([types[0],{"kind":"reference","object":"catalog:Goods"}]),
+        json!([{"kind":"reference","object":"enum:Status"},{"kind":"reference","object":"enum:Properties"},{"kind":"reference","object":"enum:Other"}]),
+    ] {
+        req["request"]["types"] = invalid;
+        json_output(root, "en", &preview, Some(req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    if !enum_pair {
+        req["request"]["types"] = json!([{"kind":"reference","object":"enum:Status"},{"kind":"reference","object":"enum:Properties"}]);
+        json_output(root, "en", &preview, Some(req), false);
+    }
+    for changed in [
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        req["request"]["types"] = if max == 0 {
+            json!([{"kind":"reference","object":"chart-of-accounts:Accounts"}])
+        } else {
+            json!([types[0]])
+        };
+        json_output(root, "en", &preview, Some(req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+}
+
+#[test]
 fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snapshots() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
@@ -9230,8 +9436,9 @@ fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snaps
             let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
             assert_eq!(schema["result"]["writable"], true);
             let refs = schema["result"]["references"].as_array().unwrap();
-            assert_eq!(refs.len(), 1);
-            assert_eq!(refs[0]["object"], "catalog:Goods");
+            let direct_document = matches!(period, "Day" | "Second");
+            assert_eq!(refs.len(), 1 + usize::from(direct_document));
+            assert!(refs.iter().any(|r| r["object"] == "catalog:Goods"));
             assert_eq!(
                 schema["result"]["capabilities"]["primitiveTypes"]
                     .as_array()
@@ -9258,7 +9465,8 @@ fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snaps
                 vec!["--type", "date"],
             ] {
                 let invalid = direct_resource_args(&types);
-                json_output(&root, "en", &invalid, None, false);
+                let allowed = direct_document && types.contains(&"document:Sale");
+                json_output(&root, "en", &invalid, None, allowed);
             }
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
         }
@@ -9328,7 +9536,8 @@ fn direct_independent_periodic_enum_resources_require_exact_profile_and_snapshot
             let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
             assert_eq!(schema["result"]["writable"], true);
             let refs = schema["result"]["references"].as_array().unwrap();
-            assert_eq!(refs.len(), 2);
+            let direct_document = matches!(period, "Day" | "Second");
+            assert_eq!(refs.len(), 2 + usize::from(direct_document));
             for object in ["catalog:Goods", "enum:Status"] {
                 assert!(refs.iter().any(|r| r["object"] == object));
             }
@@ -9358,7 +9567,8 @@ fn direct_independent_periodic_enum_resources_require_exact_profile_and_snapshot
                 vec!["--type", "date"],
             ] {
                 let invalid = direct_resource_args(&types);
-                json_output(&root, "en", &invalid, None, false);
+                let allowed = direct_document && types.contains(&"document:Sale");
+                json_output(&root, "en", &invalid, None, allowed);
             }
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
         }
@@ -9426,7 +9636,9 @@ fn independent_periodic_boolean_resources_require_exact_owner_and_root_profiles(
                 vec!["--type", "number", "--digits", "39"],
                 vec!["--type", "date"],
             ] {
-                json_output(&root, "en", &direct_resource_args(&values), None, false);
+                let allowed =
+                    matches!(period, "Day" | "Second") && values.contains(&"document:Sale");
+                json_output(&root, "en", &direct_resource_args(&values), None, allowed);
                 assert_eq!(fs::read_to_string(&owner).unwrap(), before);
             }
             let plan = json_output(&root, "en", &args, None, true);

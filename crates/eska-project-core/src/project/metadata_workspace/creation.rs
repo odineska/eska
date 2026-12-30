@@ -870,6 +870,7 @@ impl ProjectSession {
                             reference,
                             profile,
                             attribute_ids,
+                            request.types.len(),
                         )
                     })
             {
