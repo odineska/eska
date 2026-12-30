@@ -180,7 +180,16 @@ pub(super) enum RecorderPeriod {
 impl DefinedTypeProfile {
     const fn date_choices(self) -> &'static [DateFractions] {
         match self {
-            Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
+            Self::AccumulationPriorDateAttribute220
+            | Self::RecorderDimension220(
+                RecorderPeriod::Nonperiodical
+                | RecorderPeriod::RecorderPosition
+                | RecorderPeriod::Day,
+                true,
+                true,
+            )
+            | Self::DirectRecorderMonthDimension220 => &[DateFractions::Date],
+            Self::DirectRecorderSecondDimension220 => &[DateFractions::DateTime],
             Self::IndependentRegisterDirectField222(_)
             | Self::RegisterDirect222(
                 DirectRegisterTypes222::ScalarDimension { .. }
@@ -300,7 +309,18 @@ impl DefinedTypeProfile {
         let resource = self.direct_periodic_resource();
         match value {
             CreateType::Boolean {} => {
-                full || resource || self == Self::AccumulationPriorDateAttribute220
+                full || resource
+                    || matches!(
+                        self,
+                        Self::AccumulationPriorDateAttribute220
+                            | Self::RecorderDimension220(
+                                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                                true,
+                                true
+                            )
+                            | Self::DirectRecorderMonthDimension220
+                            | Self::DirectRecorderSecondDimension220
+                    )
             }
             CreateType::Number { .. } => full || resource,
             CreateType::String { fixed, .. } => full || (!*fixed && resource),

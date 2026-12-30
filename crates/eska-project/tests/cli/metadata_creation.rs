@@ -8753,6 +8753,167 @@ fn reject_month_second_owner(
 }
 
 #[test]
+fn xml_220_recorder_scalar_dimensions_exact_profiles() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let configuration = root.0.join("src/Configuration.xml");
+    let config = fs::read_to_string(&configuration).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for period in [
+        "Nonperiodical",
+        "RecorderPosition",
+        "Day",
+        "Month",
+        "Second",
+    ] {
+        let before = periodic_attribute_xml(&original, "RecorderSubordinate", period, [false; 3]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        let fractions = if period == "Second" {
+            "dateTime"
+        } else {
+            "date"
+        };
+        let native_fraction = if period == "Second" {
+            "DateTime"
+        } else {
+            "Date"
+        };
+        let date = json!({"kind":"date","fractions":fractions});
+        let boolean = json!({"kind":"boolean"});
+        let caps = &schema["result"]["capabilities"];
+        let defaults: Vec<_> = caps["primitiveTypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["default"].clone())
+            .collect();
+        assert!(defaults.contains(&date));
+        assert_eq!(defaults.contains(&boolean), period != "Day");
+        assert_eq!(defaults.len(), if period == "Day" { 1 } else { 2 });
+        assert_eq!(caps["dateFractions"].as_array().unwrap().len(), 1);
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"ScalarKey","types":[]}});
+        for value in defaults {
+            check_scalar_dimension_plan(&root, &owner, &before, &mut req, &value, native_fraction);
+        }
+        for invalid in [
+            json!([{"kind":"date","fractions":"time"}]),
+            json!([{"kind":"date","fractions":if period=="Second"{"date"}else{"dateTime"}}]),
+            json!([date, boolean]),
+            json!([{"kind":"number","digits":1,"fractionDigits":0,"nonNegative":true}]),
+            json!([{"kind":"string","length":50,"fixed":false}]),
+        ] {
+            req["request"]["types"] = invalid;
+            json_output(&root, "en", &preview, Some(&req), false);
+        }
+        if period == "Day" {
+            req["request"]["types"] = json!([boolean]);
+            json_output(&root, "en", &preview, Some(&req), false);
+        }
+        reject_scalar_dimension_profiles(&root, &owner, &before, &mut req, &preview, &date);
+        fs::write(&owner, &before).unwrap();
+        fs::write(&configuration, config.replace("2.20", "2.22")).unwrap();
+        let mixed = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        req["request"]["snapshot"] = mixed["result"]["snapshot"].clone();
+        json_output(&root, "en", &preview, Some(&req), false);
+        fs::write(&configuration, &config).unwrap();
+    }
+}
+
+fn check_scalar_dimension_plan(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    value: &Value,
+    native_fraction: &str,
+) {
+    let preview = &[
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = &["add", "--plan", "-", "--no-input", "--format", "json"];
+    req["request"]["types"] = json!([value]);
+    let plan = json_output(root, "en", preview, Some(req), true);
+    let fragment = plan["result"]["changes"][0]["replacement"]
+        .as_str()
+        .unwrap();
+    assert!(
+        fragment.contains("<FillValue xsi:nil=\"true\"/>")
+            && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+            && fragment.contains("<Indexing>DontIndex</Indexing>")
+            && fragment.contains("<MainFilter>true</MainFilter>")
+    );
+    if value["kind"] == "date" {
+        assert!(
+            fragment.contains("<v8:Type>xs:dateTime</v8:Type>")
+                && fragment.contains(&format!(
+                    "<v8:DateFractions>{native_fraction}</v8:DateFractions>"
+                ))
+        );
+    } else {
+        assert!(
+            fragment.contains("<v8:Type>xs:boolean</v8:Type>")
+                && !fragment.contains("DateQualifiers")
+        );
+    }
+    assert!(
+        plan["result"]["prepared"]
+            .get("referenceSnapshots")
+            .is_none()
+    );
+    fs::write(owner, format!("{before}<!-- stale -->")).unwrap();
+    json_output(root, "en", apply, Some(&plan), false);
+    fs::write(owner, before).unwrap();
+    json_output(root, "en", apply, Some(&plan), true);
+    assert!(fs::read_to_string(owner).unwrap().contains(fragment));
+    fs::write(owner, before).unwrap();
+}
+
+fn reject_scalar_dimension_profiles(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    preview: &[&str],
+    date: &Value,
+) {
+    req["request"]["types"] = json!([date]);
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", preview, Some(req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+}
+
+#[test]
 fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
@@ -8786,7 +8947,7 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
                 .as_array()
                 .unwrap()
                 .len(),
-            0
+            if period == "Day" { 1 } else { 2 }
         );
         let plan = json_output(&root, "en", &args, None, true);
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -8808,7 +8969,8 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
         ] {
             let mut invalid = direct_resource_args(&types);
             invalid[1] = "dimension";
-            let allowed = types.contains(&"document:Sale");
+            let allowed =
+                types.contains(&"document:Sale") || (period != "Day" && types.contains(&"boolean"));
             json_output(&root, "en", &invalid, None, allowed);
         }
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -9957,7 +10119,7 @@ fn direct_recorder_boolean_resources_require_exact_profile_and_stale_owner_guard
         fs::write(&owner, &before).unwrap();
         let mut dimension = args.clone();
         dimension[1] = "dimension";
-        json_output(&root, "en", &dimension, None, false);
+        json_output(&root, "en", &dimension, None, period != "Day");
         assert_eq!(fs::read_to_string(&owner).unwrap(), before);
     }
     for invalid in [

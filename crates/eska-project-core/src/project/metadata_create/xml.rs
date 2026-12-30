@@ -6,7 +6,8 @@ use roxmltree::Node;
 use std::collections::BTreeSet;
 
 use super::{
-    CreateRequest, CreateType, CreationError, CreationKind, CreationReference, PreparedCreate,
+    CreateRequest, CreateType, CreationError, CreationKind, CreationReference, DateFractions,
+    PreparedCreate,
     schema::{MD, XS},
 };
 use crate::project::{
@@ -194,7 +195,8 @@ fn render_defaults(
                 && native_recorder_reference_resource_profile_220(node, request, types)));
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
-        && native_independent_reference_defaults_220(node, request, types);
+        && (native_independent_reference_defaults_220(node, request, types)
+            || native_recorder_scalar_dimension_defaults_220(node, request));
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
         || native_recorder_mixed_resource
@@ -305,6 +307,44 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
                 Some("Independent"),
                 Some("Day" | "Month" | "Quarter" | "Second" | "Year"),
                 Some("true" | "false")
+            )
+        )
+    })
+}
+
+// The verified own 2.20 recorder date/Boolean keys use an undefined fill value
+// even though existing rows observe a typed date or false default.
+fn native_recorder_scalar_dimension_defaults_220(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+) -> bool {
+    if request.kind != CreationKind::Dimension {
+        return false;
+    }
+    native_register_defaults_profile(node, |profile| {
+        matches!(
+            (profile, request.types.as_slice()),
+            (
+                (
+                    Some("RecorderSubordinate"),
+                    Some("Nonperiodical" | "RecorderPosition" | "Day" | "Month"),
+                    Some("false"),
+                ),
+                [CreateType::Date {
+                    fractions: DateFractions::Date,
+                },],
+            ) | (
+                (Some("RecorderSubordinate"), Some("Second"), Some("false")),
+                [CreateType::Date {
+                    fractions: DateFractions::DateTime,
+                },],
+            ) | (
+                (
+                    Some("RecorderSubordinate"),
+                    Some("Nonperiodical" | "RecorderPosition" | "Month" | "Second"),
+                    Some("false"),
+                ),
+                [CreateType::Boolean {}],
             )
         )
     })

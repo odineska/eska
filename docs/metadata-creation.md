@@ -99,6 +99,14 @@ CatalogRef или DocumentRef при трёх выключенных флага�
 Для составного выбора используйте sameFamilyReferenceCombinations
 из текущей схемы и снимки всех ссылочных целей.
 
+В [скалярных измерениях регистров с регистратором XML 2.20](metadata-coverage.md#скалярные-измерения-регистров-с-регистратором-xml-220)
+при трёх выключенных флагах доступна Дата (Date) для
+Nonperiodical, RecorderPosition, Day, Month; Дата и время
+(DateTime) для Second; Булево в Nonperiodical, RecorderPosition,
+Month, Second. CLI использует --type date --fractions date
+или --fractions dateTime, --type boolean; точную доступность
+проверяйте по текущей схеме владельца.
+
 В [прямых ссылочных ресурсах независимых периодических регистров XML 2.20](metadata-coverage.md#прямые-ссылочные-ресурсы-независимых-периодических-регистров-xml-220)
 с выключенными итогами срезов Day допускает DocumentRef 1–5
 при выключенном отборе и одиночный при включённом, Second — 1–3

@@ -744,7 +744,7 @@ fn recorder_catalog_dimension_schema_preview_apply_and_other_families() {
             .as_array()
             .unwrap()
             .len(),
-        0
+        2
     );
     let refs = schema["references"].as_array().unwrap();
     assert!(
@@ -1083,7 +1083,7 @@ fn check_periodic_enum_resources(
                 .unwrap()
                 .len(),
             if kind == "dimension" {
-                0
+                1
             } else if write_mode == "RecorderSubordinate" {
                 4
             } else {
@@ -1143,7 +1143,8 @@ fn recorder_boolean_resources_are_scoped_and_apply_exact_preview() {
         ("Second", false, "resource", true),
         ("Day", true, "resource", false),
         ("Second", true, "resource", false),
-        ("Second", false, "dimension", false),
+        ("Second", false, "dimension", true),
+        ("Day", false, "dimension", false),
     ] {
         let stand = named_dimension_fixture();
         let path = stand.0.join("src/InformationRegisters/Codes.xml");
@@ -1170,9 +1171,11 @@ fn recorder_boolean_resources_are_scoped_and_apply_exact_preview() {
         );
         args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Flag","types":[{"kind":"boolean"}]});
         if allowed {
-            for old in ["number", "date"] {
-                assert!(choices.iter().any(|c| c["default"]["kind"] == old));
-            }
+            assert!(choices.iter().any(|c| c["default"]["kind"] == "date"));
+            assert_eq!(
+                choices.iter().any(|c| c["default"]["kind"] == "number"),
+                kind == "resource"
+            );
             let original = args["request"]["types"].clone();
             args["request"]["types"] =
                 json!([{"kind":"boolean"},{"kind":"reference","object":"catalog:Goods"}]);
