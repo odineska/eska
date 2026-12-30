@@ -38,6 +38,7 @@ mod journal_column_references;
 mod mixed_reference_primitives;
 mod module_method_selectors;
 mod nonlocal_form_selectors;
+mod other_root_type_members;
 mod own_descriptor_field_types;
 mod picture_reference;
 mod predefined_fill_navigation;

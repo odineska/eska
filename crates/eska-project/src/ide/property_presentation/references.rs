@@ -12,9 +12,9 @@ use eska_project_core::project::{
         FieldPropertyMember, FieldTypeSelections, FormSelectors, ListMember, MemberIssue,
         ObjectSummary, OwnFieldList, OwnFieldMember, SavedSelector, StandardFieldLink,
         StandardFieldMember, accounting_flag_properties, configuration_scalar_properties,
-        direct_reference_type_profile, is_defined_type_members_candidate,
-        is_direct_reference_type_candidate, is_empty_fill_reference, is_enum_fill_candidate,
-        is_predefined_fill_candidate, root_scalar_properties, standard_empty_profile,
+        direct_reference_type_profile, is_direct_reference_type_candidate, is_empty_fill_reference,
+        is_enum_fill_candidate, is_predefined_fill_candidate, is_root_type_members_candidate,
+        root_scalar_properties, root_type_members_profile, standard_empty_profile,
         standard_link_list, supports_characteristic_fields, supports_command_group,
         supports_field_links, supports_picture_reference,
     },
@@ -116,8 +116,8 @@ impl Presenter<'_> {
         self.annotate_standard_overrides(id, fields, values);
         if supports_field_links(self.owner) {
             self.annotate_field_members(id, fields, values);
-        } else if self.owner == MetadataKind::DefinedType {
-            self.annotate_defined_type_members(id, fields, values);
+        } else if root_type_members_profile(self.owner) {
+            self.annotate_root_type_members(id, fields, values);
         }
         if supports_characteristic_fields(self.owner) {
             self.annotate_characteristic_fields(id, fields, values);
@@ -422,7 +422,7 @@ impl Presenter<'_> {
             });
     }
 
-    fn annotate_defined_type_members(
+    fn annotate_root_type_members(
         &mut self,
         id: &ObjectId,
         fields: &[LocatedProperty],
@@ -432,7 +432,7 @@ impl Presenter<'_> {
             return;
         };
         let field = &fields[index].property;
-        if !is_defined_type_members_candidate(field) {
+        if !is_root_type_members_candidate(self.owner, field) {
             return;
         }
         let Some((count, items)) = self.declared_type_items(field) else {
@@ -446,7 +446,7 @@ impl Presenter<'_> {
             field,
         };
         self.project
-            .defined_type_members(id, field, |member| presentation.apply(labels, &member));
+            .root_type_members(id, field, |member| presentation.apply(labels, &member));
         presentation.finish(values);
     }
 

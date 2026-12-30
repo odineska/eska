@@ -155,11 +155,24 @@ pub fn is_direct_reference_type_candidate(field: &MetadataProperty) -> bool {
     candidate(field).is_some()
 }
 
-/// Only directly enumerated named references (and supported primitives) in a
-/// defined type's own declaration. Named `TypeSet` aliases are not opened here.
+/// Root declarations have a separate verified owner path; this is not an
+/// extension of the inline field-owner rule.
 #[must_use]
-pub fn is_defined_type_members_candidate(field: &MetadataProperty) -> bool {
-    candidate(field).is_some_and(|(rows, _)| rows.iter().any(|row| named_reference(row).is_some()))
+pub const fn root_type_members_profile(kind: K) -> bool {
+    matches!(
+        kind,
+        K::DefinedType | K::Constant | K::SessionParameter | K::ChartOfCharacteristicTypes
+    )
+}
+
+/// Directly enumerated named references and supported primitives. Only the
+/// observed constant profile also permits a single named defined type.
+#[must_use]
+pub fn is_root_type_members_candidate(kind: K, field: &MetadataProperty) -> bool {
+    root_type_members_profile(kind) && candidate(field).is_some_and(|(rows, _)| {
+        rows.iter().any(|row| named_reference(row).is_some())
+            || (kind == K::Constant && matches!(rows, [row] if named_type_set(row).is_some_and(|(target, _)| target == K::DefinedType)))
+    })
 }
 
 fn target(reference: &MetadataProperty) -> Option<(K, &str)> {

@@ -8,8 +8,8 @@ pub use choice_values::{
     is_choice_value_candidate,
 };
 pub use direct_reference::{
-    direct_reference_type_profile, is_defined_type_members_candidate,
-    is_direct_reference_type_candidate,
+    direct_reference_type_profile, is_direct_reference_type_candidate,
+    is_root_type_members_candidate, root_type_members_profile,
 };
 mod standard_links;
 pub use design_fill::{
@@ -346,19 +346,18 @@ impl ProjectSession {
         }
     }
 
-    /// A root `DefinedType` declaration uses its exact own descriptor, not the
+    /// A root type declaration uses its exact own descriptor, not the
     /// inline field-owner path. The same row resolver preserves declared order.
-    pub fn defined_type_members(
+    pub fn root_type_members(
         &mut self,
         id: &ObjectId,
         field: &MetadataProperty,
         mut emit: impl FnMut(ListMember<'_>),
     ) {
+        let Ok(owner) = self.object(id) else { return };
         if self.project().configuration().project_type() != ProjectType::Configuration
-            || !self
-                .object(id)
-                .is_ok_and(|owner| owner.kind == K::DefinedType && owner.parent.is_none())
-            || !is_defined_type_members_candidate(field)
+            || owner.parent.is_some()
+            || !is_root_type_members_candidate(owner.kind, field)
         {
             return;
         }
