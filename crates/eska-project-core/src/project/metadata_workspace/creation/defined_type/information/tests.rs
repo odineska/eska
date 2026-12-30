@@ -290,6 +290,12 @@ fn independent_222_enum_resource_requires_explicit_own_flags() {
                 profile.supports_direct_field_reference(MetadataKind::Enum),
                 own && flags == 0
             );
+            for value in [CreateType::Uuid {}, CreateType::ValueStorage {}] {
+                assert_eq!(
+                    profile.supports_register_primitive(&value),
+                    own && flags == 0
+                );
+            }
         }
     }
 }
@@ -334,13 +340,13 @@ fn independent_222_direct_primitives_match_native_boundaries() {
             DateFractions::DateTime,
             DateFractions::Time,
         ] {
-            assert_eq!(
-                profile.supports_register_primitive(&CreateType::Date { fractions }),
-                fractions != DateFractions::Time
-            );
+            assert!(profile.supports_register_primitive(&CreateType::Date { fractions }));
         }
         assert!(profile.supports_register_primitive(&CreateType::Boolean {}));
-        assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));
-        assert!(!profile.supports_register_primitive(&CreateType::ValueStorage {}));
+        assert!(profile.supports_register_primitive(&CreateType::Uuid {}));
+        assert_eq!(
+            profile.supports_register_primitive(&CreateType::ValueStorage {}),
+            kind == CreationKind::Attribute
+        );
     }
 }

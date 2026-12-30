@@ -9786,7 +9786,7 @@ fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            if kind == "dimension" { 5 } else { 6 }
         );
         let targets = result["references"].as_array().unwrap();
         // Discovery lists declared targets without reading every descriptor.
@@ -9857,7 +9857,7 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
         for types in [
             json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"document:Sale"}]),
             json!([{"kind":"reference","object":"enum:Status"}]),
-            json!([{"kind":"uuid"}]),
+            json!([{"kind":"uuid"},{"kind":"boolean"}]),
         ] {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Bad","types":types}});
             json_output(&root, "en", &preview, Some(&input), false);
@@ -10070,6 +10070,11 @@ fn native_222_primitive_cases(kind: &str) -> Vec<(Value, &'static str)> {
             json!({"kind":"date","fractions":"dateTime"}),
             "<v8:DateFractions>DateTime</v8:DateFractions>",
         ),
+        (
+            json!({"kind":"date","fractions":"time"}),
+            "<v8:DateFractions>Time</v8:DateFractions>",
+        ),
+        (json!({"kind":"uuid"}), "<v8:Type>v8:UUID</v8:Type>"),
     ];
     for (digits, scale) in [(1, 0), (1, 1), (38, 0), (38, 38), (15, 2), (10, 0)] {
         for nonnegative in [false, true] {
@@ -10105,6 +10110,10 @@ fn native_222_primitive_cases(kind: &str) -> Vec<(Value, &'static str)> {
             ),
         ]);
     } else {
+        types.push((
+            json!({"kind":"valueStorage"}),
+            "<v8:Type>v8:ValueStorage</v8:Type>",
+        ));
         types.extend([
             (
                 json!({"kind":"string","length":0,"fixed":false}),
@@ -10177,7 +10186,7 @@ fn xml_222_direct_primitive_fields_discover_and_create_exact_native_shapes() {
             .iter()
             .map(|x| x["value"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(fractions, ["date", "dateTime"]);
+        assert_eq!(fractions, ["date", "dateTime", "time"]);
         for (ty, marker) in native_222_primitive_cases(kind) {
             fs::write(&owner, &before).unwrap();
             let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":result["snapshot"],"kind":kind,"name":"PrimitiveField","types":[ty]}});
@@ -10239,15 +10248,16 @@ fn xml_222_direct_primitive_fields_reject_unverified_qualifiers() {
             true,
         );
         let mut invalid = vec![
-            json!({"kind":"date","fractions":"time"}),
+            json!({"kind":"date","fractions":"invalid"}),
             json!({"kind":"number","digits":0,"fractionDigits":0,"nonNegative":false}),
             json!({"kind":"number","digits":39,"fractionDigits":0,"nonNegative":true}),
             json!({"kind":"number","digits":15,"fractionDigits":16,"nonNegative":true}),
-            json!({"kind":"uuid"}),
-            json!({"kind":"valueStorage"}),
+            json!({"kind":"uuid","length":1}),
+            json!({"kind":"valueStorage","length":1}),
         ];
         if kind == "dimension" {
             invalid.extend([
+                json!({"kind":"valueStorage"}),
                 json!({"kind":"string","length":0,"fixed":false}),
                 json!({"kind":"string","length":256,"fixed":false}),
                 json!({"kind":"string","length":101,"fixed":true}),
@@ -10264,5 +10274,118 @@ fn xml_222_direct_primitive_fields_reject_unverified_qualifiers() {
             json_output(&root, "en", &preview, Some(&input), false);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
         }
+    }
+}
+
+fn special_222_invalid_owner_profiles(before: &str) -> [String; 5] {
+    [
+        before.replace("Nonperiodical", "Day"),
+        before.replace("Independent", "RecorderSubordinate"),
+        before.replace("<EnableTotalsSliceLast>false</EnableTotalsSliceLast>", ""),
+        before.replace(
+            "<EnableTotalsSliceFirst>false",
+            "<EnableTotalsSliceFirst>true",
+        ),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ]
+}
+
+#[test]
+fn xml_222_direct_special_fields_use_exact_single_types_and_own_profile() {
+    let (root, owner) = direct_dimension_attribute_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let config_before = fs::read_to_string(&config).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "attribute", "resource"] {
+        let schema = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let types = schema["result"]["capabilities"]["primitiveTypes"]
+            .as_array()
+            .unwrap();
+        assert!(
+            types
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "uuid")
+        );
+        assert_eq!(
+            types
+                .iter()
+                .any(|choice| choice["default"]["kind"] == "valueStorage"),
+            kind != "dimension"
+        );
+        for (ty, cli, key) in [
+            ("uuid", "uuid", "UUID"),
+            ("valueStorage", "value-storage", "ValueStorage"),
+        ] {
+            let supported = kind != "dimension" || ty == "uuid";
+            fs::write(&owner, &before).unwrap();
+            let args = direct_register_args(kind, &["--type", cli]);
+            let plan = json_output(&root, "en", &args, None, supported);
+            for invalid in [
+                json!([{"kind":ty},{"kind":"boolean"}]),
+                json!([{"kind":ty,"length":1}]),
+            ] {
+                let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"BadSpecial","types":invalid}});
+                json_output(&root, "en", &preview, Some(&request), false);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            }
+            if !supported {
+                continue;
+            }
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            assert!(fragment.contains(&format!("<v8:Type>v8:{key}</v8:Type>")));
+            assert!(fragment.contains("<FillChecking>DontCheck</FillChecking>"));
+            assert!(fragment.contains("<Indexing>DontIndex</Indexing>"));
+            assert!(!fragment.contains("TypeSet"));
+            for changed in special_222_invalid_owner_profiles(&before) {
+                fs::write(&owner, &changed).unwrap();
+                json_output(&root, "en", &args, None, false);
+                json_output(&root, "en", &apply, Some(&plan), false);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+            }
+            fs::write(&owner, &before).unwrap();
+            for changed in [
+                config_before.replace("2.22", "2.20"),
+                config_before.replace(
+                    "</Configuration>",
+                    "<ObjectBelonging>Adopted</ObjectBelonging></Configuration>",
+                ),
+            ] {
+                fs::write(&config, &changed).unwrap();
+                json_output(&root, "en", &args, None, false);
+                json_output(&root, "en", &apply, Some(&plan), false);
+                assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            }
+            fs::write(&config, &config_before).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        }
+        fs::write(&owner, &before).unwrap();
     }
 }

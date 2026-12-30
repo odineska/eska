@@ -128,6 +128,9 @@ fn native_fill_check_default(
     let direct_enum = types
         .indexing_reference
         .is_some_and(|reference| reference.kind == MetadataKind::Enum);
+    let direct_special = matches!(types.keys.as_slice(), [key]
+        if key.namespace.as_deref() == Some(super::CORE)
+            && matches!(key.name.as_str(), "UUID" | "ValueStorage"));
     let direct_field_222 = owner == MetadataKind::InformationRegister
         && version == Some("2.22")
         && ((matches!(kind, CreationKind::Dimension | CreationKind::Attribute)
@@ -136,8 +139,9 @@ fn native_fill_check_default(
                     reference.kind,
                     MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
                 )
-            }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS))))
-            || (kind == CreationKind::Resource && direct_enum));
+            }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS))
+                || direct_special))
+            || (kind == CreationKind::Resource && (direct_enum || direct_special)));
     own_configuration
         && (direct_field_222
             || ((matches!(

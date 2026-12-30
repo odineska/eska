@@ -113,7 +113,7 @@ pub(super) enum DefinedTypeProfile {
     AttributeCatalogReference222,
     IndependentRegisterReference222,
     IndependentRegisterDirectField222(CreationKind),
-    IndependentRegisterResource222(bool),
+    IndependentRegisterResource222(bool), // true: own profile with all three flags Off
     DayRecorderResource222,
 }
 
@@ -149,9 +149,11 @@ impl DefinedTypeProfile {
     const fn date_choices(self) -> &'static [DateFractions] {
         match self {
             Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
-            Self::IndependentRegisterDirectField222(_) => {
-                &[DateFractions::Date, DateFractions::DateTime]
-            }
+            Self::IndependentRegisterDirectField222(_) => &[
+                DateFractions::Date,
+                DateFractions::DateTime,
+                DateFractions::Time,
+            ],
             Self::PeriodicAttribute220(types) => types.dates,
             _ => &[],
         }
@@ -201,6 +203,9 @@ impl DefinedTypeProfile {
 
     // Discovery and plan validation use the same owner and root version checks.
     pub(super) fn supports_register_primitive(self, value: &CreateType) -> bool {
+        if value.special_core_name().is_some() {
+            return self.supports_special_primitive(value);
+        }
         if let CreateType::Date { fractions } = value
             && !self.date_choices().is_empty()
         {
@@ -261,6 +266,9 @@ impl DefinedTypeProfile {
     }
 
     pub(super) fn configure_register_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        if matches!(self, Self::IndependentRegisterDirectField222(_)) {
+            self.configure_special_primitives(capabilities);
+        }
         let numbers = self.number_choices();
         if let Some(&default) = numbers.first() {
             capabilities.number_qualifiers.extend_from_slice(numbers);
@@ -408,12 +416,18 @@ impl DefinedTypeProfile {
                     | Self::DirectRegisterDimension220
                     | Self::DirectRegisterResource220
                     | Self::DirectRegisterAttribute220
+                    | Self::IndependentRegisterDirectField222(
+                        CreationKind::Dimension | CreationKind::Attribute
+                    )
+                    | Self::IndependentRegisterResource222(true)
             ),
             CreateType::ValueStorage {} => matches!(
                 self,
                 Self::Attribute220
                     | Self::DirectRegisterResource220
                     | Self::DirectRegisterAttribute220
+                    | Self::IndependentRegisterDirectField222(CreationKind::Attribute)
+                    | Self::IndependentRegisterResource222(true)
             ),
             _ => false,
         }
