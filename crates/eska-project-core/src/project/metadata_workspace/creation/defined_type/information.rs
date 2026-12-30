@@ -104,10 +104,15 @@ impl<'a> RegisterOwner<'a> {
                 CreationKind::TablePart => None,
             },
             "2.22" if self.nonperiodical_independent() => match kind {
-                CreationKind::Resource if matches(false) => {
-                    Some(DefinedTypeProfile::IndependentRegisterResource222)
+                CreationKind::Resource
+                    if self.own_item && self.flags == [Off; 3] && matches(true) =>
+                {
+                    Some(DefinedTypeProfile::IndependentRegisterResource222(true))
                 }
-                // Native XML 2.22: single direct Catalog/Document references in
+                CreationKind::Resource if matches(false) => {
+                    Some(DefinedTypeProfile::IndependentRegisterResource222(false))
+                }
+                // Native XML 2.22: single direct Catalog/Document/Enum references in
                 // own nonperiodical independent keys/attributes; other flags or
                 // ownership profiles keep the existing named-type rules.
                 CreationKind::Dimension | CreationKind::Attribute

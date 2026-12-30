@@ -235,7 +235,11 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
                 assert_eq!(
                     profile.direct_reference_kinds(),
                     if own_root && flags == 0 {
-                        &[MetadataKind::Catalog, MetadataKind::Document][..]
+                        &[
+                            MetadataKind::Catalog,
+                            MetadataKind::Document,
+                            MetadataKind::Enum,
+                        ][..]
                     } else {
                         &[][..]
                     },
@@ -261,6 +265,31 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
             let doc = roxmltree::Document::parse(&invalid).unwrap();
             let owner = RegisterOwner::parse(doc.root_element()).unwrap();
             assert!(owner.profile("2.22", kind, |_| true) == Some(Profile::IndependentRegisterReference222));
+        }
+    }
+}
+
+#[test]
+fn independent_222_enum_resource_requires_explicit_own_flags() {
+    use DefinedTypeProfile as Profile;
+    for flags in 0..8 {
+        let xml = descriptor(
+            "Independent",
+            "Nonperiodical",
+            [flags & 4 != 0, flags & 2 != 0, flags & 1 != 0],
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let owner = RegisterOwner::parse(doc.root_element()).unwrap();
+        for own in [false, true] {
+            let profile = owner
+                .profile("2.22", CreationKind::Resource, |required| !required || own)
+                .unwrap();
+            assert!(profile == Profile::IndependentRegisterResource222(own && flags == 0));
+            assert!(profile.supports_direct_field_reference(MetadataKind::Catalog));
+            assert_eq!(
+                profile.supports_direct_field_reference(MetadataKind::Enum),
+                own && flags == 0
+            );
         }
     }
 }

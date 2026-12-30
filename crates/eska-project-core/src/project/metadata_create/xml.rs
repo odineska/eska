@@ -114,8 +114,9 @@ pub fn plan(
 
 // Native Designer XML 2.20 exports these attributes with DontCheck.
 // The verified 2.22 information register profile also uses DontCheck for
-// new single direct Catalog/Document and admitted primitive keys/attributes. Admission of
-// that profile is handled by creation discovery, not the XML renderer.
+// new single direct Catalog/Document/Enum and admitted primitive keys/attributes. Admission of
+// that profile is handled by creation discovery, not the XML renderer;
+// the separately verified direct EnumRef resource also uses DontCheck.
 fn native_fill_check_default(
     node: Node<'_, '_>,
     owner: MetadataKind,
@@ -124,15 +125,19 @@ fn native_fill_check_default(
     own_configuration: bool,
     types: &super::types::ValidatedTypes<'_>,
 ) -> bool {
+    let direct_enum = types
+        .indexing_reference
+        .is_some_and(|reference| reference.kind == MetadataKind::Enum);
     let direct_field_222 = owner == MetadataKind::InformationRegister
-        && matches!(kind, CreationKind::Dimension | CreationKind::Attribute)
         && version == Some("2.22")
-        && (types.indexing_reference.is_some_and(|reference| {
-            matches!(
-                reference.kind,
-                MetadataKind::Catalog | MetadataKind::Document
-            )
-        }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS)));
+        && ((matches!(kind, CreationKind::Dimension | CreationKind::Attribute)
+            && (types.indexing_reference.is_some_and(|reference| {
+                matches!(
+                    reference.kind,
+                    MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
+                )
+            }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS))))
+            || (kind == CreationKind::Resource && direct_enum));
     own_configuration
         && (direct_field_222
             || ((matches!(

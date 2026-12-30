@@ -113,7 +113,7 @@ pub(super) enum DefinedTypeProfile {
     AttributeCatalogReference222,
     IndependentRegisterReference222,
     IndependentRegisterDirectField222(CreationKind),
-    IndependentRegisterResource222,
+    IndependentRegisterResource222(bool),
     DayRecorderResource222,
 }
 
@@ -173,7 +173,7 @@ impl DefinedTypeProfile {
             self,
             Self::RegisterResource220
                 | Self::DirectRegisterResource220
-                | Self::IndependentRegisterResource222
+                | Self::IndependentRegisterResource222(_)
                 | Self::DirectRegisterDimension220
                 | Self::DirectRegisterAttribute220
         )
@@ -484,7 +484,13 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentDimension220(_, true)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
-            Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222 => {
+            Self::IndependentRegisterDirectField222(_)
+            | Self::IndependentRegisterResource222(true) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+            ],
+            Self::IndependentRegisterResource222(false) => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
             _ => &[],
@@ -533,7 +539,7 @@ impl DefinedTypeProfile {
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
             | Self::IndependentRegisterDirectField222(_)
-            | Self::IndependentRegisterResource222
+            | Self::IndependentRegisterResource222(_)
             | Self::DayRecorderResource222 => "2.22",
         }
     }
@@ -608,6 +614,7 @@ impl ProjectSession {
         self.inspect_root(version, |root, _| {
             !require_own_configuration
                 || one(root, MD, "Configuration")
+                    .filter(|config| !has_borrowed_identity(*config))
                     .and_then(|config| one(config, MD, "Properties"))
                     .is_some_and(|properties| !has_borrowed_identity(properties))
         }) == Some(true)
@@ -1089,6 +1096,19 @@ fn checked_target(
         ) && has_borrowed_identity(item))
     {
         return None;
+    }
+    // The native XML 2.22 EnumRef control used an own enumeration with
+    // canonical Ref identity and valid, distinct declared values. Validate
+    // those properties when resolving the selected target, not the entire
+    // enumeration catalog during discovery.
+    if kind == MetadataKind::Enum
+        && matches!(
+            profile,
+            DefinedTypeProfile::IndependentRegisterDirectField222(_)
+                | DefinedTypeProfile::IndependentRegisterResource222(true)
+        )
+    {
+        accumulation::enumeration(item, name)?;
     }
     if profile.exact_reference() {
         match kind {
@@ -1661,7 +1681,7 @@ fn reference_members<'a>(
         }
         DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::IndependentRegisterDirectField222(_)
-        | DefinedTypeProfile::IndependentRegisterResource222 => {
+        | DefinedTypeProfile::IndependentRegisterResource222(_) => {
             register_reference_members_222(description, true)
         }
         DefinedTypeProfile::DayRecorderResource222 => {
@@ -2022,7 +2042,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
         | DefinedTypeProfile::IndependentRegisterDirectField222(_)
-        | DefinedTypeProfile::IndependentRegisterResource222
+        | DefinedTypeProfile::IndependentRegisterResource222(_)
         | DefinedTypeProfile::DayRecorderResource222
         | DefinedTypeProfile::MonthIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentDimension220(..)

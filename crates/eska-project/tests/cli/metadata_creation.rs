@@ -9789,7 +9789,10 @@ fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
             4
         );
         let targets = result["references"].as_array().unwrap();
-        assert_eq!(targets.len(), 2);
+        // Discovery lists declared targets without reading every descriptor.
+        // The 2.20 enum in this fixture is rejected by preview (tested below).
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|item| item["object"] == "enum:Status"));
         assert!(targets.iter().any(|item| item["object"] == "catalog:Goods"));
         assert!(targets.iter().any(|item| item["object"] == "document:Sale"));
         assert!(
@@ -9896,6 +9899,156 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
                 "</Properties>",
                 "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
             ),
+        ] {
+            fs::write(&config, &changed).unwrap();
+            json_output(&root, "en", &args, None, false);
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        fs::write(&config, &config_before).unwrap();
+    }
+}
+
+fn native_enum_fixture_222() -> (TestDir, std::path::PathBuf, std::path::PathBuf) {
+    let (root, owner) = direct_dimension_attribute_fixture_222();
+    let target = root.0.join("src/Enums/Status.xml");
+    let xml = descriptor("Enum", "Status", 7, "", r#"<EnumValue uuid="11111111-1111-4111-8111-000000000010"><Properties><Name>First</Name></Properties></EnumValue><EnumValue uuid="11111111-1111-4111-8111-000000000011"><Properties><Name>Second</Name></Properties></EnumValue>"#)
+        .replace("2.20", "2.22")
+        .replace("version=\"2.22\"", r#"xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22""#)
+        .replacen("<Properties>", r#"<InternalInfo><xr:GeneratedType name="EnumRef.Status" category="Ref"><xr:TypeId>11111111-1111-4111-8111-000000000012</xr:TypeId><xr:ValueId>11111111-1111-4111-8111-000000000013</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"#, 1);
+    fs::write(&target, xml).unwrap();
+    (root, owner, target)
+}
+
+#[test]
+fn xml_222_direct_enum_fields_preserve_target_and_exact_native_shape() {
+    let (root, owner, target) = native_enum_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let target_before = fs::read_to_string(&target).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "attribute", "resource"] {
+        fs::write(&owner, &before).unwrap();
+        let result = json_output(
+            &root,
+            "ru",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let refs = result["result"]["references"].as_array().unwrap();
+        for expected in ["catalog:Goods", "document:Sale", "enum:Status"] {
+            assert!(refs.iter().any(|entry| entry["object"] == expected));
+        }
+        assert_eq!(refs.len(), 3);
+        assert!(
+            result["result"]["capabilities"]
+                .get("sameFamilyReferenceCombinations")
+                .is_none()
+        );
+        let args =
+            direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
+        let plan = json_output(&root, "en", &args, None, true);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        assert!(plan["result"]["prepared"]["referenceSnapshots"]["enum:Status"].is_string());
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        for marker in [
+            "<v8:Type>cfg:EnumRef.Status</v8:Type>",
+            "<Indexing>DontIndex</Indexing>",
+            "<FillChecking>DontCheck</FillChecking>",
+        ] {
+            assert!(fragment.contains(marker), "{fragment}");
+        }
+        assert!(!fragment.contains("TypeSet"));
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+        assert_eq!(fs::read_to_string(&target).unwrap(), target_before);
+    }
+}
+
+#[test]
+fn xml_222_direct_enum_fields_fail_closed_on_flags_and_target_identity() {
+    let (root, owner, target) = native_enum_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let target_before = fs::read_to_string(&target).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let config_before = fs::read_to_string(&config).unwrap();
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for kind in ["dimension", "attribute", "resource"] {
+        let args =
+            direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
+        let plan = json_output(&root, "en", &args, None, true);
+        let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Bad","types":[{"kind":"reference","object":"enum:Status"},{"kind":"reference","object":"catalog:Goods"}]}});
+        json_output(&root, "en", &preview, Some(&input), false);
+        for changed in [
+            before.replace("Nonperiodical", "Day"),
+            before.replace("Independent", "RecorderSubordinate"),
+            before.replace("<EnableTotalsSliceLast>false</EnableTotalsSliceLast>", ""),
+            before.replace(
+                "<EnableTotalsSliceFirst>false",
+                "<EnableTotalsSliceFirst>true",
+            ),
+            before.replace(
+                "</InformationRegister>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+            ),
+        ] {
+            fs::write(&owner, &changed).unwrap();
+            json_output(&root, "en", &args, None, false);
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+        }
+        fs::write(&owner, &before).unwrap();
+        for changed in [
+            target_before.replace("2.22", "2.20"),
+            target_before.replace("<Name>Status</Name>", "<Name>Different</Name>"),
+            target_before.replace(
+                "</Enum>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Enum>",
+            ),
+            target_before.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+            target_before.replace("<Name>Second</Name>", "<Name>first</Name>"),
+            target_before.replace("000000000013", "000000000012"),
+            format!("{target_before}<!-- changed -->"),
+        ] {
+            fs::write(&target, &changed).unwrap();
+            if !changed.ends_with("<!-- changed -->") {
+                json_output(&root, "en", &args, None, false);
+            }
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        fs::write(&target, &target_before).unwrap();
+        for changed in [
+            config_before.replace("2.22", "2.20"),
+            config_before.replace(
+                "</Properties>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Properties>",
+            ),
+            config_before.replace(
+                "</Configuration>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></Configuration>",
+            ),
+            config_before.replace("<Enum>Status</Enum>", ""),
         ] {
             fs::write(&config, &changed).unwrap();
             json_output(&root, "en", &args, None, false);
