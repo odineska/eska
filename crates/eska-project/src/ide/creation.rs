@@ -110,9 +110,15 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
         .get_mut("mixedReferenceCombinations")
         .and_then(Value::as_array_mut)
     {
-        for choice in combinations {
-            choice["caption"] =
-                json!({"ru-RU":"Справочники и документы","en-US":"Catalogs and documents"});
+        for (choice, native) in combinations
+            .iter_mut()
+            .zip(&value.mixed_reference_combinations)
+        {
+            choice["caption"] = if native.kinds == [MetadataKind::Catalog, MetadataKind::Enum] {
+                json!({"ru-RU":"Справочники и перечисления","en-US":"Catalogs and enums"})
+            } else {
+                json!({"ru-RU":"Справочники и документы","en-US":"Catalogs and documents"})
+            };
         }
     }
     if let Some(pair) = result.get_mut("referenceStringCombination") {
@@ -254,7 +260,8 @@ fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
     let mixed = minor < super::MIXED_REFERENCE_MINOR
         && request.owner.as_str().starts_with("information-register:")
         && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("catalog:")))
-        && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("document:")));
+        && request.types.iter().any(|value| matches!(value, CreateType::Reference { object }
+            if object.as_str().starts_with("document:") || request.kind==CreationKind::Resource && object.as_str().starts_with("enum:")));
     let reference_string = minor < super::REFERENCE_STRING_MINOR
         && request.owner.as_str().starts_with("information-register:")
         && request.types.iter().any(|value| {

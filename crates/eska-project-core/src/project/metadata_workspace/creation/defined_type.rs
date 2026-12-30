@@ -94,7 +94,7 @@ pub(super) enum DefinedTypeProfile {
     AccumulationPriorDateAttribute220,
     RegisterResource220,
     DirectRegisterResource220,
-    RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, mixed catalog/number
+    RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, verified own mixed resources
     RecorderDimension220(RecorderPeriod, bool, bool), // direct references, native composite
     DirectRecorderDimension220,
     RegisterAttribute220,
@@ -306,6 +306,11 @@ impl DefinedTypeProfile {
         if matches!(
             self,
             Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
+                | Self::RecorderResource220(
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                    true,
+                    true
+                )
         ) {
             self.configure_reference_combinations(capabilities);
         }
@@ -509,14 +514,18 @@ impl DefinedTypeProfile {
         }
     }
 
-    const fn mixed_reference_limit(self) -> Option<usize> {
-        if matches!(
-            self,
-            Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222(true)
-        ) {
-            Some(5)
-        } else {
-            None
+    const fn mixed_reference_limits(self) -> Option<([MetadataKind; 2], usize)> {
+        match self {
+            Self::IndependentRegisterDirectField222(_)
+            | Self::IndependentRegisterResource222(true) => {
+                Some(([MetadataKind::Catalog, MetadataKind::Document], 5))
+            }
+            Self::RecorderResource220(
+                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                true,
+                true,
+            ) => Some(([MetadataKind::Catalog, MetadataKind::Enum], 3)),
+            _ => None,
         }
     }
 
@@ -568,28 +577,29 @@ impl DefinedTypeProfile {
             return true;
         }
         let mut homogeneous = true;
-        let mut catalog = first == MetadataKind::Catalog;
-        let mut document = first == MetadataKind::Document;
-        let mut catalog_or_document = catalog || document;
-        for kind in kinds {
+        let mixed = self.mixed_reference_limits();
+        let mut valid_mixed = mixed.is_some();
+        let mut included = [false; 2];
+        for kind in std::iter::once(Some(first)).chain(kinds) {
             let Some(kind) = kind else {
                 return false;
             };
             homogeneous &= kind == first;
-            catalog |= kind == MetadataKind::Catalog;
-            document |= kind == MetadataKind::Document;
-            catalog_or_document &= matches!(kind, MetadataKind::Catalog | MetadataKind::Document);
+            if let Some((families, _)) = mixed {
+                if let Some(index) = families.iter().position(|family| *family == kind) {
+                    included[index] = true;
+                } else {
+                    valid_mixed = false;
+                }
+            }
         }
         if homogeneous {
             self.same_family_reference_limit(first)
                 .is_some_and(|limit| count <= limit)
         } else {
-            catalog_or_document
-                && catalog
-                && document
-                && self
-                    .mixed_reference_limit()
-                    .is_some_and(|limit| count <= limit)
+            valid_mixed
+                && included.into_iter().all(|present| present)
+                && mixed.is_some_and(|(_, limit)| count <= limit)
         }
     }
 
@@ -650,11 +660,11 @@ impl DefinedTypeProfile {
             .collect();
         capabilities.reference_string_combination = self.reference_string_combination();
         capabilities.reference_number_combination = self.reference_number_combination();
-        if let Some(max_members) = self.mixed_reference_limit() {
+        if let Some((kinds, max_members)) = self.mixed_reference_limits() {
             capabilities
                 .mixed_reference_combinations
                 .push(MixedReferenceCombination {
-                    kinds: [MetadataKind::Catalog, MetadataKind::Document],
+                    kinds,
                     min_members: 2,
                     max_members,
                 });
@@ -1427,6 +1437,11 @@ fn checked_target(
                 | DefinedTypeProfile::DirectRegisterDimension220(true)
                 | DefinedTypeProfile::RecorderDimension220(
                     RecorderPeriod::Nonperiodical,
+                    true,
+                    true
+                )
+                | DefinedTypeProfile::RecorderResource220(
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
                     true,
                     true
                 )

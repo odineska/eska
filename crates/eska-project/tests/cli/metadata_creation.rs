@@ -9040,7 +9040,7 @@ fn declare_properties_reference(root: &TestDir, tag: &str, folder: &str) -> std:
         ),
     )
     .unwrap();
-    fs::create_dir(source.join(folder)).unwrap();
+    fs::create_dir_all(source.join(folder)).unwrap();
     let file = source.join(folder).join("Properties.xml");
     fs::write(&file, descriptor(tag, "Properties", 10, "", "")).unwrap();
     file
@@ -12436,6 +12436,170 @@ fn reject_recorder_chart_owner_profiles(
             && args.contains(&"chart-of-accounts:Accounts");
         json_output(root, locale, args, None, other_admitted);
         json_output(root, locale, &apply, Some(plan), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+    fs::write(owner, before).unwrap();
+}
+
+#[test]
+fn xml_220_recorder_catalog_enum_resources_exact_shapes() {
+    let root = fixture();
+    declare_reference_members(&root, 4);
+    declare_enum(&root);
+    let last = declare_properties_reference(&root, "Enum", "Enums");
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let query = [
+        "create-schema",
+        "--owner",
+        "information-register:Codes",
+        "--kind",
+        "resource",
+    ];
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    let rf = |id: &str| json!({"kind":"reference","object":id});
+    for period in ["Nonperiodical", "RecorderPosition"] {
+        let before = periodic_attribute_xml(&original, "RecorderSubordinate", period, [false; 3]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", &query, None, true);
+        let groups = schema["result"]["capabilities"]["mixedReferenceCombinations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["kinds"], json!(["Catalog", "Enum"]));
+        assert_eq!(groups[0]["maxMembers"], 3);
+        assert_eq!(
+            groups[0]["caption"],
+            json!({"ru-RU":"Справочники и перечисления","en-US":"Catalogs and enums"})
+        );
+        assert_eq!(
+            schema["result"]["capabilities"]
+                .get("referenceNumberCombination")
+                .is_some(),
+            period == "RecorderPosition"
+        );
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"resource","name":"Mixed","types":[]}});
+        for types in [
+            json!([rf("catalog:Goods"), rf("enum:Properties")]),
+            json!([
+                rf("catalog:Goods"),
+                rf("catalog:Member00"),
+                rf("enum:Properties")
+            ]),
+            json!([
+                rf("enum:Properties"),
+                rf("enum:Status"),
+                rf("catalog:Goods")
+            ]),
+        ] {
+            req["request"]["types"] = types.clone();
+            let plan = json_output(&root, "en", &preview, Some(&req), true);
+            let prepared = &plan["result"]["prepared"];
+            assert_eq!(prepared["request"]["types"], types);
+            assert_eq!(
+                prepared["referenceSnapshots"].as_object().unwrap().len(),
+                types.as_array().unwrap().len()
+            );
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            assert!(
+                fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                    && fragment.contains("<Indexing>DontIndex</Indexing>")
+                    && !fragment.contains("TypeSet")
+            );
+            let target = fs::read_to_string(&last).unwrap();
+            fs::write(&last, format!("{target}<!-- stale -->")).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            fs::write(&last, target).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+            fs::write(&owner, &before).unwrap();
+        }
+        reject_recorder_catalog_enum_shapes(&root, &owner, &before, &req);
+    }
+}
+
+fn reject_recorder_catalog_enum_shapes(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    request: &Value,
+) {
+    let rf = |id: &str| json!({"kind":"reference","object":id});
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let mut req = request.clone();
+    for types in [
+        json!([rf("catalog:Goods"), rf("catalog:Member00")]),
+        json!([rf("enum:Properties"), rf("enum:Status")]),
+        json!([
+            rf("catalog:Goods"),
+            rf("enum:Properties"),
+            rf("catalog:Member00"),
+            rf("enum:Status")
+        ]),
+        json!([
+            rf("catalog:Goods"),
+            rf("enum:Properties"),
+            rf("catalog:Goods")
+        ]),
+        json!([rf("document:Sale"), rf("enum:Properties")]),
+    ] {
+        req["request"]["types"] = types;
+        json_output(root, "en", &preview, Some(&req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+    req["request"]["types"] = json!([rf("catalog:Goods"), rf("enum:Properties")]);
+    for changed in [
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before
+            .replace(">Nonperiodical<", ">Day<")
+            .replace(">RecorderPosition<", ">Day<"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(
+            root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                "resource",
+            ],
+            None,
+            true,
+        );
+        assert!(
+            schema["result"]["capabilities"]
+                .get("mixedReferenceCombinations")
+                .is_none()
+        );
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", &preview, Some(&req), false);
         assert_eq!(fs::read_to_string(owner).unwrap(), changed);
     }
     fs::write(owner, before).unwrap();

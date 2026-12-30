@@ -200,15 +200,17 @@ fn render_defaults(
                 || (request.kind == CreationKind::Resource
                     && matches!(profile, (Some("Independent"), Some("Month"), Some("true"))))
         });
-    let native_position_number = own_configuration
-        && matches!(version, Some("2.20" | "2.22"))
-        && native_position_number_profile(node, request, types);
+    let native_recorder_mixed_resource = own_configuration
+        && ((matches!(version, Some("2.20" | "2.22"))
+            && native_position_number_profile(node, request, types))
+            || (version == Some("2.20")
+                && native_catalog_enum_resource_profile(node, request, types)));
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
         && native_document_dimension_profile_220(node, request, types);
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
-        || native_position_number
+        || native_recorder_mixed_resource
         || native_dimension_220;
     render::Defaults {
         fill_check: fill_check_default || native_reference_defaults,
@@ -354,6 +356,42 @@ fn native_document_dimension_profile_220(
                     )
                 ))
     })
+}
+
+fn native_catalog_enum_resource_profile(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+    types: &super::types::ValidatedTypes<'_>,
+) -> bool {
+    if request.kind != CreationKind::Resource || !(2..=3).contains(&types.keys.len()) {
+        return false;
+    }
+    let mut catalog = false;
+    let mut enumeration = false;
+    for key in &types.keys {
+        if key.namespace.as_deref() != Some(CFG) {
+            return false;
+        }
+        if key.name.starts_with("CatalogRef.") {
+            catalog = true;
+        } else if key.name.starts_with("EnumRef.") {
+            enumeration = true;
+        } else {
+            return false;
+        }
+    }
+    catalog
+        && enumeration
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                profile,
+                (
+                    Some("RecorderSubordinate"),
+                    Some("Nonperiodical" | "RecorderPosition"),
+                    Some("false")
+                )
+            )
+        })
 }
 
 fn native_position_number_profile(

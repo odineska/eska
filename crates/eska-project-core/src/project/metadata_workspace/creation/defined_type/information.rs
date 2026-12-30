@@ -106,16 +106,16 @@ impl<'a> RegisterOwner<'a> {
             "2.20" => match kind {
                 CreationKind::Attribute => self.attribute_profile(matches(true)),
                 CreationKind::Resource => {
-                    // Only the verified own RecorderPosition profile adds the mixed pair.
+                    // Only the separately verified own recorder profiles add mixed pairs.
                     // A successful own-root check already implies the ordinary root version.
-                    let mixed_catalog_number = self.own_item
-                        && self.recorder_period() == Some(RecorderPeriod::RecorderPosition)
+                    let mixed_own = self.own_item
+                        && matches!(
+                            self.recorder_period(),
+                            Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
+                        )
                         && self.flags == [Off; 3]
                         && matches(true);
-                    self.resource_profile(
-                        mixed_catalog_number || matches(false),
-                        mixed_catalog_number,
-                    )
+                    self.resource_profile(mixed_own || matches(false), mixed_own)
                 }
                 CreationKind::Dimension => {
                     let composite = self.own_item
@@ -244,16 +244,12 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
-    fn resource_profile(
-        &self,
-        root_220: bool,
-        mixed_catalog_number: bool,
-    ) -> Option<DefinedTypeProfile> {
+    fn resource_profile(&self, root_220: bool, mixed_own: bool) -> Option<DefinedTypeProfile> {
         if let Some(period) = self.recorder_period() {
             return Some(DefinedTypeProfile::RecorderResource220(
                 period,
                 root_220 && self.flags == [Off; 3],
-                mixed_catalog_number,
+                mixed_own,
             ));
         }
         match (self.mode, self.period, self.flags) {

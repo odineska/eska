@@ -110,6 +110,11 @@ XML 2.22 `capabilities.referenceStringCombination` разрешает в пла�
 длина отвергаются. Другие владельцы сохраняют свои правила.
 [Нативная проверка](metadata-coverage.md#прямая-ссылка-и-ограниченная-строка-xml-222).
 
+Для [составного ресурса «Справочники и перечисления» XML 2.20](metadata-coverage.md#составной-ресурс-справочники-и-перечисления-xml-220)
+в проверенных Nonperiodical/RecorderPosition профилях используйте
+mixedReferenceCombinations из схемы: 2–3 разных прямых ссылочных
+типа, содержащих хотя бы один справочник и одно перечисление.
+
 Для [подтверждённых ресурсов RecorderPosition XML 2.20](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-220) и [XML 2.22](metadata-coverage.md#составной-ресурс-справочник-и-число-recorderposition-xml-222)
 `capabilities.referenceNumberCombination` позволяет сочетать одну
 зарегистрированную собственную ссылку на справочник и число
