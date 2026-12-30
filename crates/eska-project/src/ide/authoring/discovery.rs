@@ -6,6 +6,7 @@ use eska_project_core::project::{
     metadata_workspace::ProjectSession,
 };
 use serde_json::{Value, json};
+use std::collections::BinaryHeap;
 
 use crate::ide::{dto::Labels, editing, envelope::domain};
 
@@ -37,7 +38,11 @@ pub fn list(
         project.root().clone()
     };
     let mut pending = vec![root.clone()];
-    let mut objects = Vec::new();
+    // Retain just the next page and one look-ahead identity. ObjectId clones
+    // share their Arc; projecting every matching child would allocate complete
+    // JSON values for thousands of objects that are never returned.
+    let capacity = options.limit + 1;
+    let mut objects = BinaryHeap::<ObjectId>::with_capacity(capacity);
     let search = options.search.map(str::to_lowercase);
     while let Some(node) = pending.pop() {
         let children = project
@@ -64,22 +69,37 @@ pub fn list(
                             .as_ref()
                             .is_none_or(|text| id.as_str().to_lowercase().contains(text)) =>
                 {
-                    objects.push((id.to_string(), labels.node(child)));
+                    if objects.len() < capacity {
+                        objects.push(id.clone());
+                    } else if let Some(mut largest) = objects.peek_mut()
+                        && id < &*largest
+                    {
+                        *largest = id.clone();
+                    }
                 }
                 _ => {}
             }
         }
     }
-    objects.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut objects = objects.into_sorted_vec();
     let more = objects.len() > options.limit;
     objects.truncate(options.limit);
     let next = if more {
-        objects.last().map(|item| item.0.clone())
+        objects.last().map(|item| item.as_str().to_owned())
     } else {
         None
     };
+    let values = objects
+        .into_iter()
+        .map(|id| {
+            project
+                .node(&NodeId::Object(id))
+                .map(|node| labels.node(node))
+                .map_err(|error| editing::failure(error.into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(
         json!({"schemaVersion":1,"parent":crate::ide::dto::node_id(&root),
-        "objects":objects.into_iter().map(|(_, value)| value).collect::<Vec<_>>(),"nextAfter":next}),
+        "objects":values,"nextAfter":next}),
     )
 }

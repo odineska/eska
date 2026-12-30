@@ -139,3 +139,108 @@ fn omit_children_keeps_the_tools_bound_and_allows_large_root_editing_discovery()
     assert_ne!(page["result"]["objects"], next["result"]["objects"]);
     assert_eq!(property_sample::files(&dir.0), before);
 }
+
+fn sorted_children(full: &serde_json::Value, kind: &str) -> Vec<serde_json::Value> {
+    let mut expected = full["result"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["metadataKind"] == kind && node["id"]["objectId"].is_string())
+        .cloned()
+        .collect::<Vec<_>>();
+    expected.sort_unstable_by(|a, b| {
+        a["id"]["objectId"]
+            .as_str()
+            .cmp(&b["id"]["objectId"].as_str())
+    });
+    expected
+}
+
+#[test]
+fn bounded_page_projection_matches_full_sorted_objects_and_all_cursors() {
+    let dir = property_sample::fixture();
+    let path = dir.0.join("src/Configuration.xml");
+    let source = fs::read_to_string(&path).unwrap();
+    let mut declarations = String::new();
+    // The registry order is deliberately not the machine cursor order.
+    for i in (0..1_103).rev() {
+        let prefix = if i % 3 == 0 { "Анализ" } else { "Module" };
+        write!(declarations, "<CommonModule>{prefix}{i:04}</CommonModule>").unwrap();
+    }
+    fs::write(
+        &path,
+        source.replace("</ChildObjects>", &format!("{declarations}</ChildObjects>")),
+    )
+    .unwrap();
+    let before = property_sample::files(&dir.0);
+    let root_id = "configuration:Discovery";
+    for lang in ["ru-RU", "en-US"] {
+        let full = cli(&dir.0, root_id, lang, false);
+        let expected = sorted_children(&full, "common-module");
+        assert!(expected.len() >= 1_103);
+        for (search, limit) in [(None, 500), (Some("АНАЛИЗ"), 137), (Some("missing"), 1)] {
+            let expected = expected
+                .iter()
+                .filter(|node| {
+                    search.is_none_or(|s| {
+                        node["id"]["objectId"]
+                            .as_str()
+                            .unwrap()
+                            .to_lowercase()
+                            .contains(&s.to_lowercase())
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut after = None;
+            let mut all = Vec::new();
+            loop {
+                let mut request = json!({"parent":root_id,"kind":"common-module","limit":limit});
+                if let Some(s) = search {
+                    request["search"] = json!(s);
+                }
+                if let Some(cursor) = &after {
+                    request["after"] = json!(cursor);
+                }
+                let page = call(
+                    &dir.0,
+                    &["call", "metadata.list", "--lang", lang],
+                    Some(&request),
+                    true,
+                );
+                let objects = page["result"]["objects"].as_array().unwrap();
+                let end = (all.len() + limit).min(expected.len());
+                assert_eq!(objects, &expected[all.len()..end]);
+                all.extend(objects.iter().cloned());
+                if page["result"]["nextAfter"].is_null() {
+                    break;
+                }
+                assert_eq!(objects.len(), limit);
+                let cursor = page["result"]["nextAfter"].as_str().unwrap().to_owned();
+                assert_eq!(objects.last().unwrap()["id"]["objectId"], cursor);
+                after = Some(cursor);
+            }
+            assert_eq!(all, expected);
+        }
+        let last = expected.last().unwrap()["id"]["objectId"].as_str().unwrap();
+        let empty = call(
+            &dir.0,
+            &["call", "metadata.list", "--lang", lang],
+            Some(&json!({"parent":root_id,"kind":"common-module","limit":1,"after":last})),
+            true,
+        );
+        assert_eq!(empty["result"]["objects"], json!([]));
+        assert_eq!(empty["result"]["nextAfter"], json!(null));
+        let full = cli(&dir.0, "document:Sale", lang, false);
+        let expected = sorted_children(&full, "attribute");
+        let actual = call(
+            &dir.0,
+            &["call", "metadata.list", "--lang", lang],
+            Some(&json!({"parent":"document:Sale","kind":"attribute","limit":500})),
+            true,
+        );
+        assert_eq!(actual["result"]["objects"], json!(expected));
+        assert_eq!(actual["result"]["nextAfter"], json!(null));
+    }
+    assert_eq!(property_sample::files(&dir.0), before);
+}
