@@ -102,6 +102,9 @@ impl Presenter<'_> {
         if self.owner == MetadataKind::AddressingAttribute {
             self.annotate_addressing_dimension(id, fields, values);
         }
+        if self.owner == MetadataKind::WebService {
+            self.annotate_web_service_packages(id, fields, values);
+        }
         self.annotate_accounting_flags(id, fields, values);
         self.annotate_saved_selectors(id, fields, values);
         self.annotate_own_fields(id, fields, values);
@@ -129,6 +132,36 @@ impl Presenter<'_> {
             self.annotate_members_for(id, fields, values, true);
         }
         self.annotate_members_for(id, fields, values, false);
+    }
+
+    fn annotate_web_service_packages(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let Some(index) = unique_index(fields, "XDTOPackages") else {
+            return;
+        };
+        let Some(rows) = plain_record(&fields[index].property) else {
+            return;
+        };
+        let labels = self.labels;
+        self.project
+            .web_service_package_members(id, rows, |member| {
+                let Some(value) = member
+                    .index
+                    .and_then(|i| values[index]["value"]["fields"].get_mut(i))
+                    .and_then(|row| row["value"]["fields"].get_mut(2))
+                else {
+                    return;
+                };
+                if let Some(result) =
+                    member_reference(&member, labels.caption("platform-kind-xdto-package"))
+                {
+                    value["presentation"] = result;
+                }
+            });
     }
 
     fn annotate_saved_selectors(

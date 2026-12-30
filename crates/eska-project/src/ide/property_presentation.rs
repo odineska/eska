@@ -342,6 +342,7 @@ impl<'a> Presenter<'a> {
                 && self.project.project().configuration().project_type()
                     == eska_project_core::project::ProjectType::Configuration)
             || (field.key.name == "References" && self.owner == MetadataKind::Column)
+            || (field.key.name == "XDTOPackages" && self.owner == MetadataKind::WebService)
         {
             return;
         }

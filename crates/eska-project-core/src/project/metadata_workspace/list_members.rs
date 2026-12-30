@@ -19,6 +19,7 @@ mod named_members;
 pub use module_methods::ModuleMethodMember;
 mod root_scalars;
 mod task_addressing;
+mod web_service_packages;
 pub use field_links::{
     ChoiceValueLocation, FieldLinkList, FieldLinkMember, FieldPropertyMember, StandardFieldLink,
     StandardFieldMember, is_choice_array_candidate, is_choice_array_value_candidate,

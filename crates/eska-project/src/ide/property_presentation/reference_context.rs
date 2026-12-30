@@ -39,7 +39,6 @@ pub(super) fn is_reference(owner: MetadataKind, key: &PropertyKey, path: &[&Prop
             | "MultipleValuesKeyField"
             | "MultipleValuesOrderField",
         ) => path.len() == 3,
-        ("XDTOPackages", "Value") => path.len() == 2,
         _ => false,
     }
 }
