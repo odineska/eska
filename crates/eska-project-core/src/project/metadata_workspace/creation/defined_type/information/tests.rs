@@ -114,14 +114,14 @@ fn native_calendar_attribute_profile(
     period: &str,
     values: [bool; 3],
 ) -> Option<DefinedTypeProfile> {
-    if mode != "Independent" || values != [true, false, false] {
+    if mode != "Independent" || values[1] || values[2] {
         return None;
     }
     match period {
         "Day" => Some(DefinedTypeProfile::DayIndependentDirect222(
             CreationKind::Attribute,
         )),
-        "Month" => Some(DefinedTypeProfile::MonthIndependentDirect222(
+        "Month" if values[0] => Some(DefinedTypeProfile::MonthIndependentDirect222(
             CreationKind::Attribute,
         )),
         _ => None,
@@ -394,8 +394,8 @@ fn day_independent_222_direct_reference_profile_is_exact() {
                     let profile = owner.profile("2.22", kind, |required| !required || own);
                     let supported = own
                         && mode == "Independent"
-                        && matches!(period, "Day" | "Month")
-                        && flags == 4;
+                        && ((period == "Day" && matches!(flags, 0 | 4))
+                            || (period == "Month" && flags == 4));
                     assert_eq!(
                         profile
                             == Some(if period == "Month" {

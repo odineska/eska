@@ -130,9 +130,11 @@ impl<'a> RegisterOwner<'a> {
                     kind,
                     CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
                 ) && self.mode == "Independent"
-                    && matches!(self.period, "Day" | "Month")
                     && self.own_item
-                    && self.flags == [On, Off, Off]
+                    && matches!(
+                        (self.period, self.flags),
+                        ("Day", [On | Off, Off, Off]) | ("Month", [On, Off, Off])
+                    )
                     && matches(true) =>
             {
                 Some(if self.period == "Day" {
