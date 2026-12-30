@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     process::{Command, Stdio},
 };
 
@@ -48,8 +48,16 @@ fn invoke_bytes(command: &mut Command, input: Option<&[u8]>, success: bool) -> V
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    if let Some(input) = input {
-        child.stdin.take().unwrap().write_all(input).unwrap();
+    if let Some(input) = input
+        && let Err(error) = child.stdin.take().unwrap().write_all(input)
+    {
+        // A rejected request may close stdin before consuming the payload
+        // (for example, the write gate or input-size guard). Still require
+        // the exact unsuccessful status and structured diagnostic below.
+        assert!(
+            !success && error.kind() == ErrorKind::BrokenPipe,
+            "failed to write CLI input: {error}"
+        );
     }
     let output = child.wait_with_output().unwrap();
     assert_eq!(
