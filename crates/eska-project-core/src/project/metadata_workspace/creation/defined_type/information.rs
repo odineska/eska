@@ -117,7 +117,13 @@ impl<'a> RegisterOwner<'a> {
                         mixed_catalog_number,
                     )
                 }
-                CreationKind::Dimension => self.dimension_profile(matches(false)),
+                CreationKind::Dimension => {
+                    let composite = self.own_item
+                        && self.recorder_period() == Some(RecorderPeriod::Nonperiodical)
+                        && self.flags == [Off; 3]
+                        && matches(true);
+                    self.dimension_profile(composite || matches(false), composite)
+                }
                 CreationKind::TablePart => None,
             },
             "2.22" if self.nonperiodical_independent() => match kind {
@@ -272,7 +278,7 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
-    fn dimension_profile(&self, root_220: bool) -> Option<DefinedTypeProfile> {
+    fn dimension_profile(&self, root_220: bool, composite: bool) -> Option<DefinedTypeProfile> {
         if self.mode == "RecorderSubordinate" {
             let disabled = self.flags == [Off; 3];
             // Named nonperiodical keys do not require the three flags.
@@ -286,6 +292,7 @@ impl<'a> RegisterOwner<'a> {
                     return Some(DefinedTypeProfile::RecorderDimension220(
                         period,
                         root_220 && disabled,
+                        composite,
                     ));
                 }
             }

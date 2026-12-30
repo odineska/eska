@@ -95,7 +95,7 @@ pub(super) enum DefinedTypeProfile {
     RegisterResource220,
     DirectRegisterResource220,
     RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, mixed catalog/number
-    RecorderDimension220(RecorderPeriod, bool),
+    RecorderDimension220(RecorderPeriod, bool, bool), // direct references, native composite
     DirectRecorderDimension220,
     RegisterAttribute220,
     DirectRegisterAttribute220,
@@ -303,6 +303,12 @@ impl DefinedTypeProfile {
             self.configure_special_primitives(capabilities);
             self.configure_reference_combinations(capabilities);
         }
+        if matches!(
+            self,
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
+        ) {
+            self.configure_reference_combinations(capabilities);
+        }
         let numbers = self.number_choices();
         if let Some(&default) = numbers.first() {
             capabilities.number_qualifiers.extend_from_slice(numbers);
@@ -464,6 +470,16 @@ impl DefinedTypeProfile {
     }
 
     const fn same_family_reference_limit(self, kind: MetadataKind) -> Option<usize> {
+        if matches!(
+            self,
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
+        ) {
+            return match kind {
+                MetadataKind::Catalog => Some(4),
+                MetadataKind::Document => Some(32),
+                _ => None,
+            };
+        }
         if matches!(self, Self::DirectRegisterDimension220(true))
             && matches!(kind, MetadataKind::Document)
         {
@@ -675,7 +691,10 @@ impl DefinedTypeProfile {
             Self::PeriodicAttribute220(types) => types.direct_references,
             Self::AccumulationDimension220 => accumulation::DIMENSION_TARGETS,
             Self::AccumulationAttribute220 => &[MetadataKind::Enum],
-            Self::RecorderDimension220(_, true)
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true) => {
+                &[MetadataKind::Catalog, MetadataKind::Document]
+            }
+            Self::RecorderDimension220(_, true, _)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
@@ -936,9 +955,9 @@ impl ProjectSession {
             (version, MetadataKind::InformationRegister, None) => {
                 let profile =
                     information::RegisterOwner::parse(item)?.profile(version, kind, |own| {
-                        // XML 2.20 mixed resources were verified in a main
-                        // configuration, not an extension. Existing root-only
-                        // resource profiles retain their previous behavior.
+                        // New exact XML 2.20 resource/dimension combinations
+                        // were verified in a main configuration; legacy
+                        // root-only profiles retain their previous behavior.
                         (!own
                             || version != "2.20"
                             || !matches!(kind, CreationKind::Resource | CreationKind::Dimension)
@@ -1405,6 +1424,12 @@ fn checked_target(
             DefinedTypeProfile::IndependentRegisterDirectField222(_)
                 | DefinedTypeProfile::IndependentRegisterResource222(true)
                 | DefinedTypeProfile::RegisterDirect222(_)
+                | DefinedTypeProfile::DirectRegisterDimension220(true)
+                | DefinedTypeProfile::RecorderDimension220(
+                    RecorderPeriod::Nonperiodical,
+                    true,
+                    true
+                )
         ) && has_borrowed_identity(item))
     {
         return None;
@@ -1975,7 +2000,7 @@ fn reference_members<'a>(
         DefinedTypeProfile::RecorderResource220(period, ..) => {
             recorder_resource_reference_members(description, period)
         }
-        DefinedTypeProfile::RecorderDimension220(period, _) => {
+        DefinedTypeProfile::RecorderDimension220(period, ..) => {
             recorder_dimension_members(description, period)
         }
         DefinedTypeProfile::DayIndependentDimension220(_) => {
@@ -2389,7 +2414,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
         | DefinedTypeProfile::RecorderDimension220(
             RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
-            _,
+            ..,
         ) => false,
         DefinedTypeProfile::RegisterDimension220
         | DefinedTypeProfile::DirectRegisterDimension220(_) => {
@@ -2418,7 +2443,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                     && one(description, CORE, "NumberQualifiers")
                         .is_some_and(|q| decimal_qualifiers(q, "10", "0", &["Nonnegative"])))
         }
-        DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Nonperiodical, _) => {
+        DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Nonperiodical, ..) => {
             plain_children(description, 2)
                 && one(description, CORE, "Type")
                     .is_some_and(|member| is_xs_member(member, "decimal"))

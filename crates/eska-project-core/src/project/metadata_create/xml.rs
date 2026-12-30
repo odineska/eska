@@ -203,13 +203,13 @@ fn render_defaults(
     let native_position_number = own_configuration
         && matches!(version, Some("2.20" | "2.22"))
         && native_position_number_profile(node, request, types);
-    let native_large_document_dimension = own_configuration
+    let native_dimension_220 = own_configuration
         && version == Some("2.20")
-        && native_large_document_dimension_profile(node, request, types);
+        && native_document_dimension_profile_220(node, request, types);
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
         || native_position_number
-        || native_large_document_dimension;
+        || native_dimension_220;
     render::Defaults {
         fill_check: fill_check_default || native_reference_defaults,
         indexing: indexing_default,
@@ -321,22 +321,39 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
     })
 }
 
-fn native_large_document_dimension_profile(
+fn native_document_dimension_profile_220(
     node: Node<'_, '_>,
     request: &CreateRequest,
     types: &super::types::ValidatedTypes<'_>,
 ) -> bool {
-    request.kind == CreationKind::Dimension
-        && types.keys.len() > 4
-        && types.keys.iter().all(|key| {
-            key.namespace.as_deref() == Some(CFG) && key.name.starts_with("DocumentRef.")
-        })
-        && native_register_defaults_profile(node, |profile| {
-            matches!(
+    if request.kind != CreationKind::Dimension || types.keys.is_empty() {
+        return false;
+    }
+    let homogeneous = |family: &str| {
+        types
+            .keys
+            .iter()
+            .all(|key| key.namespace.as_deref() == Some(CFG) && key.name.starts_with(family))
+    };
+    let document = homogeneous("DocumentRef.");
+    let catalog_pair = types.keys.len() > 1 && homogeneous("CatalogRef.");
+    native_register_defaults_profile(node, |profile| {
+        (document
+            && types.keys.len() > 4
+            && matches!(
                 profile,
                 (Some("Independent"), Some("Nonperiodical"), Some("false"))
-            )
-        })
+            ))
+            || ((document || catalog_pair)
+                && matches!(
+                    profile,
+                    (
+                        Some("RecorderSubordinate"),
+                        Some("Nonperiodical"),
+                        Some("false")
+                    )
+                ))
+    })
 }
 
 fn native_position_number_profile(

@@ -238,6 +238,7 @@ fn malformed_flags_never_grant_direct_access_or_erase_named_recorder_exceptions(
                 owner.profile("2.20", CreationKind::Dimension, |_| true),
                 Some(DefinedTypeProfile::RecorderDimension220(
                     RecorderPeriod::Nonperiodical,
+                    false,
                     false
                 ))
             ));
