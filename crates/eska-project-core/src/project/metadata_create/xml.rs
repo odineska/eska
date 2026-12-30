@@ -126,7 +126,15 @@ fn render_defaults(
     indexing_default: bool,
 ) -> render::Defaults {
     let fill_check_default =
-        native_fill_check_default(node, owner, request.kind, version, own_configuration, types);
+        native_fill_check_default(node, owner, request.kind, version, own_configuration, types)
+            || (own_configuration
+                && version == Some("2.20")
+                && request.kind == CreationKind::Dimension
+                && matches!(
+                    request.types.as_slice(),
+                    [CreateType::String { fixed: false, .. }]
+                )
+                && native_recorder_string_dimension_profile(node));
     // The verified own nonperiodical references use undefined FillValue and DontCheck.
     // Selected targets were validated by creation; this guard only affects rendering.
     let native_nonperiodical_reference = own_configuration
@@ -307,6 +315,21 @@ fn native_scalar_key_profile(node: Node<'_, '_>) -> bool {
                 Some("Independent"),
                 Some("Day" | "Month" | "Quarter" | "Second" | "Year"),
                 Some("true" | "false")
+            )
+        )
+    })
+}
+
+// Unlike the date/Boolean/decimal keys, native 2.20 string keys export a
+// typed empty filling value. Omit FillValue and leave DontCheck explicit.
+fn native_recorder_string_dimension_profile(node: Node<'_, '_>) -> bool {
+    native_register_defaults_profile(node, |profile| {
+        matches!(
+            profile,
+            (
+                Some("RecorderSubordinate"),
+                Some("Nonperiodical" | "RecorderPosition"),
+                Some("false")
             )
         )
     })

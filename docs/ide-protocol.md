@@ -3961,6 +3961,12 @@ API 1.141 сохраняет этот предел для Catalog и допус�
 предпросмотра подтверждена. Возможности сообщаются лишь для
 проверенного собственного профиля с тремя выключенными флагами.
 
+Для [переменных строковых измерений RecorderSubordinate XML 2.20](metadata-coverage.md#переменные-строковые-измерения-регистров-с-регистратором-xml-220)
+при выключенных всех флагах limits.stringLengthMin=1,
+stringLengthMax=50 (Nonperiodical) или 100 (RecorderPosition);
+allowedLength содержит только Variable. Обычный preview/apply
+проверяет границу; API 1.141 совместим, новых полей нет.
+
 Для [числовых измерений RecorderSubordinate XML 2.20](metadata-coverage.md#числовые-измерения-регистров-с-регистратором-xml-220)
 numberQualifiers сообщает точные кортежи Nonperiodical (7),
 RecorderPosition (7), Second (1) при выключенных всех флагах.

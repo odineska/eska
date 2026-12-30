@@ -8753,6 +8753,104 @@ fn reject_month_second_owner(
 }
 
 #[test]
+fn xml_220_recorder_variable_string_dimensions_exact_bounds() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (period, max) in [("Nonperiodical", 50), ("RecorderPosition", 100)] {
+        let before = periodic_attribute_xml(&original, "RecorderSubordinate", period, [false; 3]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        let caps = &schema["result"]["capabilities"];
+        assert_eq!(caps["limits"]["stringLengthMin"], 1);
+        assert_eq!(caps["limits"]["stringLengthMax"], max);
+        assert!(
+            caps["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["default"] == json!({"kind":"string","length":50,"fixed":false}))
+        );
+        assert_eq!(caps["allowedLength"].as_array().unwrap().len(), 1);
+        assert_eq!(caps["allowedLength"][0]["value"], false);
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"TextKey","types":[]}});
+        for length in [1, 2, 25, max] {
+            req["request"]["types"] = json!([{"kind":"string","length":length,"fixed":false}]);
+            let plan = json_output(&root, "en", &preview, Some(&req), true);
+            let fragment = plan["result"]["changes"][0]["replacement"]
+                .as_str()
+                .unwrap();
+            assert!(
+                fragment.contains("<v8:Type>xs:string</v8:Type>")
+                    && fragment.contains(&format!("<v8:Length>{length}</v8:Length>"))
+                    && fragment.contains("<v8:AllowedLength>Variable</v8:AllowedLength>")
+                    && !fragment.contains("FillValue")
+                    && fragment.contains("<FillChecking>DontCheck</FillChecking>")
+                    && fragment.contains("<MainFilter>true</MainFilter>")
+                    && fragment.contains("<Indexing>DontIndex</Indexing>")
+            );
+            assert!(
+                plan["result"]["prepared"]
+                    .get("referenceSnapshots")
+                    .is_none()
+            );
+            fs::write(&owner, format!("{before}<!-- stale -->")).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), false);
+            fs::write(&owner, &before).unwrap();
+            json_output(&root, "en", &apply, Some(&plan), true);
+            assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+            fs::write(&owner, &before).unwrap();
+        }
+        for (length, fixed) in [(0, false), (max + 1, false), (1, true), (max, true)] {
+            req["request"]["types"] = json!([{"kind":"string","length":length,"fixed":fixed}]);
+            json_output(&root, "en", &preview, Some(&req), false);
+        }
+        req["request"]["types"] = json!([{"kind":"string","length":1,"fixed":false}]);
+        reject_string_dimension_profiles(&root, &owner, &before, &mut req, &preview, period);
+    }
+}
+fn reject_string_dimension_profiles(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    preview: &[&str],
+    period: &str,
+) {
+    for changed in [
+        before.replace("MainFilterOnPeriod>false", "MainFilterOnPeriod>true"),
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+        before.replace(&format!(">{period}<"), ">Day<"),
+        before.replace(&format!(">{period}<"), ">Month<"),
+        before.replace(&format!(">{period}<"), ">Second<"),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        json_output(root, "en", preview, Some(req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+}
+
+#[test]
 fn xml_220_recorder_numeric_dimensions_exact_qualifiers() {
     type NumericProfile = (&'static str, &'static [(u32, u32, bool)]);
     let root = fixture();
@@ -8943,11 +9041,15 @@ fn xml_220_recorder_scalar_dimensions_exact_profiles() {
                 1
             } else {
                 2 + usize::from(numeric)
+                    + usize::from(matches!(period, "Nonperiodical" | "RecorderPosition"))
             }
         );
         assert_eq!(caps["dateFractions"].as_array().unwrap().len(), 1);
         let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"ScalarKey","types":[]}});
-        for value in defaults.into_iter().filter(|v| v["kind"] != "number") {
+        for value in defaults
+            .into_iter()
+            .filter(|v| matches!(v["kind"].as_str(), Some("date" | "boolean")))
+        {
             check_scalar_dimension_plan(&root, &owner, &before, &mut req, &value, native_fraction);
         }
         for invalid in [
@@ -8955,7 +9057,7 @@ fn xml_220_recorder_scalar_dimensions_exact_profiles() {
             json!([{"kind":"date","fractions":if period=="Second"{"date"}else{"dateTime"}}]),
             json!([date, boolean]),
             json!([{"kind":"number","digits":2,"fractionDigits":1,"nonNegative":true}]),
-            json!([{"kind":"string","length":50,"fixed":false}]),
+            json!([{"kind":"string","length":50,"fixed":true}]),
         ] {
             req["request"]["types"] = invalid;
             json_output(&root, "en", &preview, Some(&req), false);
@@ -9098,7 +9200,7 @@ fn direct_recorder_catalog_dimensions_require_exact_profile_and_snapshots() {
                 2 + usize::from(matches!(
                     period,
                     "Nonperiodical" | "RecorderPosition" | "Second"
-                ))
+                )) + usize::from(matches!(period, "Nonperiodical" | "RecorderPosition"))
             }
         );
         let plan = json_output(&root, "en", &args, None, true);

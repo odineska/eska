@@ -350,9 +350,23 @@ impl DefinedTypeProfile {
                     )
             }
             CreateType::Number { .. } => full || resource,
-            CreateType::String { fixed, .. } => full || (!*fixed && resource),
+            CreateType::String { fixed, length } => {
+                full || (!*fixed
+                    && (resource
+                        || self
+                            .recorder_dimension_string_max()
+                            .is_some_and(|max| (1..=max).contains(length))))
+            }
             CreateType::Date { .. } => full || self.direct_recorder_resource(),
             _ => false,
+        }
+    }
+
+    const fn recorder_dimension_string_max(self) -> Option<u32> {
+        match self {
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true) => Some(50),
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => Some(100),
+            _ => None,
         }
     }
 
@@ -381,6 +395,57 @@ impl DefinedTypeProfile {
                 )
         ) {
             self.configure_reference_combinations(capabilities);
+        }
+    }
+
+    fn configure_register_string_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        let required_string = match self {
+            Self::PeriodicAttribute220(PeriodicAttributeTypes {
+                variable_string: VariableString::Exact(required),
+                ..
+            }) => Some(required),
+            _ => None,
+        };
+        if let Some(required) = required_string {
+            capabilities.limits.string_length_min = required;
+            capabilities.limits.string_length_max = required;
+            for choice in &mut capabilities.primitive_types {
+                if let CreateType::String { length, .. } = &mut choice.default {
+                    *length = required;
+                }
+            }
+        }
+        if let Some((min, max)) = self
+            .direct_222_string_range(false)
+            .or_else(|| self.recorder_dimension_string_max().map(|max| (1, max)))
+        {
+            capabilities.limits.string_length_min = min;
+            capabilities.limits.string_length_max = max;
+            let default_length = match self {
+                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
+                | Self::RegisterDirect222(DirectRegisterTypes222::ScalarDimension { .. })
+                | Self::RecorderDimension220(
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                    true,
+                    true,
+                ) => Some(50),
+                Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+                    default_string_length: length,
+                    ..
+                }) => Some(length),
+                _ => None,
+            };
+            if let Some(default_length) = default_length {
+                for choice in &mut capabilities.primitive_types {
+                    if let CreateType::String { length, .. } = &mut choice.default {
+                        *length = default_length;
+                    }
+                }
+            }
+        }
+        if let Some((min, max)) = self.direct_222_string_range(true) {
+            capabilities.limits.string_fixed_length_min = min;
+            capabilities.limits.string_fixed_length_max = max;
         }
     }
 
@@ -413,48 +478,7 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        let required_string = match self {
-            Self::PeriodicAttribute220(PeriodicAttributeTypes {
-                variable_string: VariableString::Exact(required),
-                ..
-            }) => Some(required),
-            _ => None,
-        };
-        if let Some(required) = required_string {
-            capabilities.limits.string_length_min = required;
-            capabilities.limits.string_length_max = required;
-            for choice in &mut capabilities.primitive_types {
-                if let CreateType::String { length, .. } = &mut choice.default {
-                    *length = required;
-                }
-            }
-        }
-        if let Some((min, max)) = self.direct_222_string_range(false) {
-            capabilities.limits.string_length_min = min;
-            capabilities.limits.string_length_max = max;
-            let default_length = match self {
-                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
-                | Self::RegisterDirect222(DirectRegisterTypes222::ScalarDimension { .. }) => {
-                    Some(50)
-                }
-                Self::RegisterDirect222(DirectRegisterTypes222::Resource {
-                    default_string_length: length,
-                    ..
-                }) => Some(length),
-                _ => None,
-            };
-            if let Some(default_length) = default_length {
-                for choice in &mut capabilities.primitive_types {
-                    if let CreateType::String { length, .. } = &mut choice.default {
-                        *length = default_length;
-                    }
-                }
-            }
-        }
-        if let Some((min, max)) = self.direct_222_string_range(true) {
-            capabilities.limits.string_fixed_length_min = min;
-            capabilities.limits.string_fixed_length_max = max;
-        }
+        self.configure_register_string_qualifiers(capabilities);
         let dates = self.date_choices();
         if let Some(first) = dates.first() {
             capabilities.date_fractions = dates;
@@ -1342,7 +1366,8 @@ impl ProjectSession {
                     }
                 }
                 (Some(profile), [CreateType::String { .. }])
-                    if profile.direct_222_string_range(false).is_some() =>
+                    if profile.direct_222_string_range(false).is_some()
+                        || profile.recorder_dimension_string_max().is_some() =>
                 {
                     "string_length"
                 }
