@@ -566,7 +566,8 @@ impl ProjectSession {
             if capabilities.number_qualifiers.is_empty() {
                 capabilities.limits.number_digits_min = 1;
             }
-            capabilities.string_fixed_supported = false;
+            capabilities.string_fixed_supported = profile
+                .is_some_and(defined_type::DefinedTypeProfile::supports_fixed_register_string);
         }
     }
 

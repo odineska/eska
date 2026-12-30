@@ -113,7 +113,7 @@ impl<'a> RegisterOwner<'a> {
                 CreationKind::Dimension | CreationKind::Attribute
                     if self.own_item && self.flags == [Off; 3] && matches(true) =>
                 {
-                    Some(DefinedTypeProfile::IndependentRegisterDirectField222)
+                    Some(DefinedTypeProfile::IndependentRegisterDirectField222(kind))
                 }
                 CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
                     Some(DefinedTypeProfile::IndependentRegisterReference222)

@@ -9781,7 +9781,13 @@ fn xml_222_direct_dimension_attribute_reference_preview_exact_xml() {
         );
         let result = &schema["result"];
         assert_eq!(result["writable"], true);
-        assert_eq!(result["capabilities"]["primitiveTypes"], json!([]));
+        assert_eq!(
+            result["capabilities"]["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
         let targets = result["references"].as_array().unwrap();
         assert_eq!(targets.len(), 2);
         assert!(targets.iter().any(|item| item["object"] == "catalog:Goods"));
@@ -9848,7 +9854,7 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
         for types in [
             json!([{"kind":"reference","object":"catalog:Goods"},{"kind":"reference","object":"document:Sale"}]),
             json!([{"kind":"reference","object":"enum:Status"}]),
-            json!([{"kind":"boolean"}]),
+            json!([{"kind":"uuid"}]),
         ] {
             let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":plan["result"]["prepared"]["request"]["snapshot"],"kind":kind,"name":"Bad","types":types}});
             json_output(&root, "en", &preview, Some(&input), false);
@@ -9897,5 +9903,162 @@ fn xml_222_direct_dimension_attribute_reference_rejects_unverified_variants() {
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
         }
         fs::write(&config, &config_before).unwrap();
+    }
+}
+
+fn native_222_primitive_cases(kind: &str) -> Vec<(Value, &'static str)> {
+    let mut types = vec![
+        (json!({"kind":"boolean"}), "<v8:Type>xs:boolean</v8:Type>"),
+        (
+            json!({"kind":"date","fractions":"date"}),
+            "<v8:DateFractions>Date</v8:DateFractions>",
+        ),
+        (
+            json!({"kind":"date","fractions":"dateTime"}),
+            "<v8:DateFractions>DateTime</v8:DateFractions>",
+        ),
+        (
+            json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":true}),
+            "<v8:AllowedSign>Nonnegative</v8:AllowedSign>",
+        ),
+    ];
+    if kind == "dimension" {
+        types.push((
+            json!({"kind":"string","length":50,"fixed":false}),
+            "<v8:Length>50</v8:Length>",
+        ));
+    } else {
+        types.push((
+            json!({"kind":"string","length":0,"fixed":false}),
+            "<v8:Length>0</v8:Length>",
+        ));
+        types.push((
+            json!({"kind":"string","length":64,"fixed":true}),
+            "<v8:AllowedLength>Fixed</v8:AllowedLength>",
+        ));
+    }
+    types
+}
+
+#[test]
+fn xml_222_direct_primitive_fields_discover_and_create_exact_native_shapes() {
+    let (root, owner) = direct_dimension_attribute_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for kind in ["dimension", "attribute"] {
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let result = &schema["result"];
+        let caps = &result["capabilities"];
+        let limits = &caps["limits"];
+        let length = if kind == "dimension" { 50 } else { 0 };
+        assert_eq!(limits["stringLengthMin"], length);
+        assert_eq!(limits["stringLengthMax"], length);
+        assert_eq!(caps["stringFixedSupported"], kind == "attribute");
+        if kind == "attribute" {
+            assert_eq!(limits["stringFixedLengthMin"], 64);
+            assert_eq!(limits["stringFixedLengthMax"], 64);
+        }
+        assert_eq!(
+            caps["numberQualifiers"],
+            json!([{"digits":10,"fractionDigits":0,"nonNegative":true}])
+        );
+        let fractions = caps["dateFractions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["value"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(fractions, ["date", "dateTime"]);
+        for (ty, marker) in native_222_primitive_cases(kind) {
+            fs::write(&owner, &before).unwrap();
+            let request = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":result["snapshot"],"kind":kind,"name":"PrimitiveField","types":[ty]}});
+            let plan = json_output(&root, "en", &preview, Some(&request), true);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+            json_output(&root, "en", &apply, Some(&plan), true);
+            let after = fs::read_to_string(&owner).unwrap();
+            assert!(after.contains(marker), "{marker}");
+            assert!(after.contains(DIRECT_RESOURCE_DIMENSION));
+            assert!(
+                after.contains("<FillChecking>DontCheck</FillChecking>")
+                    && after.contains("<Indexing>DontIndex</Indexing>")
+            );
+        }
+    }
+}
+
+#[test]
+fn xml_222_direct_primitive_fields_reject_unverified_qualifiers() {
+    let (root, owner) = direct_dimension_attribute_fixture_222();
+    let before = fs::read_to_string(&owner).unwrap();
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for kind in ["dimension", "attribute"] {
+        let schema = json_output(
+            &root,
+            "en",
+            &[
+                "create-schema",
+                "--owner",
+                "information-register:Codes",
+                "--kind",
+                kind,
+            ],
+            None,
+            true,
+        );
+        let mut invalid = vec![
+            json!({"kind":"date","fractions":"time"}),
+            json!({"kind":"number","digits":10,"fractionDigits":0,"nonNegative":false}),
+            json!({"kind":"number","digits":15,"fractionDigits":2,"nonNegative":true}),
+            json!({"kind":"uuid"}),
+            json!({"kind":"valueStorage"}),
+        ];
+        if kind == "dimension" {
+            invalid.extend([
+                json!({"kind":"string","length":49,"fixed":false}),
+                json!({"kind":"string","length":51,"fixed":false}),
+                json!({"kind":"string","length":50,"fixed":true}),
+            ]);
+        } else {
+            invalid.extend([
+                json!({"kind":"string","length":1,"fixed":false}),
+                json!({"kind":"string","length":63,"fixed":true}),
+                json!({"kind":"string","length":65,"fixed":true}),
+            ]);
+        }
+        for ty in invalid {
+            let input = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":kind,"name":"BadPrimitive","types":[ty]}});
+            json_output(&root, "en", &preview, Some(&input), false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
     }
 }

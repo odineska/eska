@@ -241,7 +241,10 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
                     },
                 );
                 assert!(profile.has_named_types());
-                assert!(!profile.supports_register_primitive(&CreateType::Boolean {}));
+                assert_eq!(
+                    profile.supports_register_primitive(&CreateType::Boolean {}),
+                    own_root && flags == 0
+                );
                 assert_eq!(
                     profile.same_family_reference_limit(MetadataKind::Catalog),
                     None
@@ -259,5 +262,53 @@ fn independent_222_direct_dimension_attribute_require_explicit_own_flags() {
             let owner = RegisterOwner::parse(doc.root_element()).unwrap();
             assert!(owner.profile("2.22", kind, |_| true) == Some(Profile::IndependentRegisterReference222));
         }
+    }
+}
+
+#[test]
+fn independent_222_direct_primitives_match_closed_native_profiles() {
+    use DefinedTypeProfile as Profile;
+    for kind in [CreationKind::Dimension, CreationKind::Attribute] {
+        let profile = Profile::IndependentRegisterDirectField222(kind);
+        for length in 0..=1024 {
+            for fixed in [false, true] {
+                let supported = match kind {
+                    CreationKind::Dimension => !fixed && length == 50,
+                    CreationKind::Attribute => (!fixed && length == 0) || (fixed && length == 64),
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    profile.supports_register_primitive(&CreateType::String { length, fixed }),
+                    supported
+                );
+            }
+        }
+        for digits in 1..=38 {
+            for scale in 0..=digits {
+                for nonnegative in [false, true] {
+                    assert_eq!(
+                        profile.supports_register_primitive(&CreateType::from(number(
+                            digits,
+                            scale,
+                            nonnegative
+                        ))),
+                        digits == 10 && scale == 0 && nonnegative
+                    );
+                }
+            }
+        }
+        for fractions in [
+            DateFractions::Date,
+            DateFractions::DateTime,
+            DateFractions::Time,
+        ] {
+            assert_eq!(
+                profile.supports_register_primitive(&CreateType::Date { fractions }),
+                fractions != DateFractions::Time
+            );
+        }
+        assert!(profile.supports_register_primitive(&CreateType::Boolean {}));
+        assert!(!profile.supports_register_primitive(&CreateType::Uuid {}));
+        assert!(!profile.supports_register_primitive(&CreateType::ValueStorage {}));
     }
 }

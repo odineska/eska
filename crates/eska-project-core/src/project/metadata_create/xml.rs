@@ -114,7 +114,7 @@ pub fn plan(
 
 // Native Designer XML 2.20 exports these attributes with DontCheck.
 // The verified 2.22 information register profile also uses DontCheck for
-// new single direct Catalog/Document keys and attributes. Admission of
+// new single direct Catalog/Document and admitted primitive keys/attributes. Admission of
 // that profile is handled by creation discovery, not the XML renderer.
 fn native_fill_check_default(
     node: Node<'_, '_>,
@@ -127,12 +127,12 @@ fn native_fill_check_default(
     let direct_field_222 = owner == MetadataKind::InformationRegister
         && matches!(kind, CreationKind::Dimension | CreationKind::Attribute)
         && version == Some("2.22")
-        && types.indexing_reference.is_some_and(|reference| {
+        && (types.indexing_reference.is_some_and(|reference| {
             matches!(
                 reference.kind,
                 MetadataKind::Catalog | MetadataKind::Document
             )
-        });
+        }) || matches!(types.keys.as_slice(), [key] if key.namespace.as_deref() == Some(super::XS)));
     own_configuration
         && (direct_field_222
             || ((matches!(

@@ -112,7 +112,7 @@ pub(super) enum DefinedTypeProfile {
     PeriodicAttribute220(PeriodicAttributeTypes),
     AttributeCatalogReference222,
     IndependentRegisterReference222,
-    IndependentRegisterDirectField222,
+    IndependentRegisterDirectField222(CreationKind),
     IndependentRegisterResource222,
     DayRecorderResource222,
 }
@@ -149,6 +149,9 @@ impl DefinedTypeProfile {
     const fn date_choices(self) -> &'static [DateFractions] {
         match self {
             Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
+            Self::IndependentRegisterDirectField222(_) => {
+                &[DateFractions::Date, DateFractions::DateTime]
+            }
             Self::PeriodicAttribute220(types) => types.dates,
             _ => &[],
         }
@@ -160,6 +163,7 @@ impl DefinedTypeProfile {
                 const { &[number(15, 2, false)] }
             }
             Self::PeriodicAttribute220(types) => types.numbers,
+            Self::IndependentRegisterDirectField222(_) => const { &[number(10, 0, true)] },
             _ => &[],
         }
     }
@@ -209,6 +213,21 @@ impl DefinedTypeProfile {
                 .iter()
                 .any(|&q| CreateType::from(q) == *value);
         }
+        // Each exact native 2.22 field kind has its own string domain. Date
+        // fractions and Number(10,0,Nonnegative) are checked above.
+        if let Self::IndependentRegisterDirectField222(kind) = self {
+            return match value {
+                CreateType::Boolean {} => true,
+                CreateType::String { fixed, length } => match kind {
+                    CreationKind::Dimension => !fixed && *length == 50,
+                    CreationKind::Attribute => {
+                        (!fixed && *length == 0) || (*fixed && *length == 64)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+        }
         if let Self::PeriodicAttribute220(types) = self {
             return match value {
                 CreateType::String {
@@ -253,9 +272,16 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        if let Self::PeriodicAttribute220(types) = self
-            && let VariableString::Exact(required) = types.variable_string
-        {
+        let required_string = match self {
+            Self::PeriodicAttribute220(PeriodicAttributeTypes {
+                variable_string: VariableString::Exact(required),
+                ..
+            }) => Some(required),
+            Self::IndependentRegisterDirectField222(CreationKind::Dimension) => Some(50),
+            Self::IndependentRegisterDirectField222(CreationKind::Attribute) => Some(0),
+            _ => None,
+        };
+        if let Some(required) = required_string {
             capabilities.limits.string_length_min = required;
             capabilities.limits.string_length_max = required;
             for choice in &mut capabilities.primitive_types {
@@ -263,6 +289,10 @@ impl DefinedTypeProfile {
                     *length = required;
                 }
             }
+        }
+        if self.supports_fixed_register_string() {
+            capabilities.limits.string_fixed_length_min = 64;
+            capabilities.limits.string_fixed_length_max = 64;
         }
         let dates = self.date_choices();
         if let Some(first) = dates.first() {
@@ -276,6 +306,13 @@ impl DefinedTypeProfile {
                 }
             }
         }
+    }
+
+    pub(super) const fn supports_fixed_register_string(self) -> bool {
+        matches!(
+            self,
+            Self::IndependentRegisterDirectField222(CreationKind::Attribute)
+        )
     }
 
     const fn has_named_types(self) -> bool {
@@ -395,7 +432,7 @@ impl DefinedTypeProfile {
             | Self::SecondIndependentDimension220(_, true)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
-            Self::IndependentRegisterDirectField222 | Self::IndependentRegisterResource222 => {
+            Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222 => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
             _ => &[],
@@ -443,7 +480,7 @@ impl DefinedTypeProfile {
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
-            | Self::IndependentRegisterDirectField222
+            | Self::IndependentRegisterDirectField222(_)
             | Self::IndependentRegisterResource222
             | Self::DayRecorderResource222 => "2.22",
         }
@@ -989,8 +1026,10 @@ fn checked_target(
     let properties = one(item, MD, "Properties")?;
     if scalar(one(properties, MD, "Name")?)? != name
         || has_borrowed_identity(properties)
-        || (profile == DefinedTypeProfile::IndependentRegisterDirectField222
-            && has_borrowed_identity(item))
+        || (matches!(
+            profile,
+            DefinedTypeProfile::IndependentRegisterDirectField222(_)
+        ) && has_borrowed_identity(item))
     {
         return None;
     }
@@ -1564,7 +1603,7 @@ fn reference_members<'a>(
             register_attribute_reference_members(description)
         }
         DefinedTypeProfile::IndependentRegisterReference222
-        | DefinedTypeProfile::IndependentRegisterDirectField222
+        | DefinedTypeProfile::IndependentRegisterDirectField222(_)
         | DefinedTypeProfile::IndependentRegisterResource222 => {
             register_reference_members_222(description, true)
         }
@@ -1925,7 +1964,7 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::AccumulationPriorDateAttribute220
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
-        | DefinedTypeProfile::IndependentRegisterDirectField222
+        | DefinedTypeProfile::IndependentRegisterDirectField222(_)
         | DefinedTypeProfile::IndependentRegisterResource222
         | DefinedTypeProfile::DayRecorderResource222
         | DefinedTypeProfile::MonthIndependentDimension220(_)
