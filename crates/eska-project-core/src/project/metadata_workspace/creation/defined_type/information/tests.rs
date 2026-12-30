@@ -117,15 +117,18 @@ fn native_calendar_attribute_profile(
     let length = match (mode, period, values) {
         ("Independent", "Day", [_, false, false])
         | ("Independent", "Second", [true, false, false])
-        | ("RecorderSubordinate", "RecorderPosition" | "Nonperiodical", [false, false, false]) => {
-            50
-        }
+        | (
+            "RecorderSubordinate",
+            "RecorderPosition" | "Nonperiodical" | "Day",
+            [false, false, false],
+        ) => 50,
         ("Independent", "Month", [true, false, false]) => 20,
         _ => return None,
     };
     Some(DefinedTypeProfile::RegisterDirectResourcePrimitive222(
         CreationKind::Attribute,
         length,
+        false,
     ))
 }
 
@@ -404,18 +407,27 @@ fn register_222_direct_reference_profile_is_exact() {
                             && ((period == "Day" && matches!(flags, 0 | 4))
                                 || (matches!(period, "Month" | "Second") && flags == 4)))
                             || (mode == "RecorderSubordinate"
-                                && matches!(period, "RecorderPosition" | "Nonperiodical")
+                                && matches!(period, "RecorderPosition" | "Nonperiodical" | "Day")
                                 && flags == 0));
                     assert_eq!(
                         profile
                             == Some(Profile::RegisterDirectResourcePrimitive222(
                                 kind,
-                                if period == "Month" { 20 } else { 50 }
+                                if period == "Month" { 20 } else { 50 },
+                                mode == "RecorderSubordinate"
+                                    && period == "Day"
+                                    && kind == CreationKind::Resource
                             )),
                         supported
                     );
                     if supported {
-                        assert_native_calendar_choices(profile.unwrap(), kind);
+                        assert_native_calendar_choices(
+                            profile.unwrap(),
+                            kind,
+                            mode == "RecorderSubordinate"
+                                && period == "Day"
+                                && kind == CreationKind::Resource,
+                        );
                     }
                 }
             }
@@ -423,7 +435,11 @@ fn register_222_direct_reference_profile_is_exact() {
     }
 }
 
-fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKind) {
+fn assert_native_calendar_choices(
+    profile: DefinedTypeProfile,
+    kind: CreationKind,
+    keep_day_named: bool,
+) {
     assert_eq!(
         profile.direct_reference_kinds(),
         &[
@@ -432,7 +448,10 @@ fn assert_native_calendar_choices(profile: DefinedTypeProfile, kind: CreationKin
             MetadataKind::Enum
         ]
     );
-    assert!(!profile.has_named_types());
+    assert_eq!(profile.has_named_types(), keep_day_named);
+    if keep_day_named {
+        assert!(profile.named_profile() == DefinedTypeProfile::DayRecorderResource222);
+    }
     let resource = kind == CreationKind::Resource;
     assert_eq!(
         profile.supports_register_primitive(&CreateType::Boolean {}),

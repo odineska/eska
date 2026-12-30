@@ -136,16 +136,20 @@ impl<'a> RegisterOwner<'a> {
                             | ("Independent", "Month" | "Second", [On, Off, Off])
                             | (
                                 "RecorderSubordinate",
-                                "RecorderPosition" | "Nonperiodical",
+                                "RecorderPosition" | "Nonperiodical" | "Day",
                                 [Off, Off, Off]
                             )
                     )
                     && matches(true) =>
             {
                 let default_length = if self.period == "Month" { 20 } else { 50 };
+                let keep_day_named = self.mode == "RecorderSubordinate"
+                    && self.period == "Day"
+                    && kind == CreationKind::Resource;
                 Some(DefinedTypeProfile::RegisterDirectResourcePrimitive222(
                     kind,
                     default_length,
+                    keep_day_named,
                 ))
             }
             "2.22"

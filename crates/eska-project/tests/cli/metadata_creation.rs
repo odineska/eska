@@ -6415,6 +6415,7 @@ fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
     let day = independent
         .replace("Nonperiodical", "Day")
         .replace("Independent", "RecorderSubordinate");
+    let day_rich = day.replace("<WriteMode>RecorderSubordinate</WriteMode>", "<WriteMode>RecorderSubordinate</WriteMode><MainFilterOnPeriod>false</MainFilterOnPeriod><EnableTotalsSliceFirst>false</EnableTotalsSliceFirst><EnableTotalsSliceLast>false</EnableTotalsSliceLast>");
     let doc_before = fs::read_to_string(&doc).unwrap();
     let single = single.replace("2.20", "2.22");
     let mixed = append_named_reference_members(&single, &["DocumentRef.Sale"]);
@@ -6431,6 +6432,7 @@ fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
         (&independent, "resource", &mixed),
         (&independent, "attribute", &mixed),
         (&day, "resource", &reversed),
+        (&day_rich, "resource", &reversed),
     ] {
         fs::write(&owner, base).unwrap();
         fs::write(&definition, value).unwrap();
@@ -6485,6 +6487,9 @@ fn xml_222_register_fields_require_exact_same_version_reference_profiles() {
                 mixed.replace("2.22", "2.20"),
             ),
             (day.clone(), "resource", single.clone()),
+            (day_rich.clone(), "resource", single.clone()),
+            (day_rich.clone(), "dimension", mixed.clone()),
+            (day_rich, "attribute", mixed.clone()),
             (day.clone(), "dimension", mixed.clone()),
             (day.clone(), "attribute", mixed.clone()),
             (day.replace("Day", "Month"), "resource", mixed.clone()),
@@ -10523,6 +10528,9 @@ fn native_register_rejects_other_profiles_and_targets(
         "--format",
         "json",
     ];
+    let flag_switch_admitted = mode == "Independent" && period == "Day";
+    let mode_switch_admitted = (mode == "RecorderSubordinate" && period == "Nonperiodical")
+        || (period == "Day" && !filter_on_period);
     for kind in ["dimension", "attribute", "resource"] {
         let args =
             direct_register_args(kind, &["--type", "reference", "--reference", "enum:Status"]);
@@ -10547,7 +10555,7 @@ fn native_register_rejects_other_profiles_and_targets(
             ),
         );
         fs::write(&owner, &changed).unwrap();
-        json_output(&root, "en", &args, None, period == "Day");
+        json_output(&root, "en", &args, None, flag_switch_admitted);
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
         let other_mode = if mode == "Independent" {
@@ -10557,13 +10565,7 @@ fn native_register_rejects_other_profiles_and_targets(
         };
         let changed_mode = before.replace(&format!(">{mode}<"), &format!(">{other_mode}<"));
         fs::write(&owner, &changed_mode).unwrap();
-        json_output(
-            &root,
-            "en",
-            &args,
-            None,
-            mode == "RecorderSubordinate" && period == "Nonperiodical",
-        );
+        json_output(&root, "en", &args, None, mode_switch_admitted);
         json_output(&root, "en", &apply, Some(&plan), false);
         assert_eq!(fs::read_to_string(&owner).unwrap(), changed_mode);
         for changed in calendar_invalid_owner_variants(&before, period, &flag) {
@@ -10856,4 +10858,17 @@ fn xml_222_recorder_nonperiodical_resources_offer_only_exact_native_primitives()
         false,
         50,
     );
+}
+
+#[test]
+fn xml_222_direct_recorder_day_references_exact_native_shapes() {
+    native_register_references_exact_shapes("RecorderSubordinate", "Day", false);
+}
+#[test]
+fn xml_222_direct_recorder_day_rejects_other_profiles_and_targets() {
+    native_register_rejects_other_profiles_and_targets("RecorderSubordinate", "Day", false);
+}
+#[test]
+fn xml_222_recorder_day_resources_offer_only_exact_native_primitives() {
+    native_register_resources_offer_only_exact_primitives("RecorderSubordinate", "Day", false, 50);
 }

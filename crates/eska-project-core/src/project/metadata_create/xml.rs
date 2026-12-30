@@ -155,7 +155,7 @@ fn native_fill_check_default(
                     (Some("Independent"), Some("Day" | "Month" | "Second"))
                         | (
                             Some("RecorderSubordinate"),
-                            Some("RecorderPosition" | "Nonperiodical")
+                            Some("RecorderPosition" | "Nonperiodical" | "Day")
                         )
                 )
             });
