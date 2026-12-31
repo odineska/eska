@@ -65,6 +65,7 @@ pub struct SpreadsheetInspection {
     pub format_writable: bool,
     pub insert_writable: bool,
     pub style_writable: bool,
+    pub geometry_writable: bool,
     pub paths: Vec<PathBuf>,
     pub view: InspectionView,
     #[serde(flatten)]
@@ -403,6 +404,7 @@ impl ProjectSession {
             format_writable,
             insert_writable,
             style_writable,
+            geometry_writable,
             paths,
             layout,
         } = self.spreadsheet_layout(id, external, true)?;
@@ -416,7 +418,7 @@ impl ProjectSession {
         let mut content = page(&layout, request)?;
         if matches!(request.view, InspectionView::Overview) {
             content["requestSchemas"] = if writable {
-                json!({"preview":spreadsheet_full_schema(false,format_writable,insert_writable,style_writable), "apply":spreadsheet_full_schema(true,format_writable,insert_writable,style_writable)})
+                json!({"preview":spreadsheet_full_schema(false,format_writable,insert_writable,style_writable,geometry_writable), "apply":spreadsheet_full_schema(true,format_writable,insert_writable,style_writable,geometry_writable)})
             } else {
                 json!({})
             };
@@ -428,6 +430,7 @@ impl ProjectSession {
             format_writable,
             insert_writable,
             style_writable,
+            geometry_writable,
             paths,
             view: request.view,
             content,

@@ -43,19 +43,19 @@ pub use cache::{CacheLimits, CacheStats};
 pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_COMMON_PNG_BYTES};
 pub use common_text_template::{
     CommonBinaryTemplateEdit, CommonBinaryTemplateState, CommonHtmlTemplateState,
-    CommonTextTemplateEdit, CommonTextTemplateState, DirectRelations, HtmlPageAddEdit,
-    HtmlPageAddState, InsertedCellAddress, InspectionRange, InspectionView,
+    CommonTextTemplateEdit, CommonTextTemplateState, DirectRelations, GeometryRequest,
+    HtmlPageAddEdit, HtmlPageAddState, InsertedCellAddress, InspectionRange, InspectionView,
     MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES,
     NewCellContent, NewSpreadsheetCell, RestrictionConditionChange, RestrictionConditionEdit,
     RoleChange, RoleRightDependencyDetails, RoleRights, RoleRightsDiscovery,
     RoleRightsDiscoveryError, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
     SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetFormatEdit, SpreadsheetFormatPatch,
-    SpreadsheetInsertEdit, SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout,
-    SpreadsheetPictures, SpreadsheetStyleBookEdit, StyleBookRequest, StyleColorEdit,
-    StyleColorOverride, StyleOverrideKind, StyleOverrideRow, TemplateBinary, TemplateFinalEol,
-    TemplateLineEndings, TemplateText, role_rights_request_schemas, spreadsheet_authoring_schema,
-    spreadsheet_edit_schema, spreadsheet_full_schema, spreadsheet_read_schema,
-    spreadsheet_static_schema,
+    SpreadsheetGeometryEdit, SpreadsheetInsertEdit, SpreadsheetInspection,
+    SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures, SpreadsheetStyleBookEdit,
+    StyleBookRequest, StyleColorEdit, StyleColorOverride, StyleOverrideKind, StyleOverrideRow,
+    TemplateBinary, TemplateFinalEol, TemplateLineEndings, TemplateText,
+    role_rights_request_schemas, spreadsheet_authoring_schema, spreadsheet_edit_schema,
+    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
 };
 pub use editing::{
     EditingSnapshot, PropertyEditError, PropertyFailure, PropertyTypeChoice,

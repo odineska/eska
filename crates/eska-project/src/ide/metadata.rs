@@ -38,6 +38,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetFormatApply"
                 | "metadata/spreadsheetCreateApply"
                 | "metadata/spreadsheetInsertApply"
+                | "metadata/spreadsheetGeometryApply"
                 | "metadata/spreadsheetStylesApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
@@ -66,6 +67,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetGeometryPreview"
+            | "metadata/spreadsheetGeometryApply"
             | "metadata/spreadsheetStylesPreview"
             | "metadata/spreadsheetStylesApply"
             | "metadata/spreadsheetInsertPreview"
@@ -401,6 +404,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetGeometryPreview" | "metadata/spreadsheetGeometryApply" => 150,
         "metadata/spreadsheetStylesPreview" | "metadata/spreadsheetStylesApply" => 149,
         "metadata/spreadsheetInsertPreview" | "metadata/spreadsheetInsertApply" => 148,
         "metadata/spreadsheetCreatePreview" | "metadata/spreadsheetCreateApply" => 147,
@@ -916,14 +920,9 @@ fn metadata_request(
         "metadata/spreadsheetPictures"
         | "metadata/externalSpreadsheetPictures"
         | "metadata/spreadsheetLayout"
-        | "metadata/externalSpreadsheetLayout" => spreadsheet_projection(
-            project,
-            method,
-            args,
-            minor >= 146 && writable,
-            minor >= 148 && writable,
-            minor >= 149 && writable,
-        ),
+        | "metadata/externalSpreadsheetLayout" => {
+            spreadsheet_projection(project, method, args, (minor, writable))
+        }
         "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
         "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
         "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),
@@ -935,6 +934,7 @@ fn metadata_request(
         "metadata/spreadsheetCreatePreview"
         | "metadata/spreadsheetFormatPreview"
         | "metadata/spreadsheetInsertPreview"
+        | "metadata/spreadsheetGeometryPreview"
         | "metadata/spreadsheetStylesPreview" => {
             check_pair_edit_access(writable, false)?;
             spreadsheet_mutation(project, method, args, false)
@@ -944,6 +944,7 @@ fn metadata_request(
         | "metadata/spreadsheetFormatApply"
         | "metadata/spreadsheetCreateApply"
         | "metadata/spreadsheetInsertApply"
+        | "metadata/spreadsheetGeometryApply"
         | "metadata/spreadsheetStylesApply" => {
             if state.event == u64::MAX {
                 return Err(domain("generation_exhausted", json!({})));
@@ -1028,6 +1029,9 @@ fn spreadsheet_mutation(
         "metadata/spreadsheetInsertApply" | "metadata/spreadsheetInsertPreview" => {
             spreadsheet_insert(project, args, apply)
         }
+        "metadata/spreadsheetGeometryApply" | "metadata/spreadsheetGeometryPreview" => {
+            spreadsheet_geometry(project, args, apply)
+        }
         "metadata/spreadsheetStylesApply" | "metadata/spreadsheetStylesPreview" => {
             spreadsheet_styles(project, args, apply)
         }
@@ -1045,10 +1049,12 @@ fn spreadsheet_projection(
     project: &ProjectSession,
     method: &str,
     args: &Value,
-    format_access: bool,
-    insert_access: bool,
-    style_access: bool,
+    (minor, writable): (u32, bool),
 ) -> Result<Value, Value> {
+    let format_access = minor >= 146 && writable;
+    let insert_access = minor >= 148 && writable;
+    let style_access = minor >= 149 && writable;
+    let geometry_access = minor >= 150 && writable;
     match method {
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => {
             let id = params::decode(&args["objectId"])?;
@@ -1076,6 +1082,9 @@ fn spreadsheet_projection(
             let mut result = json!(layout);
             if !insert_access {
                 result["insertWritable"] = json!(false);
+            }
+            if !geometry_access {
+                result["geometryWritable"] = json!(false);
             }
             if !style_access {
                 result["styleWritable"] = json!(false);
@@ -1996,6 +2005,42 @@ pub fn spreadsheet_styles(
     };
     let result = project
         .define_spreadsheet_styles(&id, snapshot, &styles, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+/// Shared RPC and CLI reviewed sparse geometry configuration.
+pub fn spreadsheet_geometry(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::GeometryRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let geometry: GeometryRequest = params::decode(&args["geometry"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .configure_spreadsheet_geometry(&id, snapshot, &geometry, output)
         .map_err(super::authoring::object_failure)?;
     let mut value = json!(result);
     value["paths"] = json!(

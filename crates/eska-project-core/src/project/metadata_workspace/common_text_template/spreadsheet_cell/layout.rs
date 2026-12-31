@@ -32,6 +32,7 @@ pub struct SpreadsheetLayout {
     format_writable: bool,
     insert_writable: bool,
     style_writable: bool,
+    geometry_writable: bool,
     pub paths: Vec<PathBuf>,
     layout: Layout,
 }
@@ -43,6 +44,8 @@ struct Layout {
     insert_ready: bool,
     #[serde(skip)]
     style_ready: bool,
+    #[serde(skip)]
+    geometry_ready: bool,
     row_count: u32,
     column_count: u32,
     default_format: Option<u32>,
@@ -528,6 +531,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
             && super::insert::supports_layout(root)
             && merges.iter().all(|m| m.columns_id.is_none()),
         style_ready: format_enabled && super::style_book::supports_layout(root),
+        geometry_ready: format_enabled && super::geometry::supports_layout(root),
         row_count,
         column_count,
         default_format: unsigned(root, "defaultFormatIndex"),
@@ -582,6 +586,7 @@ impl ProjectSession {
             format_writable,
             insert_writable: format_writable && layout.insert_ready,
             style_writable: format_writable && layout.style_ready,
+            geometry_writable: format_writable && layout.geometry_ready,
             paths: source
                 .state
                 .source_paths

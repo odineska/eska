@@ -217,7 +217,9 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
                 .all(|branch| offered.contains(&branch["properties"]["operation"]["const"]))
         );
         assert!(
-            offered.contains(&json!("insertCells")) && offered.contains(&json!("defineStyles"))
+            offered.contains(&json!("insertCells"))
+                && offered.contains(&json!("defineStyles"))
+                && offered.contains(&json!("configureGeometry"))
         );
     }
 }
@@ -303,7 +305,7 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        5
     );
     let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
         {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},
@@ -425,4 +427,86 @@ fn spreadsheet_define_styles_tools_map_font_line_and_format_indices() {
         cells["result"]["items"][0]["cell"]["format"],
         result["result"]["formatIds"]["header"]
     );
+}
+
+#[test]
+fn spreadsheet_geometry_tools_create_scoped_column_sets_and_rows_from_blank() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let mut create_request = json!({"schemaVersion":1,"spec":{"name":"GeometryAI","rows":10,"columns":8,"language":"ru"}});
+    let preview = edit(
+        root,
+        "metadata.spreadsheet_create_preview",
+        &create_request,
+        false,
+        true,
+    );
+    create_request["prepared"] = preview["result"]["prepared"].clone();
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &create_request,
+        true,
+        true,
+    );
+    let id = "common-template:GeometryAI";
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_eq!(overview["result"]["geometryWritable"], true);
+    let before = property_sample::files(&root.join("src"));
+    let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"configureGeometry","geometry":{
+        "defaultFormat":1,"columnSets":[{"target":"main","columns":[{"index":0,"formatIndex":1}]},{"target":{"create":"detail"},"size":3,"columns":[{"index":0,"formatIndex":1},{"index":4,"formatIndex":1}]}],
+        "rows":[{"row":2,"scope":{"key":"detail"}},{"row":3,"scope":{"key":"detail"}}]
+    }});
+    let plan = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let detail = plan["result"]["columnSetIds"]["detail"].clone();
+    assert_eq!(detail.as_str().unwrap().len(), 36);
+    req["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let mut wrong = req.clone();
+    wrong["geometry"]["rows"][0]["row"] = json!(4);
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let applied = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(
+        applied["result"]["resultSnapshot"],
+        plan["result"]["resultSnapshot"]
+    );
+    let columns = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"columns"}),
+        true,
+    );
+    assert!(
+        columns["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == detail && r["size"] == 3)
+    );
+    let rows = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"rows"}),
+        true,
+    );
+    assert_eq!(
+        rows["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["columnsId"] == detail)
+            .count(),
+        2
+    );
+    let current = applied["result"]["resultSnapshot"].clone();
+    let insert = json!({"schemaVersion":1,"objectId":id,"snapshot":current,"operation":"insertCells","cells":[{"row":2,"column":3,"content":{"kind":"text","text":"outside"}}]});
+    edit(root, "metadata.spreadsheet_preview", &insert, false, false);
+    let noop = json!({"schemaVersion":1,"objectId":id,"snapshot":current,"operation":"configureGeometry","geometry":{"columnSets":[],"rows":[{"row":2,"scope":{"existing":detail}}]}});
+    let plan = edit(root, "metadata.spreadsheet_preview", &noop, false, true);
+    assert_eq!(plan["result"]["changed"], false);
 }

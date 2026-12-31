@@ -29,7 +29,7 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
             "properties":{"schema_version":{"const":1},"result":{"type":"object",
               "required":["objectId","snapshot","writable","formatWritable","view","paths"],
               "properties":{"objectId":{"type":"string"},"snapshot":snapshot(),
-                "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},"insertWritable":{"type":"boolean"},"styleWritable":{"type":"boolean"},
+                "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},"insertWritable":{"type":"boolean"},"styleWritable":{"type":"boolean"},"geometryWritable":{"type":"boolean"},
                 "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures"]},"paths":{"type":"array"},
                 "items":{"type":"array"},"nextOffset":{"type":["integer","null"]},
                 "total":{"type":"integer"},"formats":{"type":"array"}}}}});
@@ -41,9 +41,10 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
             "required":["objectId","operation","snapshot","outputSnapshot","resultSnapshot","changed","paths"],
             "allOf":[
               {"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells","inserted"]}},
+              {"if":{"properties":{"operation":{"const":"configureGeometry"}}},"then":{"required":["columnSetIds","changedColumnRecords","changedRows","defaultChanged"]}},
               {"if":{"properties":{"operation":{"const":"defineStyles"}}},"then":{"required":["fontIds","lineIds","formatIds","addedFonts","addedLines","addedFormats"]}},
               {"if":{"properties":{"operation":{"enum":["text","format"]}}},"then":{"required":["cell","before","after"]}}],
-            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format","insertCells","defineStyles"]},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
+            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format","insertCells","defineStyles","configureGeometry"]},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
               "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
               "resultSnapshot":snapshot(),"changed":{"type":"boolean"},"paths":{"type":"array"}}}}});
         descriptor["workflow"] = json!({
@@ -139,6 +140,9 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
     {
         return false;
     }
+    if request["operation"] == "configureGeometry" {
+        return valid_geometry_response(request, result);
+    }
     if request["operation"] == "defineStyles" {
         return valid_style_response(request, result);
     }
@@ -173,6 +177,49 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
     }) && result["before"].is_object()
 }
 
+fn valid_geometry_response(request: &Value, result: &Value) -> bool {
+    let Some(sets) = request["geometry"]["columnSets"].as_array() else {
+        return false;
+    };
+    let Some(rows) = request["geometry"]["rows"].as_array() else {
+        return false;
+    };
+    let Some(ids) = result["columnSetIds"].as_object() else {
+        return false;
+    };
+    let keys: Vec<_> = sets
+        .iter()
+        .filter_map(|set| set["target"]["create"].as_str())
+        .collect();
+    if ids.len() != keys.len()
+        || !keys.iter().all(|key| {
+            ids.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.len() == 36)
+        })
+    {
+        return false;
+    }
+    let Some((cols, changed_rows)) = result["changedColumnRecords"]
+        .as_u64()
+        .zip(result["changedRows"].as_u64())
+    else {
+        return false;
+    };
+    let Some(default) = result["defaultChanged"].as_bool() else {
+        return false;
+    };
+    let max_cols = sets
+        .iter()
+        .map(|s| s["columns"].as_array().map_or(0, Vec::len) + 1)
+        .sum::<usize>();
+    cols <= max_cols as u64
+        && changed_rows <= rows.len() as u64
+        && result["changed"] == (cols != 0 || changed_rows != 0 || default)
+        && result["paths"]
+            .as_array()
+            .is_some_and(|p| p.len() == usize::from(cols != 0 || changed_rows != 0 || default))
+}
 fn valid_style_response(request: &Value, result: &Value) -> bool {
     let mut added = 0_u64;
     for (input, ids, count) in [
