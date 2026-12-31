@@ -53,6 +53,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | Задача | Чтение (`read`) | Проверка (`preview`) | Запись (`write`) |
 | --- | --- | --- | --- |
 | Найти объекты | `metadata.list` | — | — |
+| Читать и изменять [табличный макет](tools-preview-apply.md#табличные-макеты-печатных-форм) | `metadata.spreadsheet_read` | `metadata.spreadsheet_preview` | `metadata.spreadsheet_apply` |
 | Изменить [прямые права одной роли](tools-preview-apply.md#прямые-права-одной-роли) | `metadata.role_rights` | `metadata.role_rights_preview` | `metadata.role_rights_apply` |
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
 | Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
@@ -493,6 +494,7 @@ eska metadata role-rights --object catalog:Items --role role:Operator --discover
 
 | Владелец и содержимое | Подкоманды |
 | --- | --- |
+| Табличный макет, семантические страницы и изменения | `spreadsheet-read`, `spreadsheet-preview`, `spreadsheet-apply` |
 | Общий макет, ячейки | `common-spreadsheet-cells`, `common-spreadsheet-cell`, `common-spreadsheet-cell-preview`, `common-spreadsheet-cell-apply` |
 | Общий макет, табличный XML | `common-spreadsheet-template`, `common-spreadsheet-template-preview`, `common-spreadsheet-template-apply`, `common-spreadsheet-template-create-preview`, `common-spreadsheet-template-create-apply` |
 | Общий макет, текст | `common-text-template`, `common-text-template-create-preview`, `common-text-template-create-apply`, `common-text-template-preview`, `common-text-template-apply` |

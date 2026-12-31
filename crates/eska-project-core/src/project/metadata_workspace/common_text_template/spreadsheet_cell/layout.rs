@@ -9,7 +9,12 @@ use super::{
 use std::collections::BTreeSet;
 
 mod drawings;
+mod inspection;
 pub use drawings::SpreadsheetPictures;
+pub use inspection::{
+    InspectionRange, InspectionView, SpreadsheetInspection, SpreadsheetInspectionQuery,
+    spreadsheet_edit_schema, spreadsheet_read_schema,
+};
 
 const MAX_LAYOUT_CELLS: usize = 50_000;
 const MAX_LAYOUT_TEXT: usize = 2 * 1024 * 1024;
@@ -34,6 +39,14 @@ struct Layout {
     column_count: u32,
     default_format: Option<u32>,
     default_language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declared_default_language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template_mode: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    virtual_rows: Option<u32>,
     column_sets: Vec<ColumnSet>,
     formats: Vec<Format>,
     fonts: Vec<Font>,
@@ -70,6 +83,12 @@ struct Format {
     vertical_alignment: Option<String>,
     text_placement: Option<String>,
     fill_type: Option<String>,
+    #[serde(rename = "numberFormat", skip_serializing_if = "Option::is_none")]
+    localized_number_pattern: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pattern: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hyper_link: Option<bool>,
     border: Option<u32>,
     left_border: Option<u32>,
     right_border: Option<u32>,
@@ -90,6 +109,10 @@ struct Font {
     name: Option<String>,
     height: Option<f32>,
     decorations: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +120,8 @@ struct Font {
 struct Line {
     width: Option<u32>,
     style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gap: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,6 +141,8 @@ struct LayoutCell {
     /// Only text and parameter/value display are projected; no expression is evaluated.
     texts: BTreeMap<String, String>,
     parameter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail_parameter: Option<String>,
     value: Option<String>,
     editable_languages: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,8 +197,8 @@ fn set_id(node: Node<'_, '_>, field: &'static str) -> Result<Option<String>, Obj
 }
 
 impl Format {
-    fn from_node(node: Node<'_, '_>) -> Self {
-        Self {
+    fn from_node(node: Node<'_, '_>, budget: &mut usize) -> Result<Self, ObjectError> {
+        Ok(Self {
             width: integer(node, "width"),
             height: integer(node, "height"),
             font: unsigned(node, "font"),
@@ -182,6 +209,11 @@ impl Format {
             vertical_alignment: plain(node, "verticalAlignment"),
             text_placement: plain(node, "textPlacement"),
             fill_type: plain(node, "fillType"),
+            localized_number_pattern: unique(node, SPREADSHEET, "format")?
+                .map(|container| localized_texts(container, budget))
+                .transpose()?,
+            pattern: plain(node, "pattern"),
+            hyper_link: flag(node, "hyperLink"),
             border: unsigned(node, "border"),
             left_border: unsigned(node, "leftBorder"),
             right_border: unsigned(node, "rightBorder"),
@@ -194,7 +226,7 @@ impl Format {
             drawing_have_bottom_border: flag(node, "drawingHaveBottomBorder"),
             hidden: flag(node, "hidden"),
             indent: integer(node, "indent"),
-        }
+        })
     }
 }
 
@@ -210,6 +242,8 @@ impl Font {
                 .into_iter()
                 .filter(|key| node.attribute(*key) == Some("true"))
                 .collect(),
+            kind: node.attribute("kind").map(str::to_owned),
+            scale: node.attribute("scale").and_then(|v| v.parse().ok()),
         }
     }
 }
@@ -241,23 +275,29 @@ fn display_texts(
     cell: Node<'_, '_>,
     budget: &mut usize,
 ) -> Result<BTreeMap<String, String>, ObjectError> {
+    unique(cell, SPREADSHEET, "tl")?
+        .map_or_else(|| Ok(BTreeMap::new()), |tl| localized_texts(tl, budget))
+}
+
+fn localized_texts(
+    container: Node<'_, '_>,
+    budget: &mut usize,
+) -> Result<BTreeMap<String, String>, ObjectError> {
     let mut texts = BTreeMap::new();
-    if let Some(tl) = unique(cell, SPREADSHEET, "tl")? {
-        for item in children(tl, CORE, "item") {
-            let (Some(lang), Some(content)) =
-                (unique(item, CORE, "lang")?, unique(item, CORE, "content")?)
-            else {
-                continue;
-            };
-            if let Some(lang) = lang.text().filter(|lang| portable_language(lang)) {
-                // read-only display may include parameter substitutions and multi-line content;
-                // never claim that such text is writable.
-                let value: String = content.children().filter_map(|node| node.text()).collect();
-                if texts.contains_key(lang) {
-                    return Err(unsupported());
-                }
-                texts.insert(lang.to_owned(), text_budget(budget, &value)?);
+    for item in children(container, CORE, "item") {
+        let (Some(lang), Some(content)) =
+            (unique(item, CORE, "lang")?, unique(item, CORE, "content")?)
+        else {
+            continue;
+        };
+        if let Some(lang) = lang.text().filter(|lang| portable_language(lang)) {
+            // read-only display may include parameter substitutions and multi-line content;
+            // never claim that such text is writable.
+            let value: String = content.children().filter_map(|node| node.text()).collect();
+            if texts.contains_key(lang) {
+                return Err(unsupported());
             }
+            texts.insert(lang.to_owned(), text_budget(budget, &value)?);
         }
     }
     Ok(texts)
@@ -341,6 +381,9 @@ fn read_rows(
             let parameter = plain(node, "parameter")
                 .map(|s| text_budget(&mut budget, &s))
                 .transpose()?;
+            let detail_parameter = plain(node, "detailParameter")
+                .map(|s| text_budget(&mut budget, &s))
+                .transpose()?;
             let value = plain(node, "v")
                 .map(|s| text_budget(&mut budget, &s))
                 .transpose()?;
@@ -375,6 +418,7 @@ fn read_rows(
                 format,
                 texts,
                 parameter,
+                detail_parameter,
                 value,
                 editable_languages,
                 format_editable: format_editable.then_some(true),
@@ -449,21 +493,28 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
     if row_count > MAX_LAYOUT_ROWS || column_count > MAX_LAYOUT_COLUMNS {
         return Err(too_large());
     }
-    let default_language = unique(root, SPREADSHEET, "languageSettings")?.and_then(|settings| {
+    let language_settings = unique(root, SPREADSHEET, "languageSettings")?;
+    let default_language = language_settings.and_then(|settings| {
         plain(settings, "currentLanguage").or_else(|| plain(settings, "defaultLanguage"))
     });
     if let Some(language) = &default_language {
         languages.insert(language.clone());
     }
+    let mut format_text_budget = 128 * 1024;
     Ok(Layout {
         row_count,
         column_count,
         default_format: unsigned(root, "defaultFormatIndex"),
         default_language,
+        declared_default_language: language_settings
+            .and_then(|node| plain(node, "defaultLanguage")),
+        template_mode: flag(root, "templateMode"),
+        document_height: unsigned(root, "height"),
+        virtual_rows: unsigned(root, "vgRows"),
         column_sets,
         formats: children(root, SPREADSHEET, "format")
-            .map(Format::from_node)
-            .collect(),
+            .map(|node| Format::from_node(node, &mut format_text_budget))
+            .collect::<Result<_, _>>()?,
         fonts: children(root, SPREADSHEET, "font")
             .map(Font::from_node)
             .collect(),
@@ -474,6 +525,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
                     .and_then(|value| value.parse().ok())
                     .or_else(|| unsigned(node, "width")),
                 style: plain(node, "style"),
+                gap: node.attribute("gap").and_then(|v| v.parse().ok()),
             })
             .collect(),
         rows,

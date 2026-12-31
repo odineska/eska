@@ -14,7 +14,7 @@ mod forms;
 pub(crate) use forms::{form_snapshot, form_snapshot_context};
 mod framing;
 mod metadata;
-pub(crate) use metadata::{spreadsheet_cell, spreadsheet_cells};
+pub(crate) use metadata::{spreadsheet_cell, spreadsheet_cells, spreadsheet_format};
 mod params;
 mod property_presentation;
 mod property_types;

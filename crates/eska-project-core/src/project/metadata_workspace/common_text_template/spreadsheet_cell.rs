@@ -2,7 +2,10 @@
 mod format_edit;
 pub use format_edit::{SpreadsheetFormatEdit, SpreadsheetFormatPatch};
 mod layout;
-pub use layout::{SpreadsheetLayout, SpreadsheetPictures};
+pub use layout::{
+    InspectionRange, InspectionView, SpreadsheetInspection, SpreadsheetInspectionQuery,
+    SpreadsheetLayout, SpreadsheetPictures, spreadsheet_edit_schema, spreadsheet_read_schema,
+};
 
 use super::{
     EditError, FileChange, Guard, ObjectError, ObjectId, ProjectSession, SPREADSHEET, Source,

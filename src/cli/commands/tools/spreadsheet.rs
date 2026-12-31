@@ -1,0 +1,144 @@
+//! Spreadsheet tools expose bounded semantic queries and the same reviewed writes as Explorer.
+use serde_json::{Value, json};
+
+pub(super) const READ: &str = "metadata.spreadsheet_read";
+pub(super) const PREVIEW: &str = "metadata.spreadsheet_preview";
+pub(super) const APPLY: &str = "metadata.spreadsheet_apply";
+
+pub(super) fn handles(name: &str) -> bool {
+    matches!(name, READ | PREVIEW | APPLY)
+}
+
+use eska_presentation::arguments::project::metadata::{
+    spreadsheet_edit_schema, spreadsheet_read_schema,
+};
+fn snapshot() -> Value {
+    json!({"type":"string","pattern":"^[a-f0-9]{64}$"})
+}
+
+pub(super) fn describe(name: &str, descriptor: &mut Value) {
+    if name == READ {
+        descriptor["inputSchema"]["properties"]["request"] = spreadsheet_read_schema();
+        descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],
+            "properties":{"schema_version":{"const":1},"result":{"type":"object",
+              "required":["objectId","snapshot","writable","formatWritable","view","paths"],
+              "properties":{"objectId":{"type":"string"},"snapshot":snapshot(),
+                "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},
+                "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures"]},"paths":{"type":"array"},
+                "items":{"type":"array"},"nextOffset":{"type":["integer","null"]},
+                "total":{"type":"integer"},"formats":{"type":"array"}}}}});
+    } else {
+        descriptor["inputSchema"]["properties"]["request"] =
+            spreadsheet_edit_schema(name == APPLY, true);
+        descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],
+          "properties":{"schema_version":{"const":1},"result":{"type":"object",
+            "required":["objectId","operation","cell","snapshot","outputSnapshot","resultSnapshot","before","after","changed","paths"],
+            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format"]},
+              "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
+              "resultSnapshot":snapshot(),"changed":{"type":"boolean"},"paths":{"type":"array"}}}}});
+        descriptor["workflow"] = json!({
+          "version":2,"backendNegotiated":false,"sameProject":true,
+          "previewTool":PREVIEW,"applyTool":APPLY,
+          "previewInput":{"field":"request","schemaFrom":{"tool":READ,"pointer":"/result/requestSchemas/preview"},"snapshots":[{"from":"/result/snapshot","to":"/snapshot"}],"cellStateFrom":READ},
+          "applyInput":{"field":"request","source":"originalPreviewInput","pointer":"/request","schemaFrom":{"tool":READ,"pointer":"/result/requestSchemas/apply"},"copyFromPreviewResponse":[{"from":"/result/outputSnapshot","to":"/outputSnapshot"}]},
+          "applyGuard":{"flag":"--allow-write","approval":"callerRequired","requireChanged":true}
+        });
+    }
+    descriptor["outputSchema"]["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+    descriptor["errorSchema"] = super::workflow::error_schema();
+    descriptor["limits"] = json!({"stdinBytes":super::LIMIT,"backendInputField":"request",
+        "backendInputBytes":eska_presentation::arguments::project::metadata::REQUEST_LIMIT_BYTES,
+        "backendOutputBytesPerStream":super::POLICY.output_limit,"backendTimeoutSeconds":super::POLICY.timeout.as_secs(),
+        "backendCancellationGraceSeconds":super::POLICY.cancellation_grace.as_secs()});
+    let apply = name == APPLY;
+    let mut errors = Vec::new();
+    if apply {
+        errors.extend([
+            json!({"when":{"/error/details/writeOutcomeUnknown":true},"writeOutcome":"unknown","nextAction":"inspectState"}),
+            json!({"when":{"/error/kind":"object_committed_refresh_required"},"writeOutcome":"committed","nextAction":"refreshState"}),
+            json!({"when":{"/error/kind":"write_flag_required"},"writeOutcome":"rejected","nextAction":"obtainApproval"}),
+        ]);
+    }
+    let rejected = if apply { "rejected" } else { "notWritten" };
+    for (kind, action) in [
+        ("property_conflict", "refreshAndReview"),
+        ("property_read_only", "stop"),
+        ("object_invalid", "checkInput"),
+        ("object_unsupported", "stop"),
+        ("component_incompatible", "checkComponent"),
+    ] {
+        errors
+            .push(json!({"when":{"/error/kind":kind},"writeOutcome":rejected,"nextAction":action}));
+    }
+    descriptor["outcomes"] = json!({"automaticRetry":false,
+        "success":{"writeOutcome":if apply {"applied"} else {"notWritten"},"nextAction":if apply {"refreshState"} else if name==PREVIEW {"reviewPreview"} else {"reviewState"}},
+        "errors":errors,
+        "fallback":{"writeOutcome":if apply {"unknown"} else {"notWritten"},"nextAction":if apply {"inspectState"} else {"stop"}}});
+}
+
+fn digest(value: &Value) -> bool {
+    value.as_str().is_some_and(|v| {
+        v.len() == 64
+            && v.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> bool {
+    if let Some(failure) = response.get("error") {
+        return failure["kind"].is_string() && failure["details"].is_object()
+            || failure["code"].is_i64() && failure["message"].is_string();
+    }
+    let request = &input["request"];
+    let result = &response["result"];
+    if result["objectId"] != request["objectId"]
+        || !digest(&result["snapshot"])
+        || request
+            .get("snapshot")
+            .is_some_and(|snapshot| snapshot != &result["snapshot"])
+        || !result["paths"].is_array()
+    {
+        return false;
+    }
+    if name == READ {
+        if result["view"] != request["view"]
+            || !result["writable"].is_boolean()
+            || !result["formatWritable"].is_boolean()
+        {
+            return false;
+        }
+        if request["view"] == "overview" {
+            return result["rowCount"].is_u64()
+                && result["columnCount"].is_u64()
+                && result["requestSchemas"].is_object();
+        }
+        return result["items"]
+            .as_array()
+            .is_some_and(|items| items.len() as u64 <= request["limit"].as_u64().unwrap_or(64))
+            && result["total"].is_u64()
+            && result.get("nextOffset").is_some();
+    }
+    if result["operation"] != request["operation"]
+        || result["cell"] != request["cell"]
+        || !digest(&result["outputSnapshot"])
+        || !digest(&result["resultSnapshot"])
+        || !result["changed"].is_boolean()
+        || name == APPLY && result["outputSnapshot"] != request["outputSnapshot"]
+    {
+        return false;
+    }
+    if request["operation"] == "text" {
+        return result["before"].is_string() && result["after"] == request["text"];
+    }
+    request["patch"].as_object().is_some_and(|patch| {
+        patch.iter().all(|(key, value)| {
+            if key == "horizontalAlignment" {
+                result["after"][key] == *value
+            } else {
+                result["after"][key]
+                    .as_str()
+                    .zip(value.as_str())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            }
+        })
+    }) && result["before"].is_object()
+}

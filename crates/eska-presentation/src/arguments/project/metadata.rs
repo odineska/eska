@@ -14,7 +14,9 @@ pub use authoring::{
     ObjectCopyArgs, ObjectCreateArgs, ObjectDeleteArgs, ObjectSchemaArgs,
 };
 pub use creation::{AddArgs, CreationKind, CreationSchemaArgs, CreationTypeArgs, DateFractions};
-pub use eska_project_core::project::metadata_workspace::role_rights_request_schemas;
+pub use eska_project_core::project::metadata_workspace::{
+    role_rights_request_schemas, spreadsheet_edit_schema, spreadsheet_read_schema,
+};
 pub use role_rights_discovery::{valid_role_rights_pair, valid_role_rights_request};
 
 /// Bounds for the JSON body read by the metadata CLI, after Tools removes its arguments.
@@ -104,6 +106,12 @@ pub enum MetadataCommand {
     CommonPictureApply(CommonPictureInput),
     #[command(disable_help_flag = true)]
     CommonBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetRead(InputArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetApply(InputArgs),
     #[command(disable_help_flag = true)]
     CommonSpreadsheetCells(InputArgs),
     #[command(disable_help_flag = true)]

@@ -250,7 +250,7 @@ fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales(
     assert_eq!(current["result"]["transport"], "json-stdin-stdout");
     assert_eq!(current["result"]["inputLimitBytes"], 8 * 1024 * 1024);
     let tools = current["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 23);
     for old in legacy["result"]["tools"].as_array().unwrap() {
         let new = tools
             .iter()

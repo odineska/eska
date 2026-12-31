@@ -11,6 +11,7 @@ mod authoring;
 mod creation;
 mod renaming;
 mod role_rights_discovery;
+mod spreadsheet;
 
 use serde_json::{Value, json};
 
@@ -87,6 +88,13 @@ impl MetadataHandler<'_> {
 
     fn execute_scoped(&self, project: &mut ProjectSession) -> Result<Value, Value> {
         match &self.args.command {
+            MetadataCommand::SpreadsheetRead(args) => spreadsheet::read(project, &args.input),
+            MetadataCommand::SpreadsheetPreview(args) => {
+                spreadsheet::edit(project, &args.input, false)
+            }
+            MetadataCommand::SpreadsheetApply(args) => {
+                spreadsheet::edit(project, &args.input, true)
+            }
             MetadataCommand::PredefinedMoveTargets(args) => {
                 renaming::move_input(project, &args.input, "targets")
             }

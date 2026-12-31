@@ -1,0 +1,66 @@
+//! Shared semantic tool request schemas. Source and cell write gates remain in Rust.
+use serde_json::{Value, json};
+fn snapshot() -> Value {
+    json!({"type":"string","pattern":"^[a-f0-9]{64}$"})
+}
+fn address(text: bool) -> Value {
+    let mut properties = json!({"row":{"type":"integer","minimum":0,"maximum":99999},
+        "column":{"type":"integer","minimum":0,"maximum":4095}});
+    let mut required = vec!["row", "column"];
+    if text {
+        properties["language"] = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{2,32}$"});
+        required.push("language");
+    }
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+#[must_use]
+pub fn spreadsheet_read_schema() -> Value {
+    let row = json!({"type":"integer","minimum":0,"maximum":99999});
+    let col = json!({"type":"integer","minimum":0,"maximum":4095});
+    json!({"type":"object","additionalProperties":false,"required":["schemaVersion","objectId","view"],
+      "properties":{
+        "schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
+        "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures"]},"snapshot":snapshot(),
+        "offset":{"type":"integer","minimum":0,"maximum":250_000,"default":0},
+        "limit":{"type":"integer","minimum":1,"maximum":100,"default":64},
+        "query":{"type":"string","minLength":1,"maxLength":256},
+        "range":{"type":"object","additionalProperties":false,"required":["startRow","endRow","startColumn","endColumn"],
+           "properties":{"startRow":row,"endRow":row,"startColumn":col,"endColumn":col}}
+      },
+      "allOf":[
+        {"if":{"properties":{"view":{"const":"overview"}}},"then":{"not":{"anyOf":[{"required":["offset"]},{"required":["limit"]},{"required":["query"]},{"required":["range"]}]}}},
+        {"if":{"properties":{"view":{"enum":["areas","drawings"]}}},"then":{"not":{"required":["range"]}}},
+        {"if":{"properties":{"view":{"enum":["columns","rows","merges","formats","fonts","lines","pictures"]}}},"then":{"not":{"anyOf":[{"required":["range"]},{"required":["query"]}]}}},
+        {"if":{"required":["offset"],"properties":{"offset":{"minimum":1}}},"then":{"required":["snapshot"]}}
+      ]
+    })
+}
+fn edit_branch(text: bool, apply: bool) -> Value {
+    let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
+        "snapshot":snapshot(),"operation":{"const": if text {"text"} else {"format"}},"cell":address(text)});
+    let mut required = vec!["schemaVersion", "objectId", "snapshot", "operation", "cell"];
+    if text {
+        properties["text"] = json!({"type":"string","maxLength":16384});
+        required.push("text");
+    } else {
+        properties["patch"] = json!({"type":"object","additionalProperties":false,"minProperties":1,
+            "properties":{"backColor":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},
+            "textColor":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},
+            "horizontalAlignment":{"enum":["Left","Center","Right"]}}});
+        required.push("patch");
+    }
+    if apply {
+        properties["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+
+#[must_use]
+pub fn spreadsheet_edit_schema(apply: bool, format_writable: bool) -> Value {
+    let mut branches = vec![edit_branch(true, apply)];
+    if format_writable {
+        branches.push(edit_branch(false, apply));
+    }
+    json!({"oneOf":branches})
+}

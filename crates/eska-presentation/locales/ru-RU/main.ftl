@@ -1591,6 +1591,9 @@ metadata-common-binary-template-create-preview-about = Предпросмотр 
 metadata-common-binary-template-create-apply-about = Создать двоичный макет BinaryData по проверенному плану
 metadata-template-binary-file-help = Локальный файл двоичного макета размером до 4 МиБ
 
+metadata-spreadsheet-read-about = Читать структурированные данные табличного макета постранично
+metadata-spreadsheet-preview-about = Предпросмотр правки ячейки табличного макета
+metadata-spreadsheet-apply-about = Применить проверенную правку ячейки табличного макета
 metadata-common-spreadsheet-cells-about = Найти ячейки общего табличного макета с обычным текстом
 metadata-common-spreadsheet-cell-about = Показать текст ячейки общего табличного макета
 metadata-common-spreadsheet-cell-preview-about = Предпросмотр правки текста ячейки

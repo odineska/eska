@@ -1113,7 +1113,7 @@ pub fn spreadsheet_cell(
     Ok(result)
 }
 
-fn spreadsheet_format(
+pub fn spreadsheet_format(
     project: &mut ProjectSession,
     args: &Value,
     apply: bool,

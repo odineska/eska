@@ -44,14 +44,15 @@ pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_C
 pub use common_text_template::{
     CommonBinaryTemplateEdit, CommonBinaryTemplateState, CommonHtmlTemplateState,
     CommonTextTemplateEdit, CommonTextTemplateState, DirectRelations, HtmlPageAddEdit,
-    HtmlPageAddState, MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES,
-    MAX_COMMON_TEMPLATE_TEXT_BYTES, RestrictionConditionChange, RestrictionConditionEdit,
-    RoleChange, RoleRightDependencyDetails, RoleRights, RoleRightsDiscovery,
-    RoleRightsDiscoveryError, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
-    SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetFormatEdit, SpreadsheetFormatPatch,
-    SpreadsheetLayout, SpreadsheetPictures, StyleColorEdit, StyleColorOverride, StyleOverrideKind,
-    StyleOverrideRow, TemplateBinary, TemplateFinalEol, TemplateLineEndings, TemplateText,
-    role_rights_request_schemas,
+    HtmlPageAddState, InspectionRange, InspectionView, MAX_COMMON_SPREADSHEET_BYTES,
+    MAX_COMMON_TEMPLATE_BINARY_BYTES, MAX_COMMON_TEMPLATE_TEXT_BYTES, RestrictionConditionChange,
+    RestrictionConditionEdit, RoleChange, RoleRightDependencyDetails, RoleRights,
+    RoleRightsDiscovery, RoleRightsDiscoveryError, SpreadsheetCellAddress, SpreadsheetCellCursor,
+    SpreadsheetCellEdit, SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetFormatEdit,
+    SpreadsheetFormatPatch, SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout,
+    SpreadsheetPictures, StyleColorEdit, StyleColorOverride, StyleOverrideKind, StyleOverrideRow,
+    TemplateBinary, TemplateFinalEol, TemplateLineEndings, TemplateText,
+    role_rights_request_schemas, spreadsheet_edit_schema, spreadsheet_read_schema,
 };
 pub use editing::{
     EditingSnapshot, PropertyEditError, PropertyFailure, PropertyTypeChoice,

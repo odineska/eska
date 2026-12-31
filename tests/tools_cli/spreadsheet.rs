@@ -1,0 +1,212 @@
+//! The AI interface must read semantic coordinates and use the exact same safe writer as Explorer.
+use super::{call, property_sample};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+const ID: &str = "common-template:AIPrint";
+const BODY: &str = r#"<document xmlns="http://v8.1c.ru/8.2/data/spreadsheet" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+<columns><size>3</size></columns>
+<rowsItem><index>0</index><row><c><c><f>1</f><tl><v8:item><v8:lang>ru</v8:lang><v8:content>Товар</v8:content></v8:item></tl></c></c><c><c><f>1</f><tl><v8:item><v8:lang>ru</v8:lang><v8:content>Количество</v8:content></v8:item></tl></c></c><c><c><f>2</f><parameter>Сумма</parameter><detailParameter>Контрагент</detailParameter></c></c></row></rowsItem>
+<format><font>0</font><horizontalAlignment>Left</horizontalAlignment></format><format><fillType>Parameter</fillType><format><v8:item><v8:lang>ru</v8:lang><v8:content>ЧЦ=15; ЧДЦ=2</v8:content></v8:item></format></format>
+<font faceName="Arial" height="10" kind="Absolute" scale="100"/><namedItem><name>Шапка</name><area><type>Rows</type><beginRow>0</beginRow><endRow>0</endRow><beginColumn>-1</beginColumn><endColumn>-1</endColumn></area></namedItem>
+<drawing><drawingType>Text</drawingType><id>1</id><beginRow>1</beginRow><beginRowOffset>0</beginRowOffset><endRow>2</endRow><endRowOffset>0</endRowOffset><beginColumn>0</beginColumn><beginColumnOffset>0</beginColumnOffset><endColumn>1</endColumn><endColumnOffset>0</endColumnOffset><zOrder>1</zOrder><parameter>Сумма</parameter></drawing>
+<namedItem><name>Подпись</name><drawingID>1</drawingID></namedItem><templateMode>true</templateMode><height>3</height><vgRows>3</vgRows></document>"#;
+
+fn fixture() -> (super::support::TestDir, std::path::PathBuf) {
+    let dir = property_sample::fixture();
+    let config = dir.0.join("src/Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            "<CommonTemplate>AIPrint</CommonTemplate></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    let body = dir.0.join("src/CommonTemplates/AIPrint/Ext/Template.xml");
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    fs::write(dir.0.join("src/CommonTemplates/AIPrint.xml"),r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonTemplate uuid="22222222-2222-4222-8222-222222222222"><Properties><Name>AIPrint</Name><TemplateType>SpreadsheetDocument</TemplateType></Properties></CommonTemplate></MetaDataObject>"#).unwrap();
+    fs::write(&body, BODY).unwrap();
+    (dir, body)
+}
+fn read(root: &Path, request: Value, success: bool) -> Value {
+    let mut input = json!({});
+    input["request"] = request;
+    call(
+        root,
+        &["call", "metadata.spreadsheet_read"],
+        Some(&input),
+        success,
+    )
+}
+fn edit(root: &Path, tool: &str, request: &Value, write: bool, success: bool) -> Value {
+    let mut args = vec!["call", tool];
+    if write {
+        args.push("--allow-write");
+    }
+    call(root, &args, Some(&json!({"request":request})), success)
+}
+
+#[test]
+fn spreadsheet_tools_read_semantic_pages_and_require_the_current_snapshot() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let before = property_sample::files(root);
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    let o = &overview["result"];
+    assert_eq!(o["cellCount"], 3);
+    assert_eq!(o["parameterCount"], 1);
+    assert_eq!(o["parameterOccurrences"], 2);
+    assert_eq!(o["areaCount"], 1);
+    assert_eq!(o["drawingCount"], 1);
+    assert_eq!(o["namedDrawingCount"], 1);
+    assert_eq!(o["detailParameterOccurrences"], 1);
+    assert_eq!(o["templateMode"], true);
+    assert_eq!(o["formatWritable"], true);
+    let snapshot = &o["snapshot"];
+    let columns = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"columns","snapshot":snapshot}),
+        true,
+    );
+    assert_eq!(columns["result"]["items"][0]["kind"], "columnSet");
+    assert_eq!(columns["result"]["items"][0]["size"], 3);
+    let formats = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"formats","snapshot":snapshot}),
+        true,
+    );
+    assert_eq!(
+        formats["result"]["items"][1]["format"]["numberFormat"]["ru"],
+        "ЧЦ=15; ЧДЦ=2"
+    );
+    let named = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"drawings","snapshot":snapshot,"query":"Подпись"}),
+        true,
+    );
+    assert_eq!(named["result"]["items"][0]["names"], json!(["Подпись"]));
+
+    let areas = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"areas","snapshot":snapshot}),
+        true,
+    );
+    assert_eq!(areas["result"]["items"][0]["name"], "Шапка");
+    let mut request = json!({"schemaVersion":1,"objectId":ID,"view":"parameters","snapshot":snapshot,"limit":1,"query":"СУММА"});
+    let first = read(root, request.clone(), true);
+    assert_eq!(first["result"]["total"], 2);
+    assert_eq!(first["result"]["items"][0]["kind"], "cell");
+    request["offset"] = first["result"]["nextOffset"].clone();
+    let next = read(root, request.clone(), true);
+    assert_eq!(next["result"]["items"][0]["kind"], "drawing");
+    assert_eq!(next["result"]["items"][0]["drawingId"], 1);
+    assert!(next["result"]["nextOffset"].is_null());
+    request.as_object_mut().unwrap().remove("snapshot");
+    read(root, request, false);
+    let cells = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"cells","snapshot":snapshot,"range":{"startRow":0,"endRow":0,"startColumn":0,"endColumn":1},"query":"ТОВАР"}),
+        true,
+    );
+    assert_eq!(cells["result"]["items"][0]["cell"]["texts"]["ru"], "Товар");
+    assert_eq!(
+        cells["result"]["formats"][0]["format"]["horizontalAlignment"],
+        "Left"
+    );
+    assert_eq!(cells["result"]["items"][0]["cell"]["formatEditable"], true);
+    assert_eq!(property_sample::files(root), before);
+}
+
+#[test]
+fn spreadsheet_tools_preview_and_apply_text_and_format_reuse_exact_writer() {
+    let (dir, body) = fixture();
+    let root = &dir.0;
+    let original = property_sample::files(root);
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    let mut req = json!({"schemaVersion":1,"objectId":ID,"operation":"text","snapshot":overview["result"]["snapshot"],"cell":{"row":0,"column":0,"language":"ru"},"text":"Новый <текст>"});
+    let preview = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(preview["result"]["before"], "Товар");
+    assert_eq!(property_sample::files(root), original);
+    req["outputSnapshot"] = preview["result"]["outputSnapshot"].clone();
+    let rejected = edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    assert_eq!(rejected["error"]["kind"], "write_flag_required");
+    let mut wrong = req.clone();
+    wrong["outputSnapshot"] = json!("a".repeat(64));
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    let mut after_refusal = property_sample::files(root);
+    // The established write guard may create its empty lock before reviewing the digest.
+    after_refusal.retain(|(path, bytes)| {
+        !(path == Path::new(".eska/metadata/write.lock") && bytes.is_empty())
+    });
+    assert_eq!(after_refusal, original);
+    let applied = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(
+        applied["result"]["resultSnapshot"],
+        preview["result"]["resultSnapshot"]
+    );
+    assert_eq!(
+        fs::read_to_string(&body).unwrap(),
+        BODY.replace("Товар", "Новый &lt;текст&gt;")
+    );
+    read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview","snapshot":overview["result"]["snapshot"]}),
+        false,
+    );
+    let mut format = json!({"schemaVersion":1,"objectId":ID,"operation":"format","snapshot":applied["result"]["resultSnapshot"],"cell":{"row":0,"column":0},"patch":{"backColor":"#DCEBFA","horizontalAlignment":"Right"}});
+    let reviewed = edit(root, "metadata.spreadsheet_preview", &format, false, true);
+    assert!(reviewed["result"]["changed"].as_bool().unwrap());
+    format["outputSnapshot"] = reviewed["result"]["outputSnapshot"].clone();
+    let result = edit(root, "metadata.spreadsheet_apply", &format, true, true);
+    assert_eq!(
+        result["result"]["resultSnapshot"],
+        reviewed["result"]["resultSnapshot"]
+    );
+    let page = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"cells","snapshot":result["result"]["resultSnapshot"]}),
+        true,
+    );
+    assert_eq!(page["result"]["items"][0]["cell"]["format"], 3);
+    assert_eq!(page["result"]["items"][1]["cell"]["format"], 1);
+    edit(root, "metadata.spreadsheet_apply", &format, true, false);
+}
+
+#[test]
+fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let list = call(root, &["list", "--lang", "en-US"], None, true);
+    let read_tool = super::workflow::tool(&list, "metadata.spreadsheet_read");
+    let preview = super::workflow::tool(&list, "metadata.spreadsheet_preview");
+    let apply = super::workflow::tool(&list, "metadata.spreadsheet_apply");
+    assert_eq!(preview["workflow"], apply["workflow"]);
+    assert_eq!(preview["workflow"]["version"], 2);
+    assert_eq!(preview["workflow"]["applyGuard"]["requireChanged"], true);
+    assert_eq!(preview["outcomes"]["automaticRetry"], false);
+    assert_eq!(apply["outcomes"]["automaticRetry"], false);
+    assert_eq!(apply["requiresAllowWrite"], true);
+    assert_eq!(read_tool["requiresAllowWrite"], false);
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    assert_eq!(
+        overview["result"]["requestSchemas"]["preview"],
+        preview["inputSchema"]["properties"]["request"]
+    );
+    assert_eq!(
+        overview["result"]["requestSchemas"]["apply"],
+        apply["inputSchema"]["properties"]["request"]
+    );
+}

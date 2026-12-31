@@ -15,7 +15,9 @@ const MAX_PICTURE_BATCH_BYTES: usize = 4 * 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub(super) struct Drawing {
     pub(super) id: u32,
-    kind: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) names: Vec<String>,
+    pub(super) kind: String,
     format: Option<u32>,
     pub(super) begin_row: u32,
     begin_row_offset: i32,
@@ -25,14 +27,14 @@ pub(super) struct Drawing {
     begin_column_offset: i32,
     pub(super) end_column: u32,
     end_column_offset: i32,
-    columns_id: Option<String>,
+    pub(super) columns_id: Option<String>,
     z_order: u32,
     picture_index: Option<u32>,
     picture_size: Option<String>,
-    detail_parameter: Option<String>,
-    parameter: Option<String>,
+    pub(super) detail_parameter: Option<String>,
+    pub(super) parameter: Option<String>,
     value: Option<String>,
-    texts: BTreeMap<String, String>,
+    pub(super) texts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +51,7 @@ fn drawing(root: Node<'_, '_>, text_budget: &mut usize) -> Option<Drawing> {
     let offset = |name| integer(root, name).filter(|v| v.unsigned_abs() <= 1_000_000);
     Some(Drawing {
         id: value("id")?,
+        names: Vec::new(),
         kind: plain(root, "drawingType")?,
         format: value("formatIndex"),
         begin_row: value("beginRow")?,
@@ -86,9 +89,23 @@ fn drawing(root: Node<'_, '_>, text_budget: &mut usize) -> Option<Drawing> {
 }
 
 pub(super) fn drawings(root: Node<'_, '_>, budget: &mut usize) -> Vec<Drawing> {
-    children(root, SPREADSHEET, "drawing")
+    let mut result: Vec<_> = children(root, SPREADSHEET, "drawing")
         .filter_map(|node| drawing(node, budget))
-        .collect()
+        .collect();
+    let mut names: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for item in children(root, SPREADSHEET, "namedItem") {
+        if let (Some(id), Some(name)) =
+            (index(item, "drawingID").ok().flatten(), plain(item, "name"))
+            && matches!(unique(item, SPREADSHEET, "area"), Ok(None))
+            && let Ok(name) = super::text_budget(budget, &name)
+        {
+            names.entry(id).or_default().push(name);
+        }
+    }
+    for drawing in &mut result {
+        drawing.names = names.remove(&drawing.id).unwrap_or_default();
+    }
+    result
 }
 
 fn picture_entry<'a, 'input>(node: Node<'a, 'input>) -> Option<(u32, Node<'a, 'input>)> {
