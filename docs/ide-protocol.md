@@ -3927,6 +3927,10 @@ Catalog/Document XML 2.22 и ограничения одиночных типо�
 Tools только выдаёт схему.
 
 
+### API 1.158. Переименование имени макета
+
+При `capabilities.spreadsheetRenameLayout` и разрешении записи RPC `metadata/spreadsheetRenameLayoutPreview` принимает `objectId`, `snapshot`, `rename: {kind, from, to, acknowledgeCodeUnchanged: true}`; `kind` — `area`, `parameter`, `detail`. `metadata/spreadsheetRenameLayoutApply` требует дополнительно `outputSnapshot` из предпросмотра. `occurrences`, `total` и `codeUnchanged: true` описывают только изменения в XML макета; BSL не изменяется. Для оценки последствий используйте `metadata/spreadsheetReferences` до предпросмотра: поиск ограничен, динамические ссылки неизвестны. Переименование поддерживает Undo/Redo текущего сеанса. Внешние макеты и неоднозначные профили закрыты.
+
 ### API 1.157. История правок табличного макета
 
 При разрешённой записи и `capabilities.spreadsheetHistory` ответ `metadata/spreadsheetLayout` для поддерживаемого собственного макета XML 2.20 содержит `history: {undo, redo}` — два признака доступности относительно возвращённого `snapshot`. История хранится в текущем сеансе Project, ограничена 100 действиями и 8 МиБ изменённых фрагментов на источник (32 МиБ на проект); при закрытии сеанса она теряется. Черновики и неизменившиеся планы не записываются. Внешние макеты и отдельные вызовы командной строки не образуют общей истории.

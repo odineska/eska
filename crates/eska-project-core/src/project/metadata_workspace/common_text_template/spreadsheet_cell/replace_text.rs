@@ -180,7 +180,7 @@ fn localized<'a, 'input>(
     }
     Ok(result)
 }
-fn display_content<'a>(content: Node<'a, '_>) -> Option<Cow<'a, str>> {
+pub(super) fn display_content<'a>(content: Node<'a, '_>) -> Option<Cow<'a, str>> {
     let mut segments = content.children().filter_map(|n| n.text());
     let first = segments.next().unwrap_or("");
     if first.len() > TEXT_LIMIT {
@@ -256,7 +256,7 @@ impl RawCursor<'_> {
         Ok(self.source)
     }
 }
-fn patch_raw(
+pub(super) fn patch_raw(
     raw: &str,
     decoded: &str,
     ranges: &[Range<usize>],

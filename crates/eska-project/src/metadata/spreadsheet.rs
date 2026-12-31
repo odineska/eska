@@ -108,6 +108,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         "drawings",
         "replace",
         "paint",
+        "rename",
         "outputSnapshot",
     ];
     let args = input(path, &fields[..fields.len() - usize::from(!apply)])?;
@@ -119,6 +120,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
     }
     let external = is_external(project);
     let payload_fields: &[&str] = match operation {
+        "renameLayout" if !external => &["rename"],
         "paintFormat" if !external => &["paint"],
         "replaceText" if !external => &["replace"],
         "defineDrawings" if !external => &["drawings"],
@@ -132,7 +134,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
     };
     if [
         "cell", "text", "patch", "cells", "styles", "geometry", "regions", "drawings", "replace",
-        "paint",
+        "paint", "rename",
     ]
     .into_iter()
     .any(|key| args.get(key).is_some() && !payload_fields.contains(&key))
@@ -141,6 +143,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
     }
     project.set_spreadsheet_history_enabled(false);
     let mut result = match operation {
+        "renameLayout" => crate::ide::spreadsheet_rename_layout(project, &args, apply),
         "paintFormat" => crate::ide::spreadsheet_paint_format(project, &args, apply),
         "replaceText" => crate::ide::spreadsheet_replace_text(project, &args, apply),
         "defineDrawings" => crate::ide::spreadsheet_drawings(project, &args, apply),

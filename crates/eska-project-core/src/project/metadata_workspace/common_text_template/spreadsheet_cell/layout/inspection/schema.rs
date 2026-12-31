@@ -281,6 +281,23 @@ fn drawings_branch(apply: bool) -> Value {
     json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
 }
 
+fn rename_layout_branch(apply: bool) -> Value {
+    let name = json!({"type":"string","minLength":1,"maxLength":128});
+    let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},"snapshot":snapshot(),"operation":{"const":"renameLayout"},"rename":{"type":"object","additionalProperties":false,"required":["kind","from","to","acknowledgeCodeUnchanged"],"properties":{"kind":{"enum":["area","parameter","detail"]},"from":name,"to":name,"acknowledgeCodeUnchanged":{"const":true}}}});
+    let mut required = vec![
+        "schemaVersion",
+        "objectId",
+        "snapshot",
+        "operation",
+        "rename",
+    ];
+    if apply {
+        properties["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
+}
+
 fn paint_format_branch(apply: bool) -> Value {
     let row = json!({"type":"integer","minimum":0,"maximum":99999});
     let col = json!({"type":"integer","minimum":0,"maximum":4095});
@@ -350,6 +367,7 @@ pub fn spreadsheet_full_schema(
     if format_writable {
         branches.push(replace_text_branch(apply));
         branches.push(paint_format_branch(apply));
+        branches.push(rename_layout_branch(apply));
     }
     let mut schema = json!({"oneOf":branches});
     if style_writable {
@@ -364,8 +382,8 @@ pub fn spreadsheet_full_schema(
 pub fn spreadsheet_static_schema(apply: bool) -> Value {
     let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
         "snapshot":snapshot(),"operation":{},
-        "cell":{"type":"object"},"text":{"type":"string","maxLength":16384},"patch":format_patch_schema(),
-        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]},"drawings":{"type":"object","required":["pictures","drawings"]},"replace":{"type":"object"},"paint":{"type":"object"}});
+        "cell":{"type":"object"},"text":{"type":"string","maxLength":16384},"patch":{"type":"object","minProperties":1},
+        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]},"drawings":{"type":"object","required":["pictures","drawings"]},"replace":{"type":"object"},"paint":{"type":"object"},"rename":{"type":"object"}});
     let mut required = vec!["schemaVersion", "objectId", "snapshot", "operation"];
     if apply {
         properties["outputSnapshot"] = snapshot();
@@ -381,6 +399,7 @@ pub fn spreadsheet_static_schema(apply: bool) -> Value {
         {"properties":{"operation":{"const":"editRegions"}},"required":["regions"]},
         {"properties":{"operation":{"const":"defineDrawings"}},"required":["drawings"]},
         {"properties":{"operation":{"const":"replaceText"}},"required":["replace"]},
-        {"properties":{"operation":{"const":"paintFormat"}},"required":["paint"]}
+        {"properties":{"operation":{"const":"paintFormat"}},"required":["paint"]},
+        {"properties":{"operation":{"const":"renameLayout"}},"required":["rename"]}
     ]})
 }

@@ -40,6 +40,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetInsertApply"
                 | "metadata/spreadsheetReplaceTextApply"
                 | "metadata/spreadsheetPaintFormatApply"
+                | "metadata/spreadsheetRenameLayoutApply"
                 | "metadata/spreadsheetHistoryApply"
                 | "metadata/spreadsheetDrawingsApply"
                 | "metadata/spreadsheetRegionsApply"
@@ -76,9 +77,11 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetDiagnostics"
             | "metadata/spreadsheetReplaceTextPreview"
             | "metadata/spreadsheetPaintFormatPreview"
+            | "metadata/spreadsheetRenameLayoutPreview"
             | "metadata/spreadsheetHistoryPreview"
             | "metadata/spreadsheetReplaceTextApply"
             | "metadata/spreadsheetPaintFormatApply"
+            | "metadata/spreadsheetRenameLayoutApply"
             | "metadata/spreadsheetHistoryApply"
             | "metadata/spreadsheetDrawingsPreview"
             | "metadata/spreadsheetDrawingsApply"
@@ -424,6 +427,9 @@ fn spreadsheet_minor(method: &str) -> Option<u32> {
         "metadata/spreadsheetDiagnostics" => Some(154),
         "metadata/spreadsheetReferences" => Some(153),
         "metadata/spreadsheetHistoryPreview" | "metadata/spreadsheetHistoryApply" => Some(157),
+        "metadata/spreadsheetRenameLayoutPreview" | "metadata/spreadsheetRenameLayoutApply" => {
+            Some(158)
+        }
         "metadata/spreadsheetPaintFormatPreview" | "metadata/spreadsheetPaintFormatApply" => {
             Some(156)
         }
@@ -997,6 +1003,7 @@ fn metadata_request(
         | "metadata/spreadsheetInsertPreview"
         | "metadata/spreadsheetReplaceTextPreview"
         | "metadata/spreadsheetPaintFormatPreview"
+        | "metadata/spreadsheetRenameLayoutPreview"
         | "metadata/spreadsheetHistoryPreview"
         | "metadata/spreadsheetDrawingsPreview"
         | "metadata/spreadsheetRegionsPreview"
@@ -1012,25 +1019,13 @@ fn metadata_request(
         | "metadata/spreadsheetInsertApply"
         | "metadata/spreadsheetReplaceTextApply"
         | "metadata/spreadsheetPaintFormatApply"
+        | "metadata/spreadsheetRenameLayoutApply"
         | "metadata/spreadsheetHistoryApply"
         | "metadata/spreadsheetDrawingsApply"
         | "metadata/spreadsheetRegionsApply"
         | "metadata/spreadsheetGeometryApply"
         | "metadata/spreadsheetStylesApply" => {
-            if state.event == u64::MAX {
-                return Err(domain("generation_exhausted", json!({})));
-            }
-            let generation = project.generation();
-            let result = spreadsheet_mutation(project, method, args, true);
-            let committed = result.as_ref().is_err_and(|failure| {
-                failure["data"]["kind"] == "object_committed_refresh_required"
-            });
-            if project.generation() != generation || committed {
-                state.refresh = result.is_err();
-                changed(session, state, project, Value::Null, events)?;
-                Server::progress_event(session, state, project, events);
-            }
-            result
+            spreadsheet_apply_request(session, state, project, (method, args), events)
         }
 
         "metadata/propertyEditing"
@@ -1084,6 +1079,29 @@ fn metadata_request(
     }
 }
 
+fn spreadsheet_apply_request(
+    session: &str,
+    state: &mut ProjectState,
+    project: &mut ProjectSession,
+    (method, args): (&str, &Value),
+    events: &mut Vec<Value>,
+) -> Result<Value, Value> {
+    if state.event == u64::MAX {
+        return Err(domain("generation_exhausted", json!({})));
+    }
+    let generation = project.generation();
+    let result = spreadsheet_mutation(project, method, args, true);
+    let committed = result
+        .as_ref()
+        .is_err_and(|failure| failure["data"]["kind"] == "object_committed_refresh_required");
+    if project.generation() != generation || committed {
+        state.refresh = result.is_err();
+        changed(session, state, project, Value::Null, events)?;
+        Server::progress_event(session, state, project, events);
+    }
+    result
+}
+
 fn spreadsheet_mutation(
     project: &mut ProjectSession,
     method: &str,
@@ -1102,6 +1120,9 @@ fn spreadsheet_mutation(
         }
         "metadata/spreadsheetHistoryApply" | "metadata/spreadsheetHistoryPreview" => {
             spreadsheet_history(project, args, apply)
+        }
+        "metadata/spreadsheetRenameLayoutApply" | "metadata/spreadsheetRenameLayoutPreview" => {
+            spreadsheet_rename_layout(project, args, apply)
         }
         "metadata/spreadsheetPaintFormatApply" | "metadata/spreadsheetPaintFormatPreview" => {
             spreadsheet_paint_format(project, args, apply)
@@ -2374,6 +2395,41 @@ fn spreadsheet_history(
     };
     let result = project
         .replay_spreadsheet_edit(&id, snapshot, undo, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+pub fn spreadsheet_rename_layout(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::LayoutRenameRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let request: LayoutRenameRequest = params::decode(&args["rename"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .rename_spreadsheet_layout(&id, snapshot, &request, output)
         .map_err(super::authoring::object_failure)?;
     let mut value = json!(result);
     value["paths"] = json!(

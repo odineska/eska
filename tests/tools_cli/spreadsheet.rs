@@ -217,13 +217,25 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
                 .iter()
                 .map(|branch| branch["properties"]["operation"]["const"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["text", "format", "replaceText", "paintFormat"]
+            [
+                "text",
+                "format",
+                "replaceText",
+                "paintFormat",
+                "renameLayout"
+            ]
         );
         assert!(
             dynamic
                 .iter()
                 .all(|branch| offered.contains(&branch["properties"]["operation"]["const"]))
         );
+        let format = dynamic
+            .iter()
+            .find(|branch| branch["properties"]["operation"]["const"] == "format")
+            .unwrap();
+        assert_eq!(format["properties"]["patch"]["additionalProperties"], false);
+        assert!(format["properties"]["patch"]["properties"]["backColor"]["pattern"].is_string());
         assert!(
             offered.contains(&json!("insertCells"))
                 && offered.contains(&json!("defineStyles"))
@@ -232,6 +244,7 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
                 && offered.contains(&json!("defineDrawings"))
                 && offered.contains(&json!("replaceText"))
                 && offered.contains(&json!("paintFormat"))
+                && offered.contains(&json!("renameLayout"))
         );
     }
 }
@@ -328,7 +341,8 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
             "editRegions",
             "defineDrawings",
             "replaceText",
-            "paintFormat"
+            "paintFormat",
+            "renameLayout"
         ]
     );
     let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
@@ -1000,5 +1014,61 @@ fn spreadsheet_paint_preview_and_apply_preserves_parameter_and_number_format() {
     ));
     assert!(output.contains("<v8:content>ЧЦ=15; ЧДЦ=2</v8:content>"));
     assert!(output.contains("<format><fillType>Parameter</fillType><format><v8:item><v8:lang>ru</v8:lang><v8:content>ЧЦ=15; ЧДЦ=2</v8:content></v8:item></format></format>"));
+    edit(root, "metadata.spreadsheet_apply", &req, true, false);
+}
+
+#[test]
+fn spreadsheet_rename_layout_reviews_bsl_impact_and_never_writes_code() {
+    let (dir, body) = fixture();
+    let root = &dir.0;
+    let original=BODY.replace("<id>1</id>","<id>1</id><formatIndex>2</formatIndex>").replace("<font faceName", "<format><fillType>Template</fillType></format><font faceName").replace("<drawing>","<rowsItem><index>2</index><row><c><c><f>3</f><tl><v8:item><v8:lang>ru</v8:lang><v8:content>[Сумма] [Сумма]</v8:content></v8:item></tl></c></c></row></rowsItem><drawing>");
+    fs::write(&body, &original).unwrap();
+    let module = root.join("src/Ext/ManagedApplicationModule.bsl");
+    fs::create_dir_all(module.parent().unwrap()).unwrap();
+    let source = "X=ПолучитьОбщийМакет(\"AIPrint\").ПолучитьОбласть(\"Шапка\").Параметры.Сумма;\n";
+    fs::write(&module, source).unwrap();
+    let initial = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    let snapshot = initial["result"]["snapshot"].clone();
+    let impact = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"references","query":"parameter:Сумма","snapshot":snapshot}),
+        true,
+    );
+    assert_eq!(impact["result"]["total"], 1);
+    assert_eq!(impact["result"]["dynamicReferencesUnknown"], true);
+    let mut req = json!({"schemaVersion":1,"objectId":ID,"snapshot":snapshot,"operation":"renameLayout","rename":{"kind":"parameter","from":"Сумма","to":"Стоимость","acknowledgeCodeUnchanged":false}});
+    edit(root, "metadata.spreadsheet_preview", &req, false, false);
+    req["rename"]["acknowledgeCodeUnchanged"] = json!(true);
+    let plan = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    let result = &plan["result"];
+    assert_eq!(result["total"], 4);
+    assert_eq!(result["codeUnchanged"], true);
+    assert_eq!(result["occurrences"].as_array().unwrap().len(), 3);
+    assert_eq!(fs::read_to_string(&body).unwrap(), original);
+    assert_eq!(fs::read_to_string(&module).unwrap(), source);
+    req["outputSnapshot"] = result["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut wrong = req.clone();
+    wrong["rename"]["to"] = json!("Другое");
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    let applied = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(
+        applied["result"]["resultSnapshot"],
+        result["resultSnapshot"]
+    );
+    assert_eq!(
+        fs::read_to_string(&body).unwrap(),
+        original
+            .replace(
+                "<parameter>Сумма</parameter>",
+                "<parameter>Стоимость</parameter>"
+            )
+            .replace("[Сумма] [Сумма]", "[Стоимость] [Стоимость]")
+    );
+    assert_eq!(fs::read_to_string(&module).unwrap(), source);
     edit(root, "metadata.spreadsheet_apply", &req, true, false);
 }

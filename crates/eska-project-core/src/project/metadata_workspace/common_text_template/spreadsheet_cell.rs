@@ -8,6 +8,7 @@ pub use history::{SpreadsheetHistory, SpreadsheetHistoryEdit};
 mod insert;
 mod paint_format;
 mod regions;
+mod rename_layout;
 mod replace_text;
 mod structure;
 mod style_book;
@@ -19,6 +20,10 @@ pub use paint_format::{
     PaintFormatReceipt, PaintFormatRequest, PaintedCell, SpreadsheetPaintFormatEdit,
 };
 pub use regions::{RegionsRequest, SpreadsheetRegionsEdit};
+pub use rename_layout::{
+    LayoutRenameKind, LayoutRenameReceipt, LayoutRenameRequest, RenameLocation, RenamedOccurrence,
+    SpreadsheetRenameLayoutEdit,
+};
 pub use replace_text::{
     ReplaceRange, ReplaceTextReceipt, ReplaceTextRequest, ReplacedCell, SpreadsheetReplaceTextEdit,
 };

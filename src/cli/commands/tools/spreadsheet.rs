@@ -55,6 +55,7 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
               {"properties":{"operation":{"const":"defineStyles"}},"required":["fontIds","lineIds","formatIds","addedFonts","addedLines","addedFormats"]},
               {"properties":{"operation":{"const":"replaceText"}},"required":["cells","matchedCells","occurrences","skippedCells","skippedOccurrences","unchangedCells","unexaminedCells"]},
               {"properties":{"operation":{"const":"paintFormat"}},"required":["sourceFormat","cells","skippedCells","missingCells","unchangedCells","addedFormats"]},
+              {"properties":{"operation":{"const":"renameLayout"}},"required":["occurrences","total","codeUnchanged"]},
               {"properties":{"operation":{"enum":["text","format"]}},"required":["cell","before","after"]}],
             "properties":{"objectId":{"type":"string"},"operation":{},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
               "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
@@ -459,6 +460,7 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
     match request["operation"].as_str() {
         Some("replaceText") => return valid_replace_response(request, result),
         Some("paintFormat") => return valid_paint_response(request, result),
+        Some("renameLayout") => return valid_rename_layout_response(request, result),
         Some("defineDrawings") => return valid_drawings_response(request, result),
         Some("editRegions") => return valid_regions_response(request, result),
         Some("configureGeometry") => return valid_geometry_response(request, result),
@@ -494,6 +496,73 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             }
         })
     }) && result["before"].is_object()
+}
+
+fn valid_rename_layout_response(request: &Value, result: &Value) -> bool {
+    let Some(items) = result["occurrences"].as_array() else {
+        return false;
+    };
+    let Some(kind) = request["rename"]["kind"].as_str() else {
+        return false;
+    };
+    if items.is_empty()
+        || items.len() > 512
+        || result["codeUnchanged"] != true
+        || result["changed"] != true
+        || request["rename"]["acknowledgeCodeUnchanged"] != true
+    {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total = 0u64;
+    for item in items {
+        let (Some(location), Some(count)) = (item["kind"].as_str(), item["count"].as_u64()) else {
+            return false;
+        };
+        if count == 0 || count > 512 {
+            return false;
+        }
+        let key = match (kind, location) {
+            ("area", "area") if count == 1 => (0, 0, 0, ""),
+            ("parameter" | "detail", "cell") if count == 1 => {
+                let (Some(row), Some(col)) = (item["row"].as_u64(), item["column"].as_u64()) else {
+                    return false;
+                };
+                if row >= 100_000 || col >= 4096 {
+                    return false;
+                }
+                (1, row, col, "")
+            }
+            ("parameter", "template") => {
+                let (Some(row), Some(col), Some(lang)) = (
+                    item["row"].as_u64(),
+                    item["column"].as_u64(),
+                    item["language"].as_str(),
+                ) else {
+                    return false;
+                };
+                if row >= 100_000 || col >= 4096 || lang.is_empty() || lang.len() > 32 {
+                    return false;
+                }
+                (2, row, col, lang)
+            }
+            ("parameter", "drawing") if count == 1 => {
+                let Some(id) = item["drawingId"].as_u64() else {
+                    return false;
+                };
+                if id > u64::from(u32::MAX) {
+                    return false;
+                }
+                (3, id, 0, "")
+            }
+            _ => return false,
+        };
+        if !seen.insert(key) {
+            return false;
+        }
+        total += count;
+    }
+    total <= 512 && result["total"] == total
 }
 
 fn valid_paint_response(request: &Value, result: &Value) -> bool {

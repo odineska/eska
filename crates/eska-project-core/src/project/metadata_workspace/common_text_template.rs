@@ -14,8 +14,9 @@ mod spreadsheet_cell;
 pub(super) use spreadsheet_cell::SavedSpreadsheetEdit;
 pub use spreadsheet_cell::{
     DrawingBookRequest, GeometryRequest, InsertedCellAddress, InspectionRange, InspectionView,
-    NewCellContent, NewSpreadsheetCell, PaintFormatReceipt, PaintFormatRequest, PaintedCell,
-    RegionsRequest, ReplaceRange, ReplaceTextReceipt, ReplaceTextRequest, ReplacedCell,
+    LayoutRenameKind, LayoutRenameReceipt, LayoutRenameRequest, NewCellContent, NewSpreadsheetCell,
+    PaintFormatReceipt, PaintFormatRequest, PaintedCell, RegionsRequest, RenameLocation,
+    RenamedOccurrence, ReplaceRange, ReplaceTextReceipt, ReplaceTextRequest, ReplacedCell,
     SpreadsheetCellAddress, SpreadsheetCellChange, SpreadsheetCellCursor, SpreadsheetCellEdit,
     SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetChangeKind, SpreadsheetColumnSetChange,
     SpreadsheetComparison, SpreadsheetComparisonPage, SpreadsheetComparisonQuery,
@@ -23,11 +24,11 @@ pub use spreadsheet_cell::{
     SpreadsheetFormatEdit, SpreadsheetFormatPatch, SpreadsheetGeometryEdit, SpreadsheetHistory,
     SpreadsheetHistoryEdit, SpreadsheetInsertEdit, SpreadsheetInspection,
     SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPaintFormatEdit, SpreadsheetPictures,
-    SpreadsheetRegionsEdit, SpreadsheetReplaceTextEdit, SpreadsheetRowChange,
-    SpreadsheetStyleBookEdit, StyleBookRequest, captured_spreadsheet_pictures,
-    compare_spreadsheets, spreadsheet_authoring_schema, spreadsheet_edit_schema,
-    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
-    visual_compare_spreadsheets,
+    SpreadsheetRegionsEdit, SpreadsheetRenameLayoutEdit, SpreadsheetReplaceTextEdit,
+    SpreadsheetRowChange, SpreadsheetStyleBookEdit, StyleBookRequest,
+    captured_spreadsheet_pictures, compare_spreadsheets, spreadsheet_authoring_schema,
+    spreadsheet_edit_schema, spreadsheet_full_schema, spreadsheet_read_schema,
+    spreadsheet_static_schema, visual_compare_spreadsheets,
 };
 
 use std::{
