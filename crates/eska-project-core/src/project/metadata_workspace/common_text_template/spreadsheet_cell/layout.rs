@@ -8,7 +8,14 @@ use super::{
 };
 use std::collections::BTreeSet;
 
+mod comparison;
 mod drawings;
+pub use comparison::{
+    SpreadsheetCellChange, SpreadsheetChangeKind, SpreadsheetColumnSetChange,
+    SpreadsheetComparison, SpreadsheetComparisonPage, SpreadsheetComparisonQuery,
+    SpreadsheetComparisonView, SpreadsheetRowChange, compare_spreadsheets,
+    visual_compare_spreadsheets,
+};
 mod inspection;
 pub use drawings::SpreadsheetPictures;
 pub use inspection::{
@@ -369,6 +376,7 @@ fn read_rows(
     root: Node<'_, '_>,
     source: &str,
     format_enabled: bool,
+    inspect_editability: bool,
 ) -> Result<RowsProjection, ObjectError> {
     let mut column_count = 0;
     let mut row_count = unsigned(root, "vgRows").unwrap_or(0);
@@ -379,8 +387,10 @@ fn read_rows(
     let mut merge_budget = MAX_MERGE_CHECKS;
     // Reuse the actual writer's predicates. A view can display a scoped merge
     // even when the existing writer intentionally refuses that entire profile.
-    let writable_formats = PlainFormats::read(root).ok();
-    let writable_merges = merges(root).ok();
+    let writable_formats = inspect_editability
+        .then(|| PlainFormats::read(root).ok())
+        .flatten();
+    let writable_merges = inspect_editability.then(|| merges(root).ok()).flatten();
     let cloneable_formats: Vec<_> = if format_enabled {
         children(root, SPREADSHEET, "format")
             .map(super::format_edit::cloneable_format)
@@ -489,6 +499,14 @@ fn read_areas(root: Node<'_, '_>) -> (Vec<Area>, usize) {
 }
 
 fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError> {
+    read_layout_inner(bytes, format_enabled, true)
+}
+
+fn read_layout_inner(
+    bytes: &[u8],
+    format_enabled: bool,
+    inspect_editability: bool,
+) -> Result<Layout, ObjectError> {
     let source = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
     let doc = spreadsheet_xml(source)?;
     let root = doc.root_element();
@@ -500,7 +518,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
         mut column_count,
         mut languages,
         rows,
-    } = read_rows(root, source, format_enabled)?;
+    } = read_rows(root, source, format_enabled, inspect_editability)?;
     column_count = column_count.max(column_sets.iter().map(|set| set.size).max().unwrap_or(0));
     let merges = children(root, SPREADSHEET, "merge")
         .map(layout_merge)

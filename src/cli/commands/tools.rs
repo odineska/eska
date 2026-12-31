@@ -419,6 +419,15 @@ const TOOLS: &[Tool] = &[
         discovery_from: Some("metadata.list"),
     },
     Tool {
+        name: spreadsheet::COMPARE,
+        description: "Compare two declared spreadsheet template IDs in one project. Read-only supported semantic projection: content, format, geometry, areas and merges. Overview first; page cells/rows/columnSets with both exact snapshots. Not a print comparison.",
+        effect: "read",
+        argv: &["metadata", "spreadsheet-compare", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: None,
+        discovery_from: Some("metadata.list"),
+    },
+    Tool {
         name: spreadsheet::PREVIEW,
         description: "Preview text, format, insertCells, defineStyles, configureGeometry, editRegions or defineDrawings; use exact requestSchemas in spreadsheet_read overview. No writes.",
         effect: "preview",

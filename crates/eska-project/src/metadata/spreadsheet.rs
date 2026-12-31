@@ -4,7 +4,7 @@ use eska_presentation::arguments::project::metadata::REQUEST_LIMIT_BYTES;
 use eska_project_core::project::{
     ProjectType,
     metadata_model::ObjectId,
-    metadata_workspace::{ProjectSession, SpreadsheetInspectionQuery},
+    metadata_workspace::{ProjectSession, SpreadsheetComparisonQuery, SpreadsheetInspectionQuery},
 };
 use std::path::Path;
 
@@ -66,6 +66,30 @@ pub(super) fn read(project: &ProjectSession, path: &Path) -> Result<Value, Value
             .collect::<Vec<_>>()
     );
     Ok(value)
+}
+
+pub(super) fn compare(project: &ProjectSession, path: &Path) -> Result<Value, Value> {
+    let mut args = input(
+        path,
+        &[
+            "schemaVersion",
+            "beforeObjectId",
+            "afterObjectId",
+            "beforeSnapshot",
+            "afterSnapshot",
+            "view",
+            "offset",
+            "limit",
+        ],
+    )?;
+    args.as_object_mut()
+        .ok_or_else(|| failure("invalid_request"))?
+        .remove("schemaVersion");
+    let query: SpreadsheetComparisonQuery =
+        serde_json::from_value(args).map_err(|_| failure("invalid_request"))?;
+    project
+        .spreadsheet_comparison(&query, is_external(project))
+        .map_err(crate::ide::authoring::object_failure)
 }
 
 pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Result<Value, Value> {

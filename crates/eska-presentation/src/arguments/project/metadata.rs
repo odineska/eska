@@ -110,6 +110,8 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     SpreadsheetRead(InputArgs),
     #[command(disable_help_flag = true)]
+    SpreadsheetCompare(InputArgs),
+    #[command(disable_help_flag = true)]
     SpreadsheetPreview(InputArgs),
     #[command(disable_help_flag = true)]
     SpreadsheetApply(InputArgs),

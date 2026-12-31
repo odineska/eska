@@ -54,6 +54,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | --- | --- | --- | --- |
 | Найти объекты | `metadata.list` | — | — |
 | Читать, изменять и заполнять [табличный макет](tools-preview-apply.md#табличные-макеты-печатных-форм) | `metadata.spreadsheet_read` | `metadata.spreadsheet_preview` | `metadata.spreadsheet_apply` |
+| [Сравнить два табличных макета](tools-preview-apply.md#сравнение-табличных-макетов) | `metadata.spreadsheet_compare` | — | — |
 | Создать пустой табличный макет | — | `metadata.spreadsheet_create_preview` | `metadata.spreadsheet_create_apply` |
 | Изменить [прямые права одной роли](tools-preview-apply.md#прямые-права-одной-роли) | `metadata.role_rights` | `metadata.role_rights_preview` | `metadata.role_rights_apply` |
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
@@ -495,7 +496,7 @@ eska metadata role-rights --object catalog:Items --role role:Operator --discover
 
 | Владелец и содержимое | Подкоманды |
 | --- | --- |
-| Табличный макет, семантические страницы и изменения | `spreadsheet-read`, `spreadsheet-preview`, `spreadsheet-apply`, `spreadsheet-create-preview`, `spreadsheet-create-apply` |
+| Табличный макет, семантические страницы и изменения | `spreadsheet-read`, `spreadsheet-compare`, `spreadsheet-preview`, `spreadsheet-apply`, `spreadsheet-create-preview`, `spreadsheet-create-apply` |
 | Общий макет, ячейки | `common-spreadsheet-cells`, `common-spreadsheet-cell`, `common-spreadsheet-cell-preview`, `common-spreadsheet-cell-apply` |
 | Общий макет, табличный XML | `common-spreadsheet-template`, `common-spreadsheet-template-preview`, `common-spreadsheet-template-apply`, `common-spreadsheet-template-create-preview`, `common-spreadsheet-template-create-apply` |
 | Общий макет, текст | `common-text-template`, `common-text-template-create-preview`, `common-text-template-create-apply`, `common-text-template-preview`, `common-text-template-apply` |

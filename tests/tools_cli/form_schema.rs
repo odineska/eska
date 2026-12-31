@@ -58,8 +58,18 @@ fn only_form_schema_advertises_nodes_and_owner_type_projections() {
     let list = |lang| invoke(without_backend(lang).arg("list"), None, true);
     let en = list("en");
     assert_eq!(en, list("ru"));
-    // Two additional structured creation tools; keep the full catalogue bounded.
-    assert!(serde_json::to_vec(&en).unwrap().len() < 104 * 1024);
+    // Preserve the existing catalogue budget and independently bound the new
+    // comparison descriptor; adding one tool must not inflate legacy schemas.
+    let mut legacy_catalog = en.clone();
+    let legacy_tools = legacy_catalog["result"]["tools"].as_array_mut().unwrap();
+    let comparison = legacy_tools
+        .iter()
+        .position(|tool| tool["name"] == "metadata.spreadsheet_compare")
+        .unwrap();
+    let comparison = legacy_tools.remove(comparison);
+    assert!(serde_json::to_vec(&legacy_catalog).unwrap().len() < 104 * 1024);
+    assert!(serde_json::to_vec(&comparison).unwrap().len() < 3 * 1024);
+    assert!(serde_json::to_vec(&en).unwrap().len() < 107 * 1024);
     let tools = en["result"]["tools"].as_array().unwrap();
     let form = tools.iter().find(|tool| tool["name"] == TOOL).unwrap();
     for tool in tools {

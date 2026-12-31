@@ -1,6 +1,7 @@
 //! Spreadsheet tools expose bounded semantic queries and the same reviewed writes as Explorer.
 use serde_json::{Value, json};
 
+pub(super) const COMPARE: &str = "metadata.spreadsheet_compare";
 pub(super) const READ: &str = "metadata.spreadsheet_read";
 pub(super) const PREVIEW: &str = "metadata.spreadsheet_preview";
 pub(super) const APPLY: &str = "metadata.spreadsheet_apply";
@@ -8,7 +9,10 @@ pub(super) const CREATE_PREVIEW: &str = "metadata.spreadsheet_create_preview";
 pub(super) const CREATE_APPLY: &str = "metadata.spreadsheet_create_apply";
 
 pub(super) fn handles(name: &str) -> bool {
-    matches!(name, READ | PREVIEW | APPLY | CREATE_PREVIEW | CREATE_APPLY)
+    matches!(
+        name,
+        READ | COMPARE | PREVIEW | APPLY | CREATE_PREVIEW | CREATE_APPLY
+    )
 }
 
 use eska_presentation::arguments::project::metadata::{
@@ -19,6 +23,10 @@ fn snapshot() -> Value {
 }
 
 pub(super) fn describe(name: &str, descriptor: &mut Value) {
+    if name == COMPARE {
+        describe_comparison(descriptor);
+        return;
+    }
     if matches!(name, CREATE_PREVIEW | CREATE_APPLY) {
         describe_creation(name, descriptor);
         return;
@@ -87,6 +95,161 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
         "success":{"writeOutcome":if apply {"applied"} else {"notWritten"},"nextAction":if apply {"refreshState"} else if name==PREVIEW {"reviewPreview"} else {"reviewState"}},
         "errors":errors,
         "fallback":{"writeOutcome":if apply {"unknown"} else {"notWritten"},"nextAction":if apply {"inspectState"} else {"stop"}}});
+}
+
+fn describe_comparison(descriptor: &mut Value) {
+    descriptor["inputSchema"]["properties"]["request"] = json!({"type":"object","additionalProperties":false,"required":["schemaVersion","beforeObjectId","afterObjectId","view"],"properties":{"schemaVersion":{"const":1},"beforeObjectId":{"type":"string"},"afterObjectId":{"type":"string"},"beforeSnapshot":snapshot(),"afterSnapshot":snapshot(),"view":{"enum":["overview","cells","rows","columnSets"]},"offset":{"type":"integer","minimum":0,"maximum":200_000},"limit":{"type":"integer","minimum":1,"maximum":100}}});
+    descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],"properties":{"schema_version":{"const":1},"result":{"type":"object","required":["beforeObjectId","afterObjectId","beforeSnapshot","afterSnapshot","view","projectionOnly","uncompared","sourceChanged","cellChanges","rowChanges","columnSetChanges"],"properties":{"beforeObjectId":{"type":"string"},"afterObjectId":{"type":"string"},"beforeSnapshot":snapshot(),"afterSnapshot":snapshot(),"view":{"enum":["overview","cells","rows","columnSets"]},"projectionOnly":{"const":true},"uncompared":{"type":"array","items":{"type":"string"}},"sourceChanged":{"type":"boolean"},"cellChanges":{"type":"integer"},"rowChanges":{"type":"integer"},"columnSetChanges":{"type":"integer"},"items":{"type":"array"},"offset":{"type":"integer"},"total":{"type":"integer"},"nextOffset":{"type":["integer","null"]}}}}});
+    descriptor["inputSchema"]["properties"]["request"]["dependentRequired"] =
+        json!({"beforeSnapshot":["afterSnapshot"],"afterSnapshot":["beforeSnapshot"]});
+    descriptor["inputSchema"]["properties"]["request"]["allOf"] = json!([
+      {"if":{"properties":{"view":{"const":"overview"}}},"then":{"not":{"anyOf":[{"required":["offset"]},{"required":["limit"]}]}}},
+      {"if":{"required":["offset"],"properties":{"offset":{"minimum":1}}},"then":{"required":["beforeSnapshot","afterSnapshot"]}}
+    ]);
+    descriptor["errorSchema"] = super::workflow::error_schema();
+}
+fn valid_comparison(request: &Value, result: &Value) -> bool {
+    if result["projectionOnly"] != true
+        || result["uncompared"]
+            != json!([
+                "drawings",
+                "pictureResources",
+                "effectiveCellFormatting",
+                "unprojectedXml"
+            ])
+        || result["view"] != request["view"]
+        || ["beforeObjectId", "afterObjectId"]
+            .into_iter()
+            .any(|key| result[key] != request[key])
+        || ["beforeSnapshot", "afterSnapshot"]
+            .into_iter()
+            .any(|key| !digest(&result[key]) || request.get(key).is_some_and(|v| v != &result[key]))
+        || ![
+            "cellChanges",
+            "rowChanges",
+            "columnSetChanges",
+            "remappedColumnSets",
+        ]
+        .into_iter()
+        .all(|key| result[key].is_u64())
+        || ![
+            "sourceChanged",
+            "dimensionsChanged",
+            "documentSettingsChanged",
+            "defaultFormatChanged",
+            "areasChanged",
+            "mergesChanged",
+        ]
+        .into_iter()
+        .all(|key| result[key].is_boolean())
+    {
+        return false;
+    }
+    if result["sourceChanged"] == false
+        && ([
+            "cellChanges",
+            "rowChanges",
+            "columnSetChanges",
+            "remappedColumnSets",
+        ]
+        .into_iter()
+        .any(|key| result[key] != 0)
+            || [
+                "dimensionsChanged",
+                "documentSettingsChanged",
+                "defaultFormatChanged",
+                "areasChanged",
+                "mergesChanged",
+            ]
+            .into_iter()
+            .any(|key| result[key] != false))
+    {
+        return false;
+    }
+    let key = match request["view"].as_str() {
+        Some("overview") => return result.get("items").is_none(),
+        Some("cells") => "cellChanges",
+        Some("rows") => "rowChanges",
+        Some("columnSets") => "columnSetChanges",
+        _ => return false,
+    };
+    result["total"] == result[key]
+        && valid_page(request, result)
+        && valid_comparison_items(key, &result["items"])
+}
+fn valid_comparison_items(key: &str, items: &Value) -> bool {
+    fn index(value: &Value, limit: u64) -> Option<u64> {
+        value.as_u64().filter(|&v| v < limit)
+    }
+    fn kind(value: &Value) -> bool {
+        matches!(value.as_str(), Some("added" | "removed" | "changed"))
+    }
+    fn flags(item: &Value, keys: &[&str]) -> bool {
+        keys.iter().all(|key| item[*key].is_boolean())
+    }
+    let Some(items) = items.as_array() else {
+        return false;
+    };
+    let mut previous = None;
+    let mut scopes = std::collections::BTreeSet::new();
+    for item in items {
+        match key {
+            "cellChanges" | "rowChanges" => {
+                let Some(row) = index(&item["row"], 100_000) else {
+                    return false;
+                };
+                let column = if key == "cellChanges" {
+                    if !kind(&item["kind"]) || !flags(item, &["contentChanged", "formatChanged"]) {
+                        return false;
+                    }
+                    let Some(column) = index(&item["column"], 4096) else {
+                        return false;
+                    };
+                    column
+                } else {
+                    if !flags(item, &["formatChanged", "columnSetChanged"]) {
+                        return false;
+                    }
+                    0
+                };
+                let coordinate = (row, column);
+                if previous.is_some_and(|p| p >= coordinate) {
+                    return false;
+                }
+                previous = Some(coordinate);
+            }
+            "columnSetChanges" => {
+                let Some(id) = item.get("id") else {
+                    return false;
+                };
+                if !(id.is_null()
+                    || id.as_str().is_some_and(|v| {
+                        v.len() == 36 && v.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                    }))
+                    || !scopes.insert(id.as_str())
+                    || !kind(&item["kind"])
+                    || !flags(item, &["sizeChanged", "defaultFormatChanged"])
+                {
+                    return false;
+                }
+                let Some(columns) = item["columns"].as_array() else {
+                    return false;
+                };
+                let mut prev = None;
+                for column in columns {
+                    let Some(column) = index(column, 4096) else {
+                        return false;
+                    };
+                    if prev.is_some_and(|p| p >= column) {
+                        return false;
+                    }
+                    prev = Some(column);
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn valid_reference_page(request: &Value, result: &Value) -> bool {
@@ -177,6 +340,9 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
     }
     let request = &input["request"];
     let result = &response["result"];
+    if name == COMPARE {
+        return valid_comparison(request, result);
+    }
     if result["objectId"] != request["objectId"]
         || !digest(&result["snapshot"])
         || request
@@ -509,5 +675,26 @@ mod tests {
         let mut invalid = unchanged;
         invalid["resultSnapshot"] = json!("after");
         assert!(!valid_edit_receipt(&invalid));
+    }
+    #[test]
+    fn comparison_pages_reject_malformed_coordinates_and_reference_ids() {
+        let cell = json!({"row":2,"column":3,"kind":"changed","contentChanged":true,"formatChanged":false});
+        assert!(valid_comparison_items("cellChanges", &json!([cell])));
+        assert!(!valid_comparison_items("cellChanges", &json!([cell, cell])));
+        let mut invalid = cell;
+        invalid["column"] = json!(4096);
+        assert!(!valid_comparison_items("cellChanges", &json!([invalid])));
+        assert!(!valid_comparison_items(
+            "rowChanges",
+            &json!([{"row":100_000,"formatChanged":true,"columnSetChanged":false}])
+        ));
+        assert!(!valid_comparison_items(
+            "columnSetChanges",
+            &json!([{"kind":"changed","sizeChanged":false,"defaultFormatChanged":true,"columns":[]}])
+        ));
+        assert!(!valid_comparison_items(
+            "columnSetChanges",
+            &json!([{"id":null,"kind":"changed","sizeChanged":false,"defaultFormatChanged":true,"columns":[5,5]}])
+        ));
     }
 }

@@ -758,3 +758,83 @@ fn spreadsheet_diagnostics_tools_report_exact_cells_without_writing() {
         false,
     );
 }
+
+#[test]
+fn spreadsheet_compare_is_discoverable_and_paged_against_both_snapshots() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let config = root.join("src/Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            "<CommonTemplate>AIPrintAlt</CommonTemplate></ChildObjects>",
+        ),
+    )
+    .unwrap();
+    let descriptor = root.join("src/CommonTemplates/AIPrintAlt.xml");
+    fs::write(
+        &descriptor,
+        fs::read_to_string(root.join("src/CommonTemplates/AIPrint.xml"))
+            .unwrap()
+            .replace("AIPrint", "AIPrintAlt")
+            .replace(
+                "22222222-2222-4222-8222-222222222222",
+                "33333333-3333-4333-8333-333333333333",
+            ),
+    )
+    .unwrap();
+    let body = root.join("src/CommonTemplates/AIPrintAlt/Ext/Template.xml");
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    fs::write(
+        &body,
+        BODY.replace("Товар", "Материал")
+            .replace("Количество", "Объем"),
+    )
+    .unwrap();
+    let before = property_sample::files(root);
+    let list = call(root, &["list"], None, true);
+    let description = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "metadata.spreadsheet_compare")
+        .unwrap();
+    assert_eq!(description["effect"], "read");
+    assert_eq!(description["requiresAllowWrite"], false);
+    let mut request = json!({"schemaVersion":1,"beforeObjectId":ID,"afterObjectId":"common-template:AIPrintAlt","view":"overview"});
+    let invoke = |request: &Value, success| {
+        call(
+            root,
+            &["call", "metadata.spreadsheet_compare"],
+            Some(&json!({"request":request})),
+            success,
+        )
+    };
+    let overview = invoke(&request, true);
+    let result = &overview["result"];
+    assert_eq!(result["cellChanges"], 2);
+    assert_eq!(result["rowChanges"], 0);
+    assert_eq!(result["projectionOnly"], true);
+    request["view"] = json!("cells");
+    request["beforeSnapshot"] = result["beforeSnapshot"].clone();
+    request["afterSnapshot"] = result["afterSnapshot"].clone();
+    request["limit"] = json!(1);
+    let first = invoke(&request, true);
+    assert_eq!(first["result"]["items"][0]["column"], 0);
+    assert_eq!(first["result"]["items"][0]["contentChanged"], true);
+    assert_eq!(first["result"]["items"][0]["formatChanged"], false);
+    request["offset"] = first["result"]["nextOffset"].clone();
+    let next = invoke(&request, true);
+    assert_eq!(next["result"]["items"][0]["column"], 1);
+    assert!(next["result"]["nextOffset"].is_null());
+    request["offset"] = json!(3);
+    let past_end = invoke(&request, true);
+    assert_eq!(past_end["result"]["items"], json!([]));
+    let mut missing = request.clone();
+    missing.as_object_mut().unwrap().remove("afterSnapshot");
+    invoke(&missing, false);
+    assert_eq!(property_sample::files(root), before);
+    fs::write(&body, BODY).unwrap();
+    invoke(&request, false);
+}

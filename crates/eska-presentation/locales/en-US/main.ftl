@@ -1592,6 +1592,7 @@ metadata-common-binary-template-create-apply-about = Apply the reviewed creation
 metadata-template-binary-file-help = Local binary payload file (up to 4 MiB)
 
 metadata-spreadsheet-read-about = Read semantic spreadsheet layout pages
+metadata-spreadsheet-compare-about = Compare supported properties of two spreadsheet templates
 metadata-spreadsheet-preview-about = Preview one spreadsheet cell edit
 metadata-spreadsheet-apply-about = Apply a reviewed spreadsheet cell edit
 metadata-common-spreadsheet-cells-about = List editable plain text cells in a common spreadsheet

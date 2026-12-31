@@ -11,7 +11,9 @@ pub(crate) mod errors;
 mod events;
 mod formatting;
 mod forms;
+mod spreadsheet_compare;
 pub(crate) use forms::{form_snapshot, form_snapshot_context};
+pub(crate) use spreadsheet_compare::spreadsheet_compare;
 mod framing;
 mod metadata;
 pub(crate) use metadata::{

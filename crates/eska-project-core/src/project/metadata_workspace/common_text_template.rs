@@ -14,12 +14,15 @@ mod spreadsheet_cell;
 pub use spreadsheet_cell::{
     DrawingBookRequest, GeometryRequest, InsertedCellAddress, InspectionRange, InspectionView,
     NewCellContent, NewSpreadsheetCell, RegionsRequest, SpreadsheetCellAddress,
-    SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage, SpreadsheetCellState,
+    SpreadsheetCellChange, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
+    SpreadsheetCellState, SpreadsheetChangeKind, SpreadsheetColumnSetChange, SpreadsheetComparison,
+    SpreadsheetComparisonPage, SpreadsheetComparisonQuery, SpreadsheetComparisonView,
     SpreadsheetDrawingEdit, SpreadsheetFormatEdit, SpreadsheetFormatPatch, SpreadsheetGeometryEdit,
     SpreadsheetInsertEdit, SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout,
-    SpreadsheetPictures, SpreadsheetRegionsEdit, SpreadsheetStyleBookEdit, StyleBookRequest,
-    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_full_schema,
-    spreadsheet_read_schema, spreadsheet_static_schema,
+    SpreadsheetPictures, SpreadsheetRegionsEdit, SpreadsheetRowChange, SpreadsheetStyleBookEdit,
+    StyleBookRequest, compare_spreadsheets, spreadsheet_authoring_schema, spreadsheet_edit_schema,
+    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
+    visual_compare_spreadsheets,
 };
 
 use std::{
