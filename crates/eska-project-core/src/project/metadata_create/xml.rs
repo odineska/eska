@@ -204,7 +204,7 @@ fn render_defaults(
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
         && (native_independent_reference_defaults_220(node, request, types)
-            || native_recorder_scalar_dimension_defaults_220(node, request));
+            || native_scalar_dimension_defaults_220(node, request));
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
         || native_recorder_mixed_resource
@@ -335,12 +335,9 @@ fn native_recorder_string_dimension_profile(node: Node<'_, '_>) -> bool {
     })
 }
 
-// The verified own 2.20 recorder scalar keys use an undefined fill value
+// The verified own 2.20 scalar keys use an undefined fill value
 // even though existing rows observe a typed default.
-fn native_recorder_scalar_dimension_defaults_220(
-    node: Node<'_, '_>,
-    request: &CreateRequest,
-) -> bool {
+fn native_scalar_dimension_defaults_220(node: Node<'_, '_>, request: &CreateRequest) -> bool {
     if request.kind != CreationKind::Dimension {
         return false;
     }
@@ -351,22 +348,29 @@ fn native_recorder_scalar_dimension_defaults_220(
                 (
                     Some("RecorderSubordinate"),
                     Some("Nonperiodical" | "RecorderPosition" | "Day" | "Month"),
-                    Some("false"),
-                ),
+                    Some("false")
+                ) | (Some("Independent"), Some("Second"), Some("false")),
                 [CreateType::Date {
-                    fractions: DateFractions::Date,
-                },],
+                    fractions: DateFractions::Date
+                }],
             ) | (
                 (Some("RecorderSubordinate"), Some("Second"), Some("false")),
                 [CreateType::Date {
-                    fractions: DateFractions::DateTime,
-                },],
+                    fractions: DateFractions::DateTime
+                }],
             ) | (
-                (
-                    Some("RecorderSubordinate"),
-                    Some("Nonperiodical" | "RecorderPosition" | "Month" | "Second"),
-                    Some("false"),
-                ),
+                (Some("Independent"), Some("Second"), Some("false" | "true")),
+                [CreateType::Date {
+                    fractions: DateFractions::DateTime
+                } | CreateType::Uuid {}],
+            ) | (
+                (Some("Independent"), Some("Day"), Some("true"))
+                    | (Some("Independent"), Some("Quarter"), Some("false"))
+                    | (
+                        Some("RecorderSubordinate"),
+                        Some("Nonperiodical" | "RecorderPosition" | "Month" | "Second"),
+                        Some("false")
+                    ),
                 [CreateType::Boolean {}],
             ) | (
                 (

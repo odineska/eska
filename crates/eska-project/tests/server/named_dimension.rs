@@ -1085,7 +1085,11 @@ fn check_periodic_enum_resources(
                 .unwrap()
                 .len(),
             if kind == "dimension" {
-                usize::from(write_mode == "RecorderSubordinate")
+                if write_mode == "Independent" && period == "Second" {
+                    2
+                } else {
+                    usize::from(write_mode == "RecorderSubordinate")
+                }
             } else if write_mode == "RecorderSubordinate" {
                 4
             } else {

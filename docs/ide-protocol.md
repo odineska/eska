@@ -3974,6 +3974,13 @@ RecorderPosition (7), Second (1) при выключенных всех флаг
 кортеж в обычном preview/apply. API 1.141 совместим с этим
 контрактом; новые поля не вводятся.
 
+В [скалярных измерениях Independent XML 2.20](metadata-coverage.md#скалярные-измерения-периодических-независимых-регистров-xml-220)
+с выключенными итогами Second предлагает DateTime/UUID при обоих
+значениях MainFilterOnPeriod и Date только без отбора; Day с отбором
+и Quarter без отбора предлагают Boolean. API до 1.133 скрывает UUID
+и отклоняет предпросмотр/применение такого плана; новые поля протокола
+не требуются. Ссылочные возможности прежних профилей сохраняются.
+
 В [скалярных измерениях RecorderSubordinate XML 2.20](metadata-coverage.md#скалярные-измерения-регистров-с-регистратором-xml-220)
 primitiveTypes и dateFractions содержат только проверенную Дату
 для Nonperiodical, RecorderPosition, Day, Month либо DateTime для

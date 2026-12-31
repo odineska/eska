@@ -9115,8 +9115,13 @@ fn check_scalar_dimension_plan(
                 ))
         );
     } else {
+        let expected = if value["kind"] == "uuid" {
+            "v8:UUID"
+        } else {
+            "xs:boolean"
+        };
         assert!(
-            fragment.contains("<v8:Type>xs:boolean</v8:Type>")
+            fragment.contains(&format!("<v8:Type>{expected}</v8:Type>"))
                 && !fragment.contains("DateQualifiers")
         );
     }
@@ -9800,6 +9805,121 @@ fn reject_calendar_dimension_plans(
 }
 
 #[test]
+fn xml_220_independent_periodic_scalar_dimensions_exact_profiles() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let date = json!({"kind":"date","fractions":"date"});
+    let datetime = json!({"kind":"date","fractions":"dateTime"});
+    let boolean = json!({"kind":"boolean"});
+    let uuid = json!({"kind":"uuid"});
+    let preview = [
+        "add",
+        "--input",
+        "-",
+        "--dry-run",
+        "--no-input",
+        "--format",
+        "json",
+    ];
+    for (period, main) in [
+        ("Day", false),
+        ("Day", true),
+        ("Second", false),
+        ("Second", true),
+        ("Month", true),
+        ("Quarter", false),
+        ("Quarter", true),
+        ("Year", true),
+    ] {
+        let before = periodic_attribute_xml(&original, "Independent", period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        let caps = &schema["result"]["capabilities"];
+        let defaults = caps["primitiveTypes"].as_array().unwrap();
+        let dates = caps["dateFractions"].as_array();
+        let allowed_bool = (period == "Day" && main) || (period == "Quarter" && !main);
+        assert_eq!(
+            defaults.iter().any(|c| c["default"] == boolean),
+            allowed_bool
+        );
+        assert_eq!(
+            defaults.iter().any(|c| c["default"] == uuid),
+            period == "Second"
+        );
+        if period == "Second" {
+            assert_eq!(
+                dates
+                    .unwrap()
+                    .iter()
+                    .map(|d| d["value"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                if main {
+                    vec!["dateTime"]
+                } else {
+                    vec!["date", "dateTime"]
+                }
+            );
+        }
+        let mut req = json!({"schemaVersion":1,"request":{"owner":"information-register:Codes","snapshot":schema["result"]["snapshot"],"kind":"dimension","name":"ScalarKey","types":[]}});
+        for (allowed, value, fraction) in [
+            (period == "Second" && !main, &date, "Date"),
+            (period == "Second", &datetime, "DateTime"),
+            (period == "Second", &uuid, ""),
+            (allowed_bool, &boolean, ""),
+        ] {
+            if allowed {
+                check_scalar_dimension_plan(&root, &owner, &before, &mut req, value, fraction);
+            } else {
+                req["request"]["types"] = json!([value]);
+                json_output(&root, "en", &preview, Some(&req), false);
+            }
+        }
+        for invalid in [
+            json!([{"kind":"date","fractions":"time"}]),
+            json!([uuid, boolean]),
+            json!([{"kind":"valueStorage"}]),
+            json!([{"kind":"string","length":5,"fixed":false}]),
+        ] {
+            req["request"]["types"] = invalid;
+            json_output(&root, "en", &preview, Some(&req), false);
+        }
+        let value = if period == "Second" { &uuid } else { &boolean };
+        reject_independent_scalar_dimension_owners(
+            &root, &owner, &before, &mut req, &preview, value,
+        );
+    }
+}
+
+fn reject_independent_scalar_dimension_owners(
+    root: &TestDir,
+    owner: &std::path::Path,
+    before: &str,
+    req: &mut Value,
+    preview: &[&str],
+    value: &Value,
+) {
+    for changed in [
+        before.replace(
+            "EnableTotalsSliceFirst>false",
+            "EnableTotalsSliceFirst>true",
+        ),
+        before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+        before.replace(
+            "</InformationRegister>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+        ),
+    ] {
+        fs::write(owner, &changed).unwrap();
+        let schema = json_output(root, "en", DIMENSION_SCHEMA_ARGS, None, true);
+        req["request"]["snapshot"] = schema["result"]["snapshot"].clone();
+        req["request"]["types"] = json!([value]);
+        json_output(root, "en", preview, Some(req), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), changed);
+    }
+}
+
+#[test]
 fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snapshots() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
@@ -9824,14 +9944,11 @@ fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snap
             let schema = json_output(&root, "en", DIMENSION_SCHEMA_ARGS, None, true);
             assert_eq!(schema["result"]["writable"], true);
             let refs = schema["result"]["references"].as_array().unwrap();
-            assert_eq!(
-                refs.len(),
-                if matches!(period, "Day" | "Second") || (period == "Quarter" && main == "true") {
-                    2
-                } else {
-                    1
-                }
-            );
+            let document_allowed =
+                matches!(period, "Day" | "Second") || (period == "Quarter" && main == "true");
+            let boolean_allowed =
+                (period == "Day" && main == "true") || (period == "Quarter" && main == "false");
+            assert_eq!(refs.len(), 1 + usize::from(document_allowed));
             assert!(
                 refs.iter()
                     .any(|reference| reference["object"] == "catalog:Goods")
@@ -9841,7 +9958,11 @@ fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snap
                     .as_array()
                     .unwrap()
                     .len(),
-                0
+                if period == "Second" {
+                    2
+                } else {
+                    usize::from(boolean_allowed)
+                }
             );
             let plan = json_output(&root, "en", &args, None, true);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -9863,9 +9984,8 @@ fn direct_independent_periodic_catalog_dimensions_require_exact_profile_and_snap
             ] {
                 let mut invalid = direct_resource_args(&types);
                 invalid[1] = "dimension";
-                let allowed = (matches!(period, "Day" | "Second")
-                    || (period == "Quarter" && main == "true"))
-                    && invalid.contains(&"document:Sale");
+                let allowed = document_allowed && invalid.contains(&"document:Sale")
+                    || boolean_allowed && invalid.contains(&"boolean");
                 json_output(&root, "en", &invalid, None, allowed);
             }
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);

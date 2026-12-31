@@ -198,7 +198,11 @@ impl DefinedTypeProfile {
                 true,
             )
             | Self::DirectRecorderMonthDimension220 => &[DateFractions::Date],
-            Self::DirectRecorderSecondDimension220 => &[DateFractions::DateTime],
+            Self::DirectRecorderSecondDimension220
+            | Self::SecondIndependentDimension220(true, true, true) => &[DateFractions::DateTime],
+            Self::SecondIndependentDimension220(false, true, true) => {
+                &[DateFractions::Date, DateFractions::DateTime]
+            }
             Self::IndependentRegisterDirectField222(_)
             | Self::RegisterDirect222(
                 DirectRegisterTypes222::ScalarDimension { .. }
@@ -356,6 +360,10 @@ impl DefinedTypeProfile {
                             )
                             | Self::DirectRecorderMonthDimension220
                             | Self::DirectRecorderSecondDimension220
+                            | Self::DayIndependentReferenceDimension220(true)
+                            | Self::CalendarIndependentReferenceDimension220(
+                                CalendarDimension220::Quarter(false)
+                            )
                     )
             }
             CreateType::Number { .. } => full || resource,
@@ -381,7 +389,11 @@ impl DefinedTypeProfile {
 
     fn configure_register_reference_choices(self, capabilities: &mut CreationCapabilities) {
         capabilities.reference_number_combination = self.reference_number_combination();
-        if matches!(self, Self::IndependentRegisterDirectField222(_)) {
+        if matches!(
+            self,
+            Self::IndependentRegisterDirectField222(_)
+                | Self::SecondIndependentDimension220(_, true, true)
+        ) {
             self.configure_special_primitives(capabilities);
         }
         if matches!(
@@ -822,6 +834,7 @@ impl DefinedTypeProfile {
                         CreationKind::Dimension | CreationKind::Attribute
                     )
                     | Self::IndependentRegisterResource222(true)
+                    | Self::SecondIndependentDimension220(_, true, true)
             ),
             CreateType::ValueStorage {} => matches!(
                 self,
