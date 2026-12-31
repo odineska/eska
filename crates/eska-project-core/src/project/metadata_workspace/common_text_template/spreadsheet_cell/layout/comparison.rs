@@ -1,5 +1,8 @@
 //! Read-only comparison of sparse spreadsheet projections. The numbers stored in
 //! native format/font/line catalogs are local references, not cross-version IDs.
+mod drawing;
+pub use drawing::SpreadsheetDrawingChange;
+
 use super::{
     ColumnSet, Layout, LayoutCell, ObjectError, Row, Serialize, TemplateText, read_layout_inner,
 };
@@ -56,7 +59,7 @@ pub struct SpreadsheetComparison {
     /// This comparison is limited to declared cell content, supported formatting,
     /// row/column settings, areas and merges; it does not evaluate printing.
     pub projection_only: bool,
-    pub uncompared: [&'static str; 4],
+    pub uncompared: Vec<&'static str>,
     /// Exact bytes may differ even when the supported projection is identical.
     pub source_changed: bool,
     pub dimensions_changed: bool,
@@ -69,6 +72,9 @@ pub struct SpreadsheetComparison {
     pub cells: Vec<SpreadsheetCellChange>,
     pub rows: Vec<SpreadsheetRowChange>,
     pub column_sets: Vec<SpreadsheetColumnSetChange>,
+    pub drawings: Vec<SpreadsheetDrawingChange>,
+    pub remapped_drawings: usize,
+    pub picture_resources_changed: bool,
 }
 
 const fn invalid_reference() -> ObjectError {
@@ -484,7 +490,7 @@ fn read_pair(
         bytes
             .map(|bytes| {
                 TemplateText::spreadsheet_bytes(bytes)?;
-                read_layout_inner(bytes, false, false)
+                read_layout_inner(bytes, false, false, true)
             })
             .transpose()
     }
@@ -514,14 +520,18 @@ fn compare_projections(
         }
         _ => a.is_some() != b.is_some(),
     };
+    let drawings = drawing::compare(a, b, ids, &aliases)?;
+    let mut uncompared = Vec::with_capacity(4);
+    if !drawings.drawings_complete {
+        uncompared.push("drawings");
+    }
+    if !drawings.picture_resources_complete {
+        uncompared.push("pictureResources");
+    }
+    uncompared.extend(["effectiveCellFormatting", "unprojectedXml"]);
     Ok(SpreadsheetComparison {
         projection_only: true,
-        uncompared: [
-            "drawings",
-            "pictureResources",
-            "effectiveCellFormatting",
-            "unprojectedXml",
-        ],
+        uncompared,
         source_changed,
         dimensions_changed,
         document_settings_changed,
@@ -533,6 +543,9 @@ fn compare_projections(
         cells: compare_cells(a, b, ids)?,
         rows: compare_rows(a, b, ids, &aliases)?,
         column_sets: compare_columns(a, b, ids, &aliases)?,
+        drawings: drawings.changes,
+        remapped_drawings: drawings.remapped,
+        picture_resources_changed: drawings.picture_resources_changed,
     })
 }
 
@@ -543,6 +556,7 @@ pub enum SpreadsheetComparisonPage {
     Cells,
     Rows,
     ColumnSets,
+    Drawings,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -579,7 +593,7 @@ fn page<T: Serialize>(items: &[T], offset: usize, limit: usize) -> Value {
 }
 impl SpreadsheetComparison {
     fn summary(&self) -> Value {
-        json!({"projectionOnly":self.projection_only,"uncompared":self.uncompared,"sourceChanged":self.source_changed,"dimensionsChanged":self.dimensions_changed,"documentSettingsChanged":self.document_settings_changed,"defaultFormatChanged":self.default_format_changed,"areasChanged":self.areas_changed,"mergesChanged":self.merges_changed,"remappedColumnSets":self.remapped_column_sets,"cellChanges":self.cells.len(),"rowChanges":self.rows.len(),"columnSetChanges":self.column_sets.len()})
+        json!({"projectionOnly":self.projection_only,"uncompared":self.uncompared,"sourceChanged":self.source_changed,"dimensionsChanged":self.dimensions_changed,"documentSettingsChanged":self.document_settings_changed,"defaultFormatChanged":self.default_format_changed,"areasChanged":self.areas_changed,"mergesChanged":self.merges_changed,"remappedColumnSets":self.remapped_column_sets,"cellChanges":self.cells.len(),"rowChanges":self.rows.len(),"columnSetChanges":self.column_sets.len(),"drawingChanges":self.drawings.len(),"remappedDrawings":self.remapped_drawings,"pictureResourcesChanged":self.picture_resources_changed})
     }
 }
 impl ProjectSession {
@@ -641,6 +655,7 @@ impl ProjectSession {
             SpreadsheetComparisonPage::ColumnSets => {
                 Some(page(&comparison.column_sets, offset, limit))
             }
+            SpreadsheetComparisonPage::Drawings => Some(page(&comparison.drawings, offset, limit)),
         };
         if let Some(page) = page
             && let Some(fields) = page.as_object()
@@ -752,6 +767,100 @@ mod tests {
         let diff = compare(&before, &changed);
         assert_eq!(diff.remapped_column_sets, 0);
         assert!(!diff.rows.is_empty() && !diff.column_sets.is_empty());
+    }
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII=";
+    fn drawing_xml(resource: &str) -> String {
+        XML.replace("</document>", &format!(r"<drawing><drawingType>Picture</drawingType><id>9</id><formatIndex>1</formatIndex><beginRow>2</beginRow><beginRowOffset>0</beginRowOffset><endRow>3</endRow><endRowOffset>0</endRowOffset><beginColumn>1</beginColumn><beginColumnOffset>0</beginColumnOffset><endColumn>4</endColumn><endColumnOffset>0</endColumnOffset><autoSize>false</autoSize><pictureSize>Proportionally</pictureSize><zOrder>1</zOrder><pictureIndex>1</pictureIndex></drawing><namedItem><name>Печать</name><drawingID>9</drawingID></namedItem><picture><index>0</index>{resource}</picture></document>"))
+    }
+    #[test]
+    fn drawings_match_regenerated_ids_and_png_content_not_local_indices() {
+        let a = drawing_xml(&format!("<picture t=\"false\">{PNG}</picture>"));
+        let b = a
+            .replace("<id>9</id>", "<id>1</id>")
+            .replace("<drawingID>9</drawingID>", "<drawingID>1</drawingID>")
+            .replace(
+                "<pictureIndex>1</pictureIndex>",
+                "<pictureIndex>3</pictureIndex>",
+            )
+            .replace("<picture><index>0</index>", "<picture><index>2</index>")
+            .replace(PNG, &format!("{}\n{}", &PNG[..32], &PNG[32..]));
+        let diff = compare(&a, &b);
+        assert!(
+            diff.drawings.is_empty()
+                && !diff.picture_resources_changed
+                && diff.remapped_drawings == 1
+        );
+        assert_eq!(
+            diff.uncompared,
+            ["effectiveCellFormatting", "unprojectedXml"]
+        );
+        let c = b
+            .replace("<endRow>3</endRow>", "<endRow>4</endRow>")
+            .replace(
+                "<pictureSize>Proportionally</pictureSize>",
+                "<pictureSize>Stretch</pictureSize>",
+            );
+        let diff = compare(&a, &c);
+        assert_eq!(diff.drawings.len(), 1);
+        let d = &diff.drawings[0];
+        assert_eq!((d.before_id, d.after_id), (Some(9), Some(1)));
+        assert!(
+            d.geometry_changed
+                && d.format_changed
+                && !d.content_changed
+                && !d.order_changed
+                && !d.resource_changed
+        );
+        let empty = drawing_xml("<picture/>");
+        let diff = compare(&a, &empty);
+        assert!(diff.drawings[0].resource_changed && diff.picture_resources_changed);
+    }
+    #[test]
+    fn regenerated_overlapping_drawing_ids_do_not_override_exact_semantics() {
+        let base = drawing_xml("<picture/>");
+        let first = &base[base.find("<drawing>").unwrap()..base.find("</drawing>").unwrap() + 10];
+        let second = first
+            .replace("<id>9</id>", "<id>10</id>")
+            .replace("<zOrder>1</zOrder>", "<zOrder>2</zOrder>")
+            .replace("<endColumn>4</endColumn>", "<endColumn>5</endColumn>");
+        let a = base.replace("</document>", &format!("{second}</document>"));
+        let b = a
+            .replace("<id>9</id>", "<id>11</id>")
+            .replace("<id>10</id>", "<id>9</id>")
+            .replace("<id>11</id>", "<id>10</id>")
+            .replace("<drawingID>9</drawingID>", "<drawingID>10</drawingID>");
+        let diff = compare(&a, &b);
+        assert!(diff.drawings.is_empty());
+        assert_eq!(diff.remapped_drawings, 2);
+        let added = compare(XML, &base);
+        assert_eq!(added.drawings[0].kind, SpreadsheetChangeKind::Added);
+        assert_eq!(added.drawings[0].before_id, None);
+        let removed = compare(&base, XML);
+        assert_eq!(removed.drawings[0].kind, SpreadsheetChangeKind::Removed);
+        assert_eq!(removed.drawings[0].after_id, None);
+    }
+    #[test]
+    fn unsupported_resources_and_malformed_drawing_records_are_not_claimed_compared() {
+        let source = drawing_xml("<picture ref=\"CommonPicture.Stamp\"/>");
+        let diff = compare(&source, &source);
+        assert!(
+            diff.uncompared.contains(&"pictureResources") && !diff.uncompared.contains(&"drawings")
+        );
+        let unknown = source.replace(
+            "<drawingType>Picture</drawingType>",
+            "<drawingType>Unknown</drawingType>",
+        );
+        assert!(compare(&unknown, &unknown).uncompared.contains(&"drawings"));
+        let malformed = source.replace("<beginRowOffset>0</beginRowOffset>", "");
+        let diff = compare(&malformed, &malformed);
+        assert!(diff.uncompared.contains(&"drawings"));
+        let duplicate = source.replace(
+            "</document>",
+            "<picture><index>0</index><picture/></picture></document>",
+        );
+        assert!(
+            compare_spreadsheets(Some(duplicate.as_bytes()), Some(duplicate.as_bytes())).is_err()
+        );
     }
     #[test]
     fn invalid_format_references_and_wrong_roots_fail_closed() {

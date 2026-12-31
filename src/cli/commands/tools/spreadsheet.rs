@@ -98,8 +98,8 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
 }
 
 fn describe_comparison(descriptor: &mut Value) {
-    descriptor["inputSchema"]["properties"]["request"] = json!({"type":"object","additionalProperties":false,"required":["schemaVersion","beforeObjectId","afterObjectId","view"],"properties":{"schemaVersion":{"const":1},"beforeObjectId":{"type":"string"},"afterObjectId":{"type":"string"},"beforeSnapshot":snapshot(),"afterSnapshot":snapshot(),"view":{"enum":["overview","cells","rows","columnSets"]},"offset":{"type":"integer","minimum":0,"maximum":200_000},"limit":{"type":"integer","minimum":1,"maximum":100}}});
-    descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],"properties":{"schema_version":{"const":1},"result":{"type":"object","required":["beforeObjectId","afterObjectId","beforeSnapshot","afterSnapshot","view","projectionOnly","uncompared","sourceChanged","cellChanges","rowChanges","columnSetChanges"],"properties":{"beforeObjectId":{"type":"string"},"afterObjectId":{"type":"string"},"beforeSnapshot":snapshot(),"afterSnapshot":snapshot(),"view":{"enum":["overview","cells","rows","columnSets"]},"projectionOnly":{"const":true},"uncompared":{"type":"array","items":{"type":"string"}},"sourceChanged":{"type":"boolean"},"cellChanges":{"type":"integer"},"rowChanges":{"type":"integer"},"columnSetChanges":{"type":"integer"},"items":{"type":"array"},"offset":{"type":"integer"},"total":{"type":"integer"},"nextOffset":{"type":["integer","null"]}}}}});
+    descriptor["inputSchema"]["properties"]["request"] = json!({"type":"object","additionalProperties":false,"required":["schemaVersion","beforeObjectId","afterObjectId","view"],"properties":{"schemaVersion":{"const":1},"beforeObjectId":{"type":"string"},"afterObjectId":{"type":"string"},"beforeSnapshot":snapshot(),"afterSnapshot":snapshot(),"view":{"enum":["overview","cells","rows","columnSets","drawings"]},"offset":{"type":"integer","minimum":0,"maximum":200_000},"limit":{"type":"integer","minimum":1,"maximum":100}}});
+    descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],"properties":{"schema_version":{"const":1},"result":{"type":"object","required":["beforeObjectId","afterObjectId","beforeSnapshot","afterSnapshot","view","projectionOnly","uncompared","sourceChanged","cellChanges","rowChanges","columnSetChanges","drawingChanges","remappedDrawings","pictureResourcesChanged"],"properties":{"beforeObjectId":{"type":"string"},"afterObjectId":{"type":"string"},"beforeSnapshot":snapshot(),"afterSnapshot":snapshot(),"view":{"enum":["overview","cells","rows","columnSets","drawings"]},"projectionOnly":{"const":true},"uncompared":{"type":"array","items":{"type":"string"}},"sourceChanged":{"type":"boolean"},"cellChanges":{"type":"integer"},"rowChanges":{"type":"integer"},"columnSetChanges":{"type":"integer"},"drawingChanges":{"type":"integer"},"remappedDrawings":{"type":"integer"},"pictureResourcesChanged":{"type":"boolean"},"items":{"type":"array"},"offset":{"type":"integer"},"total":{"type":"integer"},"nextOffset":{"type":["integer","null"]}}}}});
     descriptor["inputSchema"]["properties"]["request"]["dependentRequired"] =
         json!({"beforeSnapshot":["afterSnapshot"],"afterSnapshot":["beforeSnapshot"]});
     descriptor["inputSchema"]["properties"]["request"]["allOf"] = json!([
@@ -108,15 +108,24 @@ fn describe_comparison(descriptor: &mut Value) {
     ]);
     descriptor["errorSchema"] = super::workflow::error_schema();
 }
+fn valid_uncompared(value: &Value) -> bool {
+    value.as_array().is_some_and(|fields| {
+        let mut fields = fields.iter().filter_map(Value::as_str).peekable();
+        if fields.peek() == Some(&"drawings") {
+            fields.next();
+        }
+        if fields.peek() == Some(&"pictureResources") {
+            fields.next();
+        }
+        fields.eq(["effectiveCellFormatting", "unprojectedXml"])
+            && value
+                .as_array()
+                .is_some_and(|v| v.iter().all(Value::is_string))
+    })
+}
 fn valid_comparison(request: &Value, result: &Value) -> bool {
     if result["projectionOnly"] != true
-        || result["uncompared"]
-            != json!([
-                "drawings",
-                "pictureResources",
-                "effectiveCellFormatting",
-                "unprojectedXml"
-            ])
+        || !valid_uncompared(&result["uncompared"])
         || result["view"] != request["view"]
         || ["beforeObjectId", "afterObjectId"]
             .into_iter()
@@ -129,6 +138,8 @@ fn valid_comparison(request: &Value, result: &Value) -> bool {
             "rowChanges",
             "columnSetChanges",
             "remappedColumnSets",
+            "drawingChanges",
+            "remappedDrawings",
         ]
         .into_iter()
         .all(|key| result[key].is_u64())
@@ -139,6 +150,7 @@ fn valid_comparison(request: &Value, result: &Value) -> bool {
             "defaultFormatChanged",
             "areasChanged",
             "mergesChanged",
+            "pictureResourcesChanged",
         ]
         .into_iter()
         .all(|key| result[key].is_boolean())
@@ -151,6 +163,8 @@ fn valid_comparison(request: &Value, result: &Value) -> bool {
             "rowChanges",
             "columnSetChanges",
             "remappedColumnSets",
+            "drawingChanges",
+            "remappedDrawings",
         ]
         .into_iter()
         .any(|key| result[key] != 0)
@@ -160,6 +174,7 @@ fn valid_comparison(request: &Value, result: &Value) -> bool {
                 "defaultFormatChanged",
                 "areasChanged",
                 "mergesChanged",
+                "pictureResourcesChanged",
             ]
             .into_iter()
             .any(|key| result[key] != false))
@@ -171,6 +186,7 @@ fn valid_comparison(request: &Value, result: &Value) -> bool {
         Some("cells") => "cellChanges",
         Some("rows") => "rowChanges",
         Some("columnSets") => "columnSetChanges",
+        Some("drawings") => "drawingChanges",
         _ => return false,
     };
     result["total"] == result[key]
@@ -190,6 +206,9 @@ fn valid_comparison_items(key: &str, items: &Value) -> bool {
     let Some(items) = items.as_array() else {
         return false;
     };
+    if key == "drawingChanges" {
+        return valid_drawing_items(items);
+    }
     let mut previous = None;
     let mut scopes = std::collections::BTreeSet::new();
     for item in items {
@@ -247,6 +266,53 @@ fn valid_comparison_items(key: &str, items: &Value) -> bool {
                 }
             }
             _ => return false,
+        }
+    }
+    true
+}
+
+fn valid_drawing_items(items: &[Value]) -> bool {
+    let (mut before_ids, mut after_ids) = (
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    );
+    for item in items {
+        let (Some(before), Some(after)) = (item.get("beforeId"), item.get("afterId")) else {
+            return false;
+        };
+        let (a, b) = (
+            before.as_u64().filter(|&id| u32::try_from(id).is_ok()),
+            after.as_u64().filter(|&id| u32::try_from(id).is_ok()),
+        );
+        if !matches!(
+            (item["kind"].as_str(), a, b),
+            (Some("added"), None, Some(_))
+                | (Some("removed"), Some(_), None)
+                | (Some("changed"), Some(_), Some(_))
+        ) || a.is_none() && !before.is_null()
+            || b.is_none() && !after.is_null()
+            || a.is_some_and(|id| !before_ids.insert(id))
+            || b.is_some_and(|id| !after_ids.insert(id))
+            || ![
+                "contentChanged",
+                "geometryChanged",
+                "formatChanged",
+                "orderChanged",
+                "resourceChanged",
+            ]
+            .iter()
+            .all(|key| item[*key].is_boolean())
+            || ![
+                "contentChanged",
+                "geometryChanged",
+                "formatChanged",
+                "orderChanged",
+                "resourceChanged",
+            ]
+            .iter()
+            .any(|k| item[*k] == true)
+        {
+            return false;
         }
     }
     true

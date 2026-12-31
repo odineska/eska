@@ -13,11 +13,11 @@ mod drawings;
 pub use comparison::{
     SpreadsheetCellChange, SpreadsheetChangeKind, SpreadsheetColumnSetChange,
     SpreadsheetComparison, SpreadsheetComparisonPage, SpreadsheetComparisonQuery,
-    SpreadsheetComparisonView, SpreadsheetRowChange, compare_spreadsheets,
-    visual_compare_spreadsheets,
+    SpreadsheetComparisonView, SpreadsheetDrawingChange, SpreadsheetRowChange,
+    compare_spreadsheets, visual_compare_spreadsheets,
 };
 mod inspection;
-pub use drawings::SpreadsheetPictures;
+pub use drawings::{SpreadsheetPictures, captured_spreadsheet_pictures};
 pub use inspection::{
     InspectionRange, InspectionView, SpreadsheetInspection, SpreadsheetInspectionQuery,
     spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_full_schema,
@@ -499,13 +499,14 @@ fn read_areas(root: Node<'_, '_>) -> (Vec<Area>, usize) {
 }
 
 fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError> {
-    read_layout_inner(bytes, format_enabled, true)
+    read_layout_inner(bytes, format_enabled, true, false)
 }
 
 fn read_layout_inner(
     bytes: &[u8],
     format_enabled: bool,
     inspect_editability: bool,
+    compare_picture_content: bool,
 ) -> Result<Layout, ObjectError> {
     let source = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
     let doc = spreadsheet_xml(source)?;
@@ -554,7 +555,7 @@ fn read_layout_inner(
                 .ok_or_else(too_large)?,
         );
     }
-    let pictures = drawings::pictures(root);
+    let pictures = drawings::pictures(root, compare_picture_content);
     if row_count > MAX_LAYOUT_ROWS || column_count > MAX_LAYOUT_COLUMNS {
         return Err(too_large());
     }

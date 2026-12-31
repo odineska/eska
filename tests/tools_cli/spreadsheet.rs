@@ -789,7 +789,13 @@ fn spreadsheet_compare_is_discoverable_and_paged_against_both_snapshots() {
     fs::write(
         &body,
         BODY.replace("Товар", "Материал")
-            .replace("Количество", "Объем"),
+            .replace("Количество", "Объем")
+            .replace("<id>1</id>", "<id>9</id>")
+            .replace("<drawingID>1</drawingID>", "<drawingID>9</drawingID>")
+            .replace(
+                "<endRowOffset>0</endRowOffset>",
+                "<endRowOffset>8</endRowOffset>",
+            ),
     )
     .unwrap();
     let before = property_sample::files(root);
@@ -815,6 +821,13 @@ fn spreadsheet_compare_is_discoverable_and_paged_against_both_snapshots() {
     let result = &overview["result"];
     assert_eq!(result["cellChanges"], 2);
     assert_eq!(result["rowChanges"], 0);
+    assert_eq!(result["drawingChanges"], 1);
+    assert_eq!(result["remappedDrawings"], 1);
+    assert_eq!(result["pictureResourcesChanged"], false);
+    assert_eq!(
+        result["uncompared"],
+        json!(["effectiveCellFormatting", "unprojectedXml"])
+    );
     assert_eq!(result["projectionOnly"], true);
     request["view"] = json!("cells");
     request["beforeSnapshot"] = result["beforeSnapshot"].clone();
@@ -831,6 +844,15 @@ fn spreadsheet_compare_is_discoverable_and_paged_against_both_snapshots() {
     request["offset"] = json!(3);
     let past_end = invoke(&request, true);
     assert_eq!(past_end["result"]["items"], json!([]));
+    request["view"] = json!("drawings");
+    request["offset"] = json!(0);
+    let drawing = invoke(&request, true);
+    assert_eq!(
+        drawing["result"]["items"][0],
+        json!({"beforeId":1,"afterId":9,"kind":"changed","contentChanged":false,"geometryChanged":true,"formatChanged":false,"orderChanged":false,"resourceChanged":false})
+    );
+    request["offset"] = json!(1);
+    assert_eq!(invoke(&request, true)["result"]["items"], json!([]));
     let mut missing = request.clone();
     missing.as_object_mut().unwrap().remove("afterSnapshot");
     invoke(&missing, false);

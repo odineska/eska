@@ -42,6 +42,8 @@ enum Commands {
     FormSnapshotContext,
     #[command(name = "__spreadsheet-compare", hide = true)]
     SpreadsheetCompare,
+    #[command(name = "__spreadsheet-captured-pictures", hide = true)]
+    SpreadsheetCapturedPictures,
     #[command(disable_help_flag = true)]
     Add(crate::add::AddArgs),
     #[command(disable_help_flag = true)]
@@ -191,6 +193,7 @@ pub fn run() -> ExitCode {
         Some(Commands::FormSnapshot) => crate::ide::form_snapshot(),
         Some(Commands::FormSnapshotContext) => crate::ide::form_snapshot_context(),
         Some(Commands::SpreadsheetCompare) => crate::ide::spreadsheet_compare(),
+        Some(Commands::SpreadsheetCapturedPictures) => crate::ide::spreadsheet_captured_pictures(),
         Some(Commands::Serve(args)) => {
             if args.stdio {
                 if args.legacy_identity {

@@ -17,12 +17,13 @@ pub use spreadsheet_cell::{
     SpreadsheetCellChange, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
     SpreadsheetCellState, SpreadsheetChangeKind, SpreadsheetColumnSetChange, SpreadsheetComparison,
     SpreadsheetComparisonPage, SpreadsheetComparisonQuery, SpreadsheetComparisonView,
-    SpreadsheetDrawingEdit, SpreadsheetFormatEdit, SpreadsheetFormatPatch, SpreadsheetGeometryEdit,
-    SpreadsheetInsertEdit, SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout,
-    SpreadsheetPictures, SpreadsheetRegionsEdit, SpreadsheetRowChange, SpreadsheetStyleBookEdit,
-    StyleBookRequest, compare_spreadsheets, spreadsheet_authoring_schema, spreadsheet_edit_schema,
-    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
-    visual_compare_spreadsheets,
+    SpreadsheetDrawingChange, SpreadsheetDrawingEdit, SpreadsheetFormatEdit,
+    SpreadsheetFormatPatch, SpreadsheetGeometryEdit, SpreadsheetInsertEdit, SpreadsheetInspection,
+    SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures, SpreadsheetRegionsEdit,
+    SpreadsheetRowChange, SpreadsheetStyleBookEdit, StyleBookRequest,
+    captured_spreadsheet_pictures, compare_spreadsheets, spreadsheet_authoring_schema,
+    spreadsheet_edit_schema, spreadsheet_full_schema, spreadsheet_read_schema,
+    spreadsheet_static_schema, visual_compare_spreadsheets,
 };
 
 use std::{

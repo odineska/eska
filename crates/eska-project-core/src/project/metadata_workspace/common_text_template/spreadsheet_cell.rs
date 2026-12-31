@@ -16,11 +16,11 @@ mod layout;
 pub use layout::{
     InspectionRange, InspectionView, SpreadsheetCellChange, SpreadsheetChangeKind,
     SpreadsheetColumnSetChange, SpreadsheetComparison, SpreadsheetComparisonPage,
-    SpreadsheetComparisonQuery, SpreadsheetComparisonView, SpreadsheetInspection,
-    SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures, SpreadsheetRowChange,
-    compare_spreadsheets, spreadsheet_authoring_schema, spreadsheet_edit_schema,
-    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
-    visual_compare_spreadsheets,
+    SpreadsheetComparisonQuery, SpreadsheetComparisonView, SpreadsheetDrawingChange,
+    SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures,
+    SpreadsheetRowChange, captured_spreadsheet_pictures, compare_spreadsheets,
+    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_full_schema,
+    spreadsheet_read_schema, spreadsheet_static_schema, visual_compare_spreadsheets,
 };
 
 use super::{

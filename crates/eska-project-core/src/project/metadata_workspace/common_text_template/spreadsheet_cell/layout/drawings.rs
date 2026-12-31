@@ -6,6 +6,7 @@ use super::{
 };
 use crate::project::metadata_workspace::common_picture::{MAX_COMMON_PNG_BYTES, validate_png};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeSet};
 
 const MAX_PICTURES_PER_REQUEST: usize = 8;
@@ -20,25 +21,33 @@ pub(super) struct Drawing {
     pub(super) kind: String,
     pub(super) format: Option<u32>,
     pub(super) begin_row: u32,
-    begin_row_offset: i32,
+    pub(super) begin_row_offset: i32,
     pub(super) end_row: u32,
-    end_row_offset: i32,
+    pub(super) end_row_offset: i32,
     pub(super) begin_column: u32,
-    begin_column_offset: i32,
+    pub(super) begin_column_offset: i32,
     pub(super) end_column: u32,
-    end_column_offset: i32,
+    pub(super) end_column_offset: i32,
     pub(super) columns_id: Option<String>,
-    z_order: u32,
+    pub(super) z_order: u32,
     pub(super) picture_index: Option<u32>,
-    picture_size: Option<String>,
+    pub(super) picture_size: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    auto_size: Option<bool>,
+    pub(super) auto_size: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    value_kind: Option<&'static str>,
+    pub(super) value_kind: Option<&'static str>,
     pub(super) detail_parameter: Option<String>,
     pub(super) parameter: Option<String>,
-    value: Option<String>,
+    pub(super) value: Option<String>,
     pub(super) texts: BTreeMap<String, String>,
+}
+
+/// Only the supported embedded resources are compared by content. A reference
+/// cannot be resolved using two captured XML documents alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum PictureIdentity {
+    Placeholder,
+    Png([u8; 32]),
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +58,8 @@ pub(super) struct Picture {
     available: bool,
     reference: bool,
     placeholder: bool,
+    #[serde(skip)]
+    pub(super) identity: Option<PictureIdentity>,
 }
 
 fn drawing(root: Node<'_, '_>, text_budget: &mut usize) -> Option<Drawing> {
@@ -143,19 +154,39 @@ fn picture_entry<'a, 'input>(node: Node<'a, 'input>) -> Option<(u32, Node<'a, 'i
     Some((index, inner))
 }
 
-pub(super) fn pictures(root: Node<'_, '_>) -> Vec<Picture> {
+pub(super) fn pictures(root: Node<'_, '_>, compare_content: bool) -> Vec<Picture> {
     children(root, SPREADSHEET, "picture")
         .filter_map(picture_entry)
-        .map(|(index, node)| Picture {
-            index,
-            available: node.attribute("ref").is_none()
-                && node
-                    .text()
-                    .is_some_and(|text| text.trim_start().starts_with("iVBORw0KGgo")),
-            reference: node.attribute("ref").is_some(),
-            placeholder: node.attributes().len() == 0
-                && !node.children().any(|v| v.is_element())
-                && node.text().is_none_or(|v| v.trim().is_empty()),
+        .map(|(index, node)| {
+            let leaf = !node.children().any(|v| v.is_element());
+            let placeholder = leaf
+                && node.attributes().len() == 0
+                && node.text().is_none_or(|v| v.trim().is_empty());
+            // Native Designer exports embedded PNG as t="false"; other flags
+            // and references remain opaque rather than inferred as pixels.
+            let embedded = leaf
+                && (node.attributes().len() == 0
+                    || node.attributes().len() == 1 && node.attribute("t") == Some("false"));
+            let identity = if !compare_content || !embedded {
+                None
+            } else if placeholder {
+                Some(PictureIdentity::Placeholder)
+            } else {
+                node.text()
+                    .and_then(|text| bytes(text).ok())
+                    .filter(|bytes| validate_png(bytes).is_ok())
+                    .map(|bytes| PictureIdentity::Png(Sha256::digest(bytes).into()))
+            };
+            Picture {
+                index,
+                available: node.attribute("ref").is_none()
+                    && node
+                        .text()
+                        .is_some_and(|text| text.trim_start().starts_with("iVBORw0KGgo")),
+                reference: node.attribute("ref").is_some(),
+                placeholder,
+                identity,
+            }
         })
         .collect()
 }
@@ -272,6 +303,28 @@ fn get_pictures(bytes: &[u8], requested: &[u32]) -> Result<Vec<PictureResult>, O
             content: picture_content(index, entries.get(&index).copied(), &mut budget),
         })
         .collect())
+}
+
+/// Fetch images from the exact captured XML revision, never from a live path.
+/// # Errors
+/// Rejects malformed, oversized or stale revisions and invalid picture indices.
+pub fn captured_spreadsheet_pictures(
+    bytes: &[u8],
+    expected: &str,
+    indices: &[u32],
+) -> Result<SpreadsheetPictures, ObjectError> {
+    TemplateText::spreadsheet_bytes(bytes)?;
+    let snapshot = crate::project::metadata_edit::snapshot_bytes(bytes);
+    if snapshot != expected {
+        return Err(EditError::Conflict.into());
+    }
+    if indices.is_empty() {
+        return Err(invalid("pictureIndices", "invalid_picture_indices"));
+    }
+    Ok(SpreadsheetPictures {
+        snapshot,
+        pictures: get_pictures(bytes, indices)?,
+    })
 }
 
 impl ProjectSession {
