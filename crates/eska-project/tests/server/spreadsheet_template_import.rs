@@ -1496,3 +1496,69 @@ fn spreadsheet_diagnostics_rpc_negotiates_154_and_read_only_location() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_replace_rpc_negotiates_155_and_preserves_reviewed_bytes() {
+    for (kind, minor, writable) in [
+        (None, 154, true),
+        (None, 155, false),
+        (None, 155, true),
+        (Some("Document"), 155, true),
+        (Some("Report"), 155, true),
+        (Some("DataProcessor"), 155, true),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("replace");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, kind, "2.20");
+        let source = CELL_BODY.replace(">До<", ">До до<");
+        fs::write(&payload, &source).unwrap();
+        let id = match kind {
+            Some("Document") => "document:Notice/template:Sheet",
+            Some("Report") => "report:Notice/template:Sheet",
+            Some("DataProcessor") => "data-processor:Notice/template:Sheet",
+            _ => "common-template:Sheet",
+        };
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"replace-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 155 && writable;
+        assert_eq!(
+            hello["capabilities"]["spreadsheetReplaceText"] == true,
+            allowed
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":id});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["replace"] =
+            json!({"query":"до","replacement":"После &","language":"ru","caseSensitive":false});
+        let response = client.response("metadata/spreadsheetReplaceTextPreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), source);
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["occurrences"], 2);
+        assert_eq!(plan["cells"][0]["after"], "После & После &");
+        assert_eq!(fs::read_to_string(&payload).unwrap(), source);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(
+            client.response("metadata/spreadsheetReplaceTextApply", &args)["error"].is_object()
+        );
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let applied = client.request("metadata/spreadsheetReplaceTextApply", &args);
+        assert_eq!(applied["resultSnapshot"], plan["resultSnapshot"]);
+        assert_eq!(
+            fs::read_to_string(&payload).unwrap(),
+            source.replace("До до", "После &amp; После &amp;")
+        );
+        args["generation"] = applied["generation"].clone();
+        assert!(
+            client.response("metadata/spreadsheetReplaceTextApply", &args)["error"].is_object()
+        );
+        client.finish();
+    }
+}

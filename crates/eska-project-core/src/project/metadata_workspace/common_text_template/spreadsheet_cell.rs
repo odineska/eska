@@ -4,6 +4,7 @@ mod format_edit;
 mod geometry;
 mod insert;
 mod regions;
+mod replace_text;
 mod structure;
 mod style_book;
 pub use drawing_authoring::{DrawingBookRequest, SpreadsheetDrawingEdit};
@@ -11,6 +12,9 @@ pub use format_edit::{SpreadsheetFormatEdit, SpreadsheetFormatPatch};
 pub use geometry::{GeometryRequest, SpreadsheetGeometryEdit};
 pub use insert::{InsertedCellAddress, NewCellContent, NewSpreadsheetCell, SpreadsheetInsertEdit};
 pub use regions::{RegionsRequest, SpreadsheetRegionsEdit};
+pub use replace_text::{
+    ReplaceRange, ReplaceTextReceipt, ReplaceTextRequest, ReplacedCell, SpreadsheetReplaceTextEdit,
+};
 pub use style_book::{SpreadsheetStyleBookEdit, StyleBookRequest};
 mod layout;
 pub use layout::{
@@ -571,22 +575,26 @@ fn merges(root: Node<'_, '_>) -> Result<Vec<Merge>, ObjectError> {
             if column_scope(merge, "columnsID")?.is_some() {
                 return Err(unsupported());
             }
-            let row = index(merge, "r")?.ok_or_else(unsupported)?;
-            let column = index(merge, "c")?.ok_or_else(unsupported)?;
-            let end_row = row
-                .checked_add(index(merge, "h")?.unwrap_or(0))
-                .ok_or_else(unsupported)?;
-            let end_column = column
-                .checked_add(index(merge, "w")?.unwrap_or(0))
-                .ok_or_else(unsupported)?;
-            Ok(Merge {
-                row,
-                column,
-                end_row,
-                end_column,
-            })
+            merge_bounds(merge)
         })
         .collect()
+}
+
+fn merge_bounds(merge: Node<'_, '_>) -> Result<Merge, ObjectError> {
+    let row = index(merge, "r")?.ok_or_else(unsupported)?;
+    let column = index(merge, "c")?.ok_or_else(unsupported)?;
+    let end_row = row
+        .checked_add(index(merge, "h")?.unwrap_or(0))
+        .ok_or_else(unsupported)?;
+    let end_column = column
+        .checked_add(index(merge, "w")?.unwrap_or(0))
+        .ok_or_else(unsupported)?;
+    Ok(Merge {
+        row,
+        column,
+        end_row,
+        end_column,
+    })
 }
 
 fn merge_anchor(merges: &[Merge], row: u32, column: u32) -> bool {

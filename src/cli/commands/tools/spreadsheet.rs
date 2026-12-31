@@ -47,14 +47,15 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
         descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],
           "properties":{"schema_version":{"const":1},"result":{"type":"object",
             "required":["objectId","operation","snapshot","outputSnapshot","resultSnapshot","changed","paths"],
-            "allOf":[
-              {"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells","inserted"]}},
-              {"if":{"properties":{"operation":{"const":"defineDrawings"}}},"then":{"required":["pictureIds","drawingIds","addedPictures","addedDrawings","addedNames"]}},
-              {"if":{"properties":{"operation":{"const":"editRegions"}}},"then":{"required":["addedAreas","removedAreas","merged","unmerged"]}},
-              {"if":{"properties":{"operation":{"const":"configureGeometry"}}},"then":{"required":["columnSetIds","changedColumnRecords","changedRows","defaultChanged"]}},
-              {"if":{"properties":{"operation":{"const":"defineStyles"}}},"then":{"required":["fontIds","lineIds","formatIds","addedFonts","addedLines","addedFormats"]}},
-              {"if":{"properties":{"operation":{"enum":["text","format"]}}},"then":{"required":["cell","before","after"]}}],
-            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format","insertCells","defineStyles","configureGeometry","editRegions","defineDrawings"]},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
+            "oneOf":[
+              {"properties":{"operation":{"const":"insertCells"}},"required":["cells","inserted"]},
+              {"properties":{"operation":{"const":"defineDrawings"}},"required":["pictureIds","drawingIds","addedPictures","addedDrawings","addedNames"]},
+              {"properties":{"operation":{"const":"editRegions"}},"required":["addedAreas","removedAreas","merged","unmerged"]},
+              {"properties":{"operation":{"const":"configureGeometry"}},"required":["columnSetIds","changedColumnRecords","changedRows","defaultChanged"]},
+              {"properties":{"operation":{"const":"defineStyles"}},"required":["fontIds","lineIds","formatIds","addedFonts","addedLines","addedFormats"]},
+              {"properties":{"operation":{"const":"replaceText"}},"required":["cells","matchedCells","occurrences","skippedCells","skippedOccurrences","unchangedCells","unexaminedCells"]},
+              {"properties":{"operation":{"enum":["text","format"]}},"required":["cell","before","after"]}],
+            "properties":{"objectId":{"type":"string"},"operation":{"type":"string"},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
               "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
               "resultSnapshot":snapshot(),"changed":{"type":"boolean"},"paths":{"type":"array"}}}}});
         descriptor["workflow"] = json!({
@@ -454,17 +455,13 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
     {
         return false;
     }
-    if request["operation"] == "defineDrawings" {
-        return valid_drawings_response(request, result);
-    }
-    if request["operation"] == "editRegions" {
-        return valid_regions_response(request, result);
-    }
-    if request["operation"] == "configureGeometry" {
-        return valid_geometry_response(request, result);
-    }
-    if request["operation"] == "defineStyles" {
-        return valid_style_response(request, result);
+    match request["operation"].as_str() {
+        Some("replaceText") => return valid_replace_response(request, result),
+        Some("defineDrawings") => return valid_drawings_response(request, result),
+        Some("editRegions") => return valid_regions_response(request, result),
+        Some("configureGeometry") => return valid_geometry_response(request, result),
+        Some("defineStyles") => return valid_style_response(request, result),
+        _ => {}
     }
     if request["operation"] == "insertCells" {
         return request["cells"]
@@ -495,6 +492,80 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             }
         })
     }) && result["before"].is_object()
+}
+
+fn valid_replace_response(request: &Value, result: &Value) -> bool {
+    let Some(cells) = result["cells"].as_array() else {
+        return false;
+    };
+    if cells.len() > 512 || result["changed"] != (!cells.is_empty()) {
+        return false;
+    }
+    let (
+        Some(matched),
+        Some(occurrences),
+        Some(skipped),
+        Some(skipped_occurrences),
+        Some(unchanged),
+        Some(_unexamined),
+    ) = (
+        result["matchedCells"].as_u64(),
+        result["occurrences"].as_u64(),
+        result["skippedCells"].as_u64(),
+        result["skippedOccurrences"].as_u64(),
+        result["unchangedCells"].as_u64(),
+        result["unexaminedCells"].as_u64(),
+    )
+    else {
+        return false;
+    };
+    if skipped
+        .checked_add(unchanged)
+        .and_then(|v| v.checked_add(cells.len() as u64))
+        != Some(matched)
+        || skipped_occurrences < skipped
+    {
+        return false;
+    }
+    let range = &request["replace"]["range"];
+    let (mut previous, mut total, mut bytes) = (None, 0u64, 0usize);
+    for cell in cells {
+        let (Some(row), Some(column), Some(before), Some(after), Some(count)) = (
+            cell["row"].as_u64(),
+            cell["column"].as_u64(),
+            cell["before"].as_str(),
+            cell["after"].as_str(),
+            cell["occurrences"].as_u64(),
+        ) else {
+            return false;
+        };
+        if row >= 100_000
+            || column >= 4096
+            || before == after
+            || before.len() > 16 * 1024
+            || after.len() > 16 * 1024
+            || count == 0
+            || previous.is_some_and(|p| p >= (row, column))
+            || range.is_object()
+                && !(range["row"].as_u64().is_some_and(|v| v <= row)
+                    && range["endRow"].as_u64().is_some_and(|v| v >= row)
+                    && range["column"].as_u64().is_some_and(|v| v <= column)
+                    && range["endColumn"].as_u64().is_some_and(|v| v >= column))
+        {
+            return false;
+        }
+        previous = Some((row, column));
+        let Some(next) = total.checked_add(count) else {
+            return false;
+        };
+        total = next;
+        bytes += before.len() + after.len();
+    }
+    bytes <= 256 * 1024
+        && total
+            .checked_add(skipped_occurrences)
+            .and_then(|v| v.checked_add(unchanged))
+            .is_some_and(|v| v <= occurrences)
 }
 
 fn valid_drawings_response(request: &Value, result: &Value) -> bool {

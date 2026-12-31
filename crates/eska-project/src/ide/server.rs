@@ -215,6 +215,9 @@ impl Server {
     }
 
     fn spreadsheet_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 155 && self.property_editing {
+            capabilities["spreadsheetReplaceText"] = json!(true);
+        }
         if self.client_minor >= 154 {
             capabilities["spreadsheetDiagnostics"] = json!(true);
         }

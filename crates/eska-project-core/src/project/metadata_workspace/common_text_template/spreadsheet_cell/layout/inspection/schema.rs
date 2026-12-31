@@ -281,6 +281,25 @@ fn drawings_branch(apply: bool) -> Value {
     json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
 }
 
+fn replace_text_branch(apply: bool) -> Value {
+    let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},"snapshot":snapshot(),"operation":{"const":"replaceText"},"replace":{"type":"object","additionalProperties":false,"required":["query","replacement","language","caseSensitive"],"properties":{
+        "query":{"type":"string","minLength":1,"maxLength":1024},"replacement":{"type":"string","maxLength":16384},"language":{"type":"string"},"caseSensitive":{"type":"boolean"},"wholeCell":{"type":"boolean"},
+        "range":{"type":"object","additionalProperties":false,"required":["row","column","endRow","endColumn"],"properties":{"row":{"type":"integer","minimum":0,"maximum":99999},"column":{"type":"integer","minimum":0,"maximum":4095},"endRow":{"type":"integer","minimum":0,"maximum":99999},"endColumn":{"type":"integer","minimum":0,"maximum":4095}}}
+    }}});
+    let mut required = vec![
+        "schemaVersion",
+        "objectId",
+        "snapshot",
+        "operation",
+        "replace",
+    ];
+    if apply {
+        properties["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
+}
+
 /// Exact per-source request schemas include fully typed style records.
 #[must_use]
 #[allow(clippy::fn_params_excessive_bools)] // Independent wire capability flags.
@@ -309,6 +328,9 @@ pub fn spreadsheet_full_schema(
     if drawings_writable {
         branches.push(drawings_branch(apply));
     }
+    if format_writable {
+        branches.push(replace_text_branch(apply));
+    }
     let mut schema = json!({"oneOf":branches});
     if style_writable {
         schema["$defs"] = json!({"styleRef":style_ref()});
@@ -321,22 +343,23 @@ pub fn spreadsheet_full_schema(
 #[must_use]
 pub fn spreadsheet_static_schema(apply: bool) -> Value {
     let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
-        "snapshot":snapshot(),"operation":{"enum":["text","format","insertCells","defineStyles","configureGeometry","editRegions","defineDrawings"]},
+        "snapshot":snapshot(),"operation":{"enum":["text","format","insertCells","defineStyles","configureGeometry","editRegions","defineDrawings","replaceText"]},
         "cell":{"type":"object"},"text":{"type":"string","maxLength":16384},"patch":format_patch_schema(),
-        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]},"drawings":{"type":"object","required":["pictures","drawings"]}});
+        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]},"drawings":{"type":"object","required":["pictures","drawings"]},"replace":{"type":"object"}});
     let mut required = vec!["schemaVersion", "objectId", "snapshot", "operation"];
     if apply {
         properties["outputSnapshot"] = snapshot();
         required.push("outputSnapshot");
     }
     json!({"type":"object","additionalProperties":false,"required":required,"properties":properties,
-    "allOf":[
-        {"if":{"properties":{"operation":{"const":"text"}}},"then":{"required":["cell","text"]}},
-        {"if":{"properties":{"operation":{"const":"format"}}},"then":{"required":["cell","patch"]}},
-        {"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells"]}},
-        {"if":{"properties":{"operation":{"const":"defineStyles"}}},"then":{"required":["styles"]}},
-        {"if":{"properties":{"operation":{"const":"configureGeometry"}}},"then":{"required":["geometry"]}},
-        {"if":{"properties":{"operation":{"const":"editRegions"}}},"then":{"required":["regions"]}},
-        {"if":{"properties":{"operation":{"const":"defineDrawings"}}},"then":{"required":["drawings"]}}
+    "oneOf":[
+        {"properties":{"operation":{"const":"text"}},"required":["cell","text"]},
+        {"properties":{"operation":{"const":"format"}},"required":["cell","patch"]},
+        {"properties":{"operation":{"const":"insertCells"}},"required":["cells"]},
+        {"properties":{"operation":{"const":"defineStyles"}},"required":["styles"]},
+        {"properties":{"operation":{"const":"configureGeometry"}},"required":["geometry"]},
+        {"properties":{"operation":{"const":"editRegions"}},"required":["regions"]},
+        {"properties":{"operation":{"const":"defineDrawings"}},"required":["drawings"]},
+        {"properties":{"operation":{"const":"replaceText"}},"required":["replace"]}
     ]})
 }

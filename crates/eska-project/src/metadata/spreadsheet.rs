@@ -106,6 +106,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         "geometry",
         "regions",
         "drawings",
+        "replace",
         "outputSnapshot",
     ];
     let args = input(path, &fields[..fields.len() - usize::from(!apply)])?;
@@ -117,6 +118,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
     }
     let external = is_external(project);
     let payload_fields: &[&str] = match operation {
+        "replaceText" if !external => &["replace"],
         "defineDrawings" if !external => &["drawings"],
         "editRegions" if !external => &["regions"],
         "configureGeometry" if !external => &["geometry"],
@@ -127,7 +129,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         _ => return Err(failure("invalid_request")),
     };
     if [
-        "cell", "text", "patch", "cells", "styles", "geometry", "regions", "drawings",
+        "cell", "text", "patch", "cells", "styles", "geometry", "regions", "drawings", "replace",
     ]
     .into_iter()
     .any(|key| args.get(key).is_some() && !payload_fields.contains(&key))
@@ -135,6 +137,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         return Err(failure("invalid_request"));
     }
     let mut result = match operation {
+        "replaceText" => crate::ide::spreadsheet_replace_text(project, &args, apply),
         "defineDrawings" => crate::ide::spreadsheet_drawings(project, &args, apply),
         "editRegions" => crate::ide::spreadsheet_regions(project, &args, apply),
         "configureGeometry" => crate::ide::spreadsheet_geometry(project, &args, apply),

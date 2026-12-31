@@ -38,6 +38,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetFormatApply"
                 | "metadata/spreadsheetCreateApply"
                 | "metadata/spreadsheetInsertApply"
+                | "metadata/spreadsheetReplaceTextApply"
                 | "metadata/spreadsheetDrawingsApply"
                 | "metadata/spreadsheetRegionsApply"
                 | "metadata/spreadsheetGeometryApply"
@@ -71,6 +72,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetLayout"
             | "metadata/spreadsheetReferences"
             | "metadata/spreadsheetDiagnostics"
+            | "metadata/spreadsheetReplaceTextPreview"
+            | "metadata/spreadsheetReplaceTextApply"
             | "metadata/spreadsheetDrawingsPreview"
             | "metadata/spreadsheetDrawingsApply"
             | "metadata/spreadsheetRegionsPreview"
@@ -414,6 +417,9 @@ fn spreadsheet_minor(method: &str) -> Option<u32> {
     match method {
         "metadata/spreadsheetDiagnostics" => Some(154),
         "metadata/spreadsheetReferences" => Some(153),
+        "metadata/spreadsheetReplaceTextPreview" | "metadata/spreadsheetReplaceTextApply" => {
+            Some(155)
+        }
         "metadata/spreadsheetDrawingsPreview" | "metadata/spreadsheetDrawingsApply" => Some(152),
         "metadata/spreadsheetRegionsPreview" | "metadata/spreadsheetRegionsApply" => Some(151),
         "metadata/spreadsheetGeometryPreview" | "metadata/spreadsheetGeometryApply" => Some(150),
@@ -978,6 +984,7 @@ fn metadata_request(
         "metadata/spreadsheetCreatePreview"
         | "metadata/spreadsheetFormatPreview"
         | "metadata/spreadsheetInsertPreview"
+        | "metadata/spreadsheetReplaceTextPreview"
         | "metadata/spreadsheetDrawingsPreview"
         | "metadata/spreadsheetRegionsPreview"
         | "metadata/spreadsheetGeometryPreview"
@@ -990,6 +997,7 @@ fn metadata_request(
         | "metadata/spreadsheetFormatApply"
         | "metadata/spreadsheetCreateApply"
         | "metadata/spreadsheetInsertApply"
+        | "metadata/spreadsheetReplaceTextApply"
         | "metadata/spreadsheetDrawingsApply"
         | "metadata/spreadsheetRegionsApply"
         | "metadata/spreadsheetGeometryApply"
@@ -1076,6 +1084,9 @@ fn spreadsheet_mutation(
         }
         "metadata/spreadsheetInsertApply" | "metadata/spreadsheetInsertPreview" => {
             spreadsheet_insert(project, args, apply)
+        }
+        "metadata/spreadsheetReplaceTextApply" | "metadata/spreadsheetReplaceTextPreview" => {
+            spreadsheet_replace_text(project, args, apply)
         }
         "metadata/spreadsheetDrawingsApply" | "metadata/spreadsheetDrawingsPreview" => {
             spreadsheet_drawings(project, args, apply)
@@ -2226,6 +2237,41 @@ pub fn spreadsheet_drawings(
     };
     let result = project
         .define_spreadsheet_drawings(&id, snapshot, &drawings, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+pub fn spreadsheet_replace_text(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::ReplaceTextRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let request: ReplaceTextRequest = params::decode(&args["replace"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .replace_spreadsheet_text(&id, snapshot, &request, output)
         .map_err(super::authoring::object_failure)?;
     let mut value = json!(result);
     value["paths"] = json!(

@@ -210,7 +210,13 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
             ["enum"]
             .as_array()
             .unwrap();
-        assert_eq!(dynamic.len(), 2);
+        assert_eq!(
+            dynamic
+                .iter()
+                .map(|branch| branch["properties"]["operation"]["const"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["text", "format", "replaceText"]
+        );
         assert!(
             dynamic
                 .iter()
@@ -222,6 +228,7 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
                 && offered.contains(&json!("configureGeometry"))
                 && offered.contains(&json!("editRegions"))
                 && offered.contains(&json!("defineDrawings"))
+                && offered.contains(&json!("replaceText"))
         );
     }
 }
@@ -306,8 +313,19 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
         overview["result"]["requestSchemas"]["preview"]["oneOf"]
             .as_array()
             .unwrap()
-            .len(),
-        7
+            .iter()
+            .map(|branch| branch["properties"]["operation"]["const"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "text",
+            "format",
+            "insertCells",
+            "defineStyles",
+            "configureGeometry",
+            "editRegions",
+            "defineDrawings",
+            "replaceText"
+        ]
     );
     let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
         {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},
@@ -859,4 +877,90 @@ fn spreadsheet_compare_is_discoverable_and_paged_against_both_snapshots() {
     assert_eq!(property_sample::files(root), before);
     fs::write(&body, BODY).unwrap();
     invoke(&request, false);
+}
+
+#[test]
+fn spreadsheet_replace_preview_apply_is_literal_atomic_and_snapshot_bound() {
+    let (dir, body) = fixture();
+    let root = &dir.0;
+    let original=BODY.replace("Товар</v8:content>","Товар товар</v8:content>").replace("Количество</v8:content>","ТОВАР</v8:content>")
+        .replace("<font faceName","<format><fillType>Template</fillType></format><font faceName")
+        .replace("<drawing>","<rowsItem><index>3</index><row><c><c><f>3</f><tl><v8:item><v8:lang>ru</v8:lang><v8:content>Товар [Параметр]</v8:content></v8:item></tl></c></c></row></rowsItem><drawing>");
+    fs::write(&body, &original).unwrap();
+    let before = property_sample::files(root);
+    let info = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    let branch = info["result"]["requestSchemas"]["preview"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["properties"]["operation"]["const"] == "replaceText")
+        .unwrap();
+    assert!(branch["properties"]["replace"]["properties"]["range"].is_object());
+    let mut req = json!({"schemaVersion":1,"objectId":ID,"snapshot":info["result"]["snapshot"],"operation":"replaceText","replace":{"query":"товар","replacement":"Материал &","language":"ru","caseSensitive":false}});
+    let result = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    let plan = &result["result"];
+    assert_eq!(plan["matchedCells"], 3);
+    assert_eq!(plan["occurrences"], 4);
+    assert_eq!(plan["skippedCells"], 1);
+    assert_eq!(plan["skippedOccurrences"], 1);
+    assert_eq!(plan["cells"].as_array().unwrap().len(), 2);
+    assert_eq!(plan["cells"][0]["before"], "Товар товар");
+    assert_eq!(plan["cells"][0]["after"], "Материал & Материал &");
+    assert_eq!(property_sample::files(root), before);
+    req["outputSnapshot"] = plan["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut wrong = req.clone();
+    wrong["replace"]["replacement"] = json!("Другое");
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    let without_lock = || {
+        property_sample::files(root)
+            .into_iter()
+            .filter(|(path, _)| path != Path::new(".eska/metadata/write.lock"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(without_lock(), before);
+    let applied = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(applied["result"]["resultSnapshot"], plan["resultSnapshot"]);
+    let expected = original
+        .replace(
+            "Товар товар</v8:content>",
+            "Материал &amp; Материал &amp;</v8:content>",
+        )
+        .replace("ТОВАР</v8:content>", "Материал &amp;</v8:content>");
+    assert_eq!(fs::read_to_string(&body).unwrap(), expected);
+    // All unrelated source files stay byte-identical.
+    let source_record = |(p, _): &(std::path::PathBuf, Vec<u8>)| {
+        p.starts_with("src") || p == Path::new("eska.toml")
+    };
+    let mut actual: std::collections::BTreeMap<_, _> = property_sample::files(root)
+        .into_iter()
+        .filter(source_record)
+        .collect();
+    let mut expected_files: std::collections::BTreeMap<_, _> =
+        before.into_iter().filter(source_record).collect();
+    let changed_keys: Vec<_> = actual
+        .keys()
+        .filter(|k| actual[*k] != expected_files[*k])
+        .cloned()
+        .collect();
+    assert_eq!(changed_keys.len(), 1);
+    let key = &changed_keys[0];
+    actual.remove(key);
+    expected_files.remove(key);
+    assert_eq!(actual, expected_files);
+    edit(root, "metadata.spreadsheet_apply", &req, true, false);
+    let info = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    let only_one = json!({"schemaVersion":1,"objectId":ID,"snapshot":info["result"]["snapshot"],"operation":"replaceText","replace":{"query":"Материал","replacement":"","language":"ru","caseSensitive":true,"range":{"row":0,"column":1,"endRow":0,"endColumn":1}}});
+    let preview = edit(root, "metadata.spreadsheet_preview", &only_one, false, true);
+    assert_eq!(preview["result"]["cells"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["result"]["cells"][0]["column"], 1);
+    assert_eq!(fs::read_to_string(&body).unwrap(), expected);
 }
