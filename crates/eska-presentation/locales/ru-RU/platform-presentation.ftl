@@ -143,4 +143,15 @@ platform-type-set-Task = Любая задача
 platform-type-set-Report = Любой отчет
 platform-type-set-DataProcessor = Любая обработка
 
+platform-type-set-InformationRegister = Любой регистр сведений
+platform-type-set-AccumulationRegister = Любой регистр накопления
+platform-type-set-AccountingRegister = Любой регистр бухгалтерии
+platform-type-set-CalculationRegister = Любой регистр расчета
+platform-type-set-Sequence = Любая последовательность
+platform-type-set-Recalculation = Любой перерасчет
+platform-type-set-Constant = Любая константа
+platform-type-set-DocumentJournal = Любой журнал документов
 platform-type-set-BusinessProcessRoutePointRef = Ссылка на точку маршрута бизнес-процесса
+
+platform-presentation-web-service-procedure = Имя процедуры · модуль веб-сервиса
+platform-presentation-http-service-handler = Имя обработчика · модуль HTTP-сервиса

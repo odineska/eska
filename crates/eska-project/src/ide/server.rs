@@ -214,7 +214,44 @@ impl Server {
         }
     }
 
+    fn spreadsheet_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 154 {
+            capabilities["spreadsheetDiagnostics"] = json!(true);
+        }
+        if self.client_minor >= 153 {
+            capabilities["spreadsheetReferences"] = json!(true);
+        }
+        if self.client_minor >= 152 && self.property_editing {
+            capabilities["spreadsheetDrawings"] = json!(true);
+        }
+        if self.client_minor >= 151 && self.property_editing {
+            capabilities["spreadsheetRegions"] = json!(true);
+        }
+        if self.client_minor >= 150 && self.property_editing {
+            capabilities["spreadsheetGeometry"] = json!(true);
+        }
+        if self.client_minor >= 149 && self.property_editing {
+            capabilities["spreadsheetStyles"] = json!(true);
+        }
+        if self.client_minor >= 148 && self.property_editing {
+            capabilities["spreadsheetInsert"] = json!(true);
+        }
+        if self.client_minor >= 147 && self.property_editing {
+            capabilities["spreadsheetCreate"] = json!(true);
+        }
+        if self.client_minor >= 146 && self.property_editing {
+            capabilities["spreadsheetFormat"] = json!(true);
+        }
+        if self.client_minor >= 145 {
+            capabilities["spreadsheetPictures"] = json!(true);
+        }
+        if self.client_minor >= 144 {
+            capabilities["spreadsheetLayout"] = json!(true);
+        }
+    }
+
     fn authoring_capabilities(&self, capabilities: &mut Value) {
+        self.spreadsheet_capabilities(capabilities);
         if self.client_minor >= 130 {
             capabilities["formChoiceLinkAdd"] = json!(self.property_editing);
         }

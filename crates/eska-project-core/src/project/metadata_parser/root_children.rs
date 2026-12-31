@@ -1,8 +1,8 @@
 //! Validate the common Designer `ChildObjects` payload during the depth check.
 //! Anything outside this small XML subset takes the original full DOM path.
 use super::{
-    MAX_DESCRIPTOR_NODES, MD_NAMESPACE, ObjectId, ParsedObject, parse_bounded_dom, root_object,
-    summarize_document,
+    MAX_DESCRIPTOR_NODES, MD_NAMESPACE, MetadataKind, ObjectId, ParsedObject, parse_bounded_dom,
+    root_object, summarize_reference_root,
 };
 use quick_xml::events::{BytesStart, Event};
 
@@ -47,6 +47,7 @@ impl Children {
         &self,
         input: &str,
         id: &ObjectId,
+        kind: MetadataKind,
         xml: &mut String,
     ) -> Option<ParsedObject> {
         let span = self.start?..self.end?;
@@ -72,7 +73,7 @@ impl Children {
         for &prefix in PREFIXES {
             group.lookup_namespace_uri(Some(prefix))?;
         }
-        let mut object = summarize_document(&doc, id).ok()?;
+        let mut object = summarize_reference_root(&doc, id, kind).ok()?;
         object.range.end += span.len();
         Some(object)
     }
@@ -128,12 +129,18 @@ fn plain(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{document_root_summary, parse_xml, scan_envelope};
+    use super::super::{parse_xml, reference_root_summary, scan_envelope};
     use super::*;
 
     #[test]
     fn document_root_summaries_stream_only_validated_children_and_restore_original_range() {
-        let id = ObjectId::from_parts(None, "document", "Order");
+        for kind in [MetadataKind::Document, MetadataKind::Catalog] {
+            root_summary_case(kind);
+        }
+    }
+
+    fn root_summary_case(kind: MetadataKind) {
+        let id = ObjectId::from_parts(None, kind.as_str(), "Order");
         let xml = format!(
             "\u{feff}<MetaDataObject xmlns='{MD_NAMESPACE}' xmlns:xr='urn:r' xmlns:xsi='urn:i'
              xmlns:app='urn:a' xmlns:v8='http://v8.1c.ru/8.1/data/core'>
@@ -143,13 +150,16 @@ mod tests {
              <xr:Info name=\"n\" category=\"t\"/><app:A xsi:nil=\"true\"/><v8:T xsi:type=\"other\"/>
              </Properties><ChildObjects><Form>F</Form></ChildObjects></Attribute>
              </ChildObjects></Document>\r\n</MetaDataObject>"
-        );
+        ).replace("Document", kind.designer_tag());
         let mut scratch = String::from("previous descriptor");
         let mut children = Children::default();
         scan_envelope(&xml, |d, offset, event| children.observe(d, offset, event)).unwrap();
-        let summary = children.summary(&xml, &id, &mut scratch).unwrap();
+        let summary = children.summary(&xml, &id, kind, &mut scratch).unwrap();
         let document = parse_xml(&xml, MAX_DESCRIPTOR_NODES).unwrap();
-        assert_eq!(summary, summarize_document(&document, &id).unwrap());
+        assert_eq!(
+            summary,
+            summarize_reference_root(&document, &id, kind).unwrap()
+        );
         assert_eq!(summary.range, root_object(&document).unwrap().range());
         assert_eq!(summary.synonyms[0].content, "Order & sale");
         let retained = parse_xml(&scratch, MAX_DESCRIPTOR_NODES).unwrap();
@@ -173,13 +183,16 @@ mod tests {
             xml.replace("Сумма", "a &amp; b"),
             xml.replace("Сумма", "<x:Form xmlns:x='urn:x'/>"),
             xml.replace("Сумма", "<Configuration/>"),
-            xml.replace("</Document>", "<ChildObjects/></Document>"),
+            xml.replace(
+                &format!("</{}>", kind.designer_tag()),
+                &format!("<ChildObjects/></{}>", kind.designer_tag()),
+            ),
             xml.replace("</MetaDataObject>", "</bad>"),
             format!("{xml}<bad"),
         ] {
             let original = parse_xml(&modified, MAX_DESCRIPTOR_NODES)
-                .and_then(|doc| summarize_document(&doc, &id));
-            let actual = document_root_summary(&modified, &id, &mut scratch);
+                .and_then(|doc| summarize_reference_root(&doc, &id, kind));
+            let actual = reference_root_summary(&modified, &id, kind, &mut scratch);
             assert_eq!(actual.ok(), original.ok(), "{modified}");
         }
     }

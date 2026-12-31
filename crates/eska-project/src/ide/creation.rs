@@ -106,6 +106,29 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
             choice["caption"] = kind_caption(labels, native.kind);
         }
     }
+    if let Some(combinations) = result
+        .get_mut("mixedReferenceCombinations")
+        .and_then(Value::as_array_mut)
+    {
+        for (choice, native) in combinations
+            .iter_mut()
+            .zip(&value.mixed_reference_combinations)
+        {
+            choice["caption"] = if native.kinds == [MetadataKind::Catalog, MetadataKind::Enum] {
+                json!({"ru-RU":"Справочники и перечисления","en-US":"Catalogs and enums"})
+            } else if native.kinds == [MetadataKind::Catalog, MetadataKind::ChartOfAccounts] {
+                json!({"ru-RU":"Справочники и планы счетов","en-US":"Catalogs and charts of accounts"})
+            } else {
+                json!({"ru-RU":"Справочники и документы","en-US":"Catalogs and documents"})
+            };
+        }
+    }
+    if let Some(pair) = result.get_mut("referenceStringCombination") {
+        pair["caption"] = json!({"ru-RU":"Ссылка и строка","en-US":"Reference and string"});
+    }
+    if let Some(pair) = result.get_mut("referenceNumberCombination") {
+        pair["caption"] = json!({"ru-RU":"Справочник и число","en-US":"Catalog and number"});
+    }
     result["dateFractions"] = json!(
         value
             .date_fractions
@@ -150,8 +173,12 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
 }
 
 fn label_reference(labels: &Labels, choice: &mut Value, native: &CreationReference) {
-    choice["caption"] = labels.type_caption(&native.key);
-    if native.single_only() {
+    choice["caption"] = if native.characteristic_value() {
+        json!({"ru-RU":format!("Значение характеристики: {}",native.name),"en-US":format!("Characteristic value: {}",native.name)})
+    } else {
+        labels.type_caption(&native.key)
+    };
+    if native.single_only() || native.characteristic_value() {
         choice["singleOnly"] = json!(true);
     }
 }
@@ -196,6 +223,9 @@ pub fn explicit_number_sign(request: &CreateRequest, wire: &Value) -> bool {
 
 // Apply the same projection to discovery and plans imported from another connection.
 fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &CreateType) -> bool {
+    if matches!(value, CreateType::CharacteristicValue { .. }) {
+        return minor >= super::CHARACTERISTIC_VALUE_MINOR;
+    }
     !accumulation_attribute(owner, kind)
         || match value {
             CreateType::Boolean {} => minor >= super::ACCUMULATION_BOOLEAN_MINOR,
@@ -205,6 +235,22 @@ fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &Crea
 }
 
 fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) {
+    if minor < super::LARGE_DOCUMENT_DIMENSION_MINOR {
+        for group in &mut caps.same_family_reference_combinations {
+            if group.kind == MetadataKind::Document {
+                group.max_members = group.max_members.min(4);
+            }
+        }
+    }
+    if minor < super::REFERENCE_NUMBER_MINOR {
+        caps.reference_number_combination = None;
+    }
+    if minor < super::REFERENCE_STRING_MINOR {
+        caps.reference_string_combination = None;
+    }
+    if minor < super::MIXED_REFERENCE_MINOR {
+        caps.mixed_reference_combinations.clear();
+    }
     if let Some(kind) = accumulation_field(caps) {
         caps.primitive_types
             .retain(|choice| type_available(minor, owner, kind, &choice.default));
@@ -219,10 +265,47 @@ fn project_types(minor: u32, owner: &ObjectId, caps: &mut CreationCapabilities) 
 }
 
 fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
-    if request
-        .types
-        .iter()
-        .all(|value| type_available(minor, &request.owner, request.kind, value))
+    // Older clients cannot discover heterogeneous register combinations.
+    let mixed = minor < super::MIXED_REFERENCE_MINOR
+        && request.owner.as_str().starts_with("information-register:")
+        && request.types.iter().any(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("catalog:")))
+        && request.types.iter().any(|value| matches!(value, CreateType::Reference { object }
+            if object.as_str().starts_with("document:") || object.as_str().starts_with("chart-of-accounts:")
+                || request.kind==CreationKind::Resource && object.as_str().starts_with("enum:")));
+    let reference_string = minor < super::REFERENCE_STRING_MINOR
+        && request.owner.as_str().starts_with("information-register:")
+        && request.types.iter().any(|value| {
+            matches!(value, CreateType::Reference { object }
+            if object.as_str().starts_with("catalog:") || object.as_str().starts_with("enum:"))
+        })
+        && request
+            .types
+            .iter()
+            .any(|value| matches!(value, CreateType::String { .. }));
+    let reference_number = minor < super::REFERENCE_NUMBER_MINOR
+        && request.owner.as_str().starts_with("information-register:")
+        && request.kind == CreationKind::Resource
+        && request.types.iter().any(|value| {
+            matches!(value, CreateType::Reference { object }
+            if object.as_str().starts_with("catalog:"))
+        })
+        && request
+            .types
+            .iter()
+            .any(|value| matches!(value, CreateType::Number { .. }));
+    let large_document = minor < super::LARGE_DOCUMENT_DIMENSION_MINOR
+        && matches!(request.kind, CreationKind::Dimension | CreationKind::Resource)
+        && request.owner.as_str().starts_with("information-register:")
+        && request.types.len() > 4
+        && request.types.iter().all(|value| matches!(value, CreateType::Reference { object } if object.as_str().starts_with("document:")));
+    if !large_document
+        && !mixed
+        && !reference_string
+        && !reference_number
+        && request
+            .types
+            .iter()
+            .all(|value| type_available(minor, &request.owner, request.kind, value))
     {
         return Ok(());
     }
@@ -230,6 +313,66 @@ fn check_types(minor: u32, request: &CreateRequest) -> Result<(), Value> {
         field: "types",
         reason: "unsupported_type",
     }))
+}
+
+#[cfg(test)]
+#[test]
+fn old_protocol_refuses_catalog_account_pair_but_keeps_single_chart() {
+    for kind in ["resource", "dimension"] {
+        let make_request = |types: Vec<Value>| -> CreateRequest {
+            serde_json::from_value(json!({
+                "owner": "information-register:Codes", "snapshot": "test",
+                "kind": kind, "name": "Account", "types": types,
+            }))
+            .expect("creation request")
+        };
+        let catalog = json!({"kind":"reference","object":"catalog:Goods"});
+        let account = json!({"kind":"reference","object":"chart-of-accounts:Accounts"});
+        let minor = super::MIXED_REFERENCE_MINOR;
+        assert!(
+            check_types(
+                minor - 1,
+                &make_request(vec![catalog.clone(), account.clone()])
+            )
+            .is_err()
+        );
+        assert!(
+            check_types(
+                minor - 1,
+                &make_request(vec![account.clone(), catalog.clone()])
+            )
+            .is_err()
+        );
+        assert!(check_types(minor, &make_request(vec![catalog, account.clone()])).is_ok());
+        assert!(check_types(minor - 1, &make_request(vec![account])).is_ok());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn old_protocol_refuses_large_document_resource_but_keeps_four() {
+    let request = |count| -> CreateRequest {
+        let types: Vec<_> = (0..count)
+            .map(|i| json!({"kind":"reference","object":format!("document:Member{i}")}))
+            .collect();
+        serde_json::from_value(json!({"owner":"information-register:Codes","snapshot":"test","kind":"resource","name":"DocumentResource","types":types})).unwrap()
+    };
+    let minor = super::LARGE_DOCUMENT_DIMENSION_MINOR;
+    assert!(check_types(minor - 1, &request(4)).is_ok());
+    assert!(check_types(minor - 1, &request(5)).is_err());
+    assert!(check_types(minor, &request(35)).is_ok());
+}
+
+#[cfg(test)]
+#[test]
+fn old_protocol_refuses_characteristic_value_domain_but_keeps_reference() {
+    let request = |kind| -> CreateRequest {
+        serde_json::from_value(json!({"owner":"information-register:Codes","snapshot":"test","kind":"resource","name":"Value","types":[{"kind":kind,"object":"chart-of-characteristic-types:Values"}]})).unwrap()
+    };
+    let minor = super::CHARACTERISTIC_VALUE_MINOR;
+    assert!(check_types(minor - 1, &request("characteristicValue")).is_err());
+    assert!(check_types(minor, &request("characteristicValue")).is_ok());
+    assert!(check_types(minor - 1, &request("reference")).is_ok());
 }
 
 // Each accumulation scalar is an exact wire value. Derive the closed alternatives
@@ -382,6 +525,11 @@ pub fn schema_for(
         .creation_schema_with_profile(owner, kind)
         .map_err(failure)?;
     project_types(minor, owner, &mut value.capabilities);
+    if minor < super::CHARACTERISTIC_VALUE_MINOR {
+        value
+            .references
+            .retain(|reference| !reference.characteristic_value());
+    }
     let mut result = schema(labels, &value);
     if include_qualified
         && qualified
@@ -393,6 +541,44 @@ pub fn schema_for(
         result["xmlContext"] = json!(context);
     }
     Ok(result)
+}
+
+// A value domain and a reference to the same chart are distinct
+// choices in allKinds, not two spellings of the same type.
+fn reference_choice_id(reference: &CreationReference) -> String {
+    if reference.characteristic_value() {
+        format!("characteristic-value:{}", reference.object.as_str())
+    } else {
+        reference.object.to_string()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn aggregate_keeps_chart_reference_and_value_domain_separate() {
+    use eska_project_core::project::metadata_model::PropertyKey;
+    let mut reference = CreationReference {
+        object: serde_json::from_value(json!("chart-of-characteristic-types:Properties")).unwrap(),
+        kind: MetadataKind::ChartOfCharacteristicTypes,
+        name: "Properties".into(),
+        key: PropertyKey {
+            namespace: Some("http://v8.1c.ru/8.1/data/enterprise/current-config".into()),
+            name: "ChartOfCharacteristicTypesRef.Properties".into(),
+        },
+    };
+    assert_eq!(
+        reference_choice_id(&reference),
+        "chart-of-characteristic-types:Properties"
+    );
+    reference.key.name = "Characteristic.Properties".into();
+    assert_eq!(
+        reference_choice_id(&reference),
+        "characteristic-value:chart-of-characteristic-types:Properties"
+    );
+    assert_eq!(
+        reference.object.as_str(),
+        "chart-of-characteristic-types:Properties"
+    );
 }
 
 /// Each kind links to one complete set of constraints. A shared reference
@@ -419,16 +605,24 @@ pub fn register_schema(
     let mut links = Vec::new();
     for mut field in schema.fields {
         project_types(minor, owner, &mut field.capabilities);
+        if minor < super::CHARACTERISTIC_VALUE_MINOR {
+            field
+                .references
+                .retain(|reference| !reference.characteristic_value());
+        }
         let mut ids = Vec::with_capacity(field.references.len());
+        let mut request_ids = Vec::new();
         for reference in field.references {
-            references
-                .entry(reference.object.as_str())
-                .or_insert_with(|| {
-                    let mut result = json!(reference);
-                    label_reference(labels, &mut result, &reference);
-                    result
-                });
-            ids.push(reference.object);
+            let id = reference_choice_id(&reference);
+            references.entry(id.clone()).or_insert_with(|| {
+                let mut result = json!(reference);
+                label_reference(labels, &mut result, &reference);
+                result
+            });
+            ids.push(id);
+            if accumulation {
+                request_ids.push(reference.object);
+            }
         }
         if field.writable
             && let Some(kind) = accumulation_field(&field.capabilities)
@@ -439,7 +633,7 @@ pub fn register_schema(
             } else {
                 "add"
             };
-            let choices: Vec<_> = ids.iter().collect();
+            let choices: Vec<_> = request_ids.iter().collect();
             requests.insert(
                 key.to_owned(),
                 field_request(

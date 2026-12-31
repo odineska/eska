@@ -110,7 +110,14 @@ fn workflow_discovery_is_locale_independent_and_limited_to_existing_pairs() {
     for descriptor in list["result"]["tools"].as_array().unwrap() {
         let paired = matches!(
             descriptor["name"].as_str(),
-            Some("metadata.role_rights_preview" | "metadata.role_rights_apply")
+            Some(
+                "metadata.role_rights_preview"
+                    | "metadata.role_rights_apply"
+                    | "metadata.spreadsheet_preview"
+                    | "metadata.spreadsheet_apply"
+                    | "metadata.spreadsheet_create_preview"
+                    | "metadata.spreadsheet_create_apply"
+            )
         ) || PAIRS.iter().any(|(preview, apply, _, _)| {
             descriptor["name"] == *preview || descriptor["name"] == *apply
         });

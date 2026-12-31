@@ -4,6 +4,7 @@ mod form_properties;
 mod form_schema;
 mod project_new;
 mod role_rights;
+mod spreadsheet;
 mod workflow;
 
 use std::{
@@ -222,12 +223,18 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "metadata.inspect",
-        description: "Read properties, per-field change discovery and requestSchemas of an object. Use the exact objectId returned by metadata.list. Stop if editing.fields[].discovery is unavailable; do not infer change kinds from editor kinds.",
+        description: "Read properties, per-field change discovery and requestSchemas of an object. Set omitChildren:true to omit the children member without enumerating it; page child objects separately with metadata.list. Use the exact objectId returned by metadata.list. Stop if editing.fields[].discovery is unavailable; do not infer change kinds from editor kinds.",
         effect: "read",
         argv: &["metadata", "inspect"],
         fields: &[
             text("project", "project", false),
             text("objectId", "object", true),
+            Field {
+                key: "omitChildren",
+                flag: Some("omit-children"),
+                input: Input::Flag,
+                required: false,
+            },
         ],
         input_schema_from: None,
         discovery_from: Some(PROPERTY_DISCOVERY),
@@ -402,6 +409,51 @@ const TOOLS: &[Tool] = &[
         input_schema_from: Some("metadata.role_rights:result.discovery.requestSchemas.apply"),
         discovery_from: None,
     },
+    Tool {
+        name: spreadsheet::READ,
+        description: "Read a registered spreadsheet by objectId from metadata.list. Start with overview; page semantic views using snapshot and nextOffset. Search or select an inclusive zero-based range. No raw XML.",
+        effect: "read",
+        argv: &["metadata", "spreadsheet-read", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: None,
+        discovery_from: Some("metadata.list"),
+    },
+    Tool {
+        name: spreadsheet::PREVIEW,
+        description: "Preview text, format, insertCells, defineStyles, configureGeometry, editRegions or defineDrawings; use exact requestSchemas in spreadsheet_read overview. No writes.",
+        effect: "preview",
+        argv: &["metadata", "spreadsheet-preview", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.spreadsheet_read:result.requestSchemas.preview"),
+        discovery_from: Some("metadata.spreadsheet_read"),
+    },
+    Tool {
+        name: spreadsheet::APPLY,
+        description: "Apply the same preview request plus outputSnapshot after approval. Requires --allow-write. Never auto-retry; reread resultSnapshot.",
+        effect: "write",
+        argv: &["metadata", "spreadsheet-apply", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: Some("metadata.spreadsheet_read:result.requestSchemas.apply"),
+        discovery_from: Some("metadata.spreadsheet_read"),
+    },
+    Tool {
+        name: spreadsheet::CREATE_PREVIEW,
+        description: "Preview a new blank spreadsheet template (own configuration XML 2.20). Parent null for common; document/report/data-processor objectId otherwise. No source file.",
+        effect: "preview",
+        argv: &["metadata", "spreadsheet-create-preview", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: None,
+        discovery_from: None,
+    },
+    Tool {
+        name: spreadsheet::CREATE_APPLY,
+        description: "Create the reviewed blank spreadsheet with the same spec and prepared plan. Requires --allow-write and approval.",
+        effect: "write",
+        argv: &["metadata", "spreadsheet-create-apply", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: None,
+        discovery_from: Some("metadata.spreadsheet_create_preview"),
+    },
 ];
 
 impl Tool {
@@ -433,6 +485,9 @@ impl Tool {
             });
         }
         workflow::describe(self.name, &mut descriptor);
+        if spreadsheet::handles(self.name) {
+            spreadsheet::describe(self.name, &mut descriptor);
+        }
         if self.name == project_new::NAME {
             project_new::describe(&mut descriptor);
         }
@@ -603,9 +658,17 @@ impl Tool {
             ));
         }
         let rights = role_rights::handles(self.name);
+        let sheet = spreadsheet::handles(self.name);
+        if sheet && output.status.code() == Some(2) {
+            return Err(error(
+                "component_incompatible",
+                json!({"component":component.name(),"reason":"unsupported_spreadsheet_tool","writeOutcomeUnknown":false}),
+            ));
+        }
         let unique = self.name == form_properties::NAME
             || self.name == project_new::NAME
             || rights
+            || sheet
             || scoped_types
             || is_add(self.name);
         let response: Value = if unique {
@@ -638,6 +701,9 @@ impl Tool {
             && (!matches!(output.status.code(), Some(0 | 1))
                 || !role_rights::valid_response(self.name, &response, &input))
         {
+            return Err(invalid());
+        }
+        if sheet && !spreadsheet::valid_response(self.name, &response, &input) {
             return Err(invalid());
         }
         Ok(response)
@@ -713,7 +779,11 @@ fn input(tool: &str) -> Result<Value, Value> {
         return eska_presentation::arguments::project::metadata::form_properties::decode(&bytes)
             .map_err(form_properties::envelope);
     }
-    let parsed = if role_rights::handles(tool) || tool == project_new::NAME || is_add(tool) {
+    let parsed = if role_rights::handles(tool)
+        || spreadsheet::handles(tool)
+        || tool == project_new::NAME
+        || is_add(tool)
+    {
         eska_presentation::json::parse_unique(&bytes)
     } else if tool == form_schema::NAME && bytes.trim_ascii_start().starts_with(b"{") {
         form_schema::parse_fields(&bytes)

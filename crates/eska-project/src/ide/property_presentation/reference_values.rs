@@ -10,27 +10,14 @@ use serde_json::{Value, json};
 impl Presenter<'_> {
     /// Standard attributes have no separate tree node; open their owner and name the field.
     pub(super) fn standard_attribute(&mut self, owner: &str, name: &str) -> Option<Value> {
-        let field = PropertyKey {
-            namespace: Some(READABLE.into()),
-            name: "StandardAttribute".into(),
-        };
-        let qualifier = PropertyKey {
-            namespace: None,
-            name: "name".into(),
-        };
-        let ru = self.labels.ru.qualifier_caption(&field, &qualifier, name)?;
-        let en = self.labels.en.qualifier_caption(&field, &qualifier, name)?;
-        let mut result = self.resolved_reference(owner, &reference_parts(owner)?)?;
-        result["detail"] = self.localized(|locale| {
-            let language = locale.locale().as_str();
-            let name = result["caption"][language].as_str().unwrap_or(owner);
-            result["detail"][language]
-                .as_str()
-                .map_or_else(|| name.to_owned(), |parent| format!("{parent} › {name}"))
-        });
-        result["caption"] = json!({"ru-RU":ru,"en-US":en});
-        result["category"] = self.caption("platform-presentation-standard-attribute");
-        Some(result)
+        let caption = standard_attribute_caption(self.labels, name)?;
+        let result = self.resolved_reference(owner, &reference_parts(owner)?)?;
+        Some(standard_attribute_presentation(
+            self.labels,
+            result,
+            owner,
+            caption,
+        ))
     }
 
     /// Method selectors navigate to the module's properties and retain the exact procedure name.
@@ -142,4 +129,36 @@ impl Presenter<'_> {
             }
         }
     }
+}
+
+pub(super) fn standard_attribute_caption(labels: &super::Labels, name: &str) -> Option<Value> {
+    let field = PropertyKey {
+        namespace: Some(READABLE.into()),
+        name: "StandardAttribute".into(),
+    };
+    let qualifier = PropertyKey {
+        namespace: None,
+        name: "name".into(),
+    };
+    let ru = labels.ru.qualifier_caption(&field, &qualifier, name)?;
+    let en = labels.en.qualifier_caption(&field, &qualifier, name)?;
+    Some(json!({"ru-RU":ru,"en-US":en}))
+}
+
+pub(super) fn standard_attribute_presentation(
+    labels: &super::Labels,
+    mut result: Value,
+    owner: &str,
+    caption: Value,
+) -> Value {
+    let detail = |language| {
+        let name = result["caption"][language].as_str().unwrap_or(owner);
+        result["detail"][language]
+            .as_str()
+            .map_or_else(|| name.to_owned(), |parent| format!("{parent} › {name}"))
+    };
+    result["detail"] = json!({"ru-RU":detail("ru-RU"),"en-US":detail("en-US")});
+    result["caption"] = caption;
+    result["category"] = labels.caption("platform-presentation-standard-attribute");
+    result
 }

@@ -148,6 +148,7 @@ impl<'a> NestedTemplateKind<'a> {
 pub(super) enum InitialTemplate<'a> {
     Binary(&'a [u8]),
     Spreadsheet(&'a [u8]),
+    BlankSpreadsheet(&'a [u8], Option<(&'a ObjectId, MetadataKind)>),
     NestedSpreadsheet(&'a [u8], &'a ObjectId, MetadataKind),
     OwnedResource(&'a [u8], &'a ObjectId, OwnedTemplateResource),
     External(&'a [u8], &'a ObjectId, ExternalTemplateKind),
@@ -258,6 +259,7 @@ impl<'a> InitialTemplate<'a> {
                     Ok(TemplatePayload::Binary(bytes))
                 }
             }
+            Self::BlankSpreadsheet(bytes, owner) => resolve_blank(project, inputs, bytes, owner),
             Self::NestedSpreadsheet(bytes, owner, kind) => {
                 verify_nested_owner(
                     project,
@@ -317,6 +319,28 @@ impl<'a> InitialTemplate<'a> {
             } => resolve_html(project, inputs, Some(owner), language, bytes),
         }
     }
+}
+
+fn resolve_blank<'a>(
+    project: &ProjectSession,
+    inputs: &mut Inputs,
+    bytes: &'a [u8],
+    owner: Option<(&ObjectId, MetadataKind)>,
+) -> Result<TemplatePayload<'a>, ObjectError> {
+    if let Some((owner, kind)) = owner {
+        verify_nested_owner(project, inputs, owner, kind, &["2.20"], "spreadsheet")?;
+    } else {
+        let root = project.project().source();
+        let configuration = inputs.required(root, project.source.descriptor())?;
+        let document = xml::document(text(&configuration)?)?;
+        if project.source.root().kind() != MetadataKind::Configuration
+            || document.root_element().attribute("version") != Some("2.20")
+        {
+            return Err(invalid("spreadsheet", "unsupported_version"));
+        }
+    }
+    validate_spreadsheet(bytes)?;
+    Ok(TemplatePayload::Spreadsheet(bytes))
 }
 
 fn resolve_html<'a>(

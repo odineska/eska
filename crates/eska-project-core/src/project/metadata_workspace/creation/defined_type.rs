@@ -1,6 +1,7 @@
 //! Named-type creation for supported own attribute profiles backed by verified type members.
 
 mod accumulation;
+mod characteristic;
 mod information;
 
 use std::{
@@ -16,7 +17,8 @@ use crate::project::{
     ProjectType,
     metadata_create::{
         CORE, CreateRequest, CreateType, CreationCapabilities, CreationError, CreationKind,
-        CreationReference, CreationTypeChoice, DateFractions, MD, NumberQualifiers,
+        CreationReference, CreationTypeChoice, DateFractions, MD, MixedReferenceCombination,
+        NumberQualifiers, ReferenceNumberCombination, ReferenceStringCombination,
         SameFamilyReferenceCombination, XS,
     },
     metadata_edit::{snapshot, snapshot_digest, types::CFG},
@@ -64,8 +66,12 @@ pub(super) struct DefinedChoice {
 impl DefinedChoice {
     // Keep legacy one-member previews compatible; compound types explicitly retain
     // every reviewed logical identity without adding another plan field.
+    pub(super) fn definition_snapshot(&self) -> Option<String> {
+        (!self.reference.characteristic_value()).then(|| self.snapshot.clone())
+    }
+
     pub(super) fn single_target_snapshot(&self) -> Option<String> {
-        if self.targets.len() == 1 {
+        if self.targets.len() == 1 && !self.reference.characteristic_value() {
             self.targets.values().next().map(|(_, hash)| hash.clone())
         } else {
             None
@@ -73,14 +79,19 @@ impl DefinedChoice {
     }
 
     pub(super) fn composite_target_snapshots(&self) -> BTreeMap<ObjectId, String> {
-        if self.targets.len() > 1 {
+        let domain = self.reference.characteristic_value();
+        let mut snapshots = if domain || self.targets.len() > 1 {
             self.targets
                 .iter()
                 .map(|(id, (_, hash))| (id.clone(), hash.clone()))
                 .collect()
         } else {
             BTreeMap::new()
+        };
+        if domain {
+            snapshots.insert(self.reference.object.clone(), self.snapshot.clone());
         }
+        snapshots
     }
 }
 
@@ -92,28 +103,71 @@ pub(super) enum DefinedTypeProfile {
     AccumulationAttribute220,
     AccumulationPriorDateAttribute220,
     RegisterResource220,
-    DirectRegisterResource220,
-    RecorderResource220(RecorderPeriod, bool),
-    RecorderDimension220(RecorderPeriod, bool),
+    DirectRegisterResource220(bool), // exact own larger EnumRef group
+    RecorderResource220(RecorderPeriod, bool, bool), // direct primitives, verified own references
+    RecorderDimension220(RecorderPeriod, bool, bool), // direct references, native composite
     DirectRecorderDimension220,
+    DirectRecorderMonthDimension220,
+    DirectRecorderSecondDimension220,
     RegisterAttribute220,
     DirectRegisterAttribute220,
     RegisterDimension220,
-    DirectRegisterDimension220,
+    DirectRegisterDimension220(bool), // native large direct DocumentRef in exact own main profile
     DayIndependentDimension220(bool),
+    DayIndependentReferenceDimension220(bool), // own exact main filter
+    CalendarIndependentReferenceDimension220(CalendarDimension220),
     MonthIndependentDimension220(bool),
     DirectIndependentPeriodicDimension220,
     MonthIndependentResource220(bool),
     DirectIndependentPeriodicResource220,
+    IndependentPeriodicReferenceResource220(IndependentResourceReferences220),
     DayIndependentResource220(bool, bool),
-    SecondIndependentDimension220(bool, bool),
+    SecondIndependentDimension220(bool, bool, bool), // period filter, direct Catalog, own Document
     SecondIndependentResource220(bool),
-    SecondRecorderResource220(bool),
+    SecondRecorderResource220(bool, bool), // direct primitives, own DocumentRef
     PeriodicAttribute220(PeriodicAttributeTypes),
     AttributeCatalogReference222,
     IndependentRegisterReference222,
-    IndependentRegisterResource222,
+    IndependentRegisterDirectField222(CreationKind),
+    IndependentRegisterResource222(bool), // true: own profile with all three flags Off
     DayRecorderResource222,
+    RegisterDirect222(DirectRegisterTypes222),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CalendarDimension220 {
+    Month,
+    Quarter(bool),
+    Year,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum IndependentResourceReferences220 {
+    Day(bool),
+    Second(bool),
+    MonthAccount,
+    QuarterAccount,
+    MonthDate,
+    YearDate,
+}
+
+// Primitive capabilities are role-specific; only the native Day resource
+// retains the independently verified legacy named reference pair.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectRegisterTypes222 {
+    ReferenceOnly,
+    ScalarDimension {
+        chart_of_accounts: bool,
+    },
+    ScalarAttribute {
+        characteristic_types: bool,
+    },
+    Resource {
+        default_string_length: u32,
+        legacy_day_named: bool,
+        chart_of_accounts: bool,
+        mixed_catalog_number: bool,
+    },
 }
 
 // Exact constrains the declared maximum length. Values remain variable-length.
@@ -147,7 +201,38 @@ pub(super) enum RecorderPeriod {
 impl DefinedTypeProfile {
     const fn date_choices(self) -> &'static [DateFractions] {
         match self {
-            Self::AccumulationPriorDateAttribute220 => &[DateFractions::Date],
+            Self::AccumulationPriorDateAttribute220
+            | Self::RecorderDimension220(
+                RecorderPeriod::Nonperiodical
+                | RecorderPeriod::RecorderPosition
+                | RecorderPeriod::Day,
+                true,
+                true,
+            )
+            | Self::DirectRecorderMonthDimension220
+            | Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Day(false)
+                | IndependentResourceReferences220::MonthAccount
+                | IndependentResourceReferences220::MonthDate
+                | IndependentResourceReferences220::YearDate,
+            ) => &[DateFractions::Date],
+            Self::DirectRecorderSecondDimension220
+            | Self::SecondIndependentDimension220(true, true, true) => &[DateFractions::DateTime],
+            Self::SecondIndependentDimension220(false, true, true)
+            | Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Day(true)
+                | IndependentResourceReferences220::Second(_),
+            ) => &[DateFractions::Date, DateFractions::DateTime],
+            Self::IndependentRegisterDirectField222(_)
+            | Self::RegisterDirect222(
+                DirectRegisterTypes222::ScalarDimension { .. }
+                | DirectRegisterTypes222::ScalarAttribute { .. }
+                | DirectRegisterTypes222::Resource { .. },
+            ) => &[
+                DateFractions::Date,
+                DateFractions::DateTime,
+                DateFractions::Time,
+            ],
             Self::PeriodicAttribute220(types) => types.dates,
             _ => &[],
         }
@@ -158,6 +243,33 @@ impl DefinedTypeProfile {
             Self::AccumulationResource220 | Self::AccumulationPriorDateAttribute220 => {
                 const { &[number(15, 2, false)] }
             }
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true) => {
+                const {
+                    &[
+                        number(10, 0, true),
+                        number(3, 0, false),
+                        number(5, 2, true),
+                        number(17, 2, true),
+                        number(3, 2, true),
+                        number(10, 0, false),
+                        number(6, 0, true),
+                    ]
+                }
+            }
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => {
+                const {
+                    &[
+                        number(10, 0, false),
+                        number(10, 0, true),
+                        number(15, 2, false),
+                        number(5, 0, true),
+                        number(1, 0, true),
+                        number(1, 0, false),
+                        number(5, 0, false),
+                    ]
+                }
+            }
+            Self::DirectRecorderSecondDimension220 => const { &[number(10, 0, false)] },
             Self::PeriodicAttribute220(types) => types.numbers,
             _ => &[],
         }
@@ -168,9 +280,9 @@ impl DefinedTypeProfile {
         matches!(
             self,
             Self::RegisterResource220
-                | Self::DirectRegisterResource220
-                | Self::IndependentRegisterResource222
-                | Self::DirectRegisterDimension220
+                | Self::DirectRegisterResource220(_)
+                | Self::IndependentRegisterResource222(_)
+                | Self::DirectRegisterDimension220(_)
                 | Self::DirectRegisterAttribute220
         )
     }
@@ -178,7 +290,7 @@ impl DefinedTypeProfile {
     const fn direct_recorder_resource(self) -> bool {
         matches!(
             self,
-            Self::RecorderResource220(_, true) | Self::SecondRecorderResource220(true)
+            Self::RecorderResource220(_, true, _) | Self::SecondRecorderResource220(true, _)
         )
     }
 
@@ -192,11 +304,15 @@ impl DefinedTypeProfile {
                     | Self::DayIndependentResource220(false, true)
                     | Self::SecondIndependentResource220(true)
                     | Self::DirectIndependentPeriodicResource220
+                    | Self::IndependentPeriodicReferenceResource220(_)
             )
     }
 
     // Discovery and plan validation use the same owner and root version checks.
     pub(super) fn supports_register_primitive(self, value: &CreateType) -> bool {
+        if value.special_core_name().is_some() {
+            return self.supports_special_primitive(value);
+        }
         if let CreateType::Date { fractions } = value
             && !self.date_choices().is_empty()
         {
@@ -207,6 +323,33 @@ impl DefinedTypeProfile {
                 .number_choices()
                 .iter()
                 .any(|&q| CreateType::from(q) == *value);
+        }
+        // Native 2.22 string boundaries are specific to the field kind.
+        // Date fractions are checked above; both numeric signs and the
+        // bounded precision/scale relation are independently native-verified.
+        if matches!(
+            self,
+            Self::IndependentRegisterDirectField222(_)
+                | Self::RegisterDirect222(
+                    DirectRegisterTypes222::ScalarDimension { .. }
+                        | DirectRegisterTypes222::ScalarAttribute { .. }
+                        | DirectRegisterTypes222::Resource { .. }
+                )
+        ) {
+            return match value {
+                CreateType::Boolean {} => true,
+                CreateType::Number {
+                    digits,
+                    fraction_digits,
+                    ..
+                } => self.direct_222_number_range().is_some_and(|(min, max)| {
+                    (min..=max).contains(digits) && fraction_digits <= digits
+                }),
+                CreateType::String { fixed, length } => self
+                    .direct_222_string_range(*fixed)
+                    .is_some_and(|(min, max)| (min..=max).contains(length)),
+                _ => false,
+            };
         }
         if let Self::PeriodicAttribute220(types) = self {
             return match value {
@@ -226,16 +369,131 @@ impl DefinedTypeProfile {
         let resource = self.direct_periodic_resource();
         match value {
             CreateType::Boolean {} => {
-                full || resource || self == Self::AccumulationPriorDateAttribute220
+                full || resource
+                    || matches!(
+                        self,
+                        Self::AccumulationPriorDateAttribute220
+                            | Self::RecorderDimension220(
+                                RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                                true,
+                                true
+                            )
+                            | Self::DirectRecorderMonthDimension220
+                            | Self::DirectRecorderSecondDimension220
+                            | Self::DayIndependentReferenceDimension220(true)
+                            | Self::CalendarIndependentReferenceDimension220(
+                                CalendarDimension220::Quarter(false)
+                            )
+                    )
             }
             CreateType::Number { .. } => full || resource,
-            CreateType::String { fixed, .. } => full || (!*fixed && resource),
+            CreateType::String { fixed, length } => {
+                full || (!*fixed
+                    && (resource
+                        || self
+                            .recorder_dimension_string_max()
+                            .is_some_and(|max| (1..=max).contains(length))))
+            }
             CreateType::Date { .. } => full || self.direct_recorder_resource(),
             _ => false,
         }
     }
 
+    const fn recorder_dimension_string_max(self) -> Option<u32> {
+        match self {
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true) => Some(50),
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => Some(100),
+            _ => None,
+        }
+    }
+
+    fn configure_register_reference_choices(self, capabilities: &mut CreationCapabilities) {
+        capabilities.reference_number_combination = self.reference_number_combination();
+        if matches!(
+            self,
+            Self::IndependentRegisterDirectField222(_)
+                | Self::SecondIndependentDimension220(_, true, true)
+        ) {
+            self.configure_special_primitives(capabilities);
+        }
+        if matches!(
+            self,
+            Self::IndependentRegisterDirectField222(_)
+                | Self::RecorderDimension220(
+                    RecorderPeriod::Nonperiodical
+                        | RecorderPeriod::RecorderPosition
+                        | RecorderPeriod::Day,
+                    true,
+                    true
+                )
+                | Self::DirectRecorderMonthDimension220
+                | Self::IndependentPeriodicReferenceResource220(_)
+                | Self::SecondIndependentDimension220(_, true, true)
+                | Self::DayIndependentReferenceDimension220(_)
+                | Self::CalendarIndependentReferenceDimension220(_)
+                | Self::RecorderResource220(
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                    true,
+                    true
+                )
+        ) {
+            self.configure_reference_combinations(capabilities);
+        }
+    }
+
+    fn configure_register_string_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        let required_string = match self {
+            Self::PeriodicAttribute220(PeriodicAttributeTypes {
+                variable_string: VariableString::Exact(required),
+                ..
+            }) => Some(required),
+            _ => None,
+        };
+        if let Some(required) = required_string {
+            capabilities.limits.string_length_min = required;
+            capabilities.limits.string_length_max = required;
+            for choice in &mut capabilities.primitive_types {
+                if let CreateType::String { length, .. } = &mut choice.default {
+                    *length = required;
+                }
+            }
+        }
+        if let Some((min, max)) = self
+            .direct_222_string_range(false)
+            .or_else(|| self.recorder_dimension_string_max().map(|max| (1, max)))
+        {
+            capabilities.limits.string_length_min = min;
+            capabilities.limits.string_length_max = max;
+            let default_length = match self {
+                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
+                | Self::RegisterDirect222(DirectRegisterTypes222::ScalarDimension { .. })
+                | Self::RecorderDimension220(
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                    true,
+                    true,
+                ) => Some(50),
+                Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+                    default_string_length: length,
+                    ..
+                }) => Some(length),
+                _ => None,
+            };
+            if let Some(default_length) = default_length {
+                for choice in &mut capabilities.primitive_types {
+                    if let CreateType::String { length, .. } = &mut choice.default {
+                        *length = default_length;
+                    }
+                }
+            }
+        }
+        if let Some((min, max)) = self.direct_222_string_range(true) {
+            capabilities.limits.string_fixed_length_min = min;
+            capabilities.limits.string_fixed_length_max = max;
+        }
+    }
+
     pub(super) fn configure_register_qualifiers(self, capabilities: &mut CreationCapabilities) {
+        self.configure_register_reference_choices(capabilities);
         let numbers = self.number_choices();
         if let Some(&default) = numbers.first() {
             capabilities.number_qualifiers.extend_from_slice(numbers);
@@ -252,17 +510,18 @@ impl DefinedTypeProfile {
                 }
             }
         }
-        if let Self::PeriodicAttribute220(types) = self
-            && let VariableString::Exact(required) = types.variable_string
-        {
-            capabilities.limits.string_length_min = required;
-            capabilities.limits.string_length_max = required;
+        if let Some((min, max)) = self.direct_222_number_range() {
+            capabilities.limits.number_digits_min = min;
+            capabilities.limits.number_digits_max = max;
             for choice in &mut capabilities.primitive_types {
-                if let CreateType::String { length, .. } = &mut choice.default {
-                    *length = required;
+                if matches!(choice.default, CreateType::Number { .. }) {
+                    // Preserve the previous verified default, but do not emit
+                    // an indivisible numberQualifiers list for a ranged profile.
+                    choice.default = number(10, 0, true).into();
                 }
             }
         }
+        self.configure_register_string_qualifiers(capabilities);
         let dates = self.date_choices();
         if let Some(first) = dates.first() {
             capabilities.date_fractions = dates;
@@ -277,28 +536,203 @@ impl DefinedTypeProfile {
         }
     }
 
+    const fn direct_222_number_range(self) -> Option<(u8, u8)> {
+        match self {
+            Self::IndependentRegisterDirectField222(
+                CreationKind::Dimension | CreationKind::Attribute,
+            )
+            | Self::RegisterDirect222(
+                DirectRegisterTypes222::ScalarDimension { .. }
+                | DirectRegisterTypes222::ScalarAttribute { .. }
+                | DirectRegisterTypes222::Resource { .. },
+            ) => Some((1, 38)),
+            _ => None,
+        }
+    }
+
+    const fn direct_222_string_range(self, fixed: bool) -> Option<(u32, u32)> {
+        match (self, fixed) {
+            (
+                Self::IndependentRegisterDirectField222(CreationKind::Dimension)
+                | Self::RegisterDirect222(DirectRegisterTypes222::ScalarDimension { .. }),
+                false,
+            ) => Some((DIRECT_DIMENSION_STRING_MIN, DIRECT_DIMENSION_STRING_MAX)),
+            (
+                Self::IndependentRegisterDirectField222(CreationKind::Attribute)
+                | Self::RegisterDirect222(
+                    DirectRegisterTypes222::ScalarAttribute { .. }
+                    | DirectRegisterTypes222::Resource { .. },
+                ),
+                false,
+            ) => Some((0, 1024)),
+            (
+                Self::IndependentRegisterDirectField222(
+                    CreationKind::Dimension | CreationKind::Attribute,
+                )
+                | Self::RegisterDirect222(
+                    DirectRegisterTypes222::ScalarDimension { .. }
+                    | DirectRegisterTypes222::ScalarAttribute { .. }
+                    | DirectRegisterTypes222::Resource { .. },
+                ),
+                true,
+            ) => Some((1, 100)),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn supports_fixed_register_string(self) -> bool {
+        self.direct_222_string_range(true).is_some()
+    }
+
+    // The direct Day recorder resource keeps the exact existing named-pair profile.
+    const fn named_profile(self) -> Self {
+        match self {
+            Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+                legacy_day_named: true,
+                ..
+            }) => Self::DayRecorderResource222,
+            Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Day(true),
+            ) => Self::DayIndependentResource220(false, true),
+            Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Second(false),
+            ) => Self::SecondIndependentResource220(true),
+            Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::MonthAccount,
+            ) => Self::MonthIndependentResource220(true),
+            Self::IndependentPeriodicReferenceResource220(_) => {
+                Self::DirectIndependentPeriodicResource220
+            }
+            Self::DayIndependentReferenceDimension220(_) => Self::DayIndependentDimension220(true),
+            Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Month) => {
+                Self::MonthIndependentDimension220(true)
+            }
+            Self::CalendarIndependentReferenceDimension220(_) => {
+                Self::DirectIndependentPeriodicDimension220
+            }
+            _ => self,
+        }
+    }
+
     const fn has_named_types(self) -> bool {
         !matches!(
-            self,
+            self.named_profile(),
             Self::AccumulationResource220
                 | Self::AccumulationDimension220
                 | Self::AccumulationAttribute220
                 | Self::AccumulationPriorDateAttribute220
                 | Self::DirectRecorderDimension220
+                | Self::DirectRecorderMonthDimension220
+                | Self::DirectRecorderSecondDimension220
                 | Self::PeriodicAttribute220(PeriodicAttributeTypes {
                     named_catalog_pair: false,
                     ..
                 })
                 | Self::DirectIndependentPeriodicResource220
                 | Self::DirectIndependentPeriodicDimension220
+                | Self::RegisterDirect222(_)
         )
     }
 
+    const fn independent_dimension_reference_limit(self, kind: MetadataKind) -> Option<usize> {
+        match (self, kind) {
+            (Self::DayIndependentReferenceDimension220(false), MetadataKind::Document) => Some(3),
+            (
+                Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Quarter(true)),
+                MetadataKind::Document,
+            ) => Some(6),
+            (
+                Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Month)
+                | Self::DayIndependentReferenceDimension220(true)
+                | Self::SecondIndependentDimension220(true, true, true),
+                MetadataKind::Catalog,
+            ) => Some(2),
+            (Self::SecondIndependentDimension220(false, true, true), MetadataKind::Document) => {
+                Some(5)
+            }
+            _ => None,
+        }
+    }
+
     const fn same_family_reference_limit(self, kind: MetadataKind) -> Option<usize> {
+        if let Self::IndependentPeriodicReferenceResource220(profile) = self {
+            return match (profile, kind) {
+                (IndependentResourceReferences220::Day(false), MetadataKind::Document) => Some(5),
+                (IndependentResourceReferences220::Second(_), MetadataKind::Document) => Some(3),
+                (IndependentResourceReferences220::Second(false), MetadataKind::Enum) => Some(2),
+                _ => None,
+            };
+        }
+        if matches!(self, Self::DirectRegisterResource220(true))
+            && matches!(kind, MetadataKind::Enum)
+        {
+            return Some(21);
+        }
         if matches!(
             self,
-            Self::DirectRegisterDimension220
-                | Self::DirectRegisterResource220
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
+        ) {
+            return match kind {
+                MetadataKind::Catalog => Some(4),
+                MetadataKind::Document => Some(32),
+                _ => None,
+            };
+        }
+        if matches!(
+            self,
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true)
+        ) {
+            return match kind {
+                MetadataKind::Catalog | MetadataKind::Enum => Some(2),
+                MetadataKind::Document => Some(11),
+                _ => None,
+            };
+        }
+        if matches!(
+            self,
+            Self::RecorderDimension220(RecorderPeriod::Day, true, true)
+        ) {
+            return match kind {
+                MetadataKind::Catalog | MetadataKind::Document => Some(3),
+                _ => None,
+            };
+        }
+        if matches!(
+            self,
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
+        ) && matches!(kind, MetadataKind::Document)
+        {
+            return Some(35);
+        }
+        if matches!(self, Self::DirectRecorderMonthDimension220)
+            && matches!(kind, MetadataKind::Catalog | MetadataKind::Document)
+        {
+            return Some(2);
+        }
+        if let Some(limit) = self.independent_dimension_reference_limit(kind) {
+            return Some(limit);
+        }
+        if matches!(self, Self::DirectRegisterDimension220(true)) {
+            return match kind {
+                MetadataKind::Catalog => Some(6),
+                MetadataKind::Document => Some(143),
+                MetadataKind::Enum => Some(4),
+                _ => None,
+            };
+        }
+        if matches!(
+            self,
+            Self::IndependentRegisterDirectField222(_) | Self::IndependentRegisterResource222(true)
+        ) && matches!(
+            kind,
+            MetadataKind::Catalog | MetadataKind::Document | MetadataKind::Enum
+        ) {
+            return Some(4);
+        }
+        if matches!(
+            self,
+            Self::DirectRegisterDimension220(_)
+                | Self::DirectRegisterResource220(_)
                 | Self::DirectRegisterAttribute220
         ) && matches!(
             kind,
@@ -310,20 +744,125 @@ impl DefinedTypeProfile {
         }
     }
 
+    const fn mixed_reference_limits(self) -> &'static [([MetadataKind; 2], usize)] {
+        use MetadataKind::{Catalog, ChartOfAccounts, Document, Enum};
+        match self {
+            Self::DirectRegisterDimension220(true)
+            | Self::DirectRegisterResource220(true)
+            | Self::IndependentRegisterDirectField222(_)
+            | Self::IndependentRegisterResource222(true) => &[([Catalog, Document], 5)],
+            Self::RecorderResource220(RecorderPeriod::Nonperiodical, true, true) => {
+                &[([Catalog, Enum], 3)]
+            }
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => {
+                &[([Catalog, Enum], 3), ([Catalog, ChartOfAccounts], 2)]
+            }
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => {
+                &[([Catalog, ChartOfAccounts], 2)]
+            }
+            _ => &[],
+        }
+    }
+
+    const fn reference_string_combination(self) -> Option<ReferenceStringCombination> {
+        let (max_length, default_length) = match self {
+            Self::IndependentRegisterDirectField222(CreationKind::Dimension) => (255, 50),
+            Self::IndependentRegisterDirectField222(CreationKind::Attribute)
+            | Self::IndependentRegisterResource222(true) => (1024, 100),
+            _ => return None,
+        };
+        Some(ReferenceStringCombination {
+            kinds: [MetadataKind::Catalog, MetadataKind::Enum],
+            min_length: 1,
+            max_length,
+            default_length,
+        })
+    }
+
+    const fn reference_number_combination(self) -> Option<ReferenceNumberCombination> {
+        match self {
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
+            | Self::RegisterDirect222(DirectRegisterTypes222::Resource {
+                mixed_catalog_number: true,
+                ..
+            }) => Some(ReferenceNumberCombination {
+                kinds: [MetadataKind::Catalog],
+                min_digits: 1,
+                max_digits: 38,
+                allowed_signs: [false, true],
+                default: NumberQualifiers {
+                    digits: 15,
+                    fraction_digits: 5,
+                    non_negative: false,
+                },
+            }),
+            _ => None,
+        }
+    }
+
+    fn supports_reference_combination(
+        self,
+        mut kinds: impl Iterator<Item = Option<MetadataKind>>,
+        count: usize,
+    ) -> bool {
+        let Some(Some(first)) = kinds.next() else {
+            return false;
+        };
+        if count == 1 {
+            return true;
+        }
+        // Track at most two distinct families in one pass. Both homogeneous
+        // and mixed checks are bounded by the same native profile limits.
+        let mut second = None;
+        for kind in kinds {
+            let Some(kind) = kind else {
+                return false;
+            };
+            if kind != first {
+                match second {
+                    None => second = Some(kind),
+                    Some(other) if other == kind => (),
+                    Some(_) => return false,
+                }
+            }
+        }
+        second.map_or_else(
+            || {
+                self.same_family_reference_limit(first)
+                    .is_some_and(|limit| count <= limit)
+            },
+            |second| {
+                self.mixed_reference_limits()
+                    .iter()
+                    .any(|(families, limit)| {
+                        count <= *limit
+                            && (families == &[first, second] || families == &[second, first])
+                    })
+            },
+        )
+    }
+
     const fn supports_special_primitive(self, value: &CreateType) -> bool {
         match value {
             CreateType::Uuid {} => matches!(
                 self,
                 Self::Attribute220
-                    | Self::DirectRegisterDimension220
-                    | Self::DirectRegisterResource220
+                    | Self::DirectRegisterDimension220(_)
+                    | Self::DirectRegisterResource220(_)
                     | Self::DirectRegisterAttribute220
+                    | Self::IndependentRegisterDirectField222(
+                        CreationKind::Dimension | CreationKind::Attribute
+                    )
+                    | Self::IndependentRegisterResource222(true)
+                    | Self::SecondIndependentDimension220(_, true, true)
             ),
             CreateType::ValueStorage {} => matches!(
                 self,
                 Self::Attribute220
-                    | Self::DirectRegisterResource220
+                    | Self::DirectRegisterResource220(_)
                     | Self::DirectRegisterAttribute220
+                    | Self::IndependentRegisterDirectField222(CreationKind::Attribute)
+                    | Self::IndependentRegisterResource222(true)
             ),
             _ => false,
         }
@@ -345,9 +884,7 @@ impl DefinedTypeProfile {
         }
     }
 
-    pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
-        self.configure_special_primitives(capabilities);
-        capabilities.limits.number_digits_min = 1;
+    fn configure_reference_combinations(self, capabilities: &mut CreationCapabilities) {
         capabilities.same_family_reference_combinations = self
             .direct_reference_kinds()
             .iter()
@@ -361,7 +898,26 @@ impl DefinedTypeProfile {
                 })
             })
             .collect();
-        if self == Self::DirectRegisterDimension220 {
+        capabilities.reference_string_combination = self.reference_string_combination();
+        capabilities.reference_number_combination = self.reference_number_combination();
+        capabilities
+            .mixed_reference_combinations
+            .extend(
+                self.mixed_reference_limits()
+                    .iter()
+                    .map(|&(kinds, max_members)| MixedReferenceCombination {
+                        kinds,
+                        min_members: 2,
+                        max_members,
+                    }),
+            );
+    }
+
+    pub(super) fn configure_direct_primitives(self, capabilities: &mut CreationCapabilities) {
+        self.configure_special_primitives(capabilities);
+        capabilities.limits.number_digits_min = 1;
+        self.configure_reference_combinations(capabilities);
+        if matches!(self, Self::DirectRegisterDimension220(_)) {
             capabilities.limits.string_length_min = DIRECT_DIMENSION_STRING_MIN;
             capabilities.limits.string_length_max = DIRECT_DIMENSION_STRING_MAX;
             for choice in &mut capabilities.primitive_types {
@@ -375,8 +931,8 @@ impl DefinedTypeProfile {
     pub(super) const fn direct_reference_kinds(self) -> &'static [MetadataKind] {
         match self {
             Self::RegisterResource220
-            | Self::DirectRegisterResource220
-            | Self::DirectRegisterDimension220
+            | Self::DirectRegisterResource220(_)
+            | Self::DirectRegisterDimension220(_)
             | Self::DirectRegisterAttribute220 => &[
                 MetadataKind::Catalog,
                 MetadataKind::Document,
@@ -387,14 +943,88 @@ impl DefinedTypeProfile {
             Self::PeriodicAttribute220(types) => types.direct_references,
             Self::AccumulationDimension220 => accumulation::DIMENSION_TARGETS,
             Self::AccumulationAttribute220 => &[MetadataKind::Enum],
-            Self::RecorderDimension220(_, true)
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true)
+            | Self::DirectRecorderSecondDimension220
+            | Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Quarter(true)) => {
+                &[MetadataKind::Catalog, MetadataKind::Document]
+            }
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true)
+            | Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
+            | Self::DirectRecorderMonthDimension220 => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+            ],
+            Self::RecorderDimension220(RecorderPeriod::Day, true, true)
+            | Self::DayIndependentReferenceDimension220(_)
+            | Self::SecondIndependentDimension220(_, true, true)
+            | Self::RecorderResource220(RecorderPeriod::Nonperiodical, true, true)
+            | Self::SecondRecorderResource220(true, true)
+            | Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Day(_)
+                | IndependentResourceReferences220::Second(_),
+            ) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+            ],
+            Self::CalendarIndependentReferenceDimension220(
+                CalendarDimension220::Quarter(false) | CalendarDimension220::Year,
+            ) => &[MetadataKind::Catalog, MetadataKind::Enum],
+            Self::RecorderDimension220(_, true, _)
             | Self::DirectRecorderDimension220
             | Self::DayIndependentDimension220(true)
             | Self::MonthIndependentDimension220(true)
-            | Self::SecondIndependentDimension220(_, true)
+            | Self::SecondIndependentDimension220(_, true, _)
             | Self::DirectIndependentPeriodicDimension220 => &[MetadataKind::Catalog],
+
+            Self::CalendarIndependentReferenceDimension220(CalendarDimension220::Month)
+            | Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::MonthAccount
+                | IndependentResourceReferences220::QuarterAccount,
+            ) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+            ],
             _ if self.direct_periodic_resource() => &[MetadataKind::Catalog, MetadataKind::Enum],
-            Self::IndependentRegisterResource222 => {
+            Self::IndependentRegisterDirectField222(_)
+            | Self::IndependentRegisterResource222(true) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+                MetadataKind::ChartOfCharacteristicTypes,
+            ],
+            Self::RegisterDirect222(
+                DirectRegisterTypes222::ScalarDimension {
+                    chart_of_accounts: true,
+                }
+                | DirectRegisterTypes222::Resource {
+                    chart_of_accounts: true,
+                    ..
+                },
+            ) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfAccounts,
+            ],
+            Self::RegisterDirect222(DirectRegisterTypes222::ScalarAttribute {
+                characteristic_types: true,
+            }) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+                MetadataKind::ChartOfCharacteristicTypes,
+            ],
+            Self::RegisterDirect222(_) => &[
+                MetadataKind::Catalog,
+                MetadataKind::Document,
+                MetadataKind::Enum,
+            ],
+            Self::IndependentRegisterResource222(false) => {
                 &[MetadataKind::Catalog, MetadataKind::Document]
             }
             _ => &[],
@@ -422,46 +1052,43 @@ impl DefinedTypeProfile {
             | Self::AccumulationAttribute220
             | Self::AccumulationPriorDateAttribute220
             | Self::RegisterResource220
-            | Self::DirectRegisterResource220
+            | Self::DirectRegisterResource220(_)
             | Self::RecorderResource220(..)
             | Self::RecorderDimension220(..)
             | Self::DirectRecorderDimension220
+            | Self::DirectRecorderMonthDimension220
+            | Self::DirectRecorderSecondDimension220
             | Self::RegisterDimension220
-            | Self::DirectRegisterDimension220
+            | Self::DirectRegisterDimension220(_)
             | Self::DayIndependentDimension220(_)
+            | Self::DayIndependentReferenceDimension220(_)
+            | Self::CalendarIndependentReferenceDimension220(_)
             | Self::MonthIndependentDimension220(_)
             | Self::DirectIndependentPeriodicDimension220
             | Self::MonthIndependentResource220(_)
             | Self::DirectIndependentPeriodicResource220
+            | Self::IndependentPeriodicReferenceResource220(_)
             | Self::DayIndependentResource220(..)
             | Self::SecondIndependentDimension220(..)
             | Self::SecondIndependentResource220(_)
-            | Self::SecondRecorderResource220(_)
+            | Self::SecondRecorderResource220(..)
             | Self::PeriodicAttribute220(_)
             | Self::DirectRegisterAttribute220
             | Self::RegisterAttribute220 => "2.20",
             Self::AttributeCatalogReference222
             | Self::IndependentRegisterReference222
-            | Self::IndependentRegisterResource222
-            | Self::DayRecorderResource222 => "2.22",
+            | Self::IndependentRegisterDirectField222(_)
+            | Self::IndependentRegisterResource222(_)
+            | Self::DayRecorderResource222
+            | Self::RegisterDirect222(_) => "2.22",
         }
     }
 }
 
-/// The expanded configuration already contains every qualified property key,
-/// including unsupported values. Use it without re-parsing the root per field.
+/// Use the root ownership evidence from the same full descriptor revision
+/// as the declarations, including direct markers outside Properties.
 fn own_configuration(configuration: &metadata_parser::ParsedDescriptor) -> bool {
-    configuration
-        .objects
-        .first()
-        .filter(|item| item.metadata.kind() == MetadataKind::Configuration)
-        .and_then(|item| item.properties.as_ref())
-        .is_some_and(|properties| {
-            !properties.iter().any(|property| {
-                let key = &property.property.key;
-                ownership_marker(key.namespace.as_deref(), &key.name)
-            })
-        })
+    configuration.configuration_is_own == Some(true)
 }
 
 pub(super) fn register_profiles(
@@ -517,6 +1144,7 @@ impl ProjectSession {
         self.inspect_root(version, |root, _| {
             !require_own_configuration
                 || one(root, MD, "Configuration")
+                    .filter(|config| !has_borrowed_identity(*config))
                     .and_then(|config| one(config, MD, "Properties"))
                     .is_some_and(|properties| !has_borrowed_identity(properties))
         }) == Some(true)
@@ -609,8 +1237,17 @@ impl ProjectSession {
             }
             (version, MetadataKind::InformationRegister, None) => {
                 let profile =
-                    information::RegisterOwner::parse(item)?
-                        .profile(version, kind, |own| self.matches_root(version, own))?;
+                    information::RegisterOwner::parse(item)?.profile(version, kind, |own| {
+                        // New exact XML 2.20 resource/dimension combinations
+                        // were verified in a main configuration; legacy
+                        // root-only profiles retain their previous behavior.
+                        (!own
+                            || version != "2.20"
+                            || !matches!(kind, CreationKind::Resource | CreationKind::Dimension)
+                            || self.project().configuration().project_type()
+                                == ProjectType::Configuration)
+                            && self.matches_root(version, own)
+                    })?;
                 Some((profile, false))
             }
             (version, MetadataKind::Catalog | MetadataKind::Document, column) => {
@@ -637,6 +1274,31 @@ impl ProjectSession {
         request: &CreateRequest,
         input: &str,
     ) -> Result<Option<DefinedChoice>, CreationError> {
+        if request
+            .types
+            .iter()
+            .any(|value| matches!(value, CreateType::CharacteristicValue { .. }))
+        {
+            if let [CreateType::CharacteristicValue { object }] = request.types.as_slice()
+                && matches!(
+                    request.kind,
+                    CreationKind::Resource | CreationKind::Dimension
+                )
+                && let Some(profile) =
+                    self.defined_type_profile(&request.owner, input, request.kind)
+            {
+                return self.characteristic_choice(object, profile).map(Some).ok_or(
+                    CreationError::Invalid {
+                        field: "types",
+                        reason: "unknown_reference",
+                    },
+                );
+            }
+            return Err(CreationError::Invalid {
+                field: "types",
+                reason: "unsupported_type",
+            });
+        }
         let register_field = self.is_register_field_creation(request);
         if request
             .types
@@ -679,6 +1341,74 @@ impl ProjectSession {
         Ok(choice)
     }
 
+    fn supports_reference_string(
+        &self,
+        request: &CreateRequest,
+        profile: DefinedTypeProfile,
+    ) -> bool {
+        let Some(combination) = profile.reference_string_combination() else {
+            return false;
+        };
+        let ([
+            CreateType::Reference { object },
+            CreateType::String {
+                length,
+                fixed: false,
+            },
+        ]
+        | [
+            CreateType::String {
+                length,
+                fixed: false,
+            },
+            CreateType::Reference { object },
+        ]) = request.types.as_slice()
+        else {
+            return false;
+        };
+        (combination.min_length..=combination.max_length).contains(length)
+            && self
+                .objects
+                .get(object)
+                .is_some_and(|item| item.parent.is_none() && combination.kinds.contains(&item.kind))
+    }
+
+    fn supports_reference_number(
+        &self,
+        request: &CreateRequest,
+        profile: DefinedTypeProfile,
+    ) -> bool {
+        let Some(combination) = profile.reference_number_combination() else {
+            return false;
+        };
+        let ([
+            CreateType::Reference { object },
+            CreateType::Number {
+                digits,
+                fraction_digits,
+                non_negative,
+            },
+        ]
+        | [
+            CreateType::Number {
+                digits,
+                fraction_digits,
+                non_negative,
+            },
+            CreateType::Reference { object },
+        ]) = request.types.as_slice()
+        else {
+            return false;
+        };
+        (combination.min_digits..=combination.max_digits).contains(digits)
+            && fraction_digits <= digits
+            && combination.allowed_signs.contains(non_negative)
+            && self
+                .objects
+                .get(object)
+                .is_some_and(|item| item.parent.is_none() && combination.kinds.contains(&item.kind))
+    }
+
     fn validate_direct_register_creation(
         &self,
         request: &CreateRequest,
@@ -686,7 +1416,7 @@ impl ProjectSession {
     ) -> Result<(), CreationError> {
         let profile = self.defined_type_profile(&request.owner, input, request.kind);
         let direct_reference = profile.is_some_and(|profile| {
-            let mut kinds = request.types.iter().map(|value| {
+            let kinds = request.types.iter().map(|value| {
                 let CreateType::Reference { object } = value else {
                     return None;
                 };
@@ -697,25 +1427,23 @@ impl ProjectSession {
                     })
                     .map(|item| item.kind)
             });
-            let Some(Some(first)) = kinds.next() else {
-                return false;
-            };
-            if request.types.len() == 1 {
-                return true;
-            }
-            profile
-                .same_family_reference_limit(first)
-                .is_some_and(|limit| request.types.len() <= limit)
-                && kinds.all(|kind| kind == Some(first))
+            profile.supports_reference_combination(kinds, request.types.len())
         });
         let direct_primitive = matches!(
             request.types.as_slice(),
             [value] if profile.is_some_and(|profile| profile.supports_register_primitive(value))
         );
-        if !direct_reference && !direct_primitive {
+        if !direct_reference
+            && !direct_primitive
+            && !profile.is_some_and(|profile| {
+                self.supports_reference_string(request, profile)
+                    || self.supports_reference_number(request, profile)
+            })
+        {
             let reason = match (profile, request.types.as_slice()) {
                 (Some(profile), [CreateType::Number { .. }])
-                    if !profile.number_choices().is_empty() =>
+                    if !profile.number_choices().is_empty()
+                        || profile.direct_222_number_range().is_some() =>
                 {
                     "number_qualifiers"
                 }
@@ -728,6 +1456,12 @@ impl ProjectSession {
                     } else {
                         "string_length"
                     }
+                }
+                (Some(profile), [CreateType::String { .. }])
+                    if profile.direct_222_string_range(false).is_some()
+                        || profile.recorder_dimension_string_max().is_some() =>
+                {
+                    "string_length"
                 }
                 (Some(DefinedTypeProfile::AccumulationAttribute220), _) => {
                     "accumulation_attribute_reference"
@@ -754,8 +1488,10 @@ impl ProjectSession {
                 reason,
             });
         }
-        if profile == Some(DefinedTypeProfile::DirectRegisterDimension220)
-            && let [CreateType::String { length, .. }] = request.types.as_slice()
+        if matches!(
+            profile,
+            Some(DefinedTypeProfile::DirectRegisterDimension220(_))
+        ) && let [CreateType::String { length, .. }] = request.types.as_slice()
             && !(DIRECT_DIMENSION_STRING_MIN..=DIRECT_DIMENSION_STRING_MAX).contains(length)
         {
             return Err(CreationError::Invalid {
@@ -780,6 +1516,7 @@ impl ProjectSession {
         id: &ObjectId,
         profile: DefinedTypeProfile,
     ) -> Option<DefinedChoice> {
+        let profile = profile.named_profile();
         let (_, spec) = self.defined_specs(id, &[profile])?.pop()?;
         let resolved = self.resolve_reference_targets(&spec.members, profile, |target, profile| {
             target
@@ -803,12 +1540,15 @@ impl ProjectSession {
         })
     }
 
-    /// Parse each definition once. Member eligibility is profile-specific, but
-    /// validating each referenced descriptor only depends on the owner XML version.
+    /// Parse each definition and referenced descriptor once. Every destination
+    /// still has its own ownership/identity validation rules.
     pub(super) fn extend_defined_choices(
         &self,
         mut destinations: Vec<(DefinedTypeProfile, &mut Vec<CreationReference>)>,
     ) {
+        for (profile, _) in &mut destinations {
+            *profile = profile.named_profile();
+        }
         destinations.retain(|(profile, _)| profile.has_named_types());
         let Some(&(first, _)) = destinations.first() else {
             return;
@@ -822,9 +1562,16 @@ impl ProjectSession {
             .flatten()
             .collect();
         let members: BTreeSet<_> = specs.iter().flat_map(|(_, spec)| &spec.members).collect();
-        let valid = self.resolve_reference_targets(members, first, TargetInput::checked);
+        let valid = self.resolve_reference_targets(members, first, |target, _| {
+            target.checked_profiles(&profiles)
+        });
         for (index, spec) in specs {
-            if spec.members.iter().all(|member| valid.contains_key(member)) {
+            let bit = 1_u8 << index;
+            if spec
+                .members
+                .iter()
+                .all(|member| valid.get(member).is_some_and(|mask| mask & bit != 0))
+            {
                 destinations[index].1.push(spec.reference);
             }
         }
@@ -922,6 +1669,7 @@ fn definition_members(
     description: Node<'_, '_>,
     profile: DefinedTypeProfile,
 ) -> Option<Vec<ReferenceMember>> {
+    let profile = profile.named_profile();
     if primitive_for_profile(description, profile) {
         return Some(Vec::new());
     }
@@ -951,6 +1699,24 @@ impl TargetInput {
         let doc = reference_descriptor(&self.input, &self.path, &self.id).ok()?;
         checked_target(doc.root_element(), *kind, name, profile, &BTreeSet::new())
     }
+
+    // Discovery destinations are one Attribute, Resource or Dimension (at
+    // most three); a byte retains those per-profile decisions without an
+    // allocation or a second parse of the same target.
+    fn checked_profiles(&self, profiles: &[DefinedTypeProfile]) -> Option<u8> {
+        debug_assert!(profiles.len() <= u8::BITS as usize);
+        let (kind, name) = &self.member;
+        let doc = reference_descriptor(&self.input, &self.path, &self.id).ok()?;
+        let root = doc.root_element();
+        let attribute_ids = BTreeSet::new();
+        let mut mask = 0_u8;
+        for (index, &profile) in profiles.iter().enumerate() {
+            if checked_target(root, *kind, name, profile, &attribute_ids).is_some() {
+                mask |= 1_u8 << index;
+            }
+        }
+        (mask != 0).then_some(mask)
+    }
 }
 
 /// Direct register field targets obey the same identity/version/ownership checks as named members.
@@ -959,18 +1725,103 @@ pub(super) fn direct_field_target_valid(
     reference: &CreationReference,
     profile: Option<DefinedTypeProfile>,
     attribute_ids: &BTreeSet<String>,
+    member_count: usize,
 ) -> bool {
     profile.is_some_and(|profile| {
+        let target_profile = if member_count == 1
+            && ((matches!(
+                profile,
+                DefinedTypeProfile::IndependentPeriodicReferenceResource220(_)
+            ) && matches!(reference.kind, MetadataKind::Catalog | MetadataKind::Enum))
+                || (matches!(
+                    profile,
+                    DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+                        | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
+                ) && reference.kind == MetadataKind::Catalog))
+        {
+            profile.named_profile()
+        } else {
+            profile
+        };
         profile.supports_direct_field_reference(reference.kind)
             && checked_target(
                 root,
                 reference.kind,
                 &reference.name,
-                profile,
+                target_profile,
                 attribute_ids,
             )
             .is_some()
     })
+}
+
+fn checked_special_reference(
+    item: Node<'_, '_>,
+    name: &str,
+    kind: MetadataKind,
+    profile: DefinedTypeProfile,
+) -> Option<()> {
+    // The native EnumRef controls used an own enumeration with
+    // canonical Ref identity and valid, distinct declared values. Validate
+    // those properties when resolving the selected target, not the entire
+    // enumeration catalog during discovery.
+    if kind == MetadataKind::Enum
+        && matches!(
+            profile,
+            DefinedTypeProfile::IndependentRegisterDirectField222(_)
+                | DefinedTypeProfile::IndependentRegisterResource222(true)
+                | DefinedTypeProfile::DirectRecorderMonthDimension220
+                | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+                | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
+                | DefinedTypeProfile::SecondIndependentDimension220(_, true, true)
+                | DefinedTypeProfile::IndependentPeriodicReferenceResource220(
+                    IndependentResourceReferences220::Second(false)
+                )
+                | DefinedTypeProfile::RecorderDimension220(
+                    RecorderPeriod::Day | RecorderPeriod::RecorderPosition,
+                    true,
+                    true
+                )
+                | DefinedTypeProfile::RegisterDirect222(_)
+        )
+    {
+        accumulation::enumeration(item, name)?;
+    }
+    if matches!(
+        kind,
+        MetadataKind::ChartOfAccounts | MetadataKind::ChartOfCharacteristicTypes
+    ) && matches!(
+        profile,
+        DefinedTypeProfile::IndependentRegisterDirectField222(_)
+            | DefinedTypeProfile::IndependentRegisterResource222(true)
+            | DefinedTypeProfile::DirectRecorderMonthDimension220
+            | DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                CalendarDimension220::Month
+            )
+            | DefinedTypeProfile::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::MonthAccount
+                    | IndependentResourceReferences220::QuarterAccount
+            )
+            | DefinedTypeProfile::RecorderResource220(RecorderPeriod::RecorderPosition, true, true)
+            | DefinedTypeProfile::RecorderDimension220(
+                RecorderPeriod::RecorderPosition,
+                true,
+                true
+            )
+            | DefinedTypeProfile::RegisterDirect222(
+                DirectRegisterTypes222::ScalarDimension {
+                    chart_of_accounts: true
+                } | DirectRegisterTypes222::Resource {
+                    chart_of_accounts: true,
+                    ..
+                } | DirectRegisterTypes222::ScalarAttribute {
+                    characteristic_types: true
+                }
+            )
+    ) {
+        accumulation::chart_reference(item, name, kind)?;
+    }
+    Some(())
 }
 
 fn checked_target(
@@ -985,9 +1836,44 @@ fn checked_target(
     }
     let item = one(root, MD, kind.designer_tag())?;
     let properties = one(item, MD, "Properties")?;
-    if scalar(one(properties, MD, "Name")?)? != name || has_borrowed_identity(properties) {
+    if scalar(one(properties, MD, "Name")?)? != name
+        || has_borrowed_identity(properties)
+        || (kind == MetadataKind::Document
+            && matches!(
+                profile,
+                DefinedTypeProfile::SecondRecorderResource220(true, true)
+            )
+            && has_borrowed_identity(item))
+        || (matches!(
+            profile,
+            DefinedTypeProfile::IndependentRegisterDirectField222(_)
+                | DefinedTypeProfile::IndependentRegisterResource222(true)
+                | DefinedTypeProfile::RegisterDirect222(_)
+                | DefinedTypeProfile::DirectRegisterDimension220(true)
+                | DefinedTypeProfile::DirectRegisterResource220(true)
+                | DefinedTypeProfile::SecondIndependentDimension220(_, true, true)
+                | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+                | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
+                | DefinedTypeProfile::DirectRecorderMonthDimension220
+                | DefinedTypeProfile::IndependentPeriodicReferenceResource220(_)
+                | DefinedTypeProfile::DirectRecorderSecondDimension220
+                | DefinedTypeProfile::RecorderDimension220(
+                    RecorderPeriod::Nonperiodical
+                        | RecorderPeriod::RecorderPosition
+                        | RecorderPeriod::Day,
+                    true,
+                    true
+                )
+                | DefinedTypeProfile::RecorderResource220(
+                    RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition,
+                    true,
+                    true
+                )
+        ) && has_borrowed_identity(item))
+    {
         return None;
     }
+    checked_special_reference(item, name, kind, profile)?;
     if profile.exact_reference() {
         match kind {
             MetadataKind::Catalog if profile == DefinedTypeProfile::AccumulationDimension220 => {
@@ -1511,16 +2397,17 @@ fn reference_members<'a>(
 ) -> Option<Vec<(MetadataKind, &'a str)>> {
     match profile {
         DefinedTypeProfile::RegisterDimension220
-        | DefinedTypeProfile::DirectRegisterDimension220 => {
+        | DefinedTypeProfile::DirectRegisterDimension220(_) => {
             dimension_reference_members(description)
         }
-        DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
+        DefinedTypeProfile::RegisterResource220
+        | DefinedTypeProfile::DirectRegisterResource220(_) => {
             resource_reference_members(description)
         }
-        DefinedTypeProfile::RecorderResource220(period, _) => {
+        DefinedTypeProfile::RecorderResource220(period, ..) => {
             recorder_resource_reference_members(description, period)
         }
-        DefinedTypeProfile::RecorderDimension220(period, _) => {
+        DefinedTypeProfile::RecorderDimension220(period, ..) => {
             recorder_dimension_members(description, period)
         }
         DefinedTypeProfile::DayIndependentDimension220(_) => {
@@ -1534,18 +2421,24 @@ fn reference_members<'a>(
         | DefinedTypeProfile::AccumulationAttribute220
         | DefinedTypeProfile::AccumulationPriorDateAttribute220
         | DefinedTypeProfile::DirectRecorderDimension220
+        | DefinedTypeProfile::DirectRecorderMonthDimension220
+        | DefinedTypeProfile::DirectRecorderSecondDimension220
         | DefinedTypeProfile::PeriodicAttribute220(PeriodicAttributeTypes {
             named_catalog_pair: false,
             ..
         })
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
+        | DefinedTypeProfile::IndependentPeriodicReferenceResource220(_)
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
-        | DefinedTypeProfile::DayIndependentResource220(..) => None,
-        DefinedTypeProfile::SecondIndependentDimension220(main_filter, _) => {
+        | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+        | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
+        | DefinedTypeProfile::DayIndependentResource220(..)
+        | DefinedTypeProfile::RegisterDirect222(_) => None,
+        DefinedTypeProfile::SecondIndependentDimension220(main_filter, ..) => {
             second_dimension_members(description, main_filter)
         }
         DefinedTypeProfile::SecondIndependentResource220(_) => second_resource_members(description),
-        DefinedTypeProfile::SecondRecorderResource220(_) => {
+        DefinedTypeProfile::SecondRecorderResource220(..) => {
             exact_reference_family_members(description, MetadataKind::Catalog, &[1])
         }
         DefinedTypeProfile::MonthIndependentDimension220(_)
@@ -1558,7 +2451,8 @@ fn reference_members<'a>(
             register_attribute_reference_members(description)
         }
         DefinedTypeProfile::IndependentRegisterReference222
-        | DefinedTypeProfile::IndependentRegisterResource222 => {
+        | DefinedTypeProfile::IndependentRegisterDirectField222(_)
+        | DefinedTypeProfile::IndependentRegisterResource222(_) => {
             register_reference_members_222(description, true)
         }
         DefinedTypeProfile::DayRecorderResource222 => {
@@ -1918,22 +2812,29 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
         | DefinedTypeProfile::AccumulationPriorDateAttribute220
         | DefinedTypeProfile::AttributeCatalogReference222
         | DefinedTypeProfile::IndependentRegisterReference222
-        | DefinedTypeProfile::IndependentRegisterResource222
+        | DefinedTypeProfile::IndependentRegisterDirectField222(_)
+        | DefinedTypeProfile::IndependentRegisterResource222(_)
         | DefinedTypeProfile::DayRecorderResource222
+        | DefinedTypeProfile::RegisterDirect222(_)
         | DefinedTypeProfile::MonthIndependentDimension220(_)
         | DefinedTypeProfile::SecondIndependentDimension220(..)
         | DefinedTypeProfile::SecondIndependentResource220(_)
-        | DefinedTypeProfile::SecondRecorderResource220(_)
+        | DefinedTypeProfile::SecondRecorderResource220(..)
         | DefinedTypeProfile::PeriodicAttribute220(_)
         | DefinedTypeProfile::DirectRecorderDimension220
+        | DefinedTypeProfile::DirectRecorderMonthDimension220
+        | DefinedTypeProfile::DirectRecorderSecondDimension220
         | DefinedTypeProfile::DirectIndependentPeriodicResource220
+        | DefinedTypeProfile::IndependentPeriodicReferenceResource220(_)
         | DefinedTypeProfile::DirectIndependentPeriodicDimension220
+        | DefinedTypeProfile::DayIndependentReferenceDimension220(_)
+        | DefinedTypeProfile::CalendarIndependentReferenceDimension220(_)
         | DefinedTypeProfile::RecorderDimension220(
             RecorderPeriod::Day | RecorderPeriod::Month | RecorderPeriod::RecorderPosition,
-            _,
+            ..,
         ) => false,
         DefinedTypeProfile::RegisterDimension220
-        | DefinedTypeProfile::DirectRegisterDimension220 => {
+        | DefinedTypeProfile::DirectRegisterDimension220(_) => {
             variable_string(description).is_some_and(|length| (1..=200).contains(&length))
                 || native_dimension_decimal(description)
         }
@@ -1959,17 +2860,18 @@ fn primitive_for_profile(description: Node<'_, '_>, profile: DefinedTypeProfile)
                     && one(description, CORE, "NumberQualifiers")
                         .is_some_and(|q| decimal_qualifiers(q, "10", "0", &["Nonnegative"])))
         }
-        DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Nonperiodical, _) => {
+        DefinedTypeProfile::RecorderDimension220(RecorderPeriod::Nonperiodical, ..) => {
             plain_children(description, 2)
                 && one(description, CORE, "Type")
                     .is_some_and(|member| is_xs_member(member, "decimal"))
                 && one(description, CORE, "NumberQualifiers")
                     .is_some_and(|q| decimal_qualifiers(q, "1", "0", &["Nonnegative"]))
         }
-        DefinedTypeProfile::RecorderResource220(period, _) => {
+        DefinedTypeProfile::RecorderResource220(period, ..) => {
             recorder_resource_primitive(description, period)
         }
-        DefinedTypeProfile::RegisterResource220 | DefinedTypeProfile::DirectRegisterResource220 => {
+        DefinedTypeProfile::RegisterResource220
+        | DefinedTypeProfile::DirectRegisterResource220(_) => {
             variable_string(description).is_some_and(|length| length > 0)
                 || bounded_decimal(description).is_some()
                 || resource_primitive_composite(description)
@@ -2245,21 +3147,33 @@ mod tests {
             ("<ExtendedConfigurationObject/>", false),
             ("<ObjectBelonging xmlns='urn:vendor'/>", true),
         ] {
-            let xml = format!(
-                r#"<MetaDataObject xmlns="{MD}" version="2.20">
-                <Configuration uuid="11111111-1111-4111-8111-111111111111">
-                <Properties><Name>Demo</Name>{marker}</Properties>
-                </Configuration></MetaDataObject>"#
-            );
-            let configuration =
-                metadata_parser::parse(&xml, None, metadata_parser::PropertiesMode::All).unwrap();
-            let profiles = register_profiles(
-                &configuration,
-                doc.root_element(),
-                &[CreationKind::Resource, CreationKind::Attribute],
-            );
-            assert!(profiles[0].1.is_some());
-            assert_eq!(profiles[1].1.is_some(), expected, "{marker}");
+            for in_properties in [false, true] {
+                let (property, direct) = if in_properties {
+                    (marker, "")
+                } else {
+                    ("", marker)
+                };
+                let xml = format!(
+                    r#"<MetaDataObject xmlns="{MD}" version="2.20">
+                    <Configuration uuid="11111111-1111-4111-8111-111111111111">
+                    <Properties><Name>Demo</Name>{property}</Properties>{direct}
+                    </Configuration></MetaDataObject>"#
+                );
+                let configuration =
+                    metadata_parser::parse(&xml, None, metadata_parser::PropertiesMode::All)
+                        .unwrap();
+                let profiles = register_profiles(
+                    &configuration,
+                    doc.root_element(),
+                    &[CreationKind::Resource, CreationKind::Attribute],
+                );
+                assert!(profiles[0].1.is_some());
+                assert_eq!(
+                    profiles[1].1.is_some(),
+                    expected,
+                    "{marker}, in_properties={in_properties}"
+                );
+            }
         }
     }
 
@@ -2485,6 +3399,50 @@ mod tests {
             );
             assert_eq!(state.into_inner().unwrap().2.len(), 35);
             assert_eq!(valid.len(), 30);
+        }
+    }
+
+    #[test]
+    fn combined_discovery_preserves_each_destinations_target_rules() {
+        use DefinedTypeProfile as P;
+        for marker in [
+            "",
+            "<ObjectBelonging>Adopted</ObjectBelonging>",
+            "<ExtendedConfigurationObject/>",
+        ] {
+            let name = "Goods";
+            let target = TargetInput {
+                member: (MetadataKind::Catalog, name.to_owned()),
+                id: ObjectId::from_parts(None, "catalog", name),
+                path: PathBuf::from("Catalogs/Goods.xml"),
+                input: format!(
+                    "<MetaDataObject xmlns=\"{MD}\" version=\"2.20\"><Catalog uuid=\"test\"><Properties><Name>{name}</Name></Properties>{marker}</Catalog></MetaDataObject>"
+                ),
+            };
+            let mut profiles = [
+                P::DirectRegisterAttribute220,
+                P::DirectRegisterDimension220(true),
+                P::DirectRegisterResource220(true),
+            ];
+            for _ in 0..profiles.len() {
+                let expected = profiles
+                    .iter()
+                    .enumerate()
+                    .fold(0, |mask, (index, &profile)| {
+                        mask | if target.valid(profile) { 1 << index } else { 0 }
+                    });
+                assert_eq!(
+                    target.checked_profiles(&profiles),
+                    (expected != 0).then_some(expected),
+                    "{marker}"
+                );
+                assert_eq!(
+                    expected.count_ones(),
+                    if marker.is_empty() { 3 } else { 1 },
+                    "{marker}"
+                );
+                profiles.rotate_left(1);
+            }
         }
     }
 

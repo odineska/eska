@@ -14,7 +14,10 @@ pub use authoring::{
     ObjectCopyArgs, ObjectCreateArgs, ObjectDeleteArgs, ObjectSchemaArgs,
 };
 pub use creation::{AddArgs, CreationKind, CreationSchemaArgs, CreationTypeArgs, DateFractions};
-pub use eska_project_core::project::metadata_workspace::role_rights_request_schemas;
+pub use eska_project_core::project::metadata_workspace::{
+    role_rights_request_schemas, spreadsheet_authoring_schema, spreadsheet_edit_schema,
+    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
+};
 pub use role_rights_discovery::{valid_role_rights_pair, valid_role_rights_request};
 
 /// Bounds for the JSON body read by the metadata CLI, after Tools removes its arguments.
@@ -67,7 +70,7 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     CreateSchema(CreationSchemaArgs),
     #[command(disable_help_flag = true)]
-    Inspect(InspectArgs),
+    Inspect(PropertyInspectArgs),
     #[command(disable_help_flag = true)]
     XdtoTypes(InspectArgs),
     #[command(disable_help_flag = true)]
@@ -104,6 +107,16 @@ pub enum MetadataCommand {
     CommonPictureApply(CommonPictureInput),
     #[command(disable_help_flag = true)]
     CommonBinaryTemplate(InspectArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetRead(InputArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetPreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetApply(InputArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetCreatePreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetCreateApply(InputArgs),
     #[command(disable_help_flag = true)]
     CommonSpreadsheetCells(InputArgs),
     #[command(disable_help_flag = true)]
@@ -358,6 +371,15 @@ pub enum MetadataCommand {
     PredefinedMoveApply(InputArgs),
 }
 
+/// The general property sheet can omit child enumeration independently of editing discovery.
+#[derive(Debug, Args)]
+pub struct PropertyInspectArgs {
+    #[command(flatten)]
+    pub base: InspectArgs,
+    #[arg(long)]
+    pub omit_children: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct InspectArgs {
     #[arg(long)]
@@ -535,6 +557,7 @@ fn argument_help(locale: &Localizer, name: &str, arg: &clap::Arg) -> String {
         }
         "object" if name.starts_with("role-") => "metadata-role-object-help",
         "object" if name == "inspect" => "metadata-inspect-object-help",
+        "omit_children" if name == "inspect" => "metadata-inspect-omit-children-help",
         "object" => "metadata-object-help",
         "role" if name.starts_with("role-") => "metadata-role-help",
         "restrictions" => "metadata-role-restrictions-help",

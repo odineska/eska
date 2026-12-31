@@ -43,14 +43,20 @@ pub use cache::{CacheLimits, CacheStats};
 pub use common_picture::{CommonPictureEdit, CommonPictureState, CommonPng, MAX_COMMON_PNG_BYTES};
 pub use common_text_template::{
     CommonBinaryTemplateEdit, CommonBinaryTemplateState, CommonHtmlTemplateState,
-    CommonTextTemplateEdit, CommonTextTemplateState, DirectRelations, HtmlPageAddEdit,
-    HtmlPageAddState, MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES,
-    MAX_COMMON_TEMPLATE_TEXT_BYTES, RestrictionConditionChange, RestrictionConditionEdit,
-    RoleChange, RoleRightDependencyDetails, RoleRights, RoleRightsDiscovery,
-    RoleRightsDiscoveryError, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
-    SpreadsheetCellPage, SpreadsheetCellState, StyleColorEdit, StyleColorOverride,
-    StyleOverrideKind, StyleOverrideRow, TemplateBinary, TemplateFinalEol, TemplateLineEndings,
-    TemplateText, role_rights_request_schemas,
+    CommonTextTemplateEdit, CommonTextTemplateState, DirectRelations, DrawingBookRequest,
+    GeometryRequest, HtmlPageAddEdit, HtmlPageAddState, InsertedCellAddress, InspectionRange,
+    InspectionView, MAX_COMMON_SPREADSHEET_BYTES, MAX_COMMON_TEMPLATE_BINARY_BYTES,
+    MAX_COMMON_TEMPLATE_TEXT_BYTES, NewCellContent, NewSpreadsheetCell, RegionsRequest,
+    RestrictionConditionChange, RestrictionConditionEdit, RoleChange, RoleRightDependencyDetails,
+    RoleRights, RoleRightsDiscovery, RoleRightsDiscoveryError, SpreadsheetCellAddress,
+    SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage, SpreadsheetCellState,
+    SpreadsheetDrawingEdit, SpreadsheetFormatEdit, SpreadsheetFormatPatch, SpreadsheetGeometryEdit,
+    SpreadsheetInsertEdit, SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout,
+    SpreadsheetPictures, SpreadsheetRegionsEdit, SpreadsheetStyleBookEdit, StyleBookRequest,
+    StyleColorEdit, StyleColorOverride, StyleOverrideKind, StyleOverrideRow, TemplateBinary,
+    TemplateFinalEol, TemplateLineEndings, TemplateText, role_rights_request_schemas,
+    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_full_schema,
+    spreadsheet_read_schema, spreadsheet_static_schema,
 };
 pub use editing::{
     EditingSnapshot, PropertyEditError, PropertyFailure, PropertyTypeChoice,
@@ -62,8 +68,21 @@ pub use editing_references::PropertyReferenceChoice;
 pub use editing_values::PropertyValueChoice;
 pub use form_references::{FormReference, FormSelectors};
 pub use forms::FormPreviewError;
-pub use list_members::{ListMember, MemberIssue};
-pub use object_structure::HtmlCreationLanguage;
+pub use list_members::{
+    CharacteristicField, ChoiceValueLocation, ConfigurationSelector, EventSourceMember,
+    FieldLinkList, FieldLinkMember, FieldPropertyMember, FieldTypeSelections, ListMember,
+    MemberIssue, ModuleMethodMember, OwnFieldList, OwnFieldMember, SavedSelector,
+    StandardFieldLink, StandardFieldMember, accounting_flag_properties,
+    configuration_scalar_properties, direct_reference_type_profile, is_characteristic_field,
+    is_choice_array_candidate, is_choice_array_value_candidate, is_choice_value_candidate,
+    is_direct_reference_type_candidate, is_empty_fill_candidate, is_empty_fill_reference,
+    is_enum_fill_candidate, is_predefined_fill_candidate, is_root_type_members_candidate,
+    is_standard_empty_candidate, root_scalar_properties, root_scalar_target,
+    root_type_members_profile, standard_empty_profile, standard_link_list,
+    supports_characteristic_fields, supports_command_group, supports_field_links,
+    supports_picture_reference,
+};
+pub use object_structure::{BlankSpreadsheetSpec, HtmlCreationLanguage};
 pub use query::{
     QueryApplyPlan, QueryDocument, QueryDocumentError, QueryDocumentKind, QueryEditorState,
     QueryOwnerFormat, QueryOwnerRestrictions, QueryProjection, QueryProjectionTarget,

@@ -1,4 +1,24 @@
 //! Limited XML editor for one existing localized plain-text cell.
+mod drawing_authoring;
+mod format_edit;
+mod geometry;
+mod insert;
+mod regions;
+mod structure;
+mod style_book;
+pub use drawing_authoring::{DrawingBookRequest, SpreadsheetDrawingEdit};
+pub use format_edit::{SpreadsheetFormatEdit, SpreadsheetFormatPatch};
+pub use geometry::{GeometryRequest, SpreadsheetGeometryEdit};
+pub use insert::{InsertedCellAddress, NewCellContent, NewSpreadsheetCell, SpreadsheetInsertEdit};
+pub use regions::{RegionsRequest, SpreadsheetRegionsEdit};
+pub use style_book::{SpreadsheetStyleBookEdit, StyleBookRequest};
+mod layout;
+pub use layout::{
+    InspectionRange, InspectionView, SpreadsheetInspection, SpreadsheetInspectionQuery,
+    SpreadsheetLayout, SpreadsheetPictures, spreadsheet_authoring_schema, spreadsheet_edit_schema,
+    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
+};
+
 use super::{
     EditError, FileChange, Guard, ObjectError, ObjectId, ProjectSession, SPREADSHEET, Source,
     Target, TemplateText, invalid, portable_language, snapshot_bytes, spreadsheet_xml,
@@ -630,30 +650,38 @@ fn text_content(source: &str, content: Node<'_, '_>) -> Result<Cell, ObjectError
     })
 }
 
+fn plain_cell<'a, 'input>(
+    root: Node<'a, 'input>,
+    row_number: u32,
+    column_number: u32,
+) -> Result<Node<'a, 'input>, ObjectError> {
+    if !merge_anchor(&merges(root)?, row_number, column_number) {
+        return Err(unsupported());
+    }
+    let row = indexed(children(root, SPREADSHEET, "rowsItem"), "index", false)?
+        .into_iter()
+        .find(|(row, _)| *row == row_number)
+        .ok_or_else(unsupported)?
+        .1;
+    let row = required(row, SPREADSHEET, "row")?;
+    let cell = indexed(children(row, SPREADSHEET, "c"), "i", true)?
+        .into_iter()
+        .find(|(column, _)| *column == column_number)
+        .ok_or_else(unsupported)?
+        .1;
+    let cell = required(cell, SPREADSHEET, "c")?;
+    let formats = PlainFormats::read(root)?;
+    formats.require_text(formats.row_formats(row)?, cell, column_number)?;
+    Ok(cell)
+}
+
 fn locate(bytes: &[u8], address: &SpreadsheetCellAddress) -> Result<Cell, ObjectError> {
     if !portable_language(&address.language) {
         return Err(unsupported());
     }
     let source = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
     let doc = spreadsheet_xml(source)?;
-    let root = doc.root_element();
-    if !merge_anchor(&merges(root)?, address.row, address.column) {
-        return Err(unsupported());
-    }
-    let row = indexed(children(root, SPREADSHEET, "rowsItem"), "index", false)?
-        .into_iter()
-        .find(|(row, _)| *row == address.row)
-        .ok_or_else(unsupported)?
-        .1;
-    let row = required(row, SPREADSHEET, "row")?;
-    let cell = indexed(children(row, SPREADSHEET, "c"), "i", true)?
-        .into_iter()
-        .find(|(column, _)| *column == address.column)
-        .ok_or_else(unsupported)?
-        .1;
-    let cell = required(cell, SPREADSHEET, "c")?;
-    let formats = PlainFormats::read(root)?;
-    formats.require_text(formats.row_formats(row)?, cell, address.column)?;
+    let cell = plain_cell(doc.root_element(), address.row, address.column)?;
     let content = translations(cell)?
         .get(address.language.as_str())
         .copied()

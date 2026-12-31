@@ -6325,3 +6325,174 @@ fn document_form_requires_declared_identity_and_respects_script_text_nodes() {
             .is_err()
     );
 }
+
+#[test]
+fn blank_spreadsheet_creation_is_reviewed_and_semantically_empty() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    for (parent, name, path, rows) in [
+        (None, "Empty", "CommonTemplates/Empty/Ext/Template.xml", 0),
+        (
+            Some(id(MetadataKind::Document, "Origin", None)),
+            "Grid",
+            "Documents/Origin/Templates/Grid/Ext/Template.xml",
+            10,
+        ),
+    ] {
+        let mut spec = BlankSpreadsheetSpec {
+            name: name.to_owned(),
+            parent,
+            rows,
+            columns: 8,
+            language: "ru".to_owned(),
+        };
+        let plan = project.preview_create_blank_spreadsheet(&spec).unwrap();
+        assert!(!stand.source().join(path).exists());
+        let prepared = plan.prepared;
+        spec.columns += 1;
+        assert!(
+            project
+                .apply_create_blank_spreadsheet(&spec, &prepared)
+                .is_err()
+        );
+        assert!(!stand.source().join(path).exists());
+        spec.columns -= 1;
+        let result = project
+            .apply_create_blank_spreadsheet(&spec, &prepared)
+            .unwrap();
+        let object = result.object_id.unwrap();
+        let bytes = fs::read(stand.source().join(path)).unwrap();
+        let xml = roxmltree::Document::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            xml.root_element()
+                .children()
+                .filter(
+                    |node| node.has_tag_name(("http://v8.1c.ru/8.2/data/spreadsheet", "rowsItem"))
+                )
+                .count(),
+            1
+        );
+        assert!(
+            !xml.descendants()
+                .any(|node| node.has_tag_name(("http://v8.1c.ru/8.2/data/spreadsheet", "c")))
+        );
+        let layout =
+            serde_json::to_value(project.spreadsheet_layout(&object, false, true).unwrap())
+                .unwrap();
+        assert_eq!(layout["layout"]["columnCount"], 8);
+        assert_eq!(layout["layout"]["virtualRows"], rows);
+        assert_eq!(layout["layout"]["rows"][0]["cells"], serde_json::json!([]));
+        assert_eq!(layout["writable"], true);
+        assert!(
+            project
+                .apply_create_blank_spreadsheet(&spec, &prepared)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn blank_spreadsheet_creation_rejects_unverified_profile_and_dimensions() {
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let mut spec = BlankSpreadsheetSpec {
+        name: "Blank".to_owned(),
+        parent: None,
+        rows: 100_001,
+        columns: 8,
+        language: "ru".to_owned(),
+    };
+    assert!(project.preview_create_blank_spreadsheet(&spec).is_err());
+    spec.rows = 10;
+    spec.columns = 0;
+    assert!(project.preview_create_blank_spreadsheet(&spec).is_err());
+    spec.columns = 8;
+    spec.language = "en".to_owned();
+    assert!(project.preview_create_blank_spreadsheet(&spec).is_err());
+    spec.language = "ru".to_owned();
+    let plan = project.preview_create_blank_spreadsheet(&spec).unwrap();
+    let original = fs::read_to_string(stand.source().join("Configuration.xml")).unwrap();
+    stand.write(
+        "Configuration.xml",
+        &original.replace("version=\"2.20\"", "version=\"2.22\""),
+    );
+    assert!(project.preview_create_blank_spreadsheet(&spec).is_err());
+    assert!(
+        project
+            .apply_create_blank_spreadsheet(&spec, &plan.prepared)
+            .is_err()
+    );
+    assert!(!stand.source().join("CommonTemplates/Blank.xml").exists());
+}
+
+#[test]
+fn blank_spreadsheet_insert_cells_is_atomic_and_snapshot_bound() {
+    use crate::project::metadata_workspace::{NewCellContent, NewSpreadsheetCell};
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let spec = BlankSpreadsheetSpec {
+        name: "Insert".into(),
+        parent: None,
+        rows: 10,
+        columns: 8,
+        language: "ru".into(),
+    };
+    let plan = project.preview_create_blank_spreadsheet(&spec).unwrap();
+    let owner = project
+        .apply_create_blank_spreadsheet(&spec, &plan.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let body = stand
+        .source()
+        .join("CommonTemplates/Insert/Ext/Template.xml");
+    let before = fs::read(&body).unwrap();
+    let view =
+        serde_json::to_value(project.spreadsheet_layout(&owner, false, true).unwrap()).unwrap();
+    let snapshot = view["snapshot"].as_str().unwrap();
+    let cells = [
+        NewSpreadsheetCell {
+            row: 0,
+            column: 0,
+            format_index: None,
+            patch: None,
+            content: NewCellContent::Text {
+                text: "Заголовок".into(),
+            },
+        },
+        NewSpreadsheetCell {
+            row: 0,
+            column: 3,
+            format_index: None,
+            patch: None,
+            content: NewCellContent::Parameter {
+                name: "Товар".into(),
+                detail: Some("Номенклатура".into()),
+            },
+        },
+    ];
+    let reviewed = project
+        .insert_spreadsheet_cells(&owner, snapshot, &cells, None)
+        .unwrap();
+    assert_eq!(reviewed.inserted, 2);
+    assert_eq!(fs::read(&body).unwrap(), before);
+    assert!(
+        project
+            .insert_spreadsheet_cells(&owner, snapshot, &cells, Some("bad"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&body).unwrap(), before);
+    let applied = project
+        .insert_spreadsheet_cells(&owner, snapshot, &cells, Some(&reviewed.output_snapshot))
+        .unwrap();
+    assert_eq!(applied.result_snapshot, reviewed.result_snapshot);
+    assert_ne!(fs::read(&body).unwrap(), before);
+    assert!(
+        project
+            .insert_spreadsheet_cells(&owner, snapshot, &cells, Some(&reviewed.output_snapshot))
+            .is_err()
+    );
+}

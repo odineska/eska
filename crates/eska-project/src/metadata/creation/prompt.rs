@@ -13,7 +13,9 @@ use eska_presentation::{
 };
 use eska_project_core::project::{
     configurator::TreeOptions,
-    metadata_create::{CreateRequest, CreateType, CreationSchema, DateFractions, capabilities},
+    metadata_create::{
+        CreateRequest, CreateType, CreationReference, CreationSchema, DateFractions, capabilities,
+    },
     metadata_model::{CollectionKind, MetadataKind, NodeId},
     metadata_workspace::ProjectSession,
 };
@@ -235,10 +237,24 @@ fn fill_type(args: &mut AddArgs, schema: &CreationSchema, locale: &Localizer) ->
                 )
             })
             .collect();
-        if !schema.references.is_empty() {
+        if schema
+            .references
+            .iter()
+            .any(|reference| !reference.characteristic_value())
+        {
             choices.push((
                 "reference".into(),
                 locale.text("metadata-create-reference-prompt"),
+            ));
+        }
+        if schema
+            .references
+            .iter()
+            .any(CreationReference::characteristic_value)
+        {
+            choices.push((
+                "characteristic-value".into(),
+                locale.text("metadata-create-characteristic-value-prompt"),
             ));
         }
         args.type_args.value_type = Some(choose(
@@ -253,11 +269,13 @@ fn fill_type(args: &mut AddArgs, schema: &CreationSchema, locale: &Localizer) ->
         .value_type
         .as_deref()
         .ok_or_else(|| arguments::required(&["type"]))?;
-    if selected == "reference" {
+    if matches!(selected, "reference" | "characteristic-value") {
+        let domain = selected == "characteristic-value";
         if args.type_args.reference.is_none() {
             let choices: Vec<_> = schema
                 .references
                 .iter()
+                .filter(|reference| reference.characteristic_value() == domain)
                 .map(|reference| {
                     (
                         reference.object.to_string(),
@@ -302,7 +320,8 @@ fn fill_type(args: &mut AddArgs, schema: &CreationSchema, locale: &Localizer) ->
         | CreateType::Uuid {}
         | CreateType::ValueStorage {}
         | CreateType::Date { .. }
-        | CreateType::Reference { .. } => Ok(()),
+        | CreateType::Reference { .. }
+        | CreateType::CharacteristicValue { .. } => Ok(()),
     }
 }
 

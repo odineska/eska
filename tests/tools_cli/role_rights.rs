@@ -216,6 +216,22 @@ fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales(
     let original = form.to_string();
     *form = serde_json::from_str(include_str!("../fixtures/form-schema.json")).unwrap();
     let baseline = baseline.replacen(&original, &form.to_string(), 1);
+    // The inspect extension is independently pinned; every other legacy descriptor
+    // and byte of the original prefix remains covered by the frozen fixture.
+    let inspect = legacy["result"]["tools"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|tool| tool["name"] == "metadata.inspect")
+        .unwrap();
+    let original = inspect.to_string();
+    assert_eq!(baseline.matches(&original).count(), 1);
+    inspect["description"] = json!(
+        "Read properties, per-field change discovery and requestSchemas of an object. Set omitChildren:true to omit the children member without enumerating it; page child objects separately with metadata.list. Use the exact objectId returned by metadata.list. Stop if editing.fields[].discovery is unavailable; do not infer change kinds from editor kinds."
+    );
+    inspect["inputSchema"]["properties"]["omitChildren"] =
+        json!({"type":"boolean","default":false});
+    let baseline = baseline.replacen(&original, &inspect.to_string(), 1);
     let (prefix, suffix) = baseline.rsplit_once("],\"transport\"").unwrap();
     for locale in ["ru-RU", "en-US"] {
         let output = Command::new(env!("CARGO_BIN_EXE_eska"))
@@ -234,7 +250,7 @@ fn discovery_preserves_legacy_fields_and_publishes_the_contract_in_both_locales(
     assert_eq!(current["result"]["transport"], "json-stdin-stdout");
     assert_eq!(current["result"]["inputLimitBytes"], 8 * 1024 * 1024);
     let tools = current["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 25);
     for old in legacy["result"]["tools"].as_array().unwrap() {
         let new = tools
             .iter()

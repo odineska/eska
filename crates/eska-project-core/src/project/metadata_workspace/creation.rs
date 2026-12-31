@@ -57,6 +57,21 @@ impl IndexingSources {
     }
 }
 
+// The selected definition/profile has already validated the combination.
+// Other requests retain the existing low-level safety bound.
+fn type_member_limit(capabilities: &CreationCapabilities, requested: usize) -> usize {
+    if requested <= 64 {
+        return 64;
+    }
+    capabilities
+        .same_family_reference_combinations
+        .iter()
+        .map(|group| group.max_members)
+        .max()
+        .unwrap_or(64)
+        .max(64)
+}
+
 impl ProjectSession {
     /// Return discovery facts from the same fresh session as the owner snapshot.
     ///
@@ -529,6 +544,15 @@ impl ProjectSession {
                 }
             }
             if include_defined_types {
+                self.extend_characteristic_choices(
+                    profiles
+                        .iter()
+                        .zip(&mut fields)
+                        .filter_map(|(&(_, profile), field)| {
+                            Some((profile?, &mut field.references))
+                        })
+                        .collect(),
+                );
                 self.extend_defined_choices(
                     profiles
                         .iter()
@@ -566,7 +590,8 @@ impl ProjectSession {
             if capabilities.number_qualifiers.is_empty() {
                 capabilities.limits.number_digits_min = 1;
             }
-            capabilities.string_fixed_supported = false;
+            capabilities.string_fixed_supported = profile
+                .is_some_and(defined_type::DefinedTypeProfile::supports_fixed_register_string);
         }
     }
 
@@ -659,7 +684,9 @@ impl ProjectSession {
             identity,
             expected_output_snapshot: String::new(),
             project_snapshot: None,
-            defined_type_snapshot: definition.as_ref().map(|choice| choice.snapshot.clone()),
+            defined_type_snapshot: definition
+                .as_ref()
+                .and_then(defined_type::DefinedChoice::definition_snapshot),
             defined_type_target_snapshot: definition
                 .as_ref()
                 .and_then(defined_type::DefinedChoice::single_target_snapshot),
@@ -674,6 +701,7 @@ impl ProjectSession {
             &prepared,
             &schema.references,
             own_configuration,
+            type_member_limit(&schema.capabilities, request.types.len()),
             |reference| {
                 if discovery.ordinary_attribute_220 {
                     indexing = Some(current.indexing_sources(reference, &prepared.identity)?);
@@ -800,17 +828,25 @@ impl ProjectSession {
     ) -> Result<Vec<TargetSnapshot>, CreationError> {
         let request = &prepared.request;
         let register_field = self.is_register_field_creation(request);
-        let mut sources = Vec::new();
+        let mut selected = request
+            .types
+            .iter()
+            .filter_map(|value| match value {
+                CreateType::Reference { object } => Some(object),
+                _ => None,
+            })
+            .peekable();
+        if selected.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let profile = if register_field {
+            self.defined_type_profile(&request.owner, owner_input, request.kind)
+        } else {
+            None
+        };
+        let mut sources = Vec::with_capacity(request.types.len());
         // Only references accepted by the typed plan builder may reach the write guard.
-        for value in &request.types {
-            let CreateType::Reference { object } = value else {
-                continue;
-            };
-            let profile = if register_field {
-                self.defined_type_profile(&request.owner, owner_input, request.kind)
-            } else {
-                None
-            };
+        for object in selected {
             let unknown_reference = || CreationError::Invalid {
                 field: "types",
                 reason: if profile
@@ -845,6 +881,7 @@ impl ProjectSession {
                             reference,
                             profile,
                             attribute_ids,
+                            request.types.len(),
                         )
                     })
             {

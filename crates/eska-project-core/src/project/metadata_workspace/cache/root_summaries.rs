@@ -1,30 +1,30 @@
-//! Documents can far outnumber the descriptor LRU. Keep only verified root
+//! Document and catalog targets can far outnumber the descriptor LRU. Keep only verified root
 //! summaries on the resident list owner, never as independently navigable branches.
 
 use super::{ProjectSession, metadata_parser};
 use crate::project::{
-    metadata_model::{LocalizedText, ObjectId},
+    metadata_model::{LocalizedText, MetadataKind, ObjectId},
     metadata_parser::ParsedObject,
     metadata_workspace::MemberIssue,
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
-pub(super) type Documents = BTreeMap<usize, ([u8; 32], ParsedObject)>;
+pub(super) type RootSummaries = BTreeMap<usize, ([u8; 32], ParsedObject)>;
 
 /// Temporary XML buffers belong to one request, not to the session.
 #[derive(Default)]
-pub(in crate::project::metadata_workspace) struct DocumentBatch {
+pub(in crate::project::metadata_workspace) struct RootSummaryBatch {
     owner: Option<PathBuf>,
     input: String,
     check: String,
 }
 
 impl ProjectSession {
-    pub(in crate::project::metadata_workspace) fn document_batch(
+    pub(in crate::project::metadata_workspace) fn root_summary_batch(
         &self,
         id: &ObjectId,
-    ) -> DocumentBatch {
-        DocumentBatch {
+    ) -> RootSummaryBatch {
+        RootSummaryBatch {
             owner: self
                 .source
                 .descriptor_candidates(id)
@@ -34,15 +34,16 @@ impl ProjectSession {
                         .into_iter()
                         .find(|p| self.cache.entries.contains_key(p))
                 }),
-            ..DocumentBatch::default()
+            ..RootSummaryBatch::default()
         }
     }
 
-    pub(in crate::project::metadata_workspace) fn document_member(
+    pub(in crate::project::metadata_workspace) fn root_summary_member(
         &mut self,
-        batch: &mut DocumentBatch,
+        batch: &mut RootSummaryBatch,
         index: usize,
         id: &ObjectId,
+        kind: MetadataKind,
         emit: impl FnOnce(&ParsedObject),
     ) -> Result<(), MemberIssue> {
         let Some(location) = self
@@ -84,7 +85,7 @@ impl ProjectSession {
                 .owner
                 .as_ref()
                 .and_then(|path| self.cache.entries.get(path))
-                .and_then(|entry| entry.documents.get(&index))
+                .and_then(|entry| entry.root_summaries.get(&index))
                 .filter(|(_, object)| object.metadata.id() == id);
             if let Some((digest, object)) = previous
                 && *digest == hash
@@ -96,8 +97,9 @@ impl ProjectSession {
         self.cache.stats.parses += 1;
         self.cache.stats.last_parsed = Some(path.clone());
         // Reuse the admission buffer for the projection before the second read.
-        let object = metadata_parser::document_root_summary(&batch.input, id, &mut batch.check)
-            .map_err(|_| MemberIssue::Unavailable)?;
+        let object =
+            metadata_parser::reference_root_summary(&batch.input, id, kind, &mut batch.check)
+                .map_err(|_| MemberIssue::Unavailable)?;
         // Match ordinary admission: a concurrent rewrite must not publish a mixed snapshot.
         if !self
             .source
@@ -109,20 +111,24 @@ impl ProjectSession {
         }
         self.fingerprints.insert(path, hash);
         emit(&object);
+        // Subsystem lists permit more rows than other list profiles.
+        // Bound retained summaries by count, not by the original row index.
         if compact(&object)
             && let Some(entry) = batch
                 .owner
                 .as_ref()
                 .and_then(|p| self.cache.entries.get_mut(p))
+            && (entry.root_summaries.len() < super::super::list_members::MAX_MEMBERS
+                || entry.root_summaries.contains_key(&index))
         {
-            entry.documents.insert(index, (hash, object));
+            entry.root_summaries.insert(index, (hash, object));
         }
         Ok(())
     }
 }
 
 // The number of slots is bounded by MAX_MEMBERS. Never retain large UUIDs or
-// synonym payloads from individual documents in the owner's cache entry.
+// synonym payloads from individual targets in the owner's cache entry.
 fn compact(object: &ParsedObject) -> bool {
     object.metadata.uuid().len()
         + object.metadata.name().len()

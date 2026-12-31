@@ -35,6 +35,13 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/styleColorOverrideApply"
                 | "metadata/styleFontHeightOverrideApply"
                 | "metadata/spreadsheetCellApply"
+                | "metadata/spreadsheetFormatApply"
+                | "metadata/spreadsheetCreateApply"
+                | "metadata/spreadsheetInsertApply"
+                | "metadata/spreadsheetDrawingsApply"
+                | "metadata/spreadsheetRegionsApply"
+                | "metadata/spreadsheetGeometryApply"
+                | "metadata/spreadsheetStylesApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
                 | "metadata/predefinedMoveApply"
@@ -61,6 +68,26 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/roleRightsApply"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
+            | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetReferences"
+            | "metadata/spreadsheetDiagnostics"
+            | "metadata/spreadsheetDrawingsPreview"
+            | "metadata/spreadsheetDrawingsApply"
+            | "metadata/spreadsheetRegionsPreview"
+            | "metadata/spreadsheetRegionsApply"
+            | "metadata/spreadsheetGeometryPreview"
+            | "metadata/spreadsheetGeometryApply"
+            | "metadata/spreadsheetStylesPreview"
+            | "metadata/spreadsheetStylesApply"
+            | "metadata/spreadsheetInsertPreview"
+            | "metadata/spreadsheetInsertApply"
+            | "metadata/spreadsheetCreatePreview"
+            | "metadata/spreadsheetCreateApply"
+            | "metadata/spreadsheetFormatPreview"
+            | "metadata/spreadsheetFormatApply"
+            | "metadata/externalSpreadsheetLayout"
+            | "metadata/spreadsheetPictures"
+            | "metadata/externalSpreadsheetPictures"
             | "metadata/spreadsheetCellPreview"
             | "metadata/spreadsheetCellApply"
             | "metadata/externalSpreadsheetCell"
@@ -193,9 +220,12 @@ impl Server {
         };
         result
             .and_then(|mut result| {
-                if !self.property_editing && has_writable_field(method) {
-                    result["writable"] = json!(false);
-                }
+                constrain_writable(
+                    &mut result,
+                    method,
+                    self.client_minor,
+                    self.property_editing,
+                );
                 if method == "metadata/formEditSchema"
                     && let Some(items) = style_items(
                         project,
@@ -336,6 +366,19 @@ fn style_color_method(method: &str) -> bool {
     )
 }
 
+fn constrain_writable(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    if !writable && has_writable_field(method) {
+        result["writable"] = json!(false);
+    }
+    if matches!(
+        method,
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout"
+    ) && (!writable || minor < 146)
+    {
+        result["formatWritable"] = json!(false);
+    }
+}
+
 fn has_writable_field(method: &str) -> bool {
     matches!(
         method,
@@ -344,6 +387,8 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/styleFontHeightOverride"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
+            | "metadata/spreadsheetLayout"
+            | "metadata/externalSpreadsheetLayout"
             | "metadata/externalSpreadsheetCell"
             | "metadata/externalSpreadsheetCells"
             | "metadata/documentSpreadsheetTemplate"
@@ -365,7 +410,26 @@ fn has_writable_field(method: &str) -> bool {
     )
 }
 
+fn spreadsheet_minor(method: &str) -> Option<u32> {
+    match method {
+        "metadata/spreadsheetDiagnostics" => Some(154),
+        "metadata/spreadsheetReferences" => Some(153),
+        "metadata/spreadsheetDrawingsPreview" | "metadata/spreadsheetDrawingsApply" => Some(152),
+        "metadata/spreadsheetRegionsPreview" | "metadata/spreadsheetRegionsApply" => Some(151),
+        "metadata/spreadsheetGeometryPreview" | "metadata/spreadsheetGeometryApply" => Some(150),
+        "metadata/spreadsheetStylesPreview" | "metadata/spreadsheetStylesApply" => Some(149),
+        "metadata/spreadsheetInsertPreview" | "metadata/spreadsheetInsertApply" => Some(148),
+        "metadata/spreadsheetCreatePreview" | "metadata/spreadsheetCreateApply" => Some(147),
+        "metadata/spreadsheetFormatPreview" | "metadata/spreadsheetFormatApply" => Some(146),
+        "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => Some(145),
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => Some(144),
+        _ => None,
+    }
+}
 fn required_minor(method: &str, args: &Value) -> u32 {
+    if let Some(minor) = spreadsheet_minor(method) {
+        return minor;
+    }
     match method {
         "metadata/documentFormWizard" => 114,
         "metadata/styleFontHeightOverride"
@@ -861,6 +925,37 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     }
 }
 
+fn spreadsheet_read_request(
+    project: &mut ProjectSession,
+    method: &str,
+    args: &Value,
+    access: (u32, bool),
+) -> Option<Result<Value, Value>> {
+    let result = match method {
+        "metadata/spreadsheetReferences" | "metadata/spreadsheetDiagnostics" => {
+            spreadsheet_inspection_page(project, args, method == "metadata/spreadsheetReferences")
+        }
+        "metadata/spreadsheetPictures"
+        | "metadata/externalSpreadsheetPictures"
+        | "metadata/spreadsheetLayout"
+        | "metadata/externalSpreadsheetLayout" => {
+            spreadsheet_projection(project, method, args, access)
+        }
+        "metadata/spreadsheetCells" | "metadata/externalSpreadsheetCells" => {
+            spreadsheet_cells(project, args, method == "metadata/externalSpreadsheetCells")
+        }
+        "metadata/spreadsheetCell" | "metadata/externalSpreadsheetCell" => spreadsheet_cell(
+            project,
+            args,
+            true,
+            false,
+            method == "metadata/externalSpreadsheetCell",
+        ),
+        _ => return None,
+    };
+    Some(result)
+}
+
 /// Recovery refresh skips stale-generation checks only for the exact root node.
 fn metadata_request(
     labels: &dto::Labels,
@@ -872,27 +967,38 @@ fn metadata_request(
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
+    if let Some(result) = spreadsheet_read_request(project, method, args, (minor, writable)) {
+        return result;
+    }
     match method {
-        "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
-        "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
-        "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),
-        "metadata/externalSpreadsheetCell" => spreadsheet_cell(project, args, true, false, true),
         "metadata/spreadsheetCellPreview" => spreadsheet_cell(project, args, false, false, false),
         "metadata/externalSpreadsheetCellPreview" => {
             spreadsheet_cell(project, args, false, false, true)
         }
-        "metadata/spreadsheetCellApply" | "metadata/externalSpreadsheetCellApply" => {
+        "metadata/spreadsheetCreatePreview"
+        | "metadata/spreadsheetFormatPreview"
+        | "metadata/spreadsheetInsertPreview"
+        | "metadata/spreadsheetDrawingsPreview"
+        | "metadata/spreadsheetRegionsPreview"
+        | "metadata/spreadsheetGeometryPreview"
+        | "metadata/spreadsheetStylesPreview" => {
+            check_pair_edit_access(writable, false)?;
+            spreadsheet_mutation(project, method, args, false)
+        }
+        "metadata/spreadsheetCellApply"
+        | "metadata/externalSpreadsheetCellApply"
+        | "metadata/spreadsheetFormatApply"
+        | "metadata/spreadsheetCreateApply"
+        | "metadata/spreadsheetInsertApply"
+        | "metadata/spreadsheetDrawingsApply"
+        | "metadata/spreadsheetRegionsApply"
+        | "metadata/spreadsheetGeometryApply"
+        | "metadata/spreadsheetStylesApply" => {
             if state.event == u64::MAX {
                 return Err(domain("generation_exhausted", json!({})));
             }
             let generation = project.generation();
-            let result = spreadsheet_cell(
-                project,
-                args,
-                false,
-                true,
-                method == "metadata/externalSpreadsheetCellApply",
-            );
+            let result = spreadsheet_mutation(project, method, args, true);
             let committed = result.as_ref().is_err_and(|failure| {
                 failure["data"]["kind"] == "object_committed_refresh_required"
             });
@@ -952,6 +1058,109 @@ fn metadata_request(
             super::authoring::apply(session, state, project, method, args, events)
         }
         _ => metadata_read(labels, session, state, project, method, args, events),
+    }
+}
+
+fn spreadsheet_mutation(
+    project: &mut ProjectSession,
+    method: &str,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    match method {
+        "metadata/spreadsheetCreateApply" | "metadata/spreadsheetCreatePreview" => {
+            spreadsheet_create(project, args, apply)
+        }
+        "metadata/spreadsheetFormatApply" | "metadata/spreadsheetFormatPreview" => {
+            spreadsheet_format(project, args, apply)
+        }
+        "metadata/spreadsheetInsertApply" | "metadata/spreadsheetInsertPreview" => {
+            spreadsheet_insert(project, args, apply)
+        }
+        "metadata/spreadsheetDrawingsApply" | "metadata/spreadsheetDrawingsPreview" => {
+            spreadsheet_drawings(project, args, apply)
+        }
+        "metadata/spreadsheetRegionsApply" | "metadata/spreadsheetRegionsPreview" => {
+            spreadsheet_regions(project, args, apply)
+        }
+        "metadata/spreadsheetGeometryApply" | "metadata/spreadsheetGeometryPreview" => {
+            spreadsheet_geometry(project, args, apply)
+        }
+        "metadata/spreadsheetStylesApply" | "metadata/spreadsheetStylesPreview" => {
+            spreadsheet_styles(project, args, apply)
+        }
+        _ => spreadsheet_cell(
+            project,
+            args,
+            false,
+            apply,
+            method == "metadata/externalSpreadsheetCellApply",
+        ),
+    }
+}
+
+fn spreadsheet_projection(
+    project: &ProjectSession,
+    method: &str,
+    args: &Value,
+    (minor, writable): (u32, bool),
+) -> Result<Value, Value> {
+    let format_access = minor >= 146 && writable;
+    let insert_access = minor >= 148 && writable;
+    let style_access = minor >= 149 && writable;
+    let geometry_access = minor >= 150 && writable;
+    let regions_access = minor >= 151 && writable;
+    let drawings_access = minor >= 152 && writable;
+    match method {
+        "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => {
+            let id = params::decode(&args["objectId"])?;
+            let indices: Vec<u32> = params::decode(&args["pictureIndices"])?;
+            let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+            project
+                .spreadsheet_pictures(
+                    &id,
+                    method == "metadata/externalSpreadsheetPictures",
+                    snapshot,
+                    &indices,
+                )
+                .map(|result| json!(result))
+                .map_err(super::authoring::object_failure)
+        }
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => {
+            let id = params::decode(&args["objectId"])?;
+            let layout = project
+                .spreadsheet_layout(
+                    &id,
+                    method == "metadata/externalSpreadsheetLayout",
+                    format_access,
+                )
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(layout);
+            if !insert_access {
+                result["insertWritable"] = json!(false);
+            }
+            if !drawings_access {
+                result["drawingsWritable"] = json!(false);
+            }
+            if !regions_access {
+                result["regionsWritable"] = json!(false);
+            }
+            if !geometry_access {
+                result["geometryWritable"] = json!(false);
+            }
+            if !style_access {
+                result["styleWritable"] = json!(false);
+            }
+            result["paths"] = json!(
+                layout
+                    .paths
+                    .iter()
+                    .map(|path| dto::path(path))
+                    .collect::<Vec<_>>()
+            );
+            Ok(result)
+        }
+        _ => Err(error(-32601)),
     }
 }
 
@@ -1015,6 +1224,43 @@ pub fn spreadsheet_cell(
         project.edit_spreadsheet_cell(&id, &address, previous, text, output)
     }
     .map_err(failure)?;
+    let mut result = json!(edit);
+    result["paths"] = json!(
+        edit.paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(result)
+}
+
+pub fn spreadsheet_format(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Address {
+        row: u32,
+        column: u32,
+    }
+    let id = params::decode(&args["objectId"])?;
+    let address: Address = params::decode(&args["cell"])?;
+    let patch = params::decode(&args["patch"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        None
+    };
+    let edit = project
+        .edit_spreadsheet_format(&id, address.row, address.column, snapshot, &patch, output)
+        .map_err(super::authoring::object_failure)?;
     let mut result = json!(edit);
     result["paths"] = json!(
         edit.paths
@@ -1492,7 +1738,7 @@ fn properties(
             return Err(error(-32602));
         }
         let node = params::node(node)?;
-        let NodeId::StandardAttribute { owner, .. } = &node else {
+        let NodeId::StandardAttribute { owner, name } = &node else {
             return Err(error(-32602));
         };
         let kind = project
@@ -1508,14 +1754,15 @@ fn properties(
             .label
             .clone();
         let mut presentation = super::property_presentation::Presenter::new(labels, project, kind);
-        let values: Vec<_> = properties
+        let mut values: Vec<_> = properties
             .iter()
             .map(|property| {
                 let mut value = dto::standard_attribute_property(labels, kind, &label, property);
-                presentation.annotate(property, &mut value, None);
+                presentation.annotate_virtual_standard(property, &mut value, name);
                 value
             })
             .collect();
+        presentation.annotate_virtual_standard_links(owner, name, &properties, &mut values);
         return Ok(json!({"properties": values, "readOnly":true, "sourceAvailable":false}));
     }
     let id: ObjectId = params::decode(&args["objectId"])?;
@@ -1729,4 +1976,264 @@ fn support_files(project: &mut ProjectSession, args: &Value) -> Result<Value, Va
     Ok(
         json!({"objects":snapshot.objects,"files":snapshot.files.iter().map(|file| json!({"path":dto::path(&file.path),"objects":file.objects,"readOnly":file.read_only,"reason":file.reason,"mixed":file.mixed,"unknown":file.unknown})).collect::<Vec<_>>(),"diagnostics":snapshot.diagnostics,"freshness":"current"}),
     )
+}
+
+/// Same semantic creation operation is shared by RPC and direct CLI.
+pub fn spreadsheet_create(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::{
+        metadata_objects::PreparedObject, metadata_workspace::BlankSpreadsheetSpec,
+    };
+    let spec: BlankSpreadsheetSpec = params::decode(&args["spec"])?;
+    let mut result = if apply {
+        let prepared: PreparedObject = params::decode(&args["prepared"])?;
+        let outcome = project
+            .apply_create_blank_spreadsheet(&spec, &prepared)
+            .map_err(super::authoring::object_failure)?;
+        super::authoring::object_result(&outcome)
+    } else {
+        if args.get("prepared").is_some() {
+            return Err(error(-32602));
+        }
+        let plan = project
+            .preview_create_blank_spreadsheet(&spec)
+            .map_err(super::authoring::object_failure)?;
+        super::authoring::object_plan(&plan)
+    };
+    result["spec"] = json!(spec);
+    Ok(result)
+}
+
+/// Shared RPC/CLI insertion of an atomic batch of previously absent cells.
+pub fn spreadsheet_insert(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::NewSpreadsheetCell;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let cells: Vec<NewSpreadsheetCell> = params::decode(&args["cells"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .insert_spreadsheet_cells(&id, snapshot, &cells, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+/// Shared RPC and CLI reviewed creation of reusable style records.
+pub fn spreadsheet_styles(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::StyleBookRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let styles: StyleBookRequest = params::decode(&args["styles"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .define_spreadsheet_styles(&id, snapshot, &styles, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+/// Shared RPC and CLI reviewed sparse geometry configuration.
+pub fn spreadsheet_geometry(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::GeometryRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let geometry: GeometryRequest = params::decode(&args["geometry"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .configure_spreadsheet_geometry(&id, snapshot, &geometry, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+/// Shared RPC and CLI reviewed named areas and lossless merges.
+pub fn spreadsheet_regions(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::RegionsRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let regions: RegionsRequest = params::decode(&args["regions"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .edit_spreadsheet_regions(&id, snapshot, &regions, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+/// Shared RPC and CLI reviewed native picture and parameter drawing authoring.
+fn spreadsheet_inspection_page(
+    project: &ProjectSession,
+    args: &Value,
+    references: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::{
+        ProjectType,
+        metadata_workspace::{InspectionView, SpreadsheetInspectionQuery},
+    };
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let query = if references {
+        Some(params::decode(&args["query"])?)
+    } else {
+        if args.get("query").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let offset = args.get("offset").map(params::decode).transpose()?;
+    let limit = args.get("limit").map(params::decode).transpose()?;
+    let request = SpreadsheetInspectionQuery {
+        view: if references {
+            InspectionView::References
+        } else {
+            InspectionView::Diagnostics
+        },
+        snapshot: Some(snapshot.to_owned()),
+        offset,
+        limit,
+        range: None,
+        query,
+    };
+    let external = matches!(
+        project.project().configuration().project_type(),
+        ProjectType::Report | ProjectType::Processing
+    );
+    let result = project
+        .spreadsheet_inspection(&id, external, &request)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+pub fn spreadsheet_drawings(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::DrawingBookRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let drawings: DrawingBookRequest = params::decode(&args["drawings"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .define_spreadsheet_drawings(&id, snapshot, &drawings, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
 }

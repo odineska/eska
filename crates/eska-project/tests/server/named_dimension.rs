@@ -744,17 +744,17 @@ fn recorder_catalog_dimension_schema_preview_apply_and_other_families() {
             .as_array()
             .unwrap()
             .len(),
-        0
+        3
     );
     let refs = schema["references"].as_array().unwrap();
     assert!(
         refs.iter()
             .any(|choice| choice["object"] == "catalog:Goods")
     );
-    assert!(
-        refs.iter()
-            .all(|choice| choice["object"].as_str().unwrap().starts_with("catalog:"))
-    );
+    assert!(refs.iter().all(|choice| {
+        let id = choice["object"].as_str().unwrap();
+        id.starts_with("catalog:") || id.starts_with("document:")
+    }));
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"DirectCatalog","types":[{"kind":"reference","object":"catalog:Goods"}]});
     args["request"] = request.clone();
     args["request"]["types"] =
@@ -803,11 +803,13 @@ fn independent_periodic_catalog_dimension_keeps_named_choices() {
     assert!(
         refs.iter()
             .all(|choice| choice["object"] == "defined-type:SharedReference"
-                || choice["object"].as_str().unwrap().starts_with("catalog:"))
+                || choice["object"].as_str().unwrap().starts_with("catalog:")
+                || choice["object"].as_str().unwrap().starts_with("document:"))
     );
     let request = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":"dimension","name":"DirectCatalog","types":[{"kind":"reference","object":"catalog:Goods"}]});
     args["request"] = request.clone();
     args["request"]["types"] = json!([{"kind":"reference","object":"document:Sale"}]);
+    // A document absent from the registry must still be refused.
     assert!(client.response("metadata/previewCreate", &args)["error"].is_object());
     args["request"] = request;
     let plan = client.request("metadata/previewCreate", &args);
@@ -834,7 +836,7 @@ fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
     let schema = client.request("metadata/creationSchema", &args);
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 3);
+    assert_eq!(choices.len(), 4);
     for kind in ["boolean", "number"] {
         assert!(
             choices
@@ -1011,7 +1013,7 @@ fn independent_periodic_enum_resources_are_scoped_and_preserve_existing_choices(
     for (kind, mixed, allowed) in [
         ("resource", false, true),
         ("resource", true, false),
-        ("dimension", false, false),
+        ("dimension", false, true),
     ] {
         check_periodic_enum_resources("Second", "Independent", kind, mixed, allowed);
     }
@@ -1042,11 +1044,24 @@ fn check_periodic_enum_resources(
         ("Status", "55555555-5555-4555-8555-555555555555"),
         ("Other", "66666666-6666-4666-8666-666666666666"),
     ] {
-        fs::write(
-            stand.0.join(format!("src/Enums/{name}.xml")),
-            descriptor("Enum", uuid, name, "", ""),
-        )
-        .unwrap();
+        let mut source = descriptor("Enum", uuid, name, "", "");
+        if kind == "dimension" && allowed {
+            let prefix = if name == "Status" {
+                "11111111"
+            } else {
+                "22222222"
+            };
+            let generated = format!(
+                "<InternalInfo><xr:GeneratedType name='EnumRef.{name}' category='Ref'><xr:TypeId>{prefix}-1111-4111-8111-000000000012</xr:TypeId><xr:ValueId>{prefix}-1111-4111-8111-000000000013</xr:ValueId></xr:GeneratedType></InternalInfo><Properties>"
+            );
+            let values = format!(
+                "<ChildObjects><EnumValue uuid='{prefix}-1111-4111-8111-000000000010'><Properties><Name>First</Name></Properties></EnumValue><EnumValue uuid='{prefix}-1111-4111-8111-000000000011'><Properties><Name>Second</Name></Properties></EnumValue></ChildObjects>"
+            );
+            source = source.replace("version='2.20'", "xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xmlns:xr='http://v8.1c.ru/8.3/xcf/readable' version='2.20'")
+                .replacen("<Properties>", &generated, 1)
+                .replace("<ChildObjects></ChildObjects>", &values);
+        }
+        fs::write(stand.0.join(format!("src/Enums/{name}.xml")), source).unwrap();
     }
     let mut client = Client::new(&stand.0, "en");
     client.request("initialize",&json!({"apiVersion":{"major":1,"minor":133},"client":{"name":"register-enum","version":"1"},"allowPropertyEdits":true}));
@@ -1069,10 +1084,14 @@ fn check_periodic_enum_resources(
                 .as_array()
                 .unwrap()
                 .len(),
-            if write_mode == "RecorderSubordinate" {
-                4
+            if kind == "dimension" {
+                if write_mode == "Independent" && period == "Second" {
+                    2
+                } else {
+                    usize::from(write_mode == "RecorderSubordinate")
+                }
             } else {
-                3
+                4
             }
         );
     }
@@ -1113,9 +1132,9 @@ fn recorder_enum_resources_are_scoped_and_preserve_existing_choices() {
         for (kind, mixed, allowed) in [
             ("resource", false, true),
             ("resource", true, false),
-            ("dimension", false, false),
+            ("dimension", false, period == "Day"),
         ] {
-            // Day recorder dimensions have the same allowed catalog profile as Second.
+            // Only Day offers the independently verified direct EnumRef key.
             check_periodic_enum_resources(period, "RecorderSubordinate", kind, mixed, allowed);
         }
     }
@@ -1128,7 +1147,8 @@ fn recorder_boolean_resources_are_scoped_and_apply_exact_preview() {
         ("Second", false, "resource", true),
         ("Day", true, "resource", false),
         ("Second", true, "resource", false),
-        ("Second", false, "dimension", false),
+        ("Second", false, "dimension", true),
+        ("Day", false, "dimension", false),
     ] {
         let stand = named_dimension_fixture();
         let path = stand.0.join("src/InformationRegisters/Codes.xml");
@@ -1155,9 +1175,11 @@ fn recorder_boolean_resources_are_scoped_and_apply_exact_preview() {
         );
         args["request"] = json!({"owner":OWNER,"snapshot":schema["snapshot"],"kind":kind,"name":"Flag","types":[{"kind":"boolean"}]});
         if allowed {
-            for old in ["number", "date"] {
-                assert!(choices.iter().any(|c| c["default"]["kind"] == old));
-            }
+            assert!(choices.iter().any(|c| c["default"]["kind"] == "date"));
+            assert_eq!(
+                choices.iter().any(|c| c["default"]["kind"] == "number"),
+                kind == "resource" || period == "Second"
+            );
             let original = args["request"]["types"].clone();
             args["request"]["types"] =
                 json!([{"kind":"boolean"},{"kind":"reference","object":"catalog:Goods"}]);
@@ -1315,7 +1337,9 @@ fn check_periodic_string_field(
     assert_string_choices(
         &schema["capabilities"],
         kind,
-        write_mode,
+        write_mode == "RecorderSubordinate"
+            || matches!(period, "Day" | "Month" | "Second")
+            || (period == "Year" && enabled_flag == Some("MainFilterOnPeriod")),
         allowed,
         dates,
         boolean,
@@ -1426,7 +1450,7 @@ fn rejected_string_field_types(
 fn assert_string_choices(
     caps: &serde_json::Value,
     field_kind: &str,
-    write_mode: &str,
+    resource_date: bool,
     allowed: bool,
     dates: &[&str],
     boolean: bool,
@@ -1451,7 +1475,7 @@ fn assert_string_choices(
             );
         } else {
             assert!(has_type("boolean") && has_type("number"));
-            assert_eq!(has_type("date"), write_mode == "RecorderSubordinate");
+            assert_eq!(has_type("date"), resource_date);
         }
         assert_eq!(caps["stringFixedSupported"], false);
         assert_eq!(caps["limits"]["stringLengthMin"], 0);

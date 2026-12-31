@@ -33,25 +33,27 @@ pub(super) fn is_name(node: Node<'_, '_>) -> bool {
 }
 
 /// The installed EDT accepts one or two nonempty segments of BMP letters, digits and underscores.
-pub(super) fn valid_name(value: &str) -> bool {
-    let parts: Vec<_> = value.split('.').collect();
-    parts.len() <= 2
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && part.chars().all(|character| {
-                    character == '_'
-                        || (character.len_utf16() == 1
-                            && matches!(
-                                get_general_category(character),
-                                GeneralCategory::UppercaseLetter
-                                    | GeneralCategory::LowercaseLetter
-                                    | GeneralCategory::TitlecaseLetter
-                                    | GeneralCategory::ModifierLetter
-                                    | GeneralCategory::OtherLetter
-                                    | GeneralCategory::DecimalNumber
-                            ))
-                })
-        })
+pub fn valid_name(value: &str) -> bool {
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part.chars().all(|character| {
+                character == '_'
+                    || (character.len_utf16() == 1
+                        && matches!(
+                            get_general_category(character),
+                            GeneralCategory::UppercaseLetter
+                                | GeneralCategory::LowercaseLetter
+                                | GeneralCategory::TitlecaseLetter
+                                | GeneralCategory::ModifierLetter
+                                | GeneralCategory::OtherLetter
+                                | GeneralCategory::DecimalNumber
+                        ))
+            })
+    };
+    let mut parts = value.split('.');
+    parts.next().is_some_and(valid_part)
+        && parts.next().is_none_or(valid_part)
+        && parts.next().is_none()
 }
 
 /// A scalar patch must not introduce duplicate or ancestor/descendant names in the existing list.

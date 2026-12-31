@@ -1,4 +1,4 @@
-mod documents;
+mod root_summaries;
 
 use super::{ProjectSession, WorkspaceError};
 use crate::project::{
@@ -44,7 +44,7 @@ struct Entry {
     mode: PropertiesMode,
     bytes: usize,
     touched: u64,
-    documents: documents::Documents,
+    root_summaries: root_summaries::RootSummaries,
 }
 
 #[derive(Debug, Default)]
@@ -237,6 +237,8 @@ impl ProjectSession {
                 references: Vec::new(),
                 diagnostics: Vec::new(),
                 noncanonical_ids: std::collections::BTreeSet::new(),
+                choice_fixed_arrays: Vec::new(),
+                configuration_is_own: None,
             }));
         };
         self.load_path(owner, path, mode, None, true)
@@ -270,8 +272,21 @@ impl ProjectSession {
         {
             return Err(WorkspaceError::SourceChanged(path));
         }
+        // Old full caches did not retain namespace proof for choice arrays.
+        // Keep summary keys and predefined payload keys intact.
+        let proof_schema = if mode == PropertiesMode::All && !predefined {
+            // Only the full Configuration needs the new ownership proof;
+            // keep the hot summary and other descriptor keys unchanged.
+            if owner == self.source.root().id() {
+                ":choice-array-1:configuration-ownership-1"
+            } else {
+                ":choice-array-1"
+            }
+        } else {
+            ""
+        };
         let key = format!(
-            "descriptor:{:?}:{owner}:{mode:?}",
+            "descriptor:{:?}:{owner}:{mode:?}{proof_schema}",
             path.as_os_str().as_encoded_bytes()
         );
         let cached = self
@@ -345,7 +360,7 @@ impl ProjectSession {
                 mode,
                 bytes: input.len(),
                 touched: self.cache.clock,
-                documents: documents::Documents::new(),
+                root_summaries: root_summaries::RootSummaries::new(),
             },
         );
         self.cache.stats.descriptors += 1;

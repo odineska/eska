@@ -1,13 +1,17 @@
 //! Compact type descriptions are emitted only when every field has known semantics.
 
-use super::{CFG, CORE, MD, Presenter, PropertyView, XS, key_is, text};
+use super::{CFG, CORE, MD, Presenter, PropertyView, XS, plain_record, text, unique_index};
 use eska_presentation::localization::LocalizationValue;
-use eska_project_core::project::metadata_model::{
-    MetadataKind, MetadataProperty, MetadataValue, PropertyKey,
+use eska_project_core::project::{
+    metadata_model::{
+        MetadataKind, MetadataProperty, MetadataValue, ObjectId, PropertyKey,
+        type_description::{Qualifier, TypeDescription},
+    },
+    metadata_parser::LocatedProperty,
+    metadata_workspace::{EventSourceMember, ModuleMethodMember},
 };
-use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Form property records reuse the same generated-type vocabulary as metadata properties.
 pub(in crate::ide) fn qualified_type_caption(
@@ -50,6 +54,80 @@ pub(in crate::ide) fn type_category(
 }
 
 impl Presenter<'_> {
+    /// Event source and method selectors share one verified owner and never execute BSL.
+    pub(super) fn annotate_module_methods(
+        &mut self,
+        id: &ObjectId,
+        fields: &[LocatedProperty],
+        values: &mut [Value],
+    ) {
+        let source = unique_index(fields, "Source")
+            .and_then(|index| plain_record(&fields[index].property).map(|rows| (index, rows)));
+        let labels = self.labels;
+        let mut items = Vec::new();
+        let mut categories = BTreeMap::<String, Value>::new();
+        self.project.module_method_members(id, fields, |entry| {
+            let member = match entry {
+                ModuleMethodMember::Method { name, module } => {
+                    if let Some(value) = module.index.and_then(|index| values.get_mut(index))
+                        && let Some(mut result) = super::references::member_reference(&module, labels.caption("platform-presentation-procedure"))
+                    {
+                        result["detail"] = result["caption"].clone();
+                        result["caption"] = json!({"ru-RU":name,"en-US":name});
+                        value["presentation"] = result;
+                    }
+                    return;
+                }
+                ModuleMethodMember::Source { property, member } => {
+                    if source.is_none_or(|(index, _)| index != property) {
+                        return;
+                    }
+                    member
+                }
+            };
+            let (index, item) = match member {
+                EventSourceMember::Family { index, kind, family } => {
+                    let role = generated_type(family).and_then(|(_, role)| role)
+                        .or_else(|| (family == "RecalculationRecordSet").then_some("record-set"));
+                    let mut item = json!({"caption":labels.caption(&format!("platform-type-set-{}", kind.designer_tag()))});
+                    if let Some(role) = role {
+                        item["category"] = labels.caption(&format!("platform-type-role-{role}"));
+                    }
+                    (index, item)
+                }
+                EventSourceMember::Named { family, member } => {
+                    let (Some(index), kind) = (member.index, member.kind) else { return };
+                    if !categories.contains_key(family) {
+                        let caption = |locale: &eska_presentation::localization::Localizer| {
+                            type_category(locale, family).unwrap_or_else(|| locale.text(&format!("platform-kind-{}", kind.as_str())))
+                        };
+                        let value = json!({"ru-RU":caption(&labels.ru),"en-US":caption(&labels.en)});
+                        categories.insert(family.to_owned(), value);
+                    }
+                    let Some(category) = categories.get(family).cloned() else { return };
+                    let Some(item) = super::references::member_reference(&member, category) else { return };
+                    (index, item)
+                }
+            };
+            if items.is_empty() {
+                if let Some((_, rows)) = source {
+                    items.resize(rows.len(), Value::Null);
+                } else { return; }
+            }
+            if let Some(value) = items.get_mut(index) {
+                *value = item;
+            }
+        });
+        if let Some((index, rows)) = source
+            && items.len() == rows.len()
+            && !items.is_empty()
+            && items.iter().all(|item| !item.is_null())
+        {
+            values[index]["presentation"] = json!({"kind":"types"});
+            values[index]["presentation"]["items"] = Value::Array(items);
+        }
+    }
+
     /// Collapse the XML Type wrapper only if no unknown qualifiers or children would disappear.
     pub(super) fn types(
         &mut self,
@@ -73,18 +151,62 @@ impl Presenter<'_> {
         }
         let mut items = Vec::new();
         for key in description.members {
-            let mut item = self.type_item(key)?;
-            if key.namespace.as_deref() == Some(XS)
-                && let Some(qualifier) = description.qualifiers.get(key.name.as_str())
-            {
-                item["detail"] = self.qualifier_caption(field, qualifier.field)?;
-                if structured {
-                    item["constraints"] = json!(qualifier.constraints);
-                }
-            }
-            items.push(item);
+            items.push(self.described_item(field, key, &description.qualifiers, structured)?);
         }
         Some(json!({"kind":"types","items":items}))
+    }
+
+    fn described_item(
+        &mut self,
+        field: &MetadataProperty,
+        key: &PropertyKey,
+        qualifiers: &BTreeMap<&'static str, Qualifier<'_>>,
+        structured: bool,
+    ) -> Option<Value> {
+        let mut item = self.type_item(key)?;
+        if key.namespace.as_deref() == Some(XS)
+            && let Some(qualifier) = qualifiers.get(key.name.as_str())
+        {
+            item["detail"] = self.qualifier_caption(field, qualifier.field)?;
+            if structured {
+                item["constraints"] = json!(qualifier.constraints);
+            }
+        }
+        Some(item)
+    }
+
+    /// For a checked named declaration, build primitive rows without resolving
+    /// any reference through the generic cache. The verified selector later fills
+    /// the named slots, so malformed declarations never expose partial links.
+    pub(super) fn declared_type_items(
+        &mut self,
+        field: &MetadataProperty,
+    ) -> Option<(usize, Vec<Value>)> {
+        let MetadataValue::Record(rows) = &field.value else {
+            return None;
+        };
+        if rows.iter().all(|row| matches!(&row.value, MetadataValue::QualifiedText { key, .. } if key.namespace.as_deref() == Some(CFG))) {
+            return Some((rows.len(), Vec::new()));
+        }
+        let description = TypeDescription::parse(field)?;
+        if !description.complete {
+            return None;
+        }
+        let count = description.members.len();
+        let items = description
+            .members
+            .iter()
+            .map(|key| {
+                if key.namespace.as_deref() == Some(CFG) {
+                    Some(Value::Null)
+                } else if key.namespace.as_deref() == Some(XS) {
+                    self.described_item(field, key, &description.qualifiers, true)
+                } else {
+                    None
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((count, items))
     }
 
     /// Built-ins use their namespace; generated configuration types retain their exact identity.
@@ -190,162 +312,6 @@ impl Presenter<'_> {
         };
         Some(json!({"ru-RU":captions(&self.labels.ru)?,"en-US":captions(&self.labels.en)?}))
     }
-}
-
-/// Match each group by expanded primitive name, independently of the member order.
-struct TypeDescription<'a> {
-    members: Vec<&'a PropertyKey>,
-    qualifiers: BTreeMap<&'static str, Qualifier<'a>>,
-    complete: bool,
-}
-
-impl<'a> TypeDescription<'a> {
-    fn parse(field: &'a MetadataProperty) -> Option<Self> {
-        let MetadataValue::Record(fields) = &field.value else {
-            return None;
-        };
-        let mut qualifiers = BTreeMap::new();
-        let mut keys = BTreeSet::new();
-        let mut members = Vec::new();
-        let mut complete = field.qualifiers.is_empty();
-        for child in fields {
-            if !child.qualifiers.is_empty() {
-                return None;
-            }
-            if key_is(&child.key, CORE, "Type") || key_is(&child.key, CORE, "TypeSet") {
-                let MetadataValue::QualifiedText { key, .. } = &child.value else {
-                    return None;
-                };
-                members.push(key);
-                let unique = keys.insert((key.namespace.as_deref(), key.name.as_str()));
-                complete &= unique
-                    && qualifiers.is_empty()
-                    && !(child.key.name == "TypeSet" && key.namespace.as_deref() == Some(XS));
-            } else {
-                let qualifier = parse_qualifier(child)?;
-                complete &= qualifier.constraints.is_some();
-                if qualifiers.insert(qualifier.primitive, qualifier).is_some() {
-                    return None;
-                }
-            }
-        }
-        if keys.is_empty()
-            || qualifiers
-                .keys()
-                .any(|name| !keys.contains(&(Some(XS), *name)))
-        {
-            return None;
-        }
-        Some(Self {
-            members,
-            complete: complete && !qualifiers.is_empty(),
-            qualifiers,
-        })
-    }
-}
-
-/// Only explicit, complete groups have machine-readable dimensions. The existing detail
-/// caption can also describe a partial group without supplying any missing defaults.
-struct Qualifier<'a> {
-    primitive: &'static str,
-    field: &'a MetadataProperty,
-    constraints: Option<Constraints<'a>>,
-}
-
-#[derive(Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-enum Constraints<'a> {
-    String {
-        length: u32,
-        allowed_length: &'a str,
-    },
-    Number {
-        digits: u32,
-        fraction_digits: u32,
-        allowed_sign: &'a str,
-    },
-    Date {
-        date_fractions: &'a str,
-    },
-}
-
-fn constraints<'a>(primitive: &str, values: &BTreeMap<&str, &'a str>) -> Option<Constraints<'a>> {
-    let number = |name: &str| {
-        let raw = values.get(name)?;
-        if !raw.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        raw.parse::<u32>().ok()
-    };
-    match primitive {
-        "string" => {
-            let length = number("Length")?;
-            let allowed_length = *values.get("AllowedLength")?;
-            (i32::try_from(length).is_ok() && matches!(allowed_length, "Variable" | "Fixed"))
-                .then_some(Constraints::String {
-                    length,
-                    allowed_length,
-                })
-        }
-        "decimal" => {
-            let digits = number("Digits")?;
-            let fraction_digits = number("FractionDigits")?;
-            let allowed_sign = *values.get("AllowedSign")?;
-            ((1..=38).contains(&digits)
-                && fraction_digits <= digits
-                && matches!(allowed_sign, "Any" | "Nonnegative"))
-            .then_some(Constraints::Number {
-                digits,
-                fraction_digits,
-                allowed_sign,
-            })
-        }
-        "dateTime" => {
-            let date_fractions = *values.get("DateFractions")?;
-            matches!(date_fractions, "Date" | "DateTime" | "Time")
-                .then_some(Constraints::Date { date_fractions })
-        }
-        _ => None,
-    }
-}
-
-/// A closed list prevents future or foreign constraints from being hidden in a compact row.
-fn parse_qualifier(field: &MetadataProperty) -> Option<Qualifier<'_>> {
-    if field.key.namespace.as_deref() != Some(CORE) {
-        return None;
-    }
-    let (primitive, names): (_, &[&str]) = match field.key.name.as_str() {
-        "StringQualifiers" => ("string", &["Length", "AllowedLength"]),
-        "NumberQualifiers" => ("decimal", &["Digits", "FractionDigits", "AllowedSign"]),
-        "DateQualifiers" => ("dateTime", &["DateFractions"]),
-        "BinaryDataQualifiers" => ("base64Binary", &["Length", "AllowedLength"]),
-        _ => return None,
-    };
-    let MetadataValue::Record(fields) = &field.value else {
-        return None;
-    };
-    let mut values = BTreeMap::new();
-    for child in fields {
-        let name = child.key.name.as_str();
-        let raw = text(&child.value)?;
-        if !child.qualifiers.is_empty()
-            || child.key.namespace.as_deref() != Some(CORE)
-            || !names.contains(&name)
-            || raw.trim().is_empty()
-            || values.insert(name, raw).is_some()
-        {
-            return None;
-        }
-    }
-    (!fields.is_empty()).then(|| Qualifier {
-        primitive,
-        field,
-        constraints: constraints(primitive, &values),
-    })
 }
 
 /// Generated type families differ from metadata kinds; only audited platform names are mapped.

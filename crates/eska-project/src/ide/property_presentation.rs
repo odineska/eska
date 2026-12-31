@@ -13,7 +13,14 @@ use eska_presentation::localization::Localizer;
 use eska_project_core::project::{
     metadata_model::{MetadataKind, MetadataProperty, MetadataValue, PropertyKey},
     metadata_parser::LocatedProperty,
-    metadata_workspace::ProjectSession,
+    metadata_workspace::{
+        FieldLinkList, OwnFieldList, ProjectSession, configuration_scalar_properties,
+        is_characteristic_field, is_choice_array_candidate, is_choice_array_value_candidate,
+        is_choice_value_candidate, is_empty_fill_candidate, is_enum_fill_candidate,
+        is_predefined_fill_candidate, is_standard_empty_candidate, root_scalar_target,
+        standard_empty_profile, standard_link_list, supports_characteristic_fields,
+        supports_command_group, supports_field_links, supports_picture_reference,
+    },
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -110,6 +117,12 @@ pub(super) struct Presenter<'a> {
     references: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct StandardBlock {
+    link: Option<FieldLinkList>,
+    empty: bool,
+}
+
 impl<'a> Presenter<'a> {
     /// Memoize only references in this response; project cache still owns source invalidation.
     pub(super) const fn new(
@@ -132,7 +145,124 @@ impl<'a> Presenter<'a> {
         wire: &mut Value,
         declaration: Option<PropertyView>,
     ) {
-        self.annotate_at(field, wire, &mut Vec::new(), declaration);
+        self.annotate_at(
+            field,
+            wire,
+            &mut Vec::new(),
+            declaration,
+            StandardBlock::default(),
+            false,
+        );
+    }
+
+    pub(in crate::ide) fn annotate_virtual_standard(
+        &mut self,
+        field: &MetadataProperty,
+        wire: &mut Value,
+        name: &str,
+    ) {
+        self.annotate_at(
+            field,
+            wire,
+            &mut Vec::new(),
+            None,
+            StandardBlock {
+                link: standard_link_list(self.owner, name),
+                empty: standard_empty_profile(self.owner, name)
+                    && self.project.project().configuration().project_type()
+                        == eska_project_core::project::ProjectType::Configuration,
+            },
+            false,
+        );
+    }
+
+    fn standard_block_for(
+        &self,
+        field: &MetadataProperty,
+        path: &[&PropertyKey],
+        mut blocked: StandardBlock,
+    ) -> StandardBlock {
+        if field.key.name == "StandardAttribute"
+            && path.iter().any(|key| key.name == "StandardAttributes")
+        {
+            for (_, name) in field
+                .qualifiers
+                .iter()
+                .filter(|(key, _)| key.namespace.is_none() && key.name == "name")
+            {
+                blocked.link = blocked
+                    .link
+                    .or_else(|| standard_link_list(self.owner, name));
+                if path.len() == 1
+                    && self.project.project().configuration().project_type()
+                        == eska_project_core::project::ProjectType::Configuration
+                {
+                    blocked.empty |= standard_empty_profile(self.owner, name);
+                }
+            }
+        }
+        blocked
+    }
+
+    fn choice_array_block_for(
+        &self,
+        field: &MetadataProperty,
+        path: &[&PropertyKey],
+        blocked_choice_array: bool,
+    ) -> bool {
+        blocked_choice_array
+            || (supports_field_links(self.owner)
+                && path.len() == 2
+                && path[0].name == "ChoiceParameters"
+                && path[1].name == "item"
+                && is_choice_array_candidate(field)
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
+    }
+
+    fn blocked_saved_selector(
+        &self,
+        field: &MetadataProperty,
+        path: &[&PropertyKey],
+        blocked: StandardBlock,
+    ) -> bool {
+        blocked.link.is_some_and(|list| {
+            field.key.name == "DataPath" && path.iter().any(|key| key.name == list.property())
+        }) || (blocked.empty
+            && (path.is_empty() || path.len() == 2)
+            && is_standard_empty_candidate(field))
+            || (path.is_empty()
+                && self.owner == MetadataKind::Attribute
+                && field.key.name == "ChoiceForm"
+                && text(&field.value).is_some_and(|raw| !raw.is_empty())
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
+            || (path.is_empty()
+                && matches!(self.owner, MetadataKind::Dimension | MetadataKind::Resource)
+                && matches!(
+                    field.key.name.as_str(),
+                    "AccountingFlag" | "ExtDimensionAccountingFlag"
+                ))
+            || (path.is_empty()
+                && self.owner == MetadataKind::Configuration
+                && (field.key.name == "DefaultRoles"
+                    || configuration_scalar_properties()
+                        .iter()
+                        .any(|(name, _)| *name == field.key.name)))
+            || (path.is_empty()
+                && matches!(
+                    (self.owner, field.key.name.as_str()),
+                    (MetadataKind::EventSubscription, "Handler")
+                        | (MetadataKind::ScheduledJob, "MethodName")
+                )
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
+            || (supports_picture_reference(self.owner)
+                && path.len() == 1
+                && path[0].name == "Picture"
+                && field.key.name == "Ref"
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
     }
 
     /// Keep the original property path to distinguish reused XML names.
@@ -142,14 +272,79 @@ impl<'a> Presenter<'a> {
         wire: &mut Value,
         path: &mut Vec<&'f PropertyKey>,
         declaration: Option<PropertyView>,
+        blocked_standard: StandardBlock,
+        blocked_choice_array: bool,
     ) {
+        let blocked_standard = self.standard_block_for(field, path, blocked_standard);
+        if self.blocked_saved_selector(field, path, blocked_standard) {
+            return;
+        }
+        let blocked_choice_array = self.choice_array_block_for(field, path, blocked_choice_array);
+        if blocked_choice_array && path.len() == 3 && is_choice_array_value_candidate(field) {
+            return;
+        }
         // A typed child must not bypass selector validation, even under a malformed
         // wrapper. Sequences have their own RegisterRecords selector.
-        if (field.key.name == "Location"
-            && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))
+        if (path.is_empty()
+            && supports_field_links(self.owner)
+            && (is_enum_fill_candidate(field)
+                || is_empty_fill_candidate(field)
+                || is_predefined_fill_candidate(field))
+            && self.project.project().configuration().project_type()
+                == eska_project_core::project::ProjectType::Configuration)
+            || (supports_field_links(self.owner)
+                && path.len() == 2
+                && path[0].name == "ChoiceParameters"
+                && path[1].name == "item"
+                && is_choice_value_candidate(field)
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
+            || (path.is_empty() && root_scalar_target(self.owner, &field.key.name).is_some())
+            || (path.is_empty()
+                && self.owner == MetadataKind::AddressingAttribute
+                && field.key.name == "AddressingDimension")
+            || (field.key.name == "Location"
+                && (path.is_empty() || self.owner == MetadataKind::FunctionalOption))
             || (field.key.name == "RegisterRecords" && self.owner != MetadataKind::Sequence)
             || matches!(field.key.name.as_str(), "RegisteredDocuments" | "Documents")
-            || (field.key.name == "Content" && self.owner == MetadataKind::FunctionalOption)
+            || (field.key.name == "Content"
+                && matches!(
+                    self.owner,
+                    MetadataKind::FunctionalOption
+                        | MetadataKind::FilterCriterion
+                        | MetadataKind::CommonAttribute
+                        | MetadataKind::Subsystem
+                ))
+            || (field.key.name == "Use" && self.owner == MetadataKind::FunctionalOptionsParameter)
+            || (supports_field_links(self.owner)
+                && field.key.name == "DataPath"
+                && path
+                    .iter()
+                    .any(|key| matches!(key.name.as_str(), "LinkByType" | "ChoiceParameterLinks")))
+            || (supports_characteristic_fields(self.owner)
+                && ((field.key.name == "Characteristics"
+                    && !matches!(field.value, MetadataValue::Record(_)))
+                    || (is_characteristic_field(&field.key.name)
+                        && path.iter().any(|key| key.name == "Characteristics"))))
+            || (self.owner == MetadataKind::Catalog && field.key.name == "Owners")
+            || OwnFieldList::InputByString.matches_property(self.owner, &field.key.name)
+            || OwnFieldList::DataLockFields.matches_property(self.owner, &field.key.name)
+            || (field.key.name == "BasedOn"
+                && matches!(
+                    self.owner,
+                    MetadataKind::Document | MetadataKind::Catalog | MetadataKind::BusinessProcess
+                ))
+            || (field.key.name == "Source" && self.owner == MetadataKind::EventSubscription)
+            || (field.key.name == "Group" && self.owner == MetadataKind::CommonCommand)
+            || (field.key.name == "Group"
+                && path.is_empty()
+                && supports_command_group(self.owner)
+                && self.project.project().configuration().project_type()
+                    == eska_project_core::project::ProjectType::Configuration)
+            || (field.key.name == "References" && self.owner == MetadataKind::Column)
+            || (field.key.name == "XDTOPackages" && self.owner == MetadataKind::WebService)
+            || (field.key.name == "ProcedureName" && self.owner == MetadataKind::Operation)
+            || (field.key.name == "Handler" && self.owner == MetadataKind::Method)
         {
             return;
         }
@@ -171,7 +366,14 @@ impl<'a> Presenter<'a> {
         {
             path.push(&field.key);
             for (field, child) in fields.iter().zip(children) {
-                self.annotate_at(field, child, path, None);
+                self.annotate_at(
+                    field,
+                    child,
+                    path,
+                    None,
+                    blocked_standard,
+                    blocked_choice_array,
+                );
             }
             path.pop();
         }

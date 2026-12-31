@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     process::{Command, Stdio},
 };
 
@@ -23,6 +23,8 @@ mod project_new;
 mod qualified_attribute;
 #[path = "tools_cli/role_rights.rs"]
 mod role_rights;
+#[path = "tools_cli/spreadsheet.rs"]
+mod spreadsheet;
 #[path = "tools_cli/workflow.rs"]
 mod workflow;
 
@@ -48,8 +50,16 @@ fn invoke_bytes(command: &mut Command, input: Option<&[u8]>, success: bool) -> V
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    if let Some(input) = input {
-        child.stdin.take().unwrap().write_all(input).unwrap();
+    if let Some(input) = input
+        && let Err(error) = child.stdin.take().unwrap().write_all(input)
+    {
+        // A rejected request may close stdin before consuming the payload
+        // (for example, the write gate or input-size guard). Still require
+        // the exact unsuccessful status and structured diagnostic below.
+        assert!(
+            !success && error.kind() == ErrorKind::BrokenPipe,
+            "failed to write CLI input: {error}"
+        );
     }
     let output = child.wait_with_output().unwrap();
     assert_eq!(
@@ -75,7 +85,7 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     let list_ru = call(root, &["list", "--lang", "ru"], None, true);
     assert_eq!(list, list_ru);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 25);
     for (name, schema, effect) in [
         ("metadata.property_types", "types", "read"),
         ("metadata.property_choices", "choices", "read"),
@@ -156,6 +166,8 @@ fn discovery_and_schema_rejections_do_not_need_a_backend_or_project() {
     assert_eq!(invalid_limit["error"]["kind"], "invalid_field");
 }
 
+#[path = "tools_cli/inspect_projection.rs"]
+mod inspect_projection;
 #[path = "tools_cli/property_diagnostics.rs"]
 mod property_diagnostics;
 #[path = "fixtures/property-discovery/mod.rs"]

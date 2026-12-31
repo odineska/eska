@@ -327,20 +327,30 @@ fn configuration_collection_summary_preserves_selected_references() {
 
 #[test]
 fn document_root_summaries_match_canonical_roots_without_projecting_inline_children() {
-    let id = ObjectId::from_parts(None, "document", "Order");
+    for kind in [MetadataKind::Document, MetadataKind::Catalog] {
+        reference_root_summary_matches_canonical(kind);
+    }
+}
+
+fn reference_root_summary_matches_canonical(kind: MetadataKind) {
+    let id = ObjectId::from_parts(None, kind.as_str(), "Order");
     let child = object("Attribute", "Date", "");
-    let valid = descriptor(&object("Document", "Order", &child)).replace(
+    let valid = descriptor(&object(kind.designer_tag(), "Order", &child)).replace(
         "</m:Name></m:Properties>",
         "</m:Name><m:Synonym><v:item><v:lang>en</v:lang><v:content>New &amp; old</v:content></v:item></m:Synonym></m:Properties>",
     );
     let nested = |name| {
         descriptor(&object(
-            "Document",
+            kind.designer_tag(),
             "Order",
             &object(
                 "Configuration",
                 "Cfg",
-                &format!("<m:Document>{name}</m:Document>"),
+                &format!(
+                    "<m:{}>{name}</m:{}>",
+                    kind.designer_tag(),
+                    kind.designer_tag()
+                ),
             ),
         ))
     };
@@ -349,17 +359,20 @@ fn document_root_summaries_match_canonical_roots_without_projecting_inline_child
         valid.replace("<m:Name>Order", "<m:Name> Order"),
         valid.replace("<m:Name>Order", "<m:Name tag='x'>Order"),
         valid.replace("uuid=\"shared\"", "uuid=\"\""),
-        valid.replace("</m:Document>", "<m:ChildObjects/></m:Document>"),
+        valid.replace(
+            &format!("</m:{}>", kind.designer_tag()),
+            &format!("<m:ChildObjects/></m:{}>", kind.designer_tag()),
+        ),
         valid.replace("</m:ChildObjects>", "<x:Invalid/></m:ChildObjects>"),
         valid.replace("</m:ChildObjects>", "<m:Invalid></m:ChildObjects>"),
         valid.replace("<m:Name>Order", "<m:Name>Other"),
-        valid.replace("m:Document", "m:Catalog"),
+        valid.replace(&format!("m:{}", kind.designer_tag()), "m:Enum"),
         nested("Other"),
         nested("Order"),
     ] {
         let full = parse(&xml, None, PropertiesMode::Summary).ok();
         let expected = full.as_ref().and_then(|d| d.canonical_root(&id));
-        let actual = document_root_summary(&xml, &id, &mut String::new()).ok();
+        let actual = reference_root_summary(&xml, &id, kind, &mut String::new()).ok();
         let fields = |o: &ParsedObject| (o.metadata.clone(), o.synonyms.clone(), o.range.clone());
         assert_eq!(actual.as_ref().map(fields), expected.map(fields), "{xml}");
         if let Some(root) = actual {

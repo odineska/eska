@@ -1,5 +1,6 @@
 //! Proven global access chains use ESKA's own lexical scopes and reviewed platform aliases.
 
+pub mod layout_references;
 mod lex;
 mod scope;
 
@@ -8,6 +9,12 @@ use std::collections::BTreeSet;
 use super::{RenameReplacement, UncertainReference, XmlAnalysis, same_name};
 use lex::{Kind, Token};
 use scope::Scopes;
+
+/// A single lexical BSL identifier, not a proof of a declared or callable routine.
+pub fn is_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars.next().is_some_and(lex::identifier_start) && chars.all(lex::identifier_part)
+}
 
 /// Project discovery must prove the visible global symbols before this resolver can change code.
 #[derive(Default)]

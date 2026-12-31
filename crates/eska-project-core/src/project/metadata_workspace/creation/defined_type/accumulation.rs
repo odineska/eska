@@ -238,6 +238,16 @@ pub(super) fn catalog(
     Some(())
 }
 
+pub(super) fn chart_reference(item: Node<'_, '_>, name: &str, kind: MetadataKind) -> Option<()> {
+    let family = match kind {
+        MetadataKind::ChartOfAccounts => "ChartOfAccountsRef",
+        MetadataKind::ChartOfCharacteristicTypes => "ChartOfCharacteristicTypesRef",
+        _ => return None,
+    };
+    reference_ids(item, &format!("{family}.{name}"))?;
+    Some(())
+}
+
 pub(super) fn enumeration(item: Node<'_, '_>, name: &str) -> Option<()> {
     let ids = reference_ids(item, &format!("EnumRef.{name}"))?;
     let mut ids = BTreeSet::from(ids.map(str::to_ascii_lowercase));
@@ -267,6 +277,14 @@ pub(super) fn enumeration(item: Node<'_, '_>, name: &str) -> Option<()> {
 // A second declaration claiming either the name or the Ref category makes
 // the type ambiguous. Other generated families (Manager, List) are independent.
 fn reference_ids<'a>(item: Node<'a, '_>, expected: &str) -> Option<[&'a str; 3]> {
+    generated_ids(item, expected, "Ref")
+}
+
+pub(super) fn generated_ids<'a>(
+    item: Node<'a, '_>,
+    expected: &str,
+    category: &str,
+) -> Option<[&'a str; 3]> {
     let id = identity(item)?;
     if has_borrowed_identity(item) || !dimension_namespaces(item.document().root_element()) {
         return None;
@@ -274,7 +292,7 @@ fn reference_ids<'a>(item: Node<'a, '_>, expected: &str) -> Option<[&'a str; 3]>
     let info = one(item, MD, "InternalInfo")?;
     let mut generated = item.descendants().filter(|node| {
         node.tag_name().name() == "GeneratedType"
-            && (node.attribute("category") == Some("Ref")
+            && (node.attribute("category") == Some(category)
                 || node
                     .attribute("name")
                     .is_some_and(|name| same_name(name, expected)))
@@ -283,7 +301,7 @@ fn reference_ids<'a>(item: Node<'a, '_>, expected: &str) -> Option<[&'a str; 3]>
     if generated.next().is_some()
         || reference.parent() != Some(info)
         || !reference.has_tag_name((XR, "GeneratedType"))
-        || reference.attribute("category") != Some("Ref")
+        || reference.attribute("category") != Some(category)
         || reference.attribute("name") != Some(expected)
         || reference.attributes().len() != 2
         || reference.children().filter(Node::is_element).count() != 2

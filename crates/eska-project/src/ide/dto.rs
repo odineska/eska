@@ -196,12 +196,37 @@ pub fn properties(
         == eska_project_core::project::ProjectType::Configuration;
     let mut presenter = Presenter::new(labels, project, owner);
     let declared = declared_type_index(owner, fields);
+    let direct_candidate = |field: &LocatedProperty| {
+        if eska_project_core::project::metadata_workspace::root_type_members_profile(owner) {
+            eska_project_core::project::metadata_workspace::is_root_type_members_candidate(
+                owner,
+                &field.property,
+            )
+        } else {
+            eska_project_core::project::metadata_workspace::is_direct_reference_type_candidate(
+                &field.property,
+            )
+        }
+    };
+    let direct_reference_profile = configuration
+        && (eska_project_core::project::metadata_workspace::root_type_members_profile(owner)
+            || eska_project_core::project::metadata_workspace::supports_field_links(owner))
+        && declared.map_or_else(
+            || fields.iter().any(direct_candidate),
+            |index| direct_candidate(&fields[index]),
+        )
+        && (eska_project_core::project::metadata_workspace::root_type_members_profile(owner)
+            || eska_project_core::project::metadata_workspace::direct_reference_type_profile(id));
+
     let mut values: Vec<_> = fields
         .iter()
         .enumerate()
         .map(|(index, field)| {
             let mut value = property(labels, owner, field);
             if configuration && forms.collect(index, &field.property) {
+                return value;
+            }
+            if direct_reference_profile && direct_candidate(field) {
                 return value;
             }
             let is_declaration = declared == Some(index);
@@ -212,12 +237,7 @@ pub fn properties(
         })
         .collect();
     if configuration {
-        if matches!(view, PropertyView::Ide) {
-            for index in forms.nonlocal_indices(owner) {
-                presenter.annotate(&fields[index].property, &mut values[index], None);
-            }
-        }
-        presenter.annotate_forms(id, &forms, &mut values);
+        presenter.annotate_forms(id, &forms, fields, &mut values);
         presenter.annotate_members(id, fields, &mut values);
     }
     if let Some(index) = empty_date_fill_index(owner, fields, declared) {

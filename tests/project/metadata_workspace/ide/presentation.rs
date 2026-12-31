@@ -7,9 +7,53 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod accounting_flags;
+mod attribute_choice_form;
+mod based_on;
+mod catalog_owners;
+mod characteristic_fields;
+mod characteristic_type_reference;
+mod choice_array_enum_values;
+mod choice_field_navigation;
+mod choice_parameter_enum_values;
+mod choice_predefined_empty;
+mod common_attribute_content;
+mod common_command_group;
+mod composite_reference_types;
+mod configuration_selectors;
+mod data_lock_fields;
+mod defined_type_reference;
+mod defined_type_root_members;
+mod direct_attribute_reference_types;
+mod empty_fill_presentation;
+mod enum_fill_navigation;
+mod event_subscription_source;
+mod filter_criterion_content;
 mod functional_option_location;
+mod functional_option_parameter_use;
+mod http_service_method;
+mod inline_command_group;
+mod input_by_string;
+mod journal_column_references;
+mod mixed_reference_primitives;
+mod module_method_selectors;
+mod nonlocal_form_selectors;
+mod other_root_type_members;
+mod own_descriptor_field_types;
+mod picture_reference;
+mod predefined_fill_navigation;
 mod register_records;
+mod register_reference_types;
 mod registered_documents;
+mod report_main_template;
+mod root_scalar_links;
+mod standard_empty_fill;
+mod standard_field_links;
+mod subsystem_content;
+mod task_addressing;
+mod type_link_navigation;
+mod web_service_operation;
+mod web_service_packages;
 
 fn inspect(dir: &TestDir, id: &str, locale: &str, tool: bool) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_eska"));
@@ -627,7 +671,7 @@ fn process_owned_form_selectors_require_canonical_declarations_and_descriptors()
 }
 
 #[test]
-fn process_owned_form_selectors_distinguish_report_aliases_and_keep_common_forms() {
+fn process_owned_form_selectors_distinguish_report_aliases_and_verify_common_forms() {
     let directory = owned_form_fixture();
     let source = directory.0.join("src");
     fs::create_dir_all(source.join("Reports/Probe/Forms")).unwrap();
@@ -674,10 +718,14 @@ fn process_owned_form_selectors_distinguish_report_aliases_and_keep_common_forms
         } else {
             assert!(view.get("target").is_none());
         }
-        assert_eq!(
-            property(&result, "DefaultSettingsForm")["presentation"]["target"],
-            "common-form:Main"
-        );
+        let common = &property(&result, "DefaultSettingsForm")["presentation"];
+        // The common-form selector is independent of the local selector, but
+        // neither may navigate from a noncanonical report source.
+        if root == "Report" && tag == "Report" {
+            assert_eq!(common["target"], "common-form:Main");
+        } else {
+            assert!(common.get("target").is_none());
+        }
     }
 }
 

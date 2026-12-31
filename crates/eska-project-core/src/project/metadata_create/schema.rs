@@ -61,6 +61,9 @@ pub fn capabilities() -> CreationCapabilities {
             CreationKind::Resource,
         ],
         same_family_reference_combinations: Vec::new(),
+        mixed_reference_combinations: Vec::new(),
+        reference_string_combination: None,
+        reference_number_combination: None,
         number_qualifiers: Vec::new(),
         string_fixed_supported: true,
         date_fractions: &[

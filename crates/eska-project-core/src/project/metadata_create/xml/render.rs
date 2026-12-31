@@ -71,18 +71,21 @@ impl Names {
         };
         let core = bind(owner, CORE, "v8", &mut declarations);
         let xs = if prepared.request.types.iter().any(|value| {
-            !matches!(value, CreateType::Reference { .. }) && value.special_core_name().is_none()
+            !matches!(
+                value,
+                CreateType::Reference { .. } | CreateType::CharacteristicValue { .. }
+            ) && value.special_core_name().is_none()
         }) {
             bind(owner, XS, "xs", &mut declarations)
         } else {
             String::new()
         };
-        let cfg = if prepared
-            .request
-            .types
-            .iter()
-            .any(|value| matches!(value, CreateType::Reference { .. }))
-        {
+        let cfg = if prepared.request.types.iter().any(|value| {
+            matches!(
+                value,
+                CreateType::Reference { .. } | CreateType::CharacteristicValue { .. }
+            )
+        }) {
             bind(owner, CFG, "cfg", &mut declarations)
         } else {
             String::new()
@@ -167,6 +170,7 @@ impl Xml<'_, '_> {
 pub(super) struct Defaults {
     pub fill_check: bool,
     pub indexing: bool,
+    pub nil_fill_value: bool,
 }
 
 pub(super) fn declaration(
@@ -180,7 +184,7 @@ pub(super) fn declaration(
 ) -> Result<String, CreationError> {
     let mut names = Names::new(namespace_context, prepared);
     let accumulation = owner.has_tag_name((MD, "AccumulationRegister"));
-    let xsi = accumulation.then(|| {
+    let xsi = (accumulation || defaults.nil_fill_value).then(|| {
         bind(
             namespace_context,
             "http://www.w3.org/2001/XMLSchema-instance",
@@ -217,11 +221,21 @@ pub(super) fn declaration(
     if prepared.request.kind != CreationKind::TablePart {
         value_types(&mut xml, &names, prepared, type_keys)?;
     }
+    if defaults.nil_fill_value
+        && let Some(xsi) = &xsi
+    {
+        xml.line(&format!(r#"<{}FillValue {xsi}nil="true"/>"#, names.md));
+    }
     if defaults.fill_check {
         xml.scalar(&format!("{}FillChecking", names.md), "DontCheck")?;
     }
-    if let Some(xsi) = xsi {
-        accumulation_field(&mut xml, &names.md, &xsi, prepared.request.kind)?;
+    if accumulation {
+        accumulation_field(
+            &mut xml,
+            &names.md,
+            xsi.as_deref().ok_or(EditError::InvalidXml)?,
+            prepared.request.kind,
+        )?;
     } else if prepared.request.kind == CreationKind::Dimension {
         for (name, value) in [
             ("Master", "false"),
@@ -362,7 +376,12 @@ fn value_types(
         let (prefix, member) = match key.namespace.as_deref() {
             Some(XS) => (&names.xs, "Type"),
             Some(CORE) => (&names.core, "Type"),
-            Some(CFG) if key.name.starts_with("DefinedType.") => (&names.cfg, "TypeSet"),
+            Some(CFG)
+                if key.name.starts_with("DefinedType.")
+                    || key.name.starts_with("Characteristic.") =>
+            {
+                (&names.cfg, "TypeSet")
+            }
             Some(CFG) => (&names.cfg, "Type"),
             _ => return Err(EditError::UnsupportedValue),
         };

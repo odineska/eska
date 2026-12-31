@@ -1,8 +1,9 @@
 //! Information register owner facts shared by single-kind and all-kinds discovery.
 
 use super::{
-    CreationKind, DateFractions, DefinedTypeProfile, MD, MetadataKind, Node,
-    PeriodicAttributeTypes, RecorderPeriod, VariableString, number, one, ownership_marker, scalar,
+    CalendarDimension220, CreationKind, DateFractions, DefinedTypeProfile, DirectRegisterTypes222,
+    MD, MetadataKind, Node, PeriodicAttributeTypes, RecorderPeriod, VariableString,
+    has_borrowed_identity, number, one, ownership_marker, scalar,
 };
 use Flag::{Off, On};
 
@@ -36,6 +37,7 @@ pub(super) struct RegisterOwner<'a> {
     period: &'a str,
     // Tuple order: MainFilterOnPeriod, EnableTotalsSliceFirst, EnableTotalsSliceLast.
     flags: [Flag; 3],
+    own_item: bool,
 }
 
 impl<'a> RegisterOwner<'a> {
@@ -69,6 +71,7 @@ impl<'a> RegisterOwner<'a> {
             mode: mode?,
             period: period?,
             flags,
+            own_item: !has_borrowed_identity(item),
         })
     }
 
@@ -80,14 +83,24 @@ impl<'a> RegisterOwner<'a> {
     ) -> Option<DefinedTypeProfile> {
         match version {
             "2.20" if self.nonperiodical_independent() => match kind {
-                CreationKind::Dimension if matches(false) => {
-                    Some(DefinedTypeProfile::DirectRegisterDimension220)
+                CreationKind::Dimension => {
+                    let large_references = self.own_item && self.flags == [Off; 3] && matches(true);
+                    if large_references || matches(false) {
+                        Some(DefinedTypeProfile::DirectRegisterDimension220(
+                            large_references,
+                        ))
+                    } else {
+                        Some(DefinedTypeProfile::RegisterDimension220)
+                    }
                 }
-                CreationKind::Dimension => Some(DefinedTypeProfile::RegisterDimension220),
-                CreationKind::Resource if matches(false) => {
-                    Some(DefinedTypeProfile::DirectRegisterResource220)
+                CreationKind::Resource => {
+                    let large_enum = self.own_item && self.flags == [Off; 3] && matches(true);
+                    if large_enum || matches(false) {
+                        Some(DefinedTypeProfile::DirectRegisterResource220(large_enum))
+                    } else {
+                        Some(DefinedTypeProfile::RegisterResource220)
+                    }
                 }
-                CreationKind::Resource => Some(DefinedTypeProfile::RegisterResource220),
                 CreationKind::Attribute if matches(false) => {
                     Some(DefinedTypeProfile::DirectRegisterAttribute220)
                 }
@@ -96,13 +109,38 @@ impl<'a> RegisterOwner<'a> {
             },
             "2.20" => match kind {
                 CreationKind::Attribute => self.attribute_profile(matches(true)),
-                CreationKind::Resource => self.resource_profile(matches(false)),
-                CreationKind::Dimension => self.dimension_profile(matches(false)),
+                CreationKind::Resource => {
+                    // Only separately verified own recorder profiles add reference choices.
+                    // A successful own-root check already implies the ordinary root version.
+                    let recorder_own = self.flags == [Off; 3]
+                        && (matches!(
+                            self.recorder_period(),
+                            Some(RecorderPeriod::Nonperiodical | RecorderPeriod::RecorderPosition)
+                        ) || (self.mode == "RecorderSubordinate" && self.period == "Second"));
+                    let independent_own = self.periodic_reference_resource().is_some();
+                    let verified_own =
+                        self.own_item && (recorder_own || independent_own) && matches(true);
+                    self.resource_profile(verified_own || matches(false), verified_own)
+                }
+                CreationKind::Dimension => self.dimension_profile_220(matches),
                 CreationKind::TablePart => None,
             },
             "2.22" if self.nonperiodical_independent() => match kind {
+                CreationKind::Resource
+                    if self.own_item && self.flags == [Off; 3] && matches(true) =>
+                {
+                    Some(DefinedTypeProfile::IndependentRegisterResource222(true))
+                }
                 CreationKind::Resource if matches(false) => {
-                    Some(DefinedTypeProfile::IndependentRegisterResource222)
+                    Some(DefinedTypeProfile::IndependentRegisterResource222(false))
+                }
+                // Native XML 2.22: single direct Catalog/Document/Enum references in
+                // own nonperiodical independent keys/attributes; other flags or
+                // ownership profiles keep the existing named-type rules.
+                CreationKind::Dimension | CreationKind::Attribute
+                    if self.own_item && self.flags == [Off; 3] && matches(true) =>
+                {
+                    Some(DefinedTypeProfile::IndependentRegisterDirectField222(kind))
                 }
                 CreationKind::Dimension | CreationKind::Resource | CreationKind::Attribute => {
                     Some(DefinedTypeProfile::IndependentRegisterReference222)
@@ -110,12 +148,74 @@ impl<'a> RegisterOwner<'a> {
                 CreationKind::TablePart => None,
             },
             "2.22"
+                if matches!(
+                    kind,
+                    CreationKind::Dimension | CreationKind::Attribute | CreationKind::Resource
+                ) && self.own_item
+                    && matches!(
+                        (self.mode, self.period, self.flags),
+                        (
+                            "Independent",
+                            "Day" | "Month" | "Quarter" | "Second" | "Year",
+                            [On | Off, Off, Off]
+                        ) | (
+                            "RecorderSubordinate",
+                            "RecorderPosition" | "Nonperiodical" | "Day" | "Month" | "Second",
+                            [Off, Off, Off]
+                        ) | ("RecorderSubordinate", "RecorderPosition", [Off, Off, On])
+                    )
+                    && matches(true) =>
+            {
+                Some(DefinedTypeProfile::RegisterDirect222(
+                    self.native_direct_222_types(kind),
+                ))
+            }
+            "2.22"
                 if kind == CreationKind::Resource
                     && self.recorder_period() == Some(RecorderPeriod::Day) =>
             {
                 Some(DefinedTypeProfile::DayRecorderResource222)
             }
             _ => None,
+        }
+    }
+
+    fn native_direct_222_types(&self, kind: CreationKind) -> DirectRegisterTypes222 {
+        let scalar_fields = matches!(
+            (self.mode, self.period, self.flags),
+            (
+                "RecorderSubordinate",
+                "Nonperiodical" | "RecorderPosition",
+                [Off, Off, Off]
+            ) | (
+                "Independent",
+                "Day" | "Month" | "Quarter" | "Second" | "Year",
+                [On | Off, Off, Off]
+            )
+        );
+        match kind {
+            CreationKind::Resource => DirectRegisterTypes222::Resource {
+                default_string_length: if self.period == "Month" { 20 } else { 50 },
+                legacy_day_named: self.mode == "RecorderSubordinate" && self.period == "Day",
+                mixed_catalog_number: matches!(
+                    (self.mode, self.period, self.flags),
+                    ("RecorderSubordinate", "RecorderPosition", [Off, Off, Off])
+                ),
+                chart_of_accounts: matches!(
+                    (self.mode, self.period, self.flags),
+                    ("RecorderSubordinate", "RecorderPosition", [Off, Off, Off])
+                        | ("Independent", "Month", [On, Off, Off])
+                ),
+            },
+            CreationKind::Dimension if scalar_fields => DirectRegisterTypes222::ScalarDimension {
+                chart_of_accounts: self.mode == "RecorderSubordinate"
+                    && matches!(self.period, "Nonperiodical" | "RecorderPosition"),
+            },
+            CreationKind::Attribute if scalar_fields => DirectRegisterTypes222::ScalarAttribute {
+                characteristic_types: self.mode == "RecorderSubordinate"
+                    && self.period == "RecorderPosition",
+            },
+            _ => DirectRegisterTypes222::ReferenceOnly,
         }
     }
 
@@ -143,21 +243,43 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
-    fn resource_profile(&self, root_220: bool) -> Option<DefinedTypeProfile> {
+    fn periodic_reference_resource(&self) -> Option<super::IndependentResourceReferences220> {
+        use super::IndependentResourceReferences220 as Profile;
+        match (self.period, self.independent_filter_without_totals()?) {
+            ("Day", main) => Some(Profile::Day(main)),
+            ("Second", main) => Some(Profile::Second(main)),
+            ("Month", true) => Some(Profile::MonthAccount),
+            ("Month", false) => Some(Profile::MonthDate),
+            ("Year", true) => Some(Profile::YearDate),
+            ("Quarter", false) => Some(Profile::QuarterAccount),
+            _ => None,
+        }
+    }
+
+    fn resource_profile(&self, root_220: bool, verified_own: bool) -> Option<DefinedTypeProfile> {
         if let Some(period) = self.recorder_period() {
             return Some(DefinedTypeProfile::RecorderResource220(
                 period,
                 root_220 && self.flags == [Off; 3],
+                verified_own,
             ));
         }
         match (self.mode, self.period, self.flags) {
             ("RecorderSubordinate", "Second", [Off, Off, Off]) => {
-                return Some(DefinedTypeProfile::SecondRecorderResource220(root_220));
+                return Some(DefinedTypeProfile::SecondRecorderResource220(
+                    root_220,
+                    verified_own,
+                ));
             }
             ("Independent", "Day", [On, Off, On]) => {
                 return Some(DefinedTypeProfile::DayIndependentResource220(true, false));
             }
             _ => (),
+        }
+        if verified_own && let Some(profile) = self.periodic_reference_resource() {
+            return Some(DefinedTypeProfile::IndependentPeriodicReferenceResource220(
+                profile,
+            ));
         }
         match (self.period, self.independent_filter_without_totals()?) {
             ("Second", false) => Some(DefinedTypeProfile::SecondIndependentResource220(root_220)),
@@ -172,7 +294,27 @@ impl<'a> RegisterOwner<'a> {
         }
     }
 
-    fn dimension_profile(&self, root_220: bool) -> Option<DefinedTypeProfile> {
+    fn dimension_profile_220(&self, matches: impl Fn(bool) -> bool) -> Option<DefinedTypeProfile> {
+        let own_direct = self.own_item
+            && ((matches!(
+                self.recorder_period(),
+                Some(
+                    RecorderPeriod::Nonperiodical
+                        | RecorderPeriod::RecorderPosition
+                        | RecorderPeriod::Day
+                        | RecorderPeriod::Month
+                )
+            ) && self.flags == [Off; 3])
+                || (matches!(self.period, "Day" | "Second" | "Month" | "Quarter" | "Year")
+                    && self.independent_filter_without_totals().is_some())
+                || (self.period == "Second"
+                    && self.mode == "RecorderSubordinate"
+                    && self.flags == [Off; 3]))
+            && matches(true);
+        self.dimension_profile(own_direct || matches(false), own_direct)
+    }
+
+    fn dimension_profile(&self, root_220: bool, composite: bool) -> Option<DefinedTypeProfile> {
         if self.mode == "RecorderSubordinate" {
             let disabled = self.flags == [Off; 3];
             // Named nonperiodical keys do not require the three flags.
@@ -186,7 +328,15 @@ impl<'a> RegisterOwner<'a> {
                     return Some(DefinedTypeProfile::RecorderDimension220(
                         period,
                         root_220 && disabled,
+                        composite,
                     ));
+                }
+            }
+            if composite && root_220 && disabled {
+                match self.period {
+                    "Month" => return Some(DefinedTypeProfile::DirectRecorderMonthDimension220),
+                    "Second" => return Some(DefinedTypeProfile::DirectRecorderSecondDimension220),
+                    _ => (),
                 }
             }
             return (root_220 && disabled && matches!(self.period, "Month" | "Second"))
@@ -194,10 +344,28 @@ impl<'a> RegisterOwner<'a> {
         }
         let main = self.independent_filter_without_totals()?;
         match self.period {
+            "Day" if root_220 && composite => Some(
+                DefinedTypeProfile::DayIndependentReferenceDimension220(main),
+            ),
             "Day" => Some(DefinedTypeProfile::DayIndependentDimension220(root_220)),
             "Second" => Some(DefinedTypeProfile::SecondIndependentDimension220(
-                main, root_220,
+                main, root_220, composite,
             )),
+            "Month" if main && root_220 && composite => Some(
+                DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                    CalendarDimension220::Month,
+                ),
+            ),
+            "Quarter" if root_220 && composite => Some(
+                DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                    CalendarDimension220::Quarter(main),
+                ),
+            ),
+            "Year" if main && root_220 && composite => Some(
+                DefinedTypeProfile::CalendarIndependentReferenceDimension220(
+                    CalendarDimension220::Year,
+                ),
+            ),
             "Month" if main => Some(DefinedTypeProfile::MonthIndependentDimension220(root_220)),
             "Month" | "Year" | "Quarter" if root_220 => {
                 Some(DefinedTypeProfile::DirectIndependentPeriodicDimension220)

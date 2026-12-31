@@ -1,7 +1,7 @@
 //! Bounded, per-descriptor Designer parsing into owned summaries and optional properties.
 
-mod document_children;
 mod predefined;
+mod root_children;
 pub(crate) mod values;
 pub(crate) use predefined::parse as parse_predefined;
 
@@ -89,6 +89,14 @@ pub struct ParsedDescriptor {
     /// Identities accepted for browsing that cannot prove an exact Designer reference.
     /// Keep only exceptions, since a configuration can declare thousands of objects.
     pub(crate) noncanonical_ids: BTreeSet<ObjectId>,
+    /// Namespace-resolved `FixedArray` evidence, keyed by owning property byte start and original row.
+    /// Full descriptors only; no per-property storage or public wire change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) choice_fixed_arrays: Vec<(usize, usize)>,
+    /// Exact ownership evidence from both native Configuration locations.
+    /// Only requested full root descriptors retain this private fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) configuration_is_own: Option<bool>,
 }
 
 impl ParsedDescriptor {
@@ -239,6 +247,8 @@ fn read_descriptor(
             references: Vec::new(),
             diagnostics: Vec::new(),
             noncanonical_ids: BTreeSet::new(),
+            choice_fixed_arrays: Vec::new(),
+            configuration_is_own: None,
         },
         identities: HashSet::new(),
         mode,
@@ -258,25 +268,30 @@ pub(super) fn descriptor_identity(document: &Document<'_>) -> Result<ObjectId, P
     Ok(metadata.id().clone())
 }
 
-/// A sequence or journal needs only the canonical document root and its localized names.
+/// A verified root list needs only the canonical document/catalog and localized names.
 /// Validate the entire XML, including the tail after Properties. Only a nested
 /// Configuration could give a descendant the same unqualified ID as the root.
-pub(super) fn document_root_summary(
+pub(super) fn reference_root_summary(
     input: &str,
     id: &ObjectId,
+    kind: MetadataKind,
     scratch: &mut String,
 ) -> Result<ParsedObject, ParseError> {
-    let mut children = document_children::Children::default();
+    let mut children = root_children::Children::default();
     scan_envelope(input, |depth, offset, event| {
         children.observe(depth, offset, event);
     })?;
-    if let Some(summary) = children.summary(input, id, scratch) {
+    if let Some(summary) = children.summary(input, id, kind, scratch) {
         return Ok(summary);
     }
-    summarize_document(&parse_bounded_dom(input, MAX_DESCRIPTOR_NODES)?, id)
+    summarize_reference_root(&parse_bounded_dom(input, MAX_DESCRIPTOR_NODES)?, id, kind)
 }
 
-fn summarize_document(document: &Document<'_>, id: &ObjectId) -> Result<ParsedObject, ParseError> {
+fn summarize_reference_root(
+    document: &Document<'_>,
+    id: &ObjectId,
+    kind: MetadataKind,
+) -> Result<ParsedObject, ParseError> {
     let node = root_object(document)?;
     let (metadata, properties, canonical) =
         object_metadata(node, None).map_err(ParseError::Invalid)?;
@@ -285,7 +300,8 @@ fn summarize_document(document: &Document<'_>, id: &ObjectId) -> Result<ParsedOb
         .filter(|n| n.has_tag_name((MD_NAMESPACE, "ChildObjects")));
     let children = groups.next();
     if !canonical
-        || metadata.kind() != MetadataKind::Document
+        || !matches!(kind, MetadataKind::Document | MetadataKind::Catalog)
+        || metadata.kind() != kind
         || metadata.id() != id
         || groups.next().is_some()
     {
@@ -450,13 +466,39 @@ impl Parser {
             });
         }
         let synonyms = object_synonyms(properties, &mut self.result.diagnostics);
+        if self.mode == PropertiesMode::All
+            && self.result.objects.is_empty()
+            && kind == MetadataKind::Configuration
+        {
+            let marker = |child: Node<'_, '_>| {
+                let tag = child.tag_name();
+                tag.namespace() == Some(MD_NAMESPACE)
+                    && matches!(
+                        tag.name(),
+                        "ObjectBelonging" | "ExtendedConfigurationObject"
+                    )
+            };
+            self.result.configuration_is_own =
+                Some(!node.children().chain(properties.children()).any(marker));
+        }
         let all = (self.mode == PropertiesMode::All).then(|| {
             properties
                 .children()
                 .filter(Node::is_element)
-                .map(|node| LocatedProperty {
-                    property: values::property(node, &mut self.result.diagnostics),
-                    range: node.range(),
+                .map(|node| {
+                    if matches!(
+                        kind,
+                        MetadataKind::Attribute | MetadataKind::Dimension | MetadataKind::Resource
+                    ) {
+                        values::collect_choice_fixed_arrays(
+                            node,
+                            &mut self.result.choice_fixed_arrays,
+                        );
+                    }
+                    LocatedProperty {
+                        property: values::property(node, &mut self.result.diagnostics),
+                        range: node.range(),
+                    }
                 })
                 .collect()
         });

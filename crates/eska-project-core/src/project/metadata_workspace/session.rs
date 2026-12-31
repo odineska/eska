@@ -468,26 +468,7 @@ impl ProjectSession {
                 ));
             }
         }
-        for projected in tree.nodes() {
-            // The branch root has no parent in its local projection; retain the global parent.
-            if let NodeId::Object(owner) = &projected.id
-                && self.expanded.contains(owner)
-            {
-                continue;
-            }
-            let mut node = projected.clone();
-            if self.probe_unopened_leaves
-                && node.state == ChildrenState::Unloaded
-                && let NodeId::Object(owner) = &node.id
-                && let Some(kind) = node.metadata_kind
-            {
-                node.state = self.unexpanded_state(owner, kind);
-            }
-            if let Some(previous) = self.nodes.get(&node.id) {
-                node.parent.clone_from(&previous.parent);
-            }
-            self.nodes.insert(node.id.clone(), node);
-        }
+        self.publish_tree(tree);
         self.retain_objects(parsed)?;
         if id == self.source.root().id() {
             self.noncanonical_root_ids
@@ -499,6 +480,44 @@ impl ProjectSession {
         }
         self.standard_attribute_compatibility = compatibility;
         Ok(())
+    }
+
+    fn publish_tree(&mut self, tree: ConfiguratorTree) {
+        let mut projected = tree.into_nodes();
+        if self.nodes.is_empty() && self.expanded.is_empty() {
+            // Opening a fresh workspace owns the entire validated projection.
+            // Transfer its map directly instead of allocating a duplicate tree.
+            if self.probe_unopened_leaves {
+                for node in projected.values_mut() {
+                    self.probe_unopened_node(node);
+                }
+            }
+            self.nodes = projected;
+            return;
+        }
+        for (key, mut node) in projected {
+            // The branch root has no parent in its local projection; retain the global parent.
+            if let NodeId::Object(owner) = &key
+                && self.expanded.contains(owner)
+            {
+                continue;
+            }
+            self.probe_unopened_node(&mut node);
+            if let Some(previous) = self.nodes.get(&key) {
+                node.parent.clone_from(&previous.parent);
+            }
+            self.nodes.insert(key, node);
+        }
+    }
+
+    fn probe_unopened_node(&self, node: &mut TreeNode) {
+        if self.probe_unopened_leaves
+            && node.state == ChildrenState::Unloaded
+            && let NodeId::Object(owner) = &node.id
+            && let Some(kind) = node.metadata_kind
+        {
+            node.state = self.unexpanded_state(owner, kind);
+        }
     }
 
     /// Prove leaf status from the schema and BSL file presence without parsing child XML.
@@ -520,12 +539,12 @@ impl ProjectSession {
     fn expand_predefined(&mut self, owner: &ObjectId) -> Result<(), WorkspaceError> {
         let parsed = self.load_predefined(owner, PropertiesMode::Summary)?;
         let tree = ConfiguratorTree::predefined(owner, &parsed).map_err(WorkspaceError::Tree)?;
-        for node in tree.nodes() {
-            let mut node = node.clone();
-            if &node.id == tree.root() {
+        let root = tree.root().clone();
+        for (key, mut node) in tree.into_nodes() {
+            if key == root {
                 node.parent = Some(NodeId::Object(owner.clone()));
             }
-            self.nodes.insert(node.id.clone(), node);
+            self.nodes.insert(key, node);
         }
         self.retain_objects(&parsed)
     }

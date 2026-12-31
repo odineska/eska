@@ -102,6 +102,9 @@ mod wire_type {
         Reference {
             object: ObjectId,
         },
+        CharacteristicValue {
+            object: ObjectId,
+        },
     }
 }
 
@@ -236,6 +239,13 @@ impl CreationReference {
     pub const fn single_only(&self) -> bool {
         matches!(self.kind, MetadataKind::DefinedType)
     }
+
+    /// The chart's value domain is a `TypeSet`, never a link to its definition.
+    #[must_use]
+    pub fn characteristic_value(&self) -> bool {
+        self.kind == MetadataKind::ChartOfCharacteristicTypes
+            && self.key.name.starts_with("Characteristic.")
+    }
 }
 
 /// Configuration languages remain independent of the CLI/UI language.
@@ -288,6 +298,36 @@ pub struct SameFamilyReferenceCombination {
     pub max_members: usize,
 }
 
+/// Verified heterogeneous direct references; every listed family must be represented.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixedReferenceCombination {
+    pub kinds: [MetadataKind; 2],
+    pub min_members: usize,
+    pub max_members: usize,
+}
+
+/// Verified pair of a direct own reference and a bounded variable-length string.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceStringCombination {
+    pub kinds: [MetadataKind; 2],
+    pub min_length: u32,
+    pub max_length: u32,
+    pub default_length: u32,
+}
+
+/// Verified pair of one registered direct reference and one decimal scalar.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceNumberCombination {
+    pub kinds: [MetadataKind; 1],
+    pub min_digits: u8,
+    pub max_digits: u8,
+    pub allowed_signs: [bool; 2],
+    pub default: NumberQualifiers,
+}
+
 /// Static capability discovery does not open a project or generate IDs.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -305,6 +345,12 @@ pub struct CreationCapabilities {
     pub string_fixed_supported: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_family_reference_combinations: Vec<SameFamilyReferenceCombination>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mixed_reference_combinations: Vec<MixedReferenceCombination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_string_combination: Option<ReferenceStringCombination>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_number_combination: Option<ReferenceNumberCombination>,
     pub limits: CreationLimits,
 }
 

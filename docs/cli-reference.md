@@ -53,6 +53,8 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | Задача | Чтение (`read`) | Проверка (`preview`) | Запись (`write`) |
 | --- | --- | --- | --- |
 | Найти объекты | `metadata.list` | — | — |
+| Читать, изменять и заполнять [табличный макет](tools-preview-apply.md#табличные-макеты-печатных-форм) | `metadata.spreadsheet_read` | `metadata.spreadsheet_preview` | `metadata.spreadsheet_apply` |
+| Создать пустой табличный макет | — | `metadata.spreadsheet_create_preview` | `metadata.spreadsheet_create_apply` |
 | Изменить [прямые права одной роли](tools-preview-apply.md#прямые-права-одной-роли) | `metadata.role_rights` | `metadata.role_rights_preview` | `metadata.role_rights_apply` |
 | Изменить свойство | `metadata.inspect`, `metadata.property_types`, `metadata.property_choices` | `metadata.property_preview` | `metadata.property_apply` |
 | Создать объект или отсутствующий модуль | `metadata.object_schema` | `metadata.create_preview` | `metadata.create_apply` |
@@ -65,7 +67,10 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 1. Выберите корень через `--project-dir`, участника workspace для метаданных — полем `project`.
    В `metadata.list` берите `result.objects[].id.objectId`. Если `result.nextAfter`
    задан, передайте его в `after` для следующей страницы. Для вложенных объектов задайте `parent`.
-2. Для `metadata.inspect` передайте `objectId`. Соберите запрос по
+2. Для `metadata.inspect` передайте `objectId`. При `omitChildren:true` ответ не
+   содержит `children`; свойства и схема редактирования остаются полными.
+   Это полезно для больших конфигураций; дочерние объекты просматривайте через
+   постраничный `metadata.list`. Соберите запрос по
    [описанию поля](metadata-editing.md#как-собрать-запрос-из-discovery) в
    `result.editing.fields[].discovery` и `result.editing.requestSchemas`.
    Для создания проверьте `allowedKinds` в `metadata.object_schema`. Используйте
@@ -490,6 +495,7 @@ eska metadata role-rights --object catalog:Items --role role:Operator --discover
 
 | Владелец и содержимое | Подкоманды |
 | --- | --- |
+| Табличный макет, семантические страницы и изменения | `spreadsheet-read`, `spreadsheet-preview`, `spreadsheet-apply`, `spreadsheet-create-preview`, `spreadsheet-create-apply` |
 | Общий макет, ячейки | `common-spreadsheet-cells`, `common-spreadsheet-cell`, `common-spreadsheet-cell-preview`, `common-spreadsheet-cell-apply` |
 | Общий макет, табличный XML | `common-spreadsheet-template`, `common-spreadsheet-template-preview`, `common-spreadsheet-template-apply`, `common-spreadsheet-template-create-preview`, `common-spreadsheet-template-create-apply` |
 | Общий макет, текст | `common-text-template`, `common-text-template-create-preview`, `common-text-template-create-apply`, `common-text-template-preview`, `common-text-template-apply` |

@@ -1,5 +1,6 @@
 //! Structural operations resolve live ownership and support through the existing project session.
 
+mod blank_spreadsheet;
 mod context;
 mod copying;
 mod creating;
@@ -28,6 +29,7 @@ use crate::project::{
     metadata_rename::transaction::Guard,
     source_lock::SourceLease,
 };
+pub use blank_spreadsheet::BlankSpreadsheetSpec;
 pub(super) use extension::document_records_register;
 pub use template_payload::HtmlCreationLanguage;
 use template_payload::{
@@ -1149,7 +1151,8 @@ impl ProjectSession {
         }
         let nested_owner = match (initial, *kind, parent.as_ref()) {
             (
-                InitialTemplate::NestedSpreadsheet(_, owner, owner_kind),
+                InitialTemplate::NestedSpreadsheet(_, owner, owner_kind)
+                | InitialTemplate::BlankSpreadsheet(_, Some((owner, owner_kind))),
                 MetadataKind::Template,
                 Some(parent),
             ) if owner == parent => Some((owner, owner_kind)),
@@ -1170,6 +1173,7 @@ impl ProjectSession {
             }
             (
                 InitialTemplate::NestedSpreadsheet(..)
+                | InitialTemplate::BlankSpreadsheet(_, Some(_))
                 | InitialTemplate::External(..)
                 | InitialTemplate::OwnedResource(..)
                 | InitialTemplate::DataProcessorHtml { .. },

@@ -3,7 +3,7 @@
 use crate::{
     Component, Error,
     process::{OwnedChild, SignalState},
-    query::{bounded, decode},
+    query::{bounded, decode, output_poll_interval, wait_for_output},
 };
 use serde_json::Value;
 #[cfg(unix)]
@@ -92,8 +92,10 @@ pub fn exchange(
     let mut output = None;
     let mut status = None;
     let mut cancellation = None;
+    let mut pending = None;
+    let mut final_retry = false;
     loop {
-        match receiver.try_recv() {
+        match pending.take().map_or_else(|| receiver.try_recv(), Ok) {
             Ok(result) => output = Some(result?),
             Err(mpsc::TryRecvError::Disconnected) if output.is_none() => {
                 return Err(Error::InvalidResponse);
@@ -124,7 +126,8 @@ pub fn exchange(
         if cancellation.is_some_and(|started| started.elapsed() >= Duration::from_secs(30)) {
             return Err(Error::Cancelled);
         }
-        thread::sleep(Duration::from_millis(10));
+        let interval = output_poll_interval(output.is_some(), &mut final_retry);
+        pending = wait_for_output(&receiver, interval);
     }
 }
 
