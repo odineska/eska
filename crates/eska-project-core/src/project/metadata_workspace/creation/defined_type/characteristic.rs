@@ -150,7 +150,10 @@ fn chart_domain(root: Node<'_, '_>, name: &str) -> Option<(Domain, Vec<Reference
     }
     let item = one(root, MD, "ChartOfCharacteristicTypes")?;
     let props = one(item, MD, "Properties")?;
-    if scalar(one(props, MD, "Name")?)? != name || has_borrowed_identity(props) {
+    if scalar(one(props, MD, "Name")?)? != name
+        || has_borrowed_identity(props)
+        || has_borrowed_identity(item)
+    {
         return None;
     }
     let reference = accumulation::generated_ids(
@@ -181,7 +184,10 @@ fn checked_member(target: &TargetInput) -> Option<()> {
     }
     let item = one(root, MD, kind.designer_tag())?;
     let props = one(item, MD, "Properties")?;
-    if scalar(one(props, MD, "Name")?)? != name || has_borrowed_identity(props) {
+    if scalar(one(props, MD, "Name")?)? != name
+        || has_borrowed_identity(props)
+        || has_borrowed_identity(item)
+    {
         return None;
     }
     match kind {

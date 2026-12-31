@@ -93,6 +93,10 @@ pub struct ParsedDescriptor {
     /// Full descriptors only; no per-property storage or public wire change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) choice_fixed_arrays: Vec<(usize, usize)>,
+    /// Exact ownership evidence from both native Configuration locations.
+    /// Only requested full root descriptors retain this private fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) configuration_is_own: Option<bool>,
 }
 
 impl ParsedDescriptor {
@@ -244,6 +248,7 @@ fn read_descriptor(
             diagnostics: Vec::new(),
             noncanonical_ids: BTreeSet::new(),
             choice_fixed_arrays: Vec::new(),
+            configuration_is_own: None,
         },
         identities: HashSet::new(),
         mode,
@@ -461,6 +466,21 @@ impl Parser {
             });
         }
         let synonyms = object_synonyms(properties, &mut self.result.diagnostics);
+        if self.mode == PropertiesMode::All
+            && self.result.objects.is_empty()
+            && kind == MetadataKind::Configuration
+        {
+            let marker = |child: Node<'_, '_>| {
+                let tag = child.tag_name();
+                tag.namespace() == Some(MD_NAMESPACE)
+                    && matches!(
+                        tag.name(),
+                        "ObjectBelonging" | "ExtendedConfigurationObject"
+                    )
+            };
+            self.result.configuration_is_own =
+                Some(!node.children().chain(properties.children()).any(marker));
+        }
         let all = (self.mode == PropertiesMode::All).then(|| {
             properties
                 .children()

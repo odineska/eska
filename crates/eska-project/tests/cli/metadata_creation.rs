@@ -10227,6 +10227,44 @@ fn independent_date_resource_count(period: &str, main: &str) -> usize {
     )
 }
 
+fn assert_borrowed_characteristic_rejected(
+    root: &TestDir,
+    chart: &std::path::Path,
+    owner: &std::path::Path,
+    xml: &str,
+    before: &str,
+    plan: &Value,
+) {
+    let reference = "chart-of-characteristic-types:Properties";
+    let args = direct_resource_args(&["--type", "characteristic-value", "--reference", reference]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    // Both legal locations of ownership markers invalidate the exact own
+    // characteristic profile, including a previously reviewed write.
+    for invalid in [
+        xml.replace(
+            "</ChartOfCharacteristicTypes>",
+            "<ObjectBelonging>Adopted</ObjectBelonging></ChartOfCharacteristicTypes>",
+        ),
+        xml.replace(
+            "</Properties>",
+            "<ExtendedConfigurationObject/></Properties>",
+        ),
+    ] {
+        fs::write(chart, &invalid).unwrap();
+        let fresh = json_output(root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        assert!(
+            fresh["result"]["references"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["object"] != reference)
+        );
+        json_output(root, "en", &args, None, false);
+        json_output(root, "en", &apply, Some(plan), false);
+        assert_eq!(fs::read_to_string(owner).unwrap(), before);
+    }
+}
+
 #[test]
 fn xml_220_characteristic_value_resource_is_not_a_chart_reference() {
     let root = fixture();
@@ -10305,6 +10343,7 @@ fn xml_220_characteristic_value_resource_is_not_a_chart_reference() {
                 "marker {marker}, fragment {fragment}"
             );
         }
+        assert_borrowed_characteristic_rejected(&root, &chart, &owner, &xml, &before, &plan);
         let invalid = xml.replace("Characteristic.Properties", "Characteristic.Other");
         fs::write(&chart, &invalid).unwrap();
         json_output(&root, "en", &apply, Some(&plan), false);

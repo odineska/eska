@@ -38,6 +38,7 @@ pub fn parse(
         diagnostics: Vec::new(),
         noncanonical_ids: std::collections::BTreeSet::new(),
         choice_fixed_arrays: Vec::new(),
+        configuration_is_own: None,
     };
     let mut ids = HashSet::new();
     for child in root.children().filter(Node::is_element) {

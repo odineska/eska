@@ -1085,20 +1085,10 @@ impl DefinedTypeProfile {
     }
 }
 
-/// The expanded configuration already contains every qualified property key,
-/// including unsupported values. Use it without re-parsing the root per field.
+/// Use the root ownership evidence from the same full descriptor revision
+/// as the declarations, including direct markers outside Properties.
 fn own_configuration(configuration: &metadata_parser::ParsedDescriptor) -> bool {
-    configuration
-        .objects
-        .first()
-        .filter(|item| item.metadata.kind() == MetadataKind::Configuration)
-        .and_then(|item| item.properties.as_ref())
-        .is_some_and(|properties| {
-            !properties.iter().any(|property| {
-                let key = &property.property.key;
-                ownership_marker(key.namespace.as_deref(), &key.name)
-            })
-        })
+    configuration.configuration_is_own == Some(true)
 }
 
 pub(super) fn register_profiles(
@@ -1550,8 +1540,8 @@ impl ProjectSession {
         })
     }
 
-    /// Parse each definition once. Member eligibility is profile-specific, but
-    /// validating each referenced descriptor only depends on the owner XML version.
+    /// Parse each definition and referenced descriptor once. Every destination
+    /// still has its own ownership/identity validation rules.
     pub(super) fn extend_defined_choices(
         &self,
         mut destinations: Vec<(DefinedTypeProfile, &mut Vec<CreationReference>)>,
@@ -1572,9 +1562,16 @@ impl ProjectSession {
             .flatten()
             .collect();
         let members: BTreeSet<_> = specs.iter().flat_map(|(_, spec)| &spec.members).collect();
-        let valid = self.resolve_reference_targets(members, first, TargetInput::checked);
+        let valid = self.resolve_reference_targets(members, first, |target, _| {
+            target.checked_profiles(&profiles)
+        });
         for (index, spec) in specs {
-            if spec.members.iter().all(|member| valid.contains_key(member)) {
+            let bit = 1_u8 << index;
+            if spec
+                .members
+                .iter()
+                .all(|member| valid.get(member).is_some_and(|mask| mask & bit != 0))
+            {
                 destinations[index].1.push(spec.reference);
             }
         }
@@ -1701,6 +1698,24 @@ impl TargetInput {
         let (kind, name) = &self.member;
         let doc = reference_descriptor(&self.input, &self.path, &self.id).ok()?;
         checked_target(doc.root_element(), *kind, name, profile, &BTreeSet::new())
+    }
+
+    // Discovery destinations are one Attribute, Resource or Dimension (at
+    // most three); a byte retains those per-profile decisions without an
+    // allocation or a second parse of the same target.
+    fn checked_profiles(&self, profiles: &[DefinedTypeProfile]) -> Option<u8> {
+        debug_assert!(profiles.len() <= u8::BITS as usize);
+        let (kind, name) = &self.member;
+        let doc = reference_descriptor(&self.input, &self.path, &self.id).ok()?;
+        let root = doc.root_element();
+        let attribute_ids = BTreeSet::new();
+        let mut mask = 0_u8;
+        for (index, &profile) in profiles.iter().enumerate() {
+            if checked_target(root, *kind, name, profile, &attribute_ids).is_some() {
+                mask |= 1_u8 << index;
+            }
+        }
+        (mask != 0).then_some(mask)
     }
 }
 
@@ -3132,21 +3147,33 @@ mod tests {
             ("<ExtendedConfigurationObject/>", false),
             ("<ObjectBelonging xmlns='urn:vendor'/>", true),
         ] {
-            let xml = format!(
-                r#"<MetaDataObject xmlns="{MD}" version="2.20">
-                <Configuration uuid="11111111-1111-4111-8111-111111111111">
-                <Properties><Name>Demo</Name>{marker}</Properties>
-                </Configuration></MetaDataObject>"#
-            );
-            let configuration =
-                metadata_parser::parse(&xml, None, metadata_parser::PropertiesMode::All).unwrap();
-            let profiles = register_profiles(
-                &configuration,
-                doc.root_element(),
-                &[CreationKind::Resource, CreationKind::Attribute],
-            );
-            assert!(profiles[0].1.is_some());
-            assert_eq!(profiles[1].1.is_some(), expected, "{marker}");
+            for in_properties in [false, true] {
+                let (property, direct) = if in_properties {
+                    (marker, "")
+                } else {
+                    ("", marker)
+                };
+                let xml = format!(
+                    r#"<MetaDataObject xmlns="{MD}" version="2.20">
+                    <Configuration uuid="11111111-1111-4111-8111-111111111111">
+                    <Properties><Name>Demo</Name>{property}</Properties>{direct}
+                    </Configuration></MetaDataObject>"#
+                );
+                let configuration =
+                    metadata_parser::parse(&xml, None, metadata_parser::PropertiesMode::All)
+                        .unwrap();
+                let profiles = register_profiles(
+                    &configuration,
+                    doc.root_element(),
+                    &[CreationKind::Resource, CreationKind::Attribute],
+                );
+                assert!(profiles[0].1.is_some());
+                assert_eq!(
+                    profiles[1].1.is_some(),
+                    expected,
+                    "{marker}, in_properties={in_properties}"
+                );
+            }
         }
     }
 
@@ -3372,6 +3399,50 @@ mod tests {
             );
             assert_eq!(state.into_inner().unwrap().2.len(), 35);
             assert_eq!(valid.len(), 30);
+        }
+    }
+
+    #[test]
+    fn combined_discovery_preserves_each_destinations_target_rules() {
+        use DefinedTypeProfile as P;
+        for marker in [
+            "",
+            "<ObjectBelonging>Adopted</ObjectBelonging>",
+            "<ExtendedConfigurationObject/>",
+        ] {
+            let name = "Goods";
+            let target = TargetInput {
+                member: (MetadataKind::Catalog, name.to_owned()),
+                id: ObjectId::from_parts(None, "catalog", name),
+                path: PathBuf::from("Catalogs/Goods.xml"),
+                input: format!(
+                    "<MetaDataObject xmlns=\"{MD}\" version=\"2.20\"><Catalog uuid=\"test\"><Properties><Name>{name}</Name></Properties>{marker}</Catalog></MetaDataObject>"
+                ),
+            };
+            let mut profiles = [
+                P::DirectRegisterAttribute220,
+                P::DirectRegisterDimension220(true),
+                P::DirectRegisterResource220(true),
+            ];
+            for _ in 0..profiles.len() {
+                let expected = profiles
+                    .iter()
+                    .enumerate()
+                    .fold(0, |mask, (index, &profile)| {
+                        mask | if target.valid(profile) { 1 << index } else { 0 }
+                    });
+                assert_eq!(
+                    target.checked_profiles(&profiles),
+                    (expected != 0).then_some(expected),
+                    "{marker}"
+                );
+                assert_eq!(
+                    expected.count_ones(),
+                    if marker.is_empty() { 3 } else { 1 },
+                    "{marker}"
+                );
+                profiles.rotate_left(1);
+            }
         }
     }
 

@@ -238,6 +238,7 @@ impl ProjectSession {
                 diagnostics: Vec::new(),
                 noncanonical_ids: std::collections::BTreeSet::new(),
                 choice_fixed_arrays: Vec::new(),
+                configuration_is_own: None,
             }));
         };
         self.load_path(owner, path, mode, None, true)
@@ -274,7 +275,13 @@ impl ProjectSession {
         // Old full caches did not retain namespace proof for choice arrays.
         // Keep summary keys and predefined payload keys intact.
         let proof_schema = if mode == PropertiesMode::All && !predefined {
-            ":choice-array-1"
+            // Only the full Configuration needs the new ownership proof;
+            // keep the hot summary and other descriptor keys unchanged.
+            if owner == self.source.root().id() {
+                ":choice-array-1:configuration-ownership-1"
+            } else {
+                ":choice-array-1"
+            }
         } else {
             ""
         };
