@@ -71,18 +71,21 @@ impl Names {
         };
         let core = bind(owner, CORE, "v8", &mut declarations);
         let xs = if prepared.request.types.iter().any(|value| {
-            !matches!(value, CreateType::Reference { .. }) && value.special_core_name().is_none()
+            !matches!(
+                value,
+                CreateType::Reference { .. } | CreateType::CharacteristicValue { .. }
+            ) && value.special_core_name().is_none()
         }) {
             bind(owner, XS, "xs", &mut declarations)
         } else {
             String::new()
         };
-        let cfg = if prepared
-            .request
-            .types
-            .iter()
-            .any(|value| matches!(value, CreateType::Reference { .. }))
-        {
+        let cfg = if prepared.request.types.iter().any(|value| {
+            matches!(
+                value,
+                CreateType::Reference { .. } | CreateType::CharacteristicValue { .. }
+            )
+        }) {
             bind(owner, CFG, "cfg", &mut declarations)
         } else {
             String::new()
@@ -373,7 +376,12 @@ fn value_types(
         let (prefix, member) = match key.namespace.as_deref() {
             Some(XS) => (&names.xs, "Type"),
             Some(CORE) => (&names.core, "Type"),
-            Some(CFG) if key.name.starts_with("DefinedType.") => (&names.cfg, "TypeSet"),
+            Some(CFG)
+                if key.name.starts_with("DefinedType.")
+                    || key.name.starts_with("Characteristic.") =>
+            {
+                (&names.cfg, "TypeSet")
+            }
             Some(CFG) => (&names.cfg, "Type"),
             _ => return Err(EditError::UnsupportedValue),
         };

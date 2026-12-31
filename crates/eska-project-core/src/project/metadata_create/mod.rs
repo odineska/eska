@@ -102,6 +102,9 @@ mod wire_type {
         Reference {
             object: ObjectId,
         },
+        CharacteristicValue {
+            object: ObjectId,
+        },
     }
 }
 
@@ -235,6 +238,13 @@ impl CreationReference {
     #[must_use]
     pub const fn single_only(&self) -> bool {
         matches!(self.kind, MetadataKind::DefinedType)
+    }
+
+    /// The chart's value domain is a `TypeSet`, never a link to its definition.
+    #[must_use]
+    pub fn characteristic_value(&self) -> bool {
+        self.kind == MetadataKind::ChartOfCharacteristicTypes
+            && self.key.name.starts_with("Characteristic.")
     }
 }
 

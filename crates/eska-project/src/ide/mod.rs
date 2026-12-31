@@ -25,7 +25,8 @@ mod runtime;
 mod server;
 mod source_labels;
 
-pub(crate) const API_MINOR: u32 = 142;
+pub(crate) const API_MINOR: u32 = 143;
+const CHARACTERISTIC_VALUE_MINOR: u32 = 143;
 const LARGE_DOCUMENT_DIMENSION_MINOR: u32 = 142;
 const REFERENCE_NUMBER_MINOR: u32 = 141;
 const REFERENCE_STRING_MINOR: u32 = 140;

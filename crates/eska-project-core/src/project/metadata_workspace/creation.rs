@@ -544,6 +544,15 @@ impl ProjectSession {
                 }
             }
             if include_defined_types {
+                self.extend_characteristic_choices(
+                    profiles
+                        .iter()
+                        .zip(&mut fields)
+                        .filter_map(|(&(_, profile), field)| {
+                            Some((profile?, &mut field.references))
+                        })
+                        .collect(),
+                );
                 self.extend_defined_choices(
                     profiles
                         .iter()
@@ -675,7 +684,9 @@ impl ProjectSession {
             identity,
             expected_output_snapshot: String::new(),
             project_snapshot: None,
-            defined_type_snapshot: definition.as_ref().map(|choice| choice.snapshot.clone()),
+            defined_type_snapshot: definition
+                .as_ref()
+                .and_then(defined_type::DefinedChoice::definition_snapshot),
             defined_type_target_snapshot: definition
                 .as_ref()
                 .and_then(defined_type::DefinedChoice::single_target_snapshot),

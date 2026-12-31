@@ -173,8 +173,12 @@ fn labeled_capabilities(labels: &Labels, value: &CreationCapabilities) -> Value 
 }
 
 fn label_reference(labels: &Labels, choice: &mut Value, native: &CreationReference) {
-    choice["caption"] = labels.type_caption(&native.key);
-    if native.single_only() {
+    choice["caption"] = if native.characteristic_value() {
+        json!({"ru-RU":format!("Значение характеристики: {}",native.name),"en-US":format!("Characteristic value: {}",native.name)})
+    } else {
+        labels.type_caption(&native.key)
+    };
+    if native.single_only() || native.characteristic_value() {
         choice["singleOnly"] = json!(true);
     }
 }
@@ -219,6 +223,9 @@ pub fn explicit_number_sign(request: &CreateRequest, wire: &Value) -> bool {
 
 // Apply the same projection to discovery and plans imported from another connection.
 fn type_available(minor: u32, owner: &ObjectId, kind: CreationKind, value: &CreateType) -> bool {
+    if matches!(value, CreateType::CharacteristicValue { .. }) {
+        return minor >= super::CHARACTERISTIC_VALUE_MINOR;
+    }
     !accumulation_attribute(owner, kind)
         || match value {
             CreateType::Boolean {} => minor >= super::ACCUMULATION_BOOLEAN_MINOR,
@@ -354,6 +361,18 @@ fn old_protocol_refuses_large_document_resource_but_keeps_four() {
     assert!(check_types(minor - 1, &request(4)).is_ok());
     assert!(check_types(minor - 1, &request(5)).is_err());
     assert!(check_types(minor, &request(35)).is_ok());
+}
+
+#[cfg(test)]
+#[test]
+fn old_protocol_refuses_characteristic_value_domain_but_keeps_reference() {
+    let request = |kind| -> CreateRequest {
+        serde_json::from_value(json!({"owner":"information-register:Codes","snapshot":"test","kind":"resource","name":"Value","types":[{"kind":kind,"object":"chart-of-characteristic-types:Values"}]})).unwrap()
+    };
+    let minor = super::CHARACTERISTIC_VALUE_MINOR;
+    assert!(check_types(minor - 1, &request("characteristicValue")).is_err());
+    assert!(check_types(minor, &request("characteristicValue")).is_ok());
+    assert!(check_types(minor - 1, &request("reference")).is_ok());
 }
 
 // Each accumulation scalar is an exact wire value. Derive the closed alternatives
@@ -506,6 +525,11 @@ pub fn schema_for(
         .creation_schema_with_profile(owner, kind)
         .map_err(failure)?;
     project_types(minor, owner, &mut value.capabilities);
+    if minor < super::CHARACTERISTIC_VALUE_MINOR {
+        value
+            .references
+            .retain(|reference| !reference.characteristic_value());
+    }
     let mut result = schema(labels, &value);
     if include_qualified
         && qualified
@@ -543,6 +567,11 @@ pub fn register_schema(
     let mut links = Vec::new();
     for mut field in schema.fields {
         project_types(minor, owner, &mut field.capabilities);
+        if minor < super::CHARACTERISTIC_VALUE_MINOR {
+            field
+                .references
+                .retain(|reference| !reference.characteristic_value());
+        }
         let mut ids = Vec::with_capacity(field.references.len());
         for reference in field.references {
             references

@@ -176,6 +176,12 @@ pub(super) fn type_caption(value: &CreateType, locale: &Localizer) -> String {
         CreateType::Date { .. } => "dateTime",
         CreateType::Uuid {} => "UUID",
         CreateType::ValueStorage {} => "ValueStorage",
+        CreateType::CharacteristicValue { object } => {
+            return format!(
+                "{}: {object}",
+                locale.text("metadata-create-characteristic-value-prompt")
+            );
+        }
         CreateType::Reference { object } => {
             return format!(
                 "{}: {object}",
@@ -223,7 +229,8 @@ pub(super) fn type_caption(value: &CreateType, locale: &Localizer) -> String {
         CreateType::Boolean { .. }
         | CreateType::Uuid {}
         | CreateType::ValueStorage {}
-        | CreateType::Reference { .. } => caption,
+        | CreateType::Reference { .. }
+        | CreateType::CharacteristicValue { .. } => caption,
     }
 }
 
@@ -279,7 +286,9 @@ pub(super) fn equivalent(request: &CreateRequest, selected: Option<&str>, locale
                     DateFractions::DateTime => "date-time",
                 },
             ),
-            CreateType::Reference { object } => option(&mut args, "reference", object.as_str()),
+            CreateType::Reference { object } | CreateType::CharacteristicValue { object } => {
+                option(&mut args, "reference", object.as_str());
+            }
             CreateType::Boolean { .. } | CreateType::Uuid {} | CreateType::ValueStorage {} => {}
         }
     }

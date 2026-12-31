@@ -86,11 +86,17 @@ pub(super) fn validate<'a>(
             CreateType::Date { .. } => "dateTime",
             CreateType::Uuid {} => "UUID",
             CreateType::ValueStorage {} => "ValueStorage",
-            CreateType::Reference { object } => {
+            CreateType::Reference { object } | CreateType::CharacteristicValue { object } => {
+                let domain = matches!(value, CreateType::CharacteristicValue { .. });
                 let reference = references
                     .iter()
-                    .find(|reference| &reference.object == object)
+                    .find(|reference| {
+                        &reference.object == object && reference.characteristic_value() == domain
+                    })
                     .ok_or_else(|| invalid("unknown_reference"))?;
+                if domain && request.types.len() != 1 {
+                    return Err(invalid("unsupported_type"));
+                }
                 if !unique.insert((reference.key.namespace.clone(), reference.key.name.clone())) {
                     return Err(invalid("duplicate"));
                 }

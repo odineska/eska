@@ -31,6 +31,7 @@ pub(super) const fn type_name(value: &CreateType) -> &'static str {
         CreateType::Uuid {} => "uuid",
         CreateType::ValueStorage {} => "value-storage",
         CreateType::Reference { .. } => "reference",
+        CreateType::CharacteristicValue { .. } => "characteristic-value",
     }
 }
 
@@ -80,14 +81,17 @@ fn value_type(args: &AddArgs, schema: &CreationSchema) -> Result<CreateType, Val
         .as_deref()
         .ok_or_else(|| required(&["type"]))?;
     validate_qualifier_arguments(args, requested)?;
-    if requested == "reference" {
+    if matches!(requested, "reference" | "characteristic-value") {
         let reference = args
             .type_args
             .reference
             .as_deref()
             .ok_or_else(|| required(&["reference"]))?;
-        return Ok(CreateType::Reference {
-            object: object_id(reference)?,
+        let object = object_id(reference)?;
+        return Ok(if requested == "characteristic-value" {
+            CreateType::CharacteristicValue { object }
+        } else {
+            CreateType::Reference { object }
         });
     }
     let mut value = schema
@@ -130,7 +134,8 @@ fn value_type(args: &AddArgs, schema: &CreationSchema) -> Result<CreateType, Val
         CreateType::Boolean { .. }
         | CreateType::Uuid {}
         | CreateType::ValueStorage {}
-        | CreateType::Reference { .. } => {}
+        | CreateType::Reference { .. }
+        | CreateType::CharacteristicValue { .. } => {}
     }
     Ok(value)
 }
@@ -156,7 +161,10 @@ fn validate_qualifier_arguments(args: &AddArgs, requested: &str) -> Result<(), V
         ),
         (args.type_args.reference.is_some(), "reference", "reference"),
     ] {
-        if present && requested != allowed {
+        if present
+            && requested != allowed
+            && !(field == "reference" && requested == "characteristic-value")
+        {
             return Err(input_error(field, "not_applicable"));
         }
     }
@@ -190,8 +198,10 @@ pub(super) fn missing(args: &AddArgs) -> Vec<&'static str> {
     ) {
         if args.type_args.value_type.is_none() {
             missing.push("type");
-        } else if args.type_args.value_type.as_deref() == Some("reference")
-            && args.type_args.reference.is_none()
+        } else if matches!(
+            args.type_args.value_type.as_deref(),
+            Some("reference" | "characteristic-value")
+        ) && args.type_args.reference.is_none()
         {
             missing.push("reference");
         }

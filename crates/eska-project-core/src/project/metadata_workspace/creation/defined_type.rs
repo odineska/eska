@@ -1,6 +1,7 @@
 //! Named-type creation for supported own attribute profiles backed by verified type members.
 
 mod accumulation;
+mod characteristic;
 mod information;
 
 use std::{
@@ -65,8 +66,12 @@ pub(super) struct DefinedChoice {
 impl DefinedChoice {
     // Keep legacy one-member previews compatible; compound types explicitly retain
     // every reviewed logical identity without adding another plan field.
+    pub(super) fn definition_snapshot(&self) -> Option<String> {
+        (!self.reference.characteristic_value()).then(|| self.snapshot.clone())
+    }
+
     pub(super) fn single_target_snapshot(&self) -> Option<String> {
-        if self.targets.len() == 1 {
+        if self.targets.len() == 1 && !self.reference.characteristic_value() {
             self.targets.values().next().map(|(_, hash)| hash.clone())
         } else {
             None
@@ -74,14 +79,19 @@ impl DefinedChoice {
     }
 
     pub(super) fn composite_target_snapshots(&self) -> BTreeMap<ObjectId, String> {
-        if self.targets.len() > 1 {
+        let domain = self.reference.characteristic_value();
+        let mut snapshots = if domain || self.targets.len() > 1 {
             self.targets
                 .iter()
                 .map(|(id, (_, hash))| (id.clone(), hash.clone()))
                 .collect()
         } else {
             BTreeMap::new()
+        };
+        if domain {
+            snapshots.insert(self.reference.object.clone(), self.snapshot.clone());
         }
+        snapshots
     }
 }
 
@@ -1274,6 +1284,28 @@ impl ProjectSession {
         request: &CreateRequest,
         input: &str,
     ) -> Result<Option<DefinedChoice>, CreationError> {
+        if request
+            .types
+            .iter()
+            .any(|value| matches!(value, CreateType::CharacteristicValue { .. }))
+        {
+            if let [CreateType::CharacteristicValue { object }] = request.types.as_slice()
+                && request.kind == CreationKind::Resource
+                && let Some(profile) =
+                    self.defined_type_profile(&request.owner, input, request.kind)
+            {
+                return self.characteristic_choice(object, profile).map(Some).ok_or(
+                    CreationError::Invalid {
+                        field: "types",
+                        reason: "unknown_reference",
+                    },
+                );
+            }
+            return Err(CreationError::Invalid {
+                field: "types",
+                reason: "unsupported_type",
+            });
+        }
         let register_field = self.is_register_field_creation(request);
         if request
             .types

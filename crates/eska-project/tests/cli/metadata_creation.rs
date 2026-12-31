@@ -10228,6 +10228,95 @@ fn independent_date_resource_count(period: &str, main: &str) -> usize {
 }
 
 #[test]
+fn xml_220_characteristic_value_resource_is_not_a_chart_reference() {
+    let root = fixture();
+    let chart = declare_properties_reference(
+        &root,
+        "ChartOfCharacteristicTypes",
+        "ChartsOfCharacteristicTypes",
+    );
+    let fixture = native_chart_ref_fixture(
+        chart.clone(),
+        "ChartOfCharacteristicTypes",
+        "Properties",
+        "chart-of-characteristic-types:Properties",
+    );
+    let xml=fixture.xml.replace("2.22","2.20").replace("</InternalInfo>",r#"<xr:GeneratedType name="Characteristic.Properties" category="Characteristic"><xr:TypeId>11111111-1111-4111-8111-000000000031</xr:TypeId><xr:ValueId>11111111-1111-4111-8111-000000000032</xr:ValueId></xr:GeneratedType></InternalInfo>"#).replace("</Properties>","<Type><v8:Type>xs:string</v8:Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers><v8:StringQualifiers><v8:Length>30</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type></Properties>");
+    fs::write(&chart, &xml).unwrap();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let reference = "chart-of-characteristic-types:Properties";
+    let args = direct_resource_args(&["--type", "characteristic-value", "--reference", reference]);
+    let wrong = direct_resource_args(&["--type", "reference", "--reference", reference]);
+    let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+    for (period, main, allowed) in [
+        ("Month", true, true),
+        ("Quarter", false, true),
+        ("Second", true, true),
+        ("Day", true, false),
+        ("Month", false, false),
+        ("Quarter", true, false),
+        ("Second", false, false),
+    ] {
+        let before = periodic_attribute_xml(&original, "Independent", period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        let candidate = schema["result"]["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["object"] == reference);
+        assert_eq!(candidate.is_some(), allowed);
+        json_output(&root, "en", &wrong, None, false);
+        let plan = json_output(&root, "en", &args, None, allowed);
+        if !allowed {
+            continue;
+        }
+        let candidate = candidate.unwrap();
+        assert_eq!(candidate["key"]["name"], "Characteristic.Properties");
+        assert_eq!(candidate["singleOnly"], true);
+        assert_eq!(
+            plan["result"]["prepared"]["request"]["types"],
+            json!([{"kind":"characteristicValue","object":reference}])
+        );
+        assert_eq!(
+            plan["result"]["prepared"]["referenceSnapshots"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            plan["result"]["prepared"]
+                .get("definedTypeSnapshot")
+                .is_none()
+        );
+        let fragment = plan["result"]["changes"][0]["replacement"]
+            .as_str()
+            .unwrap();
+        for marker in [
+            "<v8:TypeSet>cfg:Characteristic.Properties</v8:TypeSet>",
+            "<FillValue xsi:nil=\"true\"/>",
+            "<FillChecking>DontCheck</FillChecking>",
+            "<Indexing>DontIndex</Indexing>",
+        ] {
+            assert!(
+                fragment.contains(marker),
+                "marker {marker}, fragment {fragment}"
+            );
+        }
+        let invalid = xml.replace("Characteristic.Properties", "Characteristic.Other");
+        fs::write(&chart, &invalid).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), false);
+        json_output(&root, "en", &args, None, false);
+        assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        fs::write(&chart, &xml).unwrap();
+        json_output(&root, "en", &apply, Some(&plan), true);
+        assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+    }
+}
+
+#[test]
 fn xml_220_independent_periodic_date_resources_exact_profiles() {
     let root = fixture();
     let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
