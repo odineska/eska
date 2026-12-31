@@ -708,3 +708,50 @@ Columns строки равны -1, Rectangle имеет обе пары коо�
 не являются частью этой операции. Preview возвращает `addedAreas`,
 `removedAreas`, `merged`, `unmerged` и снимки; после проверки
 передайте тот же запрос с `outputSnapshot` и `--allow-write`.
+
+
+### Создание рисунков и ресурсов изображений
+
+Для макетов с `drawingsWritable: true` операция `defineDrawings`
+принимает отдельные массивы `pictures` и `drawings`. Индексы ресурсов
+и форматов от 1, строки/колонки от 0, смещения — единицы нативной 1С.
+Поддерживаются пустые картинки и встроенные проверенные PNG
+(512 КиБ суммарных декодированных данных), а также параметрический
+текст с форматом `fillType: "Parameter"`. `autoSize` обязательно false.
+При необходимости используйте `zOrder` для явного порядка; 1С при
+выгрузке может сжать пропуски без изменения порядка наложения.
+Новые ресурсы адресуются ключом в том же плане, существующие —
+`{"existing": 1}`. Пустой или одинаковый PNG переиспользуется.
+
+```json
+{
+  "request": {
+    "schemaVersion": 1,
+    "objectId": "common-template:ПечатнаяФорма",
+    "snapshot": "<снимок из spreadsheet_read>",
+    "operation": "defineDrawings",
+    "drawings": {
+      "pictures": [{"key":"stamp","spec":{"kind":"empty"}}],
+      "drawings": [{
+        "key":"stampDrawing","kind":"Picture","formatIndex":1,
+        "beginRow":1,"beginRowOffset":0,"endRow":4,"endRowOffset":0,
+        "beginColumn":1,"beginColumnOffset":0,"endColumn":4,"endColumnOffset":0,
+        "autoSize":false,"pictureSize":"Proportionally",
+        "picture":{"key":"stamp"},"names":["ПечатьОрганизации"]
+      }]
+    }
+  }
+}
+```
+
+Для PNG замените spec на `{"kind":"png","base64":"<содержимое>"}`.
+Для текста используйте kind Text, параметр `parameter` и
+`pictureSize: "Stretch"`, без поля picture, с существующим
+параметрическим форматом. До 32 описаний ресурсных картинок и
+128 рисунков в плане; новые имена не конфликтуют с существующими
+именами областей и рисунков. Preview возвращает `pictureIds`,
+`drawingIds`, `addedPictures`, `addedDrawings`, `addedNames` и снимки.
+После проверки передайте тот же запрос с `outputSnapshot` и
+`--allow-write`. Существующие рисунки не перезаписываются;
+изменение или удаление существующего рисунка, другие типы
+и внешние ссылки на изображения за пределами этого контракта.

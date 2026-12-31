@@ -34,6 +34,7 @@ pub struct SpreadsheetLayout {
     style_writable: bool,
     geometry_writable: bool,
     regions_writable: bool,
+    drawings_writable: bool,
     pub paths: Vec<PathBuf>,
     layout: Layout,
 }
@@ -45,6 +46,7 @@ struct AuthoringReadiness {
     style: bool,
     geometry: bool,
     regions: bool,
+    drawings: bool,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -539,6 +541,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
             style: format_enabled && super::style_book::supports_layout(root),
             geometry: format_enabled && super::geometry::supports_layout(root),
             regions: format_enabled && super::regions::supports_layout(root),
+            drawings: format_enabled && super::drawing_authoring::supports_layout(root),
         },
         row_count,
         column_count,
@@ -596,6 +599,7 @@ impl ProjectSession {
             style_writable: format_writable && layout.readiness.style,
             geometry_writable: format_writable && layout.readiness.geometry,
             regions_writable: format_writable && layout.readiness.regions,
+            drawings_writable: format_writable && layout.readiness.drawings,
             paths: source
                 .state
                 .source_paths

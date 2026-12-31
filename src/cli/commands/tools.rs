@@ -420,7 +420,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: spreadsheet::PREVIEW,
-        description: "Preview text, format, insertCells, defineStyles, configureGeometry or editRegions; use exact requestSchemas in spreadsheet_read overview. No writes.",
+        description: "Preview text, format, insertCells, defineStyles, configureGeometry, editRegions or defineDrawings; use exact requestSchemas in spreadsheet_read overview. No writes.",
         effect: "preview",
         argv: &["metadata", "spreadsheet-preview", "-"],
         fields: &[text("project", "project", false), body("request")],

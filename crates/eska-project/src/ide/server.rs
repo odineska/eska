@@ -215,6 +215,9 @@ impl Server {
     }
 
     fn spreadsheet_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 152 && self.property_editing {
+            capabilities["spreadsheetDrawings"] = json!(true);
+        }
         if self.client_minor >= 151 && self.property_editing {
             capabilities["spreadsheetRegions"] = json!(true);
         }

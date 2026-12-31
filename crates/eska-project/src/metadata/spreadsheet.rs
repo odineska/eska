@@ -81,6 +81,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         "styles",
         "geometry",
         "regions",
+        "drawings",
         "outputSnapshot",
     ];
     let args = input(path, &fields[..fields.len() - usize::from(!apply)])?;
@@ -91,83 +92,39 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         return Err(failure("invalid_request"));
     }
     let external = is_external(project);
-    if operation == "editRegions" {
-        if external
-            || ["cell", "text", "patch", "cells", "styles", "geometry"]
-                .into_iter()
-                .any(|k| args.get(k).is_some())
-        {
-            return Err(failure("invalid_request"));
-        }
-        let mut result = crate::ide::spreadsheet_regions(project, &args, apply)?;
-        result["objectId"] = args["objectId"].clone();
-        result["operation"] = args["operation"].clone();
-        return Ok(result);
-    }
-    if args.get("regions").is_some() {
-        return Err(failure("invalid_request"));
-    }
-    if operation == "configureGeometry" {
-        if external
-            || ["cell", "text", "patch", "cells", "styles"]
-                .into_iter()
-                .any(|k| args.get(k).is_some())
-        {
-            return Err(failure("invalid_request"));
-        }
-        let mut result = crate::ide::spreadsheet_geometry(project, &args, apply)?;
-        result["objectId"] = args["objectId"].clone();
-        result["operation"] = args["operation"].clone();
-        return Ok(result);
-    }
-    if args.get("geometry").is_some() {
-        return Err(failure("invalid_request"));
-    }
-    if operation == "defineStyles" {
-        if external
-            || args.get("cell").is_some()
-            || args.get("text").is_some()
-            || args.get("patch").is_some()
-            || args.get("cells").is_some()
-        {
-            return Err(failure("invalid_request"));
-        }
-        let mut result = crate::ide::spreadsheet_styles(project, &args, apply)?;
-        result["objectId"] = args["objectId"].clone();
-        result["operation"] = args["operation"].clone();
-        return Ok(result);
-    }
-    if args.get("styles").is_some() {
-        return Err(failure("invalid_request"));
-    }
-    if operation == "insertCells" {
-        if external
-            || args.get("cell").is_some()
-            || args.get("text").is_some()
-            || args.get("patch").is_some()
-        {
-            return Err(failure("invalid_request"));
-        }
-        let mut result = crate::ide::spreadsheet_insert(project, &args, apply)?;
-        result["objectId"] = args["objectId"].clone();
-        result["operation"] = args["operation"].clone();
-        return Ok(result);
-    }
-    if args.get("cells").is_some() {
+    let payload_fields: &[&str] = match operation {
+        "defineDrawings" if !external => &["drawings"],
+        "editRegions" if !external => &["regions"],
+        "configureGeometry" if !external => &["geometry"],
+        "defineStyles" if !external => &["styles"],
+        "insertCells" if !external => &["cells"],
+        "text" => &["cell", "text"],
+        "format" if !external => &["cell", "patch"],
+        _ => return Err(failure("invalid_request")),
+    };
+    if [
+        "cell", "text", "patch", "cells", "styles", "geometry", "regions", "drawings",
+    ]
+    .into_iter()
+    .any(|key| args.get(key).is_some() && !payload_fields.contains(&key))
+    {
         return Err(failure("invalid_request"));
     }
     let mut result = match operation {
-        "text" if args.get("patch").is_none() => {
-            crate::ide::spreadsheet_cell(project, &args, false, apply, external)
-        }
-        "format" if args.get("text").is_none() && !external => {
-            crate::ide::spreadsheet_format(project, &args, apply)
-        }
-        _ => return Err(failure("invalid_request")),
+        "defineDrawings" => crate::ide::spreadsheet_drawings(project, &args, apply),
+        "editRegions" => crate::ide::spreadsheet_regions(project, &args, apply),
+        "configureGeometry" => crate::ide::spreadsheet_geometry(project, &args, apply),
+        "defineStyles" => crate::ide::spreadsheet_styles(project, &args, apply),
+        "insertCells" => crate::ide::spreadsheet_insert(project, &args, apply),
+        "text" => crate::ide::spreadsheet_cell(project, &args, false, apply, external),
+        "format" => crate::ide::spreadsheet_format(project, &args, apply),
+        _ => unreachable!("operation was validated above"),
     }?;
     result["objectId"] = args["objectId"].clone();
     result["operation"] = args["operation"].clone();
-    result["cell"] = args["cell"].clone();
+    if payload_fields.contains(&"cell") {
+        result["cell"] = args["cell"].clone();
+    }
     Ok(result)
 }
 

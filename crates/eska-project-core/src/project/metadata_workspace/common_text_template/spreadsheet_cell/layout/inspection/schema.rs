@@ -243,6 +243,31 @@ fn regions_branch(apply: bool) -> Value {
     json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
 }
 
+fn drawings_branch(apply: bool) -> Value {
+    let row = json!({"type":"integer","minimum":0,"maximum":99_999});
+    let col = json!({"type":"integer","minimum":0,"maximum":4095});
+    let offset = json!({"type":"integer","minimum":-1_000_000,"maximum":1_000_000});
+    let picture = json!({"type":"object","additionalProperties":false,"required":["key","spec"],"properties":{"key":style_key(),"spec":{"oneOf":[{"type":"object","required":["kind"],"additionalProperties":false,"properties":{"kind":{"const":"empty"}}},{"type":"object","additionalProperties":false,"required":["kind","base64"],"properties":{"kind":{"const":"png"},"base64":{"type":"string","maxLength":699_060}}}]}}});
+    let drawing = json!({"type":"object","additionalProperties":false,"required":["key","kind","formatIndex","beginRow","beginRowOffset","endRow","endRowOffset","beginColumn","beginColumnOffset","endColumn","endColumnOffset","autoSize","pictureSize","names"],"properties":{
+      "key":style_key(),"kind":{"enum":["Picture","Text"]},"formatIndex":{"type":"integer","minimum":1,"maximum":50_000},
+      "beginRow":row,"endRow":row,"beginColumn":col,"endColumn":col,"beginRowOffset":offset,"endRowOffset":offset,"beginColumnOffset":offset,"endColumnOffset":offset,
+      "columnsId":{"type":"string"},"autoSize":{"const":false},"pictureSize":{"enum":["Proportionally","Stretch"]},"zOrder":{"type":"integer","minimum":1},"picture":style_ref(),
+      "parameter":{"type":"string","minLength":1,"maxLength":128},"detailParameter":{"type":"string","minLength":1,"maxLength":4096},"names":{"type":"array","maxItems":8,"items":{"type":"string","minLength":1,"maxLength":128}}}});
+    let mut props = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},"snapshot":snapshot(),"operation":{"const":"defineDrawings"},"drawings":{"type":"object","additionalProperties":false,"required":["pictures","drawings"],"properties":{"pictures":{"type":"array","maxItems":32,"items":picture},"drawings":{"type":"array","maxItems":128,"items":drawing}}}});
+    let mut required = vec![
+        "schemaVersion",
+        "objectId",
+        "snapshot",
+        "operation",
+        "drawings",
+    ];
+    if apply {
+        props["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
+}
+
 /// Exact per-source request schemas include fully typed style records.
 #[must_use]
 #[allow(clippy::fn_params_excessive_bools)] // Independent wire capability flags.
@@ -253,6 +278,7 @@ pub fn spreadsheet_full_schema(
     style_writable: bool,
     geometry_writable: bool,
     regions_writable: bool,
+    drawings_writable: bool,
 ) -> Value {
     let mut branches = edit_branches(apply, format_writable);
     if insert_writable {
@@ -267,6 +293,9 @@ pub fn spreadsheet_full_schema(
     if regions_writable {
         branches.push(regions_branch(apply));
     }
+    if drawings_writable {
+        branches.push(drawings_branch(apply));
+    }
     let mut schema = json!({"oneOf":branches});
     if style_writable {
         schema["$defs"] = json!({"styleRef":style_ref()});
@@ -279,9 +308,9 @@ pub fn spreadsheet_full_schema(
 #[must_use]
 pub fn spreadsheet_static_schema(apply: bool) -> Value {
     let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
-        "snapshot":snapshot(),"operation":{"enum":["text","format","insertCells","defineStyles","configureGeometry","editRegions"]},
+        "snapshot":snapshot(),"operation":{"enum":["text","format","insertCells","defineStyles","configureGeometry","editRegions","defineDrawings"]},
         "cell":{"type":"object"},"text":{"type":"string","maxLength":16384},"patch":format_patch_schema(),
-        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]}});
+        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]},"drawings":{"type":"object","required":["pictures","drawings"]}});
     let mut required = vec!["schemaVersion", "objectId", "snapshot", "operation"];
     if apply {
         properties["outputSnapshot"] = snapshot();
@@ -294,6 +323,7 @@ pub fn spreadsheet_static_schema(apply: bool) -> Value {
         {"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells"]}},
         {"if":{"properties":{"operation":{"const":"defineStyles"}}},"then":{"required":["styles"]}},
         {"if":{"properties":{"operation":{"const":"configureGeometry"}}},"then":{"required":["geometry"]}},
-        {"if":{"properties":{"operation":{"const":"editRegions"}}},"then":{"required":["regions"]}}
+        {"if":{"properties":{"operation":{"const":"editRegions"}}},"then":{"required":["regions"]}},
+        {"if":{"properties":{"operation":{"const":"defineDrawings"}}},"then":{"required":["drawings"]}}
     ]})
 }

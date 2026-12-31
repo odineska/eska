@@ -1344,3 +1344,59 @@ fn spreadsheet_regions_rpc_negotiates_151_and_preserves_regions() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_drawings_rpc_negotiates_152_and_preserves_exact_names() {
+    for (minor, writable) in [(151, true), (152, false), (152, true)] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("drawings");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, None, "2.20");
+        let blank = concat!(
+            "<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:style=\"http://v8.1c.ru/8.1/data/ui/style\" xmlns:v8ui=\"http://v8.1c.ru/8.1/data/ui\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">",
+            "<languageSettings><currentLanguage>ru</currentLanguage><defaultLanguage>ru</defaultLanguage><languageInfo><id>ru</id></languageInfo></languageSettings>",
+            "<columns><size>8</size></columns><rowsItem><index>0</index><row><empty>true</empty></row></rowsItem>",
+            "<templateMode>true</templateMode><defaultFormatIndex>1</defaultFormatIndex><height>10</height><vgRows>10</vgRows><format><width>72</width></format></document>"
+        );
+        fs::write(&payload, blank).unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"style-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 152 && writable;
+        assert_eq!(
+            hello["capabilities"]["spreadsheetDrawings"] == true,
+            allowed
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet"});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(layout["drawingsWritable"], allowed);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["drawings"] = json!({"pictures":[{"key":"pic","spec":{"kind":"empty"}}],"drawings":[{"key":"mark","kind":"Picture","formatIndex":1,"beginRow":1,"endRow":3,"beginColumn":1,"endColumn":3,"beginRowOffset":0,"endRowOffset":0,"beginColumnOffset":0,"endColumnOffset":0,"autoSize":false,"pictureSize":"Proportionally","zOrder":2,"picture":{"key":"pic"},"names":["Печать"]}]});
+        let response = client.response("metadata/spreadsheetDrawingsPreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["addedDrawings"], 1);
+        assert_eq!(plan["addedPictures"], 1);
+        assert_eq!(plan["drawingIds"]["mark"], 1);
+        assert_eq!(plan["pictureIds"]["pic"], 1);
+        assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response("metadata/spreadsheetDrawingsApply", &args)["error"].is_object());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/spreadsheetDrawingsApply", &args);
+        assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
+        args["generation"] = result["generation"].clone();
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(layout["layout"]["drawings"][0]["names"][0], "Печать");
+        assert_eq!(layout["layout"]["drawings"][0]["pictureIndex"], 1);
+        assert_eq!(layout["layout"]["pictures"][0]["placeholder"], true);
+        assert!(client.response("metadata/spreadsheetDrawingsApply", &args)["error"].is_object());
+        client.finish();
+    }
+}

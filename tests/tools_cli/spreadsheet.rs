@@ -221,6 +221,7 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
                 && offered.contains(&json!("defineStyles"))
                 && offered.contains(&json!("configureGeometry"))
                 && offered.contains(&json!("editRegions"))
+                && offered.contains(&json!("defineDrawings"))
         );
     }
 }
@@ -306,7 +307,7 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        7
     );
     let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
         {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},
@@ -586,4 +587,71 @@ fn spreadsheet_regions_tools_preserve_covered_style_only_cells_and_named_areas()
     assert_eq!(final_read["result"]["cellCount"], 3);
     assert_eq!(final_read["result"]["areaCount"], 0);
     assert_eq!(final_read["result"]["mergeCount"], 0);
+}
+
+#[test]
+fn spreadsheet_drawings_tools_define_placeholder_and_parameter_drawing() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let mut create_request = json!({"schemaVersion":1,"spec":{"name":"DrawingsAI","rows":10,"columns":8,"language":"ru"}});
+    let plan = edit(
+        root,
+        "metadata.spreadsheet_create_preview",
+        &create_request,
+        false,
+        true,
+    );
+    create_request["prepared"] = plan["result"]["prepared"].clone();
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &create_request,
+        true,
+        true,
+    );
+    let id = "common-template:DrawingsAI";
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_eq!(overview["result"]["drawingsWritable"], true);
+    let mut styles = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"defineStyles","styles":{"fonts":[],"lines":[],"formats":[{"key":"param","spec":{"fillType":"Parameter"}}]}});
+    let p = edit(root, "metadata.spreadsheet_preview", &styles, false, true);
+    styles["outputSnapshot"] = p["result"]["outputSnapshot"].clone();
+    let a = edit(root, "metadata.spreadsheet_apply", &styles, true, true);
+    let format = a["result"]["formatIds"]["param"].clone();
+    let snapshot = a["result"]["resultSnapshot"].clone();
+    let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":snapshot,"operation":"defineDrawings","drawings":{
+       "pictures":[{"key":"empty","spec":{"kind":"empty"}},{"key":"png","spec":{"kind":"png","base64":"iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII="}}],
+       "drawings":[{"key":"one","kind":"Picture","formatIndex":1,"beginRow":1,"beginRowOffset":0,"endRow":3,"endRowOffset":0,"beginColumn":1,"beginColumnOffset":0,"endColumn":3,"endColumnOffset":0,"autoSize":false,"pictureSize":"Proportionally","picture":{"key":"empty"},"names":["Печать"]},
+       {"key":"two","kind":"Text","formatIndex":format,"beginRow":4,"beginRowOffset":0,"endRow":5,"endRowOffset":0,"beginColumn":1,"beginColumnOffset":0,"endColumn":3,"endColumnOffset":0,"autoSize":false,"pictureSize":"Stretch","parameter":"ФИО","names":[]}]
+    }});
+    let before = property_sample::files(&root.join("src"));
+    let plan = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    assert_eq!(plan["result"]["addedDrawings"], 2);
+    assert_eq!(plan["result"]["addedPictures"], 2);
+    req["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut forged = req.clone();
+    forged["drawings"]["drawings"][0]["endRow"] = json!(4);
+    edit(root, "metadata.spreadsheet_apply", &forged, true, false);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    let pictures = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"pictures"}),
+        true,
+    );
+    assert_eq!(pictures["result"]["items"][0]["placeholder"], true);
+    assert_eq!(pictures["result"]["items"][1]["available"], true);
+    let drawings = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"drawings"}),
+        true,
+    );
+    assert_eq!(drawings["result"]["items"][0]["names"], json!(["Печать"]));
+    assert_eq!(drawings["result"]["items"][1]["valueKind"], "emptyString");
+    assert_eq!(drawings["result"]["items"][1]["parameter"], "ФИО");
 }

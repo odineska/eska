@@ -31,6 +31,10 @@ pub(super) struct Drawing {
     z_order: u32,
     picture_index: Option<u32>,
     picture_size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_size: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value_kind: Option<&'static str>,
     pub(super) detail_parameter: Option<String>,
     pub(super) parameter: Option<String>,
     value: Option<String>,
@@ -44,6 +48,7 @@ pub(super) struct Picture {
     /// A bounded static PNG candidate, not a promise that the data is valid.
     available: bool,
     reference: bool,
+    placeholder: bool,
 }
 
 fn drawing(root: Node<'_, '_>, text_budget: &mut usize) -> Option<Drawing> {
@@ -72,6 +77,27 @@ fn drawing(root: Node<'_, '_>, text_budget: &mut usize) -> Option<Drawing> {
         z_order: value("zOrder")?,
         picture_index: value("pictureIndex"),
         picture_size: plain(root, "pictureSize"),
+        auto_size: super::flag(root, "autoSize"),
+        value_kind: unique(root, SPREADSHEET, "value")
+            .ok()
+            .flatten()
+            .and_then(|v| {
+                let type_name =
+                    v.attribute(("http://www.w3.org/2001/XMLSchema-instance", "type"))?;
+                let (prefix, kind) = type_name.split_once(':')?;
+                if kind == "string"
+                    && v.lookup_namespace_uri(Some(prefix))
+                        == Some("http://www.w3.org/2001/XMLSchema")
+                {
+                    Some(if v.text().is_some_and(|t| !t.is_empty()) {
+                        "string"
+                    } else {
+                        "emptyString"
+                    })
+                } else {
+                    None
+                }
+            }),
         detail_parameter: plain(root, "detailParameter")
             .map(|text| super::text_budget(text_budget, &text))
             .transpose()
@@ -124,6 +150,9 @@ pub(super) fn pictures(root: Node<'_, '_>) -> Vec<Picture> {
                     .text()
                     .is_some_and(|text| text.trim_start().starts_with("iVBORw0KGgo")),
             reference: node.attribute("ref").is_some(),
+            placeholder: node.attributes().len() == 0
+                && !node.children().any(|v| v.is_element())
+                && node.text().is_none_or(|v| v.trim().is_empty()),
         })
         .collect()
 }

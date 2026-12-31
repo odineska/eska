@@ -1,10 +1,12 @@
 //! Limited XML editor for one existing localized plain-text cell.
+mod drawing_authoring;
 mod format_edit;
 mod geometry;
 mod insert;
 mod regions;
 mod structure;
 mod style_book;
+pub use drawing_authoring::{DrawingBookRequest, SpreadsheetDrawingEdit};
 pub use format_edit::{SpreadsheetFormatEdit, SpreadsheetFormatPatch};
 pub use geometry::{GeometryRequest, SpreadsheetGeometryEdit};
 pub use insert::{InsertedCellAddress, NewCellContent, NewSpreadsheetCell, SpreadsheetInsertEdit};

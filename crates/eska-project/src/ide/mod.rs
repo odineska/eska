@@ -15,8 +15,9 @@ pub(crate) use forms::{form_snapshot, form_snapshot_context};
 mod framing;
 mod metadata;
 pub(crate) use metadata::{
-    spreadsheet_cell, spreadsheet_cells, spreadsheet_create, spreadsheet_format,
-    spreadsheet_geometry, spreadsheet_insert, spreadsheet_regions, spreadsheet_styles,
+    spreadsheet_cell, spreadsheet_cells, spreadsheet_create, spreadsheet_drawings,
+    spreadsheet_format, spreadsheet_geometry, spreadsheet_insert, spreadsheet_regions,
+    spreadsheet_styles,
 };
 mod params;
 mod property_presentation;
@@ -28,7 +29,7 @@ mod runtime;
 mod server;
 mod source_labels;
 
-pub(crate) const API_MINOR: u32 = 151;
+pub(crate) const API_MINOR: u32 = 152;
 const CHARACTERISTIC_VALUE_MINOR: u32 = 143;
 const LARGE_DOCUMENT_DIMENSION_MINOR: u32 = 142;
 const REFERENCE_NUMBER_MINOR: u32 = 141;
