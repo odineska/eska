@@ -430,6 +430,11 @@ fn native_characteristic_resource_defaults_220(
                 profile,
                 (Some("Independent"), Some("Month" | "Second"), Some("true"))
                     | (Some("Independent"), Some("Quarter"), Some("false"))
+                    | (
+                        Some("RecorderSubordinate"),
+                        Some("Nonperiodical" | "RecorderPosition"),
+                        Some("false")
+                    )
             )
         })
 }

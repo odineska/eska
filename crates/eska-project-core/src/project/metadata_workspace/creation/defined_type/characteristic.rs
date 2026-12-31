@@ -2,7 +2,7 @@
 use super::{
     BTreeSet, CFG, CORE, CreationReference, DefinedChoice, DefinedSpec, DefinedTypeProfile,
     IndependentResourceReferences220, MD, MetadataKind, Node, ObjectId, ProjectSession,
-    PropertyKey, ReferenceMember, TargetInput, accumulation, decimal_qualifiers,
+    PropertyKey, RecorderPeriod, ReferenceMember, TargetInput, accumulation, decimal_qualifiers,
     has_borrowed_identity, is_xs_member, one, plain_children, reference_descriptor,
     reference_identity, scalar, snapshot, variable_string_length,
 };
@@ -16,22 +16,28 @@ enum Domain {
 
 impl DefinedTypeProfile {
     fn characteristic_domain(self, domain: Domain) -> bool {
-        matches!(
-            self,
+        match self {
             Self::IndependentPeriodicReferenceResource220(
                 IndependentResourceReferences220::MonthAccount
-                    | IndependentResourceReferences220::QuarterAccount
-                    | IndependentResourceReferences220::Second(true)
-            )
-        ) && (domain != Domain::Mixed
-            || self
-                == Self::IndependentPeriodicReferenceResource220(
-                    IndependentResourceReferences220::Second(true),
-                ))
+                | IndependentResourceReferences220::QuarterAccount,
+            ) => domain != Domain::Mixed,
+            Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Second(true),
+            ) => true,
+            Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => {
+                domain == Domain::LargeReferences
+            }
+            Self::RecorderResource220(RecorderPeriod::Nonperiodical, true, true) => {
+                domain == Domain::Mixed
+            }
+            _ => false,
+        }
     }
 
     fn characteristic_enabled(self) -> bool {
         self.characteristic_domain(Domain::ScalarPair)
+            || self.characteristic_domain(Domain::LargeReferences)
+            || self.characteristic_domain(Domain::Mixed)
     }
 }
 
@@ -247,5 +253,31 @@ impl ProjectSession {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recorder_resources_require_the_native_domain_and_own_profile() {
+    use DefinedTypeProfile as P;
+    for (period, expected) in [
+        (RecorderPeriod::RecorderPosition, Domain::LargeReferences),
+        (RecorderPeriod::Nonperiodical, Domain::Mixed),
+    ] {
+        for own in [false, true] {
+            for root in [false, true] {
+                let profile = P::RecorderResource220(period, root, own);
+                for domain in [Domain::ScalarPair, Domain::LargeReferences, Domain::Mixed] {
+                    assert_eq!(
+                        profile.characteristic_domain(domain),
+                        root && own && domain == expected
+                    );
+                }
+            }
+        }
+    }
+    for period in [RecorderPeriod::Day, RecorderPeriod::Month] {
+        let profile = P::RecorderResource220(period, true, true);
+        assert!(!profile.characteristic_enabled());
     }
 }

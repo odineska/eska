@@ -543,6 +543,44 @@ pub fn schema_for(
     Ok(result)
 }
 
+// A value domain and a reference to the same chart are distinct
+// choices in allKinds, not two spellings of the same type.
+fn reference_choice_id(reference: &CreationReference) -> String {
+    if reference.characteristic_value() {
+        format!("characteristic-value:{}", reference.object.as_str())
+    } else {
+        reference.object.to_string()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn aggregate_keeps_chart_reference_and_value_domain_separate() {
+    use eska_project_core::project::metadata_model::PropertyKey;
+    let mut reference = CreationReference {
+        object: serde_json::from_value(json!("chart-of-characteristic-types:Properties")).unwrap(),
+        kind: MetadataKind::ChartOfCharacteristicTypes,
+        name: "Properties".into(),
+        key: PropertyKey {
+            namespace: Some("http://v8.1c.ru/8.1/data/enterprise/current-config".into()),
+            name: "ChartOfCharacteristicTypesRef.Properties".into(),
+        },
+    };
+    assert_eq!(
+        reference_choice_id(&reference),
+        "chart-of-characteristic-types:Properties"
+    );
+    reference.key.name = "Characteristic.Properties".into();
+    assert_eq!(
+        reference_choice_id(&reference),
+        "characteristic-value:chart-of-characteristic-types:Properties"
+    );
+    assert_eq!(
+        reference.object.as_str(),
+        "chart-of-characteristic-types:Properties"
+    );
+}
+
 /// Each kind links to one complete set of constraints. A shared reference
 /// descriptor alone never grants that reference to a different field kind.
 pub fn register_schema(
@@ -573,15 +611,18 @@ pub fn register_schema(
                 .retain(|reference| !reference.characteristic_value());
         }
         let mut ids = Vec::with_capacity(field.references.len());
+        let mut request_ids = Vec::new();
         for reference in field.references {
-            references
-                .entry(reference.object.as_str())
-                .or_insert_with(|| {
-                    let mut result = json!(reference);
-                    label_reference(labels, &mut result, &reference);
-                    result
-                });
-            ids.push(reference.object);
+            let id = reference_choice_id(&reference);
+            references.entry(id.clone()).or_insert_with(|| {
+                let mut result = json!(reference);
+                label_reference(labels, &mut result, &reference);
+                result
+            });
+            ids.push(id);
+            if accumulation {
+                request_ids.push(reference.object);
+            }
         }
         if field.writable
             && let Some(kind) = accumulation_field(&field.capabilities)
@@ -592,7 +633,7 @@ pub fn register_schema(
             } else {
                 "add"
             };
-            let choices: Vec<_> = ids.iter().collect();
+            let choices: Vec<_> = request_ids.iter().collect();
             requests.insert(
                 key.to_owned(),
                 field_request(
